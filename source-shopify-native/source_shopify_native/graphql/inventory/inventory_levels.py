@@ -10,7 +10,7 @@ from ...utils import dt_to_str
 class InventoryLevels(ShopifyGraphQLResource):
     NAME = "inventory_levels"
     QUERY_ROOT = "locations"
-    QUALIFYING_SCOPES = {"read_inventory"}
+    QUALIFYING_SCOPES = [{"read_inventory"}]
     QUERY = """
     id
     createdAt
