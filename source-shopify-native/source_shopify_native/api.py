@@ -23,6 +23,7 @@ from source_shopify_native.models import (
 
 from .graphql.client import ShopifyGraphQLClient
 from .graphql.nested_resolver import NESTED_CONNECTION_CONCURRENCY, resolve_document
+from .graphql.payments.payouts import Payouts
 from .graphql.price_lists import (
     PriceListPrices,
     PriceLists,
@@ -235,6 +236,64 @@ async def fetch_incremental_unsorted(
 
     if last_dt != log_cursor:
         yield last_dt
+
+
+async def fetch_payouts(
+    client: ShopifyGraphQLClient,
+    data_model: type[BaseResponseData[Payouts]],
+    store: str,
+    capabilities: StoreCapabilities,
+    start_date: datetime | None,
+    log: Logger,
+    log_cursor: LogCursor,
+) -> AsyncGenerator[Payouts | LogCursor, None]:
+    """Emit every payout issued since the last read. A day's first read starts
+    Payouts.STATUS_CHANGE_WINDOW before the last read instead, so status changes after a payout
+    is issued are captured without re-reading that window on every read.
+
+                        cursor − 30 days    cursor       now
+        ────────────────────────┼──────────────┼──────────┼──▶ issued_at
+                                │              │          │
+        issued_at:>=            │              │          │
+          a day's first read ───[══════════════╪══════════╪══▶
+          other reads ──────────┼──────────────[══════════╪══▶
+        issued_at:<= ═══════════╪══════════════╪══════════]
+                                │              │          │
+                                │              │          └─ this read's start
+                                │              └─ the last read's start
+                                └─ a configured start_date
+                                   instead, if it's later
+
+    A read is a day's first when it starts on a later UTC day than the last read did. Both
+    bounds are inclusive, and a read emits every payout they cover. The window starts from the
+    cursor rather than from now, so a read after downtime still covers every payout issued
+    since the last read. The cursor is yielded only after everything is read, so a read that
+    fails partway is retried in full. `start_date` is None when the config leaves it blank.
+    """
+    assert isinstance(log_cursor, datetime)
+    now = datetime.now(tz=UTC)
+    start = log_cursor
+    if now.date() != log_cursor.date():
+        start -= Payouts.STATUS_CHANGE_WINDOW
+    if start_date is not None:
+        start = max(start, start_date)
+
+    payout_count = 0
+    async for payout in _paginate_through_resources(
+        client=client,
+        model=Payouts,
+        data_model=data_model,
+        start=start,
+        end=now,
+        store=store,
+        capabilities=capabilities,
+        log=log,
+    ):
+        yield payout
+        payout_count += 1
+
+    log.info(f"[{store}] Read {payout_count} payouts issued since {dt_to_str(start)}.")
+    yield now
 
 
 async def fetch_incremental(
