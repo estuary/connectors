@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-02
+
+### Added
+- New `payouts` and `balance_transactions` streams capture Shopify Payments
+  payouts and balance transactions.
+
 ## 2026-12-01
 
 ### Fixed
