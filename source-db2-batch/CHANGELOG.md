@@ -5,9 +5,10 @@
 ### Added
 - Backfills of bindings without a query template override can be set to delete the destination rows they don't capture again.
 - FEATURE FLAG SWITCH: Starting 2026-12-18 the feature flag emit_backfill_signals will be on by default for new tasks, while existing tasks created at or before 2026-12-17 will keep their existing behaviour. Backfills of bindings without a query template override delete the destination rows they don't capture again.
+- New `skipHostKeyVerification` network tunnel option connects without verifying the SSH server's host key.
 
 ### Changed
-- Network tunnels now require `knownHosts`.
+- Network tunnels now require `knownHosts` unless `skipHostKeyVerification` is set.
 
 ### Fixed
 - An incremental binding no longer skips rows that share a cursor value with the last row it captured before restarting partway through a query.
