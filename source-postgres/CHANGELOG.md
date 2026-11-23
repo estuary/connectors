@@ -6,9 +6,10 @@
 - New optional `aws_rds_endpoint` field in the AWS IAM authentication
   option makes the connector generate its tokens for the given host and
   port instead of `address`.
+- New `skipHostKeyVerification` network tunnel option connects without verifying the SSH server's host key.
 
 ### Changed
-- Network tunnels now require `knownHosts`.
+- Network tunnels now require `knownHosts` unless `skipHostKeyVerification` is set.
 
 ## 2026-12-09
 

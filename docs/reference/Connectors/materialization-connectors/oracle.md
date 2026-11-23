@@ -81,7 +81,8 @@ writes one Estuary collection to one table in the database.
 | `/networkTunnel/sshForwarding` | SSH Forwarding |                                                                                                                                  | object  |                  |
 | `/networkTunnel/sshForwarding/sshEndpoint` | SSH Endpoint | Address of the SSH server, in the form `ssh://user@hostname[:port]`.                                                               | string  |                  |
 | `/networkTunnel/sshForwarding/privateKey` | SSH Private Key | Private key used to connect to the SSH server.                                                                                   | string  |                  |
-| `/networkTunnel/sshForwarding/knownHosts` | SSH Known Hosts | Host keys of the SSH server in OpenSSH known_hosts format, one per line. This is what `ssh-keyscan -p <port> <host>` prints. The connector refuses to connect to an SSH server that doesn't present one of these keys. | string | Required when using a tunnel |
+| `/networkTunnel/sshForwarding/knownHosts` | SSH Known Hosts | Host keys of the SSH server in OpenSSH known_hosts format, one per line. This is what `ssh-keyscan -p <port> <host>` prints. The connector refuses to connect to an SSH server that doesn't present one of these keys. | string | Required unless `skipHostKeyVerification` is set |
+| `/networkTunnel/sshForwarding/skipHostKeyVerification` | Skip Host Key Verification | Connect without verifying the SSH server's host key. Set only when `knownHosts` is empty. | boolean | `false` |
 
 #### Bindings
 
