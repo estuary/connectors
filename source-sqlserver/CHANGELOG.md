@@ -1,5 +1,10 @@
 # source-sqlserver
 
+## 2026-12-17
+
+### Changed
+- Network tunnels now require `knownHosts`.
+
 ## 2026-12-14
 
 ### Changed

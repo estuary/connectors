@@ -7,6 +7,9 @@
   option makes the connector generate its tokens for the given host and
   port instead of `address`.
 
+### Changed
+- Network tunnels now require `knownHosts`.
+
 ## 2026-12-09
 
 ### Added
