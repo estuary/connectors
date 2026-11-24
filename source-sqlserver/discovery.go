@@ -159,6 +159,10 @@ func (db *sqlserverDatabase) ListTables(ctx context.Context) ([]sqlcapture.Table
 	if err != nil {
 		return nil, fmt.Errorf("error applying discovery filters: %w", err)
 	}
+	watermarks := db.WatermarksTable()
+	tables = slices.DeleteFunc(tables, func(t sqlcapture.TableID) bool {
+		return sqlcapture.JoinStreamID(t.Schema, t.Table) == watermarks
+	})
 	return tables, nil
 }
 
