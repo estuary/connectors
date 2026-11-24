@@ -97,6 +97,12 @@ func (db *mysqlDatabase) ListTables(ctx context.Context) ([]sqlcapture.TableID, 
 	if err != nil {
 		return nil, fmt.Errorf("error applying discovery filters: %w", err)
 	}
+	// Older captures may still have either the configured watermark table or
+	// the original default, even though the connector no longer writes to it.
+	tables = slices.DeleteFunc(tables, func(t sqlcapture.TableID) bool {
+		name := sqlcapture.JoinStreamID(t.Schema, t.Table).String()
+		return name == "flow.watermarks" || name == db.config.Advanced.WatermarksTable
+	})
 	return tables, nil
 }
 
@@ -170,18 +176,6 @@ func (db *mysqlDatabase) extendTableDetails(ctx context.Context, dst map[sqlcapt
 			)
 		}
 
-		// The connector used to require a watermarks table as part of its operation, and so we
-		// automatically excluded it from the discovered bindings as an implementation detail. Now
-		// the connector no longer uses watermarks, but some number of users will still have the
-		// table lingering around and we don't want to suddenly start capturing it, so for now
-		// we're keeping this logic to filter it out of discovery.
-		//
-		// We filter out both the name from the configuration and the hard-coded default name, so
-		// that even if configuration updates cause the deprecated property to be lost we'll still
-		// keep filtering out the table in the common cases.
-		if streamID.String() == db.config.Advanced.WatermarksTable || streamID.String() == "flow.watermarks" {
-			table.OmitBinding = true
-		}
 		table.UseSchemaInference = db.featureFlags["use_schema_inference"]
 		table.EmitSourcedSchemas = db.featureFlags["emit_sourced_schemas"]
 		dst[streamID] = table
