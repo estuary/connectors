@@ -254,3 +254,19 @@ func TestValidVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestBindingKeyColumns(t *testing.T) {
+	var fallback = []string{"/_meta/source/pos"}
+	for _, tc := range []struct {
+		key, override, want []string
+	}{
+		{[]string{"/id"}, nil, []string{"id"}},
+		{[]string{"/_meta/source/schema", "/_meta/source/table", "/id~1part"}, nil, []string{"id/part"}},
+		{fallback, nil, nil},
+		{[]string{"/_meta/source/schema", "/_meta/source/table", "/_meta/source/pos"}, nil, nil},
+		{fallback, []string{"custom"}, []string{"custom"}},
+	} {
+		b := Binding{CollectionKey: tc.key, Resource: Resource{PrimaryKey: tc.override}}
+		require.Equal(t, tc.want, b.keyColumns(fallback))
+	}
+}

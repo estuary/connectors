@@ -122,6 +122,22 @@ type Binding struct {
 	CollectionKey []string // JSON pointers
 }
 
+// keyColumns identifies the database columns used for backfill and replication.
+func (b *Binding) keyColumns(fallbackKey []string) []string {
+	if len(b.Resource.PrimaryKey) > 0 {
+		return b.Resource.PrimaryKey
+	}
+	key := tableKeyPointers(b.CollectionKey)
+	if slices.Equal(key, fallbackKey) {
+		return nil
+	}
+	var columns []string
+	for _, ptr := range key {
+		columns = append(columns, collectionKeyToPrimaryKey(ptr))
+	}
+	return columns
+}
+
 // Driver is an implementation of the pc.DriverServer interface which performs
 // captures from a SQL database.
 type Driver struct {
@@ -263,7 +279,7 @@ func (d *Driver) Validate(ctx context.Context, req *pc.Request_Validate) (*pc.Re
 
 		// When performing a keyed backfill, it's an error for the collection key to be the fallback key. It has to be one or more top-level properties.
 		if (res.Mode == BackfillModeAutomatic || res.Mode == BackfillModeNormal || res.Mode == BackfillModePrecise) && len(res.PrimaryKey) == 0 {
-			if slices.Equal(req.BindingCollection(binding).Key, db.FallbackCollectionKey()) {
+			if slices.Equal(tableKeyPointers(req.BindingCollection(binding).Key), db.FallbackCollectionKey()) {
 				var err = fmt.Errorf("output collection for stream %q has the fallback key, which can't be used for a backfill", streamID)
 				log.WithError(err).Debug("prerequisite error")
 				errs = append(errs, err)
