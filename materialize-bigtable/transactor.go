@@ -11,9 +11,9 @@ import (
 
 	"cloud.google.com/go/bigtable"
 	m "github.com/estuary/connectors/go/materialize"
+	pc "github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	log "github.com/sirupsen/logrus"
-	pc "go.gazette.dev/core/consumer/protocol"
 	"golang.org/x/sync/errgroup"
 )
 
