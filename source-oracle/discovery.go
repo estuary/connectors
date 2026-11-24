@@ -51,25 +51,11 @@ func (db *oracleDatabase) DiscoverTableDetails(ctx context.Context, requested []
 		requested = append([]sqlcapture.TableID{{Schema: w.Schema, Table: w.Table}}, requested...)
 	}
 
-	// Get lists of all tables, columns and primary keys in the database
+	// Resolve requested names to the database spelling used by the catalog queries.
 	var tables, err = getTables(ctx, db.conn, db.config.Advanced.DiscoverSchemas)
 	if err != nil {
 		return nil, fmt.Errorf("unable to list database tables: %w", err)
 	}
-	columns, primaryKeys, err := getColumns(ctx, db.conn, tables)
-	if err != nil {
-		return nil, fmt.Errorf("unable to list database columns: %w", err)
-	}
-
-	objectMapping, err := getTableObjectMappings(ctx, db.config.Advanced.WatermarksTable, db.conn, tables)
-	if err != nil {
-		return nil, fmt.Errorf("unable to get table object identifiers: %w", err)
-	}
-	db.tableObjectMapping = objectMapping
-
-	// Aggregate column and primary key information into DiscoveryInfo structs
-	// using a map from fully-qualified "<schema>.<name>" table names to
-	// the corresponding DiscoveryInfo.
 	var tableDetails = make(map[sqlcapture.StreamID]*sqlcapture.DiscoveryInfo, len(tables))
 	for _, table := range tables {
 		tableDetails[sqlcapture.JoinStreamID(table.Schema, table.Name)] = table
@@ -81,41 +67,44 @@ func (db *oracleDatabase) DiscoverTableDetails(ctx context.Context, requested []
 		if !ok {
 			continue // Requested table is not present in the database or was excluded by the connector's discovery filters.
 		}
-		if streamID == db.WatermarksTable() {
-			// We want to exclude the watermarks table from the output bindings, but we still discover it
-			table.OmitBinding = true
-		}
 		table.UseSchemaInference = db.featureFlags["use_schema_inference"]
 		table.EmitSourcedSchemas = db.featureFlags["emit_sourced_schemas"]
 		tableMap[streamID] = table
 	}
 
-	for _, column := range columns {
-		var streamID = sqlcapture.JoinStreamID(column.TableSchema, column.TableName)
-		var info, ok = tableMap[streamID]
-		if !ok {
-			continue
+	selected := slices.Collect(maps.Values(tableMap))
+	// Replication also needs the watermark object ID when its schema lies
+	// outside the discovery filter. Oracle folds its unquoted name to uppercase.
+	objects := selected
+	if tableMap[w] == nil {
+		objects = append(slices.Clone(selected), &sqlcapture.DiscoveryInfo{
+			Schema: strings.ToUpper(w.Schema), Name: strings.ToUpper(w.Table),
+		})
+	}
+	objectMapping := make(map[string]tableObject, len(objects))
+	for chunk := range slices.Chunk(objects, 100) {
+		if err := getTableObjectMappings(ctx, db.conn, chunk, objectMapping); err != nil {
+			return nil, fmt.Errorf("unable to get table object identifiers: %w", err)
 		}
-
-		if info.Columns == nil {
-			info.Columns = make(map[string]sqlcapture.ColumnInfo)
-		}
-		info.Columns[column.Name] = column
-		info.ColumnNames = append(info.ColumnNames, column.Name)
-		tableMap[streamID] = info
 	}
 
-	for streamID, key := range primaryKeys {
-		var info, ok = tableMap[streamID]
-		if !ok {
-			continue
+	// Bound the number of bind parameters in each catalog query.
+	for chunk := range slices.Chunk(selected, 100) {
+		columns, primaryKeys, err := getColumns(ctx, db.conn, chunk)
+		if err != nil {
+			return nil, fmt.Errorf("unable to list database columns: %w", err)
 		}
-		logrus.WithFields(logrus.Fields{
-			"table": streamID,
-			"key":   key,
-		}).Trace("queried primary key")
-		info.PrimaryKey = key
-		tableMap[streamID] = info
+		for _, column := range columns {
+			info := tableMap[sqlcapture.JoinStreamID(column.TableSchema, column.TableName)]
+			if info.Columns == nil {
+				info.Columns = make(map[string]sqlcapture.ColumnInfo)
+			}
+			info.Columns[column.Name] = column
+			info.ColumnNames = append(info.ColumnNames, column.Name)
+		}
+		for id, key := range primaryKeys {
+			tableMap[id].PrimaryKey = key
+		}
 	}
 	// Determine whether the database sorts the keys of a each table in a
 	// predictable order or not. The term "predictable" here specifically
@@ -129,6 +118,7 @@ func (db *oracleDatabase) DiscoverTableDetails(ctx context.Context, requested []
 		}
 	}
 
+	db.tableObjectMapping = objectMapping
 	return tableMap, nil
 }
 
@@ -223,28 +213,14 @@ type tableObject struct {
 	dataObjectID int
 }
 
-func getTableObjectMappings(ctx context.Context, watermarksTable string, conn *sql.DB, tables []*sqlcapture.DiscoveryInfo) (map[string]tableObject, error) {
-	var watermarksTableSplit = strings.Split(watermarksTable, ".")
-	var watermarkSchema = watermarksTableSplit[0]
-	var watermarkTableName = watermarksTableSplit[1]
-
-	// Binding an owner and a name for every table could take thousands of bind
-	// variables, so the query selects by owner and the loop skips unrequested tables.
-	var requested = map[[2]string]bool{{watermarkSchema, watermarkTableName}: true}
-	var owners = map[string]bool{watermarkSchema: true}
-	for _, table := range tables {
-		requested[[2]string{table.Schema, table.Name}] = true
-		owners[table.Schema] = true
-	}
-	var placeholders, args = bindList(slices.Sorted(maps.Keys(owners)))
-
-	var mapping = make(map[string]tableObject, len(tables))
-	var fullQuery = fmt.Sprintf("%s AND OWNER IN (%s)", queryTableObjectIdentifiers, placeholders)
+func getTableObjectMappings(ctx context.Context, conn *sql.DB, tables []*sqlcapture.DiscoveryInfo, mapping map[string]tableObject) error {
+	pairs, args := tablePairs(tables)
+	fullQuery := queryTableObjectIdentifiers + " AND (OWNER, OBJECT_NAME) IN (" + pairs + ")"
 	logrus.WithField("query", fullQuery).Debug("fetching object identifiers for tables")
 
 	var rows, err = conn.QueryContext(ctx, fullQuery, args...)
 	if err != nil {
-		return nil, fmt.Errorf("fetching table identifiers: %w", err)
+		return fmt.Errorf("fetching table identifiers: %w", err)
 	}
 	defer rows.Close()
 
@@ -255,24 +231,18 @@ func getTableObjectMappings(ctx context.Context, watermarksTable string, conn *s
 	var nullableDataObjectID sql.NullInt64
 	for rows.Next() {
 		if err := rows.Scan(&owner, &tableName, &objectID, &nullableDataObjectID); err != nil {
-			return nil, fmt.Errorf("scanning table object identifier row: %w", err)
-		}
-		if !requested[[2]string{owner, tableName}] {
-			continue
+			return fmt.Errorf("scanning table object identifier row: %w", err)
 		}
 		// Replication can't capture a table without a DATA_OBJECT_ID, so we fail
 		// here instead of silently skipping it.
 		if !nullableDataObjectID.Valid {
-			return nil, fmt.Errorf("table %s.%s has no DATA_OBJECT_ID", owner, tableName)
+			return fmt.Errorf("table %s.%s has no DATA_OBJECT_ID", owner, tableName)
 		}
 		var dataObjectID = int(nullableDataObjectID.Int64)
 
 		mapping[joinObjectID(objectID, dataObjectID)] = tableObject{streamID: sqlcapture.JoinStreamID(owner, tableName), objectID: objectID, dataObjectID: dataObjectID}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return mapping, nil
+	return rows.Err()
 }
 
 func joinObjectID(objectID, dataObjectID int) string {
@@ -287,6 +257,17 @@ func bindList(values []string) (string, []any) {
 		args[i] = value
 	}
 	return strings.Join(placeholders, ", "), args
+}
+
+// tablePairs binds (owner, table name) tuples for one chunk of a catalog query.
+func tablePairs(tables []*sqlcapture.DiscoveryInfo) (string, []any) {
+	var pairs = make([]string, len(tables))
+	var args = make([]any, 0, len(tables)*2)
+	for i, table := range tables {
+		pairs[i] = fmt.Sprintf("(:%d, :%d)", 2*i+1, 2*i+2)
+		args = append(args, table.Schema, table.Name)
+	}
+	return strings.Join(pairs, ", "), args
 }
 
 const queryDiscoverColumns = `
@@ -323,24 +304,8 @@ func getColumns(ctx context.Context, conn *sql.DB, tables []*sqlcapture.Discover
 	var pks = make(map[sqlcapture.StreamID][]string)
 	var columns []sqlcapture.ColumnInfo
 
-	var ownersMap = make(map[string]bool)
-	for _, t := range tables {
-		ownersMap[t.Schema] = true
-	}
-	var owners []string
-	for k := range ownersMap {
-		owners = append(owners, k)
-	}
-	// Oracle rejects an empty IN list.
-	if len(owners) == 0 {
-		return columns, pks, nil
-	}
-	var placeholders, args = bindList(owners)
-	var ownersCondition = " WHERE t.owner IN (" + placeholders + ")"
-
-	var ordering = " ORDER BY t.table_name, c.position"
-
-	var fullQuery = queryDiscoverColumns + ownersCondition + ordering
+	pairs, args := tablePairs(tables)
+	fullQuery := queryDiscoverColumns + " WHERE (t.owner, t.table_name) IN (" + pairs + ") ORDER BY t.table_name, c.position"
 	var rows, err = conn.QueryContext(ctx, fullQuery, args...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("fetching columns: %w", err)
