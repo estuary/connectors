@@ -309,19 +309,16 @@ func generateCollectionSchema(db Database, table *DiscoveryInfo, fullWriteSchema
 var LowercaseRecommendedNames = true
 
 func recommendedCatalogName(schema, table string) string {
-	if LowercaseRecommendedNames {
-		schema = strings.ToLower(schema)
-		table = strings.ToLower(table)
-	}
-	return sanitizeCatalogNameComponent(schema) + "/" + sanitizeCatalogNameComponent(table)
+	return catalogNameComponent(schema) + "/" + catalogNameComponent(table)
 }
 
 var catalogNameSanitizerRe = regexp.MustCompile(`(?i)[^a-z0-9\-_.]`)
 
-// sanitizeCatalogNameComponent replaces characters which are invalid in collection
-// names with underscores, and rewrites the path elements '.' and '..' so that the
-// resulting slash-joined name is always a clean path.
-func sanitizeCatalogNameComponent(name string) string {
+// catalogNameComponent formats one source identifier for use in a collection path.
+func catalogNameComponent(name string) string {
+	if LowercaseRecommendedNames {
+		name = strings.ToLower(name)
+	}
 	name = catalogNameSanitizerRe.ReplaceAllString(name, "_")
 	if name == "." || name == ".." {
 		return strings.ReplaceAll(name, ".", "_")
