@@ -329,6 +329,17 @@ func sanitizeCatalogNameComponent(name string) string {
 	return name
 }
 
+// Discovery prepends the source identity to keys shared by several tables.
+var sourceTableKey = []string{"/_meta/source/schema", "/_meta/source/table"}
+
+// tableKeyPointers returns the part of a collection key that varies within a table.
+func tableKeyPointers(key []string) []string {
+	if len(key) >= len(sourceTableKey) && slices.Equal(key[:len(sourceTableKey)], sourceTableKey) {
+		return key[len(sourceTableKey):]
+	}
+	return key
+}
+
 // primaryKeyToCollectionKey converts a database primary key column name into a Flow collection key
 // JSON pointer with escaping for '~' and '/' applied per RFC6901.
 func primaryKeyToCollectionKey(key string) string {
