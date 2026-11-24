@@ -39,9 +39,22 @@ func TestInvalidDiscoveryRules(t *testing.T) {
 		`{"action":"map","pattern":"*","collection":""}`,
 		`{"action":"map","pattern":"*","collection":"{typo}"}`,
 		`{"action":"map","pattern":"*","collection":"../{table}"}`,
+		`{"action":"map","pattern":"*","collection":"ｏｒｄｅｒｓ"}`,
 	} {
 		var rules DiscoveryRules
 		require.NoError(t, json.Unmarshal([]byte("["+rule+"]"), &rules))
 		require.ErrorContains(t, rules.Validate(), "discoveryFilters.rules[0]", rule)
 	}
+}
+
+func TestDiscoveryStreamIDCollision(t *testing.T) {
+	tables := []TableID{{"public", "orders"}, {"public", "Orders"}}
+	_, err := DiscoveryRules(nil).groupTables(tables)
+	require.EqualError(t, err, `tables "public.Orders" and "public.orders" have the same stream ID "public.orders"`)
+
+	rules := DiscoveryRules{{Action: DiscoveryActionExclude, Pattern: "public.Orders"}}
+	groups, err := rules.groupTables(tables)
+	require.NoError(t, err)
+	require.Len(t, groups, 1)
+	require.Equal(t, TableID{"public", "orders"}, groups[0].exemplar)
 }

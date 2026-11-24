@@ -1,8 +1,11 @@
 package sqlcapture
 
 import (
+	"cmp"
 	"fmt"
 	"io/fs"
+	"regexp"
+	"slices"
 	"strings"
 
 	schemagen "github.com/estuary/connectors/go/schema-gen"
@@ -68,6 +71,8 @@ func (rules DiscoveryRules) Validate() error {
 	return nil
 }
 
+var collectionNamePattern = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+
 func (r DiscoveryRule) compile() (*tableglob.Pattern, error) {
 	switch r.Action {
 	case DiscoveryActionInclude, DiscoveryActionExclude:
@@ -81,8 +86,8 @@ func (r DiscoveryRule) compile() (*tableglob.Pattern, error) {
 		// Use sample names to check the template's path before matching a table.
 		// The evaluator substitutes actual names for each match.
 		name := strings.NewReplacer("{schema}", "schema", "{table}", "table").Replace(*r.Collection)
-		if strings.ContainsAny(name, "{}") || name == "." || !fs.ValidPath(name) {
-			return nil, fmt.Errorf("invalid collection template %q: expected a relative collection name with optional {schema} and {table} substitutions", *r.Collection)
+		if !collectionNamePattern.MatchString(name) || name == "." || !fs.ValidPath(name) {
+			return nil, fmt.Errorf("invalid collection template %q: expected a relative path using ASCII letters, digits, '.', '_', '-', '/' and optional {schema} and {table} substitutions", *r.Collection)
 		}
 	default:
 		return nil, fmt.Errorf("unknown discovery action %q", r.Action)
@@ -129,4 +134,51 @@ func (rules DiscoveryRules) apply(tables []TableID) (map[TableID]tableMapping, e
 		}
 	}
 	return mapping, nil
+}
+
+type collectionGroup struct {
+	name     string
+	exemplar TableID
+	members  []TableID
+}
+
+func (rules DiscoveryRules) groupTables(tableIDs []TableID) ([]collectionGroup, error) {
+	// Sorting makes the choice of exemplar independent of database query order.
+	slices.SortFunc(tableIDs, func(a, b TableID) int {
+		return cmp.Or(strings.Compare(a.Schema, b.Schema), strings.Compare(a.Table, b.Table))
+	})
+	mapping, err := rules.apply(tableIDs)
+	if err != nil {
+		return nil, err
+	}
+	var groups []collectionGroup
+	byName := make(map[string]int)
+	streams := make(map[StreamID]TableID)
+	for _, t := range tableIDs {
+		entry := mapping[t]
+		if !entry.included {
+			continue
+		}
+		id := JoinStreamID(t.Schema, t.Table)
+		if prev, ok := streams[id]; ok {
+			return nil, fmt.Errorf("tables %q and %q have the same stream ID %q", StreamID(prev), StreamID(t), id)
+		}
+		streams[id] = t
+		// With no rules, preserve one group per table even when two distinct
+		// stream IDs sanitize to the same recommended collection name.
+		if len(rules) != 0 {
+			if idx, ok := byName[entry.collection]; ok {
+				groups[idx].members = append(groups[idx].members, t)
+				continue
+			}
+			byName[entry.collection] = len(groups)
+		}
+		groups = append(groups, collectionGroup{
+			name:     entry.collection,
+			exemplar: t,
+			members:  []TableID{t},
+		})
+	}
+
+	return groups, nil
 }

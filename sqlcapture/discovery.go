@@ -16,18 +16,47 @@ import (
 
 // DiscoverCatalog queries the database and generates discovered bindings
 // describing the available tables and their columns.
-func DiscoverCatalog(ctx context.Context, db Database) ([]*pc.Response_Discovered_Binding, error) {
+func DiscoverCatalog(ctx context.Context, db Database) (*pc.Response_Discovered, error) {
 	tableIDs, err := db.ListTables(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("error listing database tables: %w", err)
 	}
-	tables, err := db.DiscoverTableDetails(ctx, tableIDs)
+	// Exclude Flow's materialization metadata tables before applying discovery
+	// rules. The names "flow_materializations_v2" and "flow_checkpoints_v1"
+	// are expected to remain stable. The tables may appear in any schema,
+	// depending on how the materialization is configured.
+	tableIDs = slices.DeleteFunc(tableIDs, func(t TableID) bool {
+		return t.Table == "flow_materializations_v2" || t.Table == "flow_checkpoints_v1"
+	})
+
+	rules := db.DiscoveryRules()
+	groups, err := rules.groupTables(tableIDs)
+	if err != nil {
+		return nil, err
+	}
+	exemplars := make([]TableID, len(groups))
+	for i, group := range groups {
+		exemplars[i] = group.exemplar
+	}
+
+	catalog := &pc.Response_Discovered{Bindings: []*pc.Response_Discovered_Binding{}}
+	if len(exemplars) == 0 {
+		return catalog, nil
+	}
+	tables, err := db.DiscoverTableDetails(ctx, exemplars)
 	if err != nil {
 		return nil, fmt.Errorf("error discovering database tables: %w", err)
 	}
-
-	var catalog []*pc.Response_Discovered_Binding
-	for streamID, table := range tables {
+	for _, group := range groups {
+		exemplar := group.exemplar
+		streamID := JoinStreamID(exemplar.Schema, exemplar.Table)
+		table := tables[streamID]
+		if table == nil {
+			if len(group.members) > 1 {
+				return nil, fmt.Errorf("exemplar %q for collection %q disappeared during discovery", streamID, group.name)
+			}
+			continue // A single table disappeared between listing and detailed discovery.
+		}
 		var logEntry = log.WithFields(log.Fields{
 			"table":      table.Name,
 			"namespace":  table.Schema,
@@ -80,31 +109,42 @@ func DiscoverCatalog(ctx context.Context, db Database) ([]*pc.Response_Discovere
 			isFallback = true
 			suggestedMode = BackfillModeWithoutKey
 		}
-		var res = Resource{
-			Mode:      suggestedMode,
-			Namespace: table.Schema,
-			Stream:    table.Name,
+		if len(group.members) > 1 {
+			keyPointers = slices.Concat(sourceTableKey, keyPointers)
 		}
-		resourceSpecJSON, err := json.Marshal(res)
-		if err != nil {
-			return nil, fmt.Errorf("error serializing resource spec: %w", err)
-		}
-
-		catalog = append(catalog, &pc.Response_Discovered_Binding{
-			RecommendedName:    recommendedCatalogName(table.Schema, table.Name),
-			ResourceConfigJson: resourceSpecJSON,
+		collection := &pc.Response_Discovered_Collection{
+			RecommendedName:    group.name,
 			DocumentSchemaJson: documentSchema,
 			Key:                keyPointers,
 			IsFallbackKey:      isFallback,
-		})
-
+		}
+		index := uint32(len(catalog.LinkedCollections))
+		if len(rules) != 0 {
+			catalog.LinkedCollections = append(catalog.LinkedCollections, collection)
+		}
+		for _, member := range group.members {
+			resourceJSON, err := json.Marshal(Resource{Mode: suggestedMode, Namespace: member.Schema, Stream: member.Table})
+			if err != nil {
+				return nil, fmt.Errorf("error serializing resource spec: %w", err)
+			}
+			binding := &pc.Response_Discovered_Binding{ResourceConfigJson: resourceJSON}
+			if len(rules) == 0 {
+				binding.RecommendedName = collection.RecommendedName
+				binding.DocumentSchemaJson = collection.DocumentSchemaJson
+				binding.Key = collection.Key
+				binding.IsFallbackKey = collection.IsFallbackKey
+			} else {
+				binding.CollectionIndex = index
+			}
+			catalog.Bindings = append(catalog.Bindings, binding)
+		}
 	}
 
-	if len(catalog) == 0 {
+	if len(catalog.Bindings) == 0 {
 		log.Warn("no tables discovered; note that tables in system schemas will not be discovered and must be added manually if desired")
 	}
 
-	return catalog, err
+	return catalog, nil
 }
 
 // generateCollectionSchema translates the discovery information of a table into a Flow

@@ -13,6 +13,14 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+type discoveryFilters struct {
+	Rules sqlcapture.DiscoveryRules `json:"rules,omitempty" jsonschema:"title=Discovery Rules,description=Rules run in order on tables that pass the existing discovery filters. Use them to include or exclude tables or to set their destination collections. Tables that share a collection must have the same structure and primary key."`
+}
+
+func (db *oracleDatabase) DiscoveryRules() sqlcapture.DiscoveryRules {
+	return db.config.DiscoveryFilters.Rules
+}
+
 // ListTables returns identifiers for all tables visible for capture after the
 // connector's configured discovery filters are applied.
 func (db *oracleDatabase) ListTables(ctx context.Context) ([]sqlcapture.TableID, error) {

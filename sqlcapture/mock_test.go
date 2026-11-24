@@ -26,6 +26,7 @@ type mockDatabase struct {
 
 	// FallbackKey is returned by FallbackCollectionKey calls.
 	FallbackKey []string
+	Rules       DiscoveryRules
 
 	// ScanTableChunkFunc handles ScanTableChunk calls. The default reports the
 	// table as fully backfilled without emitting any rows.
@@ -62,6 +63,8 @@ func (db *mockDatabase) ScanTableChunk(ctx context.Context, info *DiscoveryInfo,
 	}
 	return true, nil, nil
 }
+
+func (db *mockDatabase) DiscoveryRules() DiscoveryRules { return db.Rules }
 
 func (db *mockDatabase) ListTables(ctx context.Context) ([]TableID, error) {
 	if db.ListTablesFunc != nil {

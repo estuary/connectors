@@ -334,33 +334,7 @@ func (d *Driver) Discover(ctx context.Context, req *pc.Request_Discover) (*pc.Re
 	}
 	defer db.Close(ctx)
 
-	discoveredBindings, err := DiscoverCatalog(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-
-	// Filter Flow materialization metadata tables out of the discovered catalog before output.
-	// The materialization table names "flow_materializations_v2" and "flow_checkpoints_v1"
-	// are expected to remain stable and may exist in any schema, depending on how the
-	// materialization is configured.
-	var filteredBindings = []*pc.Response_Discovered_Binding{} // Empty discovery must result in `[]` rather than `null`
-	for _, binding := range discoveredBindings {
-		var res Resource
-		if err := pf.UnmarshalStrict(binding.ResourceConfigJson, &res); err != nil {
-			return nil, fmt.Errorf("error parsing resource config: %w", err)
-		}
-		res.SetDefaults()
-		if res.Stream != "flow_materializations_v2" && res.Stream != "flow_checkpoints_v1" {
-			filteredBindings = append(filteredBindings, binding)
-		} else {
-			log.WithFields(log.Fields{
-				"schema": res.Namespace,
-				"table":  res.Stream,
-			}).Debug("filtered well-known table from discovery")
-		}
-	}
-
-	return &pc.Response_Discovered{Bindings: filteredBindings}, nil
+	return DiscoverCatalog(ctx, db)
 }
 
 // Pull is a very long lived RPC through which the Flow runtime and a
