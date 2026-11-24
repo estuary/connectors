@@ -21,7 +21,11 @@ func (db *oracleDatabase) ListTables(ctx context.Context) ([]sqlcapture.TableID,
 		return nil, fmt.Errorf("unable to list database tables: %w", err)
 	}
 	var ids = make([]sqlcapture.TableID, 0, len(tables))
+	watermarks := db.WatermarksTable()
 	for _, table := range tables {
+		if sqlcapture.JoinStreamID(table.Schema, table.Name) == watermarks {
+			continue
+		}
 		ids = append(ids, sqlcapture.TableID{Schema: table.Schema, Table: table.Name})
 	}
 	return ids, nil
