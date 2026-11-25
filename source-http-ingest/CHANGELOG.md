@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-15
+
+### Fixed
+- Requests are no longer rejected when a `format: time` field holds a leap second, such as `23:59:60Z`.
+
 ## 2026-11-23
 
 ### Changed
