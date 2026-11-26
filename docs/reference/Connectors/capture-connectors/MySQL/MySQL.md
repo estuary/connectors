@@ -294,6 +294,10 @@ In this case, you may turn off backfilling on a per-table basis. See [properties
 
 ## Restricting which data the connector reads
 
+To keep specific columns, such as sensitive fields, out of a capture, use [redaction](/features/redaction/) rather than database-side column grants. If a value must never leave the source database, capture a table that contains only the permitted columns. See [Keeping a column out of a capture](#keeping-a-column-out-of-a-capture).
+
+The rest of this section explains why the database-side controls customers reach for first, such as narrowing the capture user's grants, do not cover the whole capture.
+
 The connector reads data by two different mechanisms, and database-side access controls do not apply to both of them equally:
 
 - **Backfill**, the initial scan of an existing table, runs an ordinary `SELECT *` query as the capture user.
@@ -325,11 +329,11 @@ Grant `SELECT` at the table level, as shown in the [setup instructions](#setup).
 
 To remove a sensitive field from a capture, use one of the following:
 
-- [Redaction](/features/redaction/) with the `block` strategy, which removes the value in the Estuary runtime before any document is written to disk. This is the supported option in most cases.
+- [Redaction](/features/redaction/) with the `block` strategy, which removes the value in the Estuary runtime before any document is written to disk. This is the recommended option in most cases.
 - A database-side table containing only the permitted columns, captured in place of the base table. Use this when the value must never leave the source database. Changes to a view are not written to the binary log as events of their own, so a view cannot be captured by replication.
 
 :::info
-Redaction applies only to documents captured after the rule is in place, and a redacted field does not automatically redact its copy under `_meta/before`. See [Redacting CDC before-images](/features/redaction/#redacting-cdc-before-images).
+Redaction applies only to documents captured after the rule is in place. Ensure any fields you redact are also redacted under `_meta/before`. See [Redacting CDC before-images](/features/redaction/#redacting-cdc-before-images).
 :::
 
 ## Configuration

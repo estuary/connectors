@@ -396,19 +396,23 @@ However, due to the event-driven nature of certain tasks in Estuary, it's still 
 
 ## Restricting which data the connector reads
 
+To keep specific columns, such as sensitive fields, out of a capture, use [redaction](/features/redaction/) rather than database-side column grants. If a value must never leave the source database, capture a table that contains only the permitted columns. See [Keeping a column out of a capture](#keeping-a-column-out-of-a-capture).
+
+The rest of this section explains why the database-side controls customers reach for first, such as row-level security and column-level privileges, do not cover the whole capture.
+
 The connector reads data by two different mechanisms, and database-side access controls do not apply to both of them equally:
 
 - **Backfill**, the initial scan of an existing table, runs an ordinary `SELECT *` query as the capture user.
 - **Replication**, the ongoing stream of changes, decodes PostgreSQL's write-ahead log (WAL) through a publication.
 
-Any control you apply at the database must account for both. The sections below cover the controls customers most often reach for first.
+Any control you apply at the database must account for both.
 
 ### Row-level security does not restrict replication
 
 [Row-level security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html) (RLS) policies apply to the backfill query, but **they do not restrict the change events the connector receives through logical replication.** A policy that hides rows from the capture user during backfill will not stop those same rows from being streamed once replication begins.
 
 :::warning
-Do not rely on RLS alone to keep rows out of a capture. The capture will appear to succeed, and the restricted rows will still arrive through replication.
+Do not rely on RLS alone to keep rows out of a capture. The capture will succeed, and the restricted rows will still arrive through replication.
 :::
 
 This holds even when the capture user is not the table owner and holds neither `SUPERUSER` nor `BYPASSRLS`. There is no RLS evaluation on the sending side of PostgreSQL logical replication.
@@ -448,11 +452,11 @@ A publication [column list](https://www.postgresql.org/docs/current/logical-repl
 
 To remove a sensitive field from a capture, use one of the following:
 
-- [Redaction](/features/redaction/) with the `block` strategy, which removes the value in the Estuary runtime before any document is written to disk. This is the supported option in most cases.
+- [Redaction](/features/redaction/) with the `block` strategy, which removes the value in the Estuary runtime before any document is written to disk. This is the recommended option in most cases.
 - A database-side table containing only the permitted columns, captured in place of the base table. Use this when the value must never leave the source database. The connector discovers ordinary and partitioned tables only, so a view cannot be captured.
 
 :::info
-Redaction applies only to documents captured after the rule is in place, and a redacted field does not automatically redact its copy under `_meta/before`. See [Redacting CDC before-images](/features/redaction/#redacting-cdc-before-images).
+Redaction applies only to documents captured after the rule is in place. Ensure any fields you redact are also redacted under `_meta/before`. See [Redacting CDC before-images](/features/redaction/#redacting-cdc-before-images).
 :::
 
 ## Configuration

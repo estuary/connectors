@@ -210,6 +210,10 @@ Note also that you still need to have enough free storage space to hold the full
 
 ## Restricting which data the connector reads
 
+To keep specific columns, such as sensitive fields, out of a capture, use [redaction](/features/redaction/) rather than database-side column grants. If a value must never leave the source database, capture a table that contains only the permitted columns. See [Keeping a column out of a capture](#keeping-a-column-out-of-a-capture).
+
+The rest of this section explains why the database-side controls customers reach for first, such as row-level security and column-level privileges, do not cover the whole capture.
+
 The connector reads data by two different mechanisms, and database-side access controls do not apply to both of them equally:
 
 - **Backfill**, the initial scan of an existing table, runs an ordinary `SELECT *` query against the source table as the capture user.
@@ -222,7 +226,7 @@ Any control you apply at the database must account for both.
 [Row-level security](https://learn.microsoft.com/sql/relational-databases/security/row-level-security) (RLS) predicates are applied while reading from the base table, so they constrain the backfill. **They do not constrain the change events the connector receives through CDC.** A policy that hides rows from the capture user during backfill will not stop those same rows from being streamed once replication begins.
 
 :::warning
-Do not rely on RLS alone to keep rows out of a capture. The capture will appear to succeed, and the restricted rows will still arrive through replication.
+Do not rely on RLS alone to keep rows out of a capture. The capture will succeed, and the restricted rows will still arrive through replication.
 :::
 
 This is documented SQL Server behavior rather than a connector limitation. Microsoft notes that change data capture "can leak entire rows that should be filtered" to members of the gating role specified when CDC is enabled on a table. See [Cross-feature compatibility](https://learn.microsoft.com/sql/relational-databases/security/row-level-security#cross-feature-compatibility).
@@ -251,11 +255,11 @@ If you narrow a capture instance this way, do not enable `Advanced > Automatic C
 
 To remove a sensitive field from a capture, use one of the following:
 
-- [Redaction](/features/redaction/) with the `block` strategy, which removes the value in the Estuary runtime before any document is written to disk. This is the supported option in most cases.
+- [Redaction](/features/redaction/) with the `block` strategy, which removes the value in the Estuary runtime before any document is written to disk. This is the recommended option in most cases.
 - A database-side table containing only the permitted columns, with CDC enabled on that table and captured in place of the base table. Use this when the value must never leave the source database. CDC cannot be enabled on a view, so a view is not an option here.
 
 :::info
-Redaction applies only to documents captured after the rule is in place, and a redacted field does not automatically redact its copy under `_meta/before`. See [Redacting CDC before-images](/features/redaction/#redacting-cdc-before-images).
+Redaction applies only to documents captured after the rule is in place. Ensure any fields you redact are also redacted under `_meta/before`. See [Redacting CDC before-images](/features/redaction/#redacting-cdc-before-images).
 :::
 
 ## Configuration
