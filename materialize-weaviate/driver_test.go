@@ -235,4 +235,23 @@ func TestValidate(t *testing.T) {
 	cancel()
 	_, err = d.Validate(ctx, req)
 	require.ErrorIs(t, err, context.Canceled)
+
+	t.Run("new binding with incompatible existing collection", func(t *testing.T) {
+		d, spec := newRestFixture(t).driver(), fixtureSpec(t)
+		_, err := d.Apply(t.Context(), &pm.Request_Apply{Materialization: spec})
+		require.NoError(t, err)
+
+		b := spec.Bindings[0]
+		collection := b.Collection
+		collection.WriteSchemaJson = json.RawMessage(strings.Replace(articlesSchema,
+			`"rank":{"type":"integer"}`, `"rank":{"type":"integer"},"population":{"type":"integer"}`, 1))
+		_, err = d.Validate(t.Context(), &pm.Request_Validate{
+			ConfigJson: spec.ConfigJson,
+			Bindings: []*pm.Request_Validate_Binding{{
+				ResourceConfigJson: b.ResourceConfigJson,
+				Collection:         collection,
+			}},
+		})
+		require.EqualError(t, err, `existing collection "FactoryArticles" is not compatible with this new binding, so drop it in Weaviate or change the source schema: property "details/population" is a new nested field; Weaviate cannot add nested fields reliably, so adding it requires a backfill of collection "FactoryArticles"`)
+	})
 }

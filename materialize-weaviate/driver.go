@@ -244,6 +244,9 @@ func (d driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Res
 			return nil, fmt.Errorf("collection %q already exists for a new binding; enable allow_existing_tables_for_new_bindings to use it", resources[i].Collection)
 		}
 		if _, err := classUpdates(existing.Meta.(*models.Class), schemas[i].class(resources[i])); err != nil {
+			if last == nil {
+				return nil, fmt.Errorf("existing collection %q is not compatible with this new binding, so drop it in Weaviate or change the source schema: %w", resources[i].Collection, err)
+			}
 			return nil, err
 		}
 	}
