@@ -7,8 +7,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,15 +42,6 @@ var featureFlagDefaults = map[string]bool{
 	"skip_archive_retention_check": false,
 }
 
-type sshForwarding struct {
-	SSHEndpoint string `json:"sshEndpoint" jsonschema:"title=SSH Endpoint,description=Endpoint of the remote SSH server that supports tunneling (in the form of ssh://user@hostname[:port])" jsonschema_extras:"pattern=^ssh://.+@.+$"`
-	PrivateKey  string `json:"privateKey" jsonschema:"title=SSH Private Key,description=Private key to connect to the remote SSH server." jsonschema_extras:"secret=true,multiline=true"`
-}
-
-type tunnelConfig struct {
-	SSHForwarding *sshForwarding `json:"sshForwarding,omitempty" jsonschema:"title=SSH Forwarding"`
-}
-
 var oracleDriver = &sqlcapture.Driver{
 	ConfigSchema:     configSchema(),
 	DocumentationURL: "https://go.estuary.dev/source-oracle",
@@ -66,12 +57,17 @@ func main() {
 	boilerplate.RunMain(oracleDriver)
 }
 
-func connectOracle(ctx context.Context, name string, cfg json.RawMessage) (sqlcapture.Database, error) {
+func connectOracle(ctx context.Context, name string, cfg json.RawMessage, _ common.CreatedAt) (sqlcapture.Database, error) {
 	var config Config
 	if err := pf.UnmarshalStrict(cfg, &config); err != nil {
 		return nil, fmt.Errorf("error parsing config json: %w", err)
 	}
 	config.SetDefaults(name)
+	// This check runs after SetDefaults so that it also covers the default name,
+	// which is built from `user`.
+	if !watermarksTableRegex.MatchString(config.Advanced.WatermarksTable) {
+		return nil, fmt.Errorf("invalid 'watermarksTable' configuration: %q must be in \"<schema>.<table>\" form, where each name starts with a letter and contains only letters, digits, '_', '$', and '#' (when unset, it defaults to the lowercased user name followed by \".flow_watermarks\")", config.Advanced.WatermarksTable)
+	}
 
 	var featureFlags = common.ParseFeatureFlags(config.Advanced.FeatureFlags, featureFlagDefaults)
 	if config.Advanced.FeatureFlags != "" {
@@ -85,24 +81,10 @@ func connectOracle(ctx context.Context, name string, cfg json.RawMessage) (sqlca
 	}
 
 	// If SSH Endpoint is configured, then try to start a tunnel before establishing connections
-	if config.NetworkTunnel != nil && config.NetworkTunnel.SSHForwarding != nil && config.NetworkTunnel.SSHForwarding.SSHEndpoint != "" {
-		host, port, err := net.SplitHostPort(config.Address)
-		if err != nil {
-			return nil, fmt.Errorf("splitting address to host and port: %w", err)
-		}
-
-		var sshConfig = &networkTunnel.SshConfig{
-			SshEndpoint: config.NetworkTunnel.SSHForwarding.SSHEndpoint,
-			PrivateKey:  []byte(config.NetworkTunnel.SSHForwarding.PrivateKey),
-			ForwardHost: host,
-			ForwardPort: port,
-			LocalPort:   "1521",
-		}
-		tunnel := sshConfig.CreateTunnel()
-
+	if config.NetworkTunnel.InUse() {
 		// FIXME/question: do we need to shut down the tunnel manually if it is a child process?
 		// at the moment tunnel.Stop is not being called anywhere, but if the connector shuts down, the child process also shuts down.
-		if err := tunnel.Start(); err != nil {
+		if _, err := config.NetworkTunnel.Start(ctx, config.Address, "1521"); err != nil {
 			return nil, err
 		}
 	}
@@ -161,7 +143,7 @@ type Config struct {
 
 	Advanced advancedConfig `json:"advanced,omitempty" jsonschema:"title=Advanced Options,description=Options for advanced users. You should not typically need to modify these." jsonschema_extras:"advanced=true"`
 
-	NetworkTunnel *tunnelConfig `json:"networkTunnel,omitempty" jsonschema:"title=Network Tunnel,description=Connect to your system through an SSH server that acts as a bastion host for your network."`
+	NetworkTunnel *networkTunnel.TunnelConfig `json:"networkTunnel,omitempty" jsonschema:"title=Network Tunnel,description=Connect to your system through an SSH server that acts as a bastion host for your network."`
 }
 
 type advancedConfig struct {
@@ -191,10 +173,6 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	if c.Advanced.WatermarksTable != "" && !strings.Contains(c.Advanced.WatermarksTable, ".") {
-		return fmt.Errorf("invalid 'watermarksTable' configuration: table name %q must be fully-qualified as \"<schema>.<table>\"", c.Advanced.WatermarksTable)
-	}
-
 	if !slices.Contains([]string{"", DictionaryModeExtract, DictionaryModeOnline, DictionaryModeSmart}, c.Advanced.DictionaryMode) {
 		return fmt.Errorf("dictionary mode must be one of %s or %s or %s", DictionaryModeExtract, DictionaryModeOnline, DictionaryModeSmart)
 	}
@@ -205,6 +183,11 @@ func (c *Config) Validate() error {
 
 	return nil
 }
+
+// watermarksTableRegex matches two valid unquoted identifiers joined by a dot.
+// The name has to stay unquoted because existing configs, including the
+// lowercase default, rely on Oracle uppercasing it.
+var watermarksTableRegex = regexp.MustCompile(`^\p{L}[\p{L}\p{N}_$#]*\.\p{L}[\p{L}\p{N}_$#]*$`)
 
 const (
 	DictionaryModeExtract = "extract"
@@ -254,7 +237,7 @@ func (c *Config) ToURI(prefetchRows int) string {
 	var address = c.Address
 	// If SSH Tunnel is configured, we are going to create a tunnel from localhost:5432
 	// to address through the bastion server, so we use the tunnel's address
-	if c.NetworkTunnel != nil && c.NetworkTunnel.SSHForwarding != nil && c.NetworkTunnel.SSHForwarding.SSHEndpoint != "" {
+	if c.NetworkTunnel.InUse() {
 		address = "localhost:1521"
 	}
 	var uri = url.URL{
@@ -445,13 +428,7 @@ func (db *oracleDatabase) RequestTxIDs(schema, table string) {
 	db.includeTxIDs[sqlcapture.JoinStreamID(schema, table)] = true
 }
 
+// quoteColumnName needs no escaping because Oracle names can't contain a double quote.
 func quoteColumnName(name string) string {
-	var u = strings.ToUpper(name)
-	if slices.Contains(reservedWords, u) {
-		return `"` + name + `"`
-	}
-	if name == u {
-		return name
-	}
 	return `"` + name + `"`
 }

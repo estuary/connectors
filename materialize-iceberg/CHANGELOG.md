@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-11-25
+
+### Changed
+- Starting a task no longer loads every bound table from the catalog.
+
+## 2026-11-23
+
+### Changed
+- A Bucket Path with a `.` or `..` path segment is now rejected.
 
 ## 2026-11-09
 

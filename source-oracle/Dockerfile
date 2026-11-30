@@ -20,10 +20,10 @@ ENV PATH="/builder/bin:$PATH"
 
 # Run automated tests. To skip tests which interact with an external database,
 # specify `--build-arg TEST_DATABASE=no` in the Docker command line.
-ARG TEST_DATABASE=no
+ARG TEST_DATABASE=yes
 ENV TEST_DATABASE=$TEST_DATABASE
 ENV CI_BUILD=yes
-RUN go test -short -failfast ./source-oracle/...
+RUN go test -short -failfast -timeout 20m ./source-oracle/...
 
 # Build the connector.
 RUN --mount=type=cache,id=gomod,target=/go/pkg/mod \
@@ -42,7 +42,6 @@ COPY --from=busybox:latest /bin/sh /bin/sh
 
 # Bring in the compiled connector artifacts from the builder.
 COPY --from=builder /builder/connector ./source-oracle
-COPY --from=builder /lib/x86_64-linux-gnu/libgcc_s.so.1 /lib/x86_64-linux-gnu/
 COPY --from=ghcr.io/estuary/network-tunnel:dev /flow-network-tunnel /usr/bin/flow-network-tunnel
 
 # Avoid running the connector as root.

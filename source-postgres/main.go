@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,15 +31,6 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-type sshForwarding struct {
-	SSHEndpoint string `json:"sshEndpoint" jsonschema:"title=SSH Endpoint,description=Endpoint of the remote SSH server that supports tunneling (in the form of ssh://user@hostname[:port])" jsonschema_extras:"pattern=^ssh://.+@.+$"`
-	PrivateKey  string `json:"privateKey" jsonschema:"title=SSH Private Key,description=Private key to connect to the remote SSH server." jsonschema_extras:"secret=true,multiline=true"`
-}
-
-type tunnelConfig struct {
-	SSHForwarding *sshForwarding `json:"sshForwarding,omitempty" jsonschema:"title=SSH Forwarding"`
-}
-
 var postgresDriver = &sqlcapture.Driver{
 	ConfigSchema:     configSchema(),
 	DocumentationURL: "https://go.estuary.dev/source-postgresql",
@@ -53,7 +46,7 @@ func main() {
 	boilerplate.RunMain(postgresDriver)
 }
 
-func connectPostgres(ctx context.Context, name string, cfg json.RawMessage) (sqlcapture.Database, error) {
+func connectPostgres(ctx context.Context, name string, cfg json.RawMessage, _ common.CreatedAt) (sqlcapture.Database, error) {
 	var config Config
 	if err := pf.UnmarshalStrict(cfg, &config); err != nil {
 		return nil, fmt.Errorf("error parsing config json: %w", err)
@@ -61,24 +54,10 @@ func connectPostgres(ctx context.Context, name string, cfg json.RawMessage) (sql
 	config.SetDefaults()
 
 	// If SSH Endpoint is configured, then try to start a tunnel before establishing connections
-	if config.NetworkTunnel != nil && config.NetworkTunnel.SSHForwarding != nil && config.NetworkTunnel.SSHForwarding.SSHEndpoint != "" {
-		host, port, err := net.SplitHostPort(config.Address)
-		if err != nil {
-			return nil, fmt.Errorf("splitting address to host and port: %w", err)
-		}
-
-		var sshConfig = &networkTunnel.SshConfig{
-			SshEndpoint: config.NetworkTunnel.SSHForwarding.SSHEndpoint,
-			PrivateKey:  []byte(config.NetworkTunnel.SSHForwarding.PrivateKey),
-			ForwardHost: host,
-			ForwardPort: port,
-			LocalPort:   "5432",
-		}
-		var tunnel = sshConfig.CreateTunnel()
-
+	if config.NetworkTunnel.InUse() {
 		// FIXME/question: do we need to shut down the tunnel manually if it is a child process?
 		// at the moment tunnel.Stop is not being called anywhere, but if the connector shuts down, the child process also shuts down.
-		if err := tunnel.Start(); err != nil {
+		if _, err := config.NetworkTunnel.Start(ctx, config.Address, "5432"); err != nil {
 			return nil, err
 		}
 	}
@@ -126,7 +105,7 @@ type Config struct {
 	DiscoveryFilters discoveryFilters `json:"discoveryFilters,omitempty" jsonschema:"title=Discovery Filters,description=Options that restrict which tables are visible to discovery."`
 	Advanced         advancedConfig   `json:"advanced,omitempty" jsonschema:"title=Advanced Options,description=Options for advanced users. You should not typically need to modify these." jsonschema_extras:"advanced=true"`
 
-	NetworkTunnel *tunnelConfig `json:"networkTunnel,omitempty" jsonschema:"title=Network Tunnel,description=Connect to your system through an SSH server that acts as a bastion host for your network."`
+	NetworkTunnel *networkTunnel.TunnelConfig `json:"networkTunnel,omitempty" jsonschema:"title=Network Tunnel,description=Connect to your system through an SSH server that acts as a bastion host for your network."`
 }
 
 type authType string
@@ -249,6 +228,15 @@ var featureFlagDefaults = map[string]bool{
 	"activate_streams_before_catchup": false,
 }
 
+// slotNameRegex and watermarksTableRegex match valid unquoted identifiers. The
+// names have to stay unquoted because quoting would stop Postgres from
+// lowercasing them, so a name like `public.Flow_Watermarks` would refer to a
+// different table.
+var (
+	slotNameRegex        = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	watermarksTableRegex = regexp.MustCompile(`^[\p{L}_][\p{L}\p{N}_$]*\.[\p{L}_][\p{L}\p{N}_$]*$`)
+)
+
 // Validate checks that the configuration possesses all required properties.
 func (c *Config) Validate() error {
 	if c.Address == "" {
@@ -287,6 +275,17 @@ func (c *Config) Validate() error {
 
 	if c.Advanced.WatermarksTable != "" && !strings.Contains(c.Advanced.WatermarksTable, ".") {
 		return fmt.Errorf("invalid 'watermarksTable' configuration: table name %q must be fully-qualified as \"<schema>.<table>\"", c.Advanced.WatermarksTable)
+	}
+	if c.Advanced.WatermarksTable != "" && !c.Advanced.ReadOnlyCapture && !watermarksTableRegex.MatchString(c.Advanced.WatermarksTable) {
+		return fmt.Errorf("invalid 'watermarksTable' configuration: in %q, the schema and table names must each start with a letter or '_' and contain only letters, digits, '_', and '$'", c.Advanced.WatermarksTable)
+	}
+	if c.Advanced.SlotName != "" && !slotNameRegex.MatchString(c.Advanced.SlotName) {
+		return fmt.Errorf("invalid 'slotName' configuration: %q must start with a letter or '_' and contain only letters, digits, and '_'", c.Advanced.SlotName)
+	}
+	if c.Advanced.MinimumBackfillXID != "" {
+		if _, err := strconv.ParseUint(c.Advanced.MinimumBackfillXID, 10, 64); err != nil {
+			return fmt.Errorf("invalid 'min_backfill_xid' configuration: %q must be a non-negative integer", c.Advanced.MinimumBackfillXID)
+		}
 	}
 	if c.Advanced.SkipBackfills != "" {
 		for _, skipStreamID := range strings.Split(c.Advanced.SkipBackfills, ",") {
@@ -351,7 +350,7 @@ func (c *Config) SetDefaults() {
 // Without a tunnel it returns "", and pgx checks each host it parsed from the
 // address against that host's own name.
 func (c *Config) tlsServerHost() string {
-	if !(c.NetworkTunnel != nil && c.NetworkTunnel.SSHForwarding != nil && c.NetworkTunnel.SSHForwarding.SSHEndpoint != "") {
+	if !c.NetworkTunnel.InUse() {
 		return ""
 	}
 	if host, _, err := net.SplitHostPort(c.Address); err == nil {
@@ -365,7 +364,7 @@ func (c *Config) ToURI(ctx context.Context) (string, error) {
 	var address = c.Address
 	// If SSH Tunnel is configured, we are going to create a tunnel from localhost:5432
 	// to address through the bastion server, so we use the tunnel's address
-	if c.NetworkTunnel != nil && c.NetworkTunnel.SSHForwarding != nil && c.NetworkTunnel.SSHForwarding.SSHEndpoint != "" {
+	if c.NetworkTunnel.InUse() {
 		address = "localhost:5432"
 	}
 

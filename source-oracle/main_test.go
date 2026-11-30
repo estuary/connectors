@@ -12,8 +12,10 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bradleyjkemp/cupaloy"
+	"github.com/estuary/connectors/go/common"
 	st "github.com/estuary/connectors/source-boilerplate/testing"
 	"github.com/estuary/connectors/sqlcapture/tests"
 	_ "github.com/sijms/go-ora/v2"
@@ -38,6 +40,8 @@ func TestMain(m *testing.M) {
 		}
 		log.SetLevel(level)
 	}
+
+	pollInterval = 1 * time.Second
 
 	os.Exit(m.Run())
 }
@@ -88,7 +92,7 @@ func oracleTestBackend(t testing.TB) *testBackend {
 	config.Advanced.DictionaryMode = DictionaryModeOnline
 
 	// Open control connection
-	db, err := connectOracle(ctx, "test", configJSON)
+	db, err := connectOracle(ctx, "test", configJSON, common.CreatedAt{})
 	t.Logf("opening control connection: addr=%q, user=%q", config.Address, config.User)
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close(ctx) })

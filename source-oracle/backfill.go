@@ -205,18 +205,23 @@ func (db *oracleDatabase) WatermarksTable() sqlcapture.StreamID {
 	return sqlcapture.JoinStreamID(bits[0], bits[1])
 }
 
+// keylessBackfillChunkMiB is how much on-disk table data one keyless backfill chunk
+// reads. A row is several times larger as JSON than on disk, and 64 MiB keeps a
+// chunk under the runtime's 512 MiB checkpoint limit at up to about 6x expansion.
+// Tests lower it so a small table splits into several chunks.
+var keylessBackfillChunkMiB = 64
+
 func (db *oracleDatabase) fetchBackfillRowIDRange(ctx context.Context, schemaName string, tableName string) error {
 	var streamID = sqlcapture.JoinStreamID(schemaName, tableName)
 	if _, ok := db.backfillRowIDRanges[streamID]; ok {
 		return nil
 	}
 
-	// This query starts by reading dba_extents which has information on data blocks of tables
-	// and splits those blocks into 1g buckets by calculating how many blocks are required to fill
-	// 1gb based on db_block_size, then dividing up the blocks into buckets using width_bucket,
-	// calculating the range begin end values necessary to construct rowids and
-	// finally generating ROWID ranges based on these buckets so we can do backfills 1gb at a time
-	var query = fmt.Sprintf(`
+	// This query reads the table's data blocks from dba_extents and splits them into
+	// buckets of keylessBackfillChunkMiB each, using db_block_size to turn MiB into
+	// blocks. It then turns each bucket's first block into a ROWID, so each backfill
+	// chunk reads one bucket.
+	var query = `
     with extents_data as (
       select o.data_object_id, e.file_id, e.block_id, e.blocks
       from dba_extents e
@@ -224,14 +229,14 @@ func (db *oracleDatabase) fetchBackfillRowIDRange(ctx context.Context, schemaNam
       on (e.owner, e.segment_name, e.segment_type) = ((o.owner, o.object_name, o.object_type))
         and decode(e.partition_name, o.subobject_name, 0, 1) = 0
       where e.segment_type in ('TABLE', 'TABLE PARTITION', 'TABLE SUBPARTITION')
-        and e.owner = '%s'
-        and e.segment_name = '%s'
+        and e.owner = :1
+        and e.segment_name = :2
     )
     , extents_with_sums as (
       select sum(blocks) over() total_blocks,
         sum(blocks) over(order by data_object_id, file_id, block_id) - blocks cumul_prev_blocks,
         sum(blocks) over(order by data_object_id, file_id, block_id) cumul_current_blocks,
-        greatest(1, FLOOR((sum(blocks) over())/(SELECT (1024*1024*256) / TO_NUMBER(value) FROM v$parameter WHERE name='db_block_size'))) num_buckets,
+        greatest(1, FLOOR((sum(blocks) over())/(SELECT (:3 * 1024 * 1024) / TO_NUMBER(value) FROM v$parameter WHERE name='db_block_size'))) num_buckets,
         e.*
       from extents_data e
     )
@@ -279,9 +284,9 @@ func (db *oracleDatabase) fetchBackfillRowIDRange(ctx context.Context, schemaNam
     ) rowid_start
     from answer
     order by bucket
-    `, schemaName, tableName)
+    `
 
-	var rows, err = db.conn.QueryContext(ctx, query)
+	var rows, err = db.conn.QueryContext(ctx, query, schemaName, tableName, keylessBackfillChunkMiB)
 	if err != nil {
 		return fmt.Errorf("querying rowid range: %w", err)
 	}

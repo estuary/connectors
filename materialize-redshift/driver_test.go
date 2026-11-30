@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"os/exec"
 	"regexp"
 	"testing"
 	"time"
@@ -30,7 +29,7 @@ func mustGetCfg(t *testing.T) config {
 		return config{}
 	}
 
-	jsonBytes, err := exec.Command("sops", "--decrypt", "--output-type", "json", "testdata/config.local.yaml").Output()
+	jsonBytes, err := testutil.ReadConfigFile("testdata/config.local.yaml")
 	require.NoError(t, err)
 
 	var out config
@@ -440,6 +439,21 @@ func TestPrereqs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, preReqs(ctx, tt.cfg(cfg), common.ResolveFlagDefaults(featureFlagDefaults, common.CreatedAt{})).Unwrap())
 		})
+	}
+}
+
+func TestLiteralRoundTrip(t *testing.T) {
+	cfg := mustGetCfg(t)
+	ctx := context.Background()
+
+	conn, err := pgx.Connect(ctx, cfg.toURI())
+	require.NoError(t, err)
+	defer conn.Close(ctx)
+
+	for _, want := range literalRoundTripValues {
+		var got string
+		require.NoError(t, conn.QueryRow(ctx, "SELECT "+testDialect.Literal(want)).Scan(&got), want)
+		require.Equal(t, want, got)
 	}
 }
 

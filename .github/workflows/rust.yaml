@@ -101,6 +101,10 @@ jobs:
       fail-fast: false
       matrix:
         connector: ${{ fromJSON(needs.classify_changes.outputs.matrix) }}
+    env:
+      # The connector's name reaches the scripts below through this variable.
+      # A `${{ }}` expression in a script is pasted in as script text.
+      CONNECTOR: ${{ matrix.connector.name }}
 
     steps:
       - uses: actions/checkout@v4
@@ -112,9 +116,9 @@ jobs:
         run: |
           TAG=$(echo $GITHUB_SHA | head -c7)
           echo ::set-output name=tag::${TAG}
-          VERSION=$(cat ${{ matrix.connector.name }}/VERSION | tr -d '\n')
+          VERSION=$(cat "$CONNECTOR/VERSION" | tr -d '\n')
           echo ::set-output name=version::${VERSION}
-          VARIANTS="$(cat ${{ matrix.connector.name }}/VARIANTS 2>/dev/null || true)"
+          VARIANTS="$(cat "$CONNECTOR/VARIANTS" 2>/dev/null || true)"
           echo ::set-output name=variants::${VARIANTS}
 
       - name: Restore Flow binaries
@@ -158,8 +162,8 @@ jobs:
           # --wait blocks until every service's healthcheck passes. Bound it:
           # without a timeout a healthcheck which never goes green hangs the
           # job until the workflow-level limit rather than failing here.
-          docker compose --file ${{ matrix.connector.name }}/docker-compose.yaml up --wait --wait-timeout 300
-          docker logs ${{ matrix.connector.name }}-db-1
+          docker compose --file "$CONNECTOR/docker-compose.yaml" up --wait --wait-timeout 300
+          docker logs "${CONNECTOR}-db-1"
 
       - name: Install system dependencies for Rust connectors
         if: |
@@ -205,6 +209,23 @@ jobs:
           cache-from: type=registry,ref=ghcr.io/estuary/build-cache:${{ matrix.connector.name }}
           cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=registry,ref=ghcr.io/estuary/build-cache:{0},mode=max,ignore-error=true', matrix.connector.name) || '' }}
 
+      # A pull request scans the image it built for HIGH and CRITICAL findings.
+      # The scan runs as soon as the image exists, so a test failure below
+      # doesn't hide its result, but it doesn't fail the job here: "Require a
+      # clean image scan" does, just before Deployment pushes anything, so a
+      # finding doesn't hide the test results either. See CONTRIBUTING.md for
+      # exceptions. Builds of main aren't scanned here: failing them would only
+      # leave the previous image, with the same finding, deployed. The Image
+      # Scan workflow scans what they publish.
+      - name: Scan ${{ matrix.connector.name }} image
+        id: scan
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: ./.github/actions/scan-images
+        with:
+          images: ${{ matrix.connector.name }} ghcr.io/estuary/${{ matrix.connector.name }}:local
+          image_src: docker
+
       # Fetch the spec from the built image, to catch images which are entirely
       # broken. This is the only image-level coverage for connectors whose real
       # tests drive the connector as a local command or in-process driver.
@@ -219,13 +240,13 @@ jobs:
           contains(fromJson('[
             "source-kafka"
             ]'), matrix.connector.name)
-        run: CONNECTOR=${{ matrix.connector.name }} VERSION=local ./tests/smoke.sh;
+        run: VERSION=local ./tests/smoke.sh;
 
       - name: Materialization connector ${{ matrix.connector.name }} integration tests
         if: startsWith(matrix.connector.name, 'materialize-')
 
         run: |
-          CONNECTOR=${{ matrix.connector.name }} VERSION=local tests/materialize/run.sh;
+          VERSION=local tests/materialize/run.sh;
 
       # On a snapshot mismatch the harness writes this run's value beside the
       # snapshot as `<name>.actual`. Hand it back: a cloud-credentialed
@@ -243,6 +264,13 @@ jobs:
           include-hidden-files: true
           retention-days: 7
           if-no-files-found: ignore
+
+      # Fails closed: a scan that didn't succeed for any reason fails the job.
+      - name: Require a clean image scan
+        if: github.event_name == 'pull_request' && steps.scan.outcome != 'success'
+        run: |
+          echo "::error::ghcr.io/estuary/${{ matrix.connector.name }}:local has a HIGH or CRITICAL finding with a fixed release, or could not be scanned. See the 'Scan ${{ matrix.connector.name }} image' step, and CONTRIBUTING.md for exceptions."
+          exit 1
 
       - name: Deployment
         uses: ./.github/actions/deploy
