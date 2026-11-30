@@ -29,8 +29,7 @@ func DiscoverCatalog(ctx context.Context, db Database) (*pc.Response_Discovered,
 		return t.Table == "flow_materializations_v2" || t.Table == "flow_checkpoints_v1"
 	})
 
-	rules := db.DiscoveryRules()
-	groups, err := rules.groupTables(tableIDs)
+	groups, err := db.DiscoveryRules().groupTables(tableIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -119,25 +118,32 @@ func DiscoverCatalog(ctx context.Context, db Database) (*pc.Response_Discovered,
 			IsFallbackKey:      isFallback,
 		}
 		index := uint32(len(catalog.LinkedCollections))
-		if len(rules) != 0 {
-			catalog.LinkedCollections = append(catalog.LinkedCollections, collection)
-		}
+		catalog.LinkedCollections = append(catalog.LinkedCollections, collection)
 		for _, member := range group.members {
 			resourceJSON, err := json.Marshal(Resource{Mode: suggestedMode, Namespace: member.Schema, Stream: member.Table})
 			if err != nil {
 				return nil, fmt.Errorf("error serializing resource spec: %w", err)
 			}
-			binding := &pc.Response_Discovered_Binding{ResourceConfigJson: resourceJSON}
-			if len(rules) == 0 {
-				binding.RecommendedName = collection.RecommendedName
-				binding.DocumentSchemaJson = collection.DocumentSchemaJson
-				binding.Key = collection.Key
-				binding.IsFallbackKey = collection.IsFallbackKey
-			} else {
-				binding.CollectionIndex = index
-			}
-			catalog.Bindings = append(catalog.Bindings, binding)
+			catalog.Bindings = append(catalog.Bindings, &pc.Response_Discovered_Binding{
+				ResourceConfigJson: resourceJSON,
+				CollectionIndex:    index,
+			})
 		}
+	}
+
+	// The connector may ship before linked-collection discovery support has
+	// rolled out to all data planes. Inline collection fields when each
+	// returned binding has its own destination.
+	if len(catalog.Bindings) == len(catalog.LinkedCollections) {
+		for _, binding := range catalog.Bindings {
+			collection := catalog.LinkedCollections[binding.CollectionIndex]
+			binding.RecommendedName = collection.RecommendedName
+			binding.DocumentSchemaJson = collection.DocumentSchemaJson
+			binding.Key = collection.Key
+			binding.IsFallbackKey = collection.IsFallbackKey
+			binding.CollectionIndex = 0
+		}
+		catalog.LinkedCollections = nil
 	}
 
 	if len(catalog.Bindings) == 0 {
