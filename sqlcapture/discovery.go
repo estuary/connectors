@@ -40,6 +40,7 @@ func DiscoverCatalog(ctx context.Context, db Database) (*pc.Response_Discovered,
 
 	catalog := &pc.Response_Discovered{Bindings: []*pc.Response_Discovered_Binding{}}
 	if len(exemplars) == 0 {
+		log.Warn("no tables matched the discovery filters and rules")
 		return catalog, nil
 	}
 	tables, err := db.DiscoverTableDetails(ctx, exemplars)
