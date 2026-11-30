@@ -18,7 +18,7 @@ import (
 var featureFlagDefaults = map[string]common.FlagDefault{
 	"datetime_keys_as_string":          common.FlagEnabled,
 	"retain_existing_data_on_backfill": common.FlagDisabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
 type advancedConfig struct {

@@ -276,7 +276,7 @@ table's rows whose `flow_published_at` is earlier than the start of the
 backfill. The backfill re-sent every document the source still has, so these
 rows belong to documents that no longer exist. Delta-updates bindings keep
 every row, and so does a binding that excludes the `flow_published_at` field.
-To keep the old rows, disable the `truncate_after_backfill`
+To keep the old rows, disable the `inferred_deletes`
 [feature flag](/guides/advanced-usage/feature-flags), or set
 `retain_existing_data_on_backfill`.
 

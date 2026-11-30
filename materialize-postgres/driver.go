@@ -56,7 +56,7 @@ var featureFlagDefaults = map[string]common.FlagDefault{
 	"native_binary_column_type":        common.FlagEnabled,
 	"enum":                             common.FlagEnabled,
 	"jsonb":                            common.FlagEnabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
 func ctxWithQueryTimeout(ctx context.Context) (context.Context, context.CancelFunc) {

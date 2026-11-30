@@ -33,14 +33,14 @@ import (
 
 var featureFlagDefaults = map[string]common.FlagDefault{
 	"retain_existing_data_on_backfill": common.FlagDisabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
 // truncateAfterBackfill reports whether flags permit deleting the rows
 // published before a completed backfill. Retaining existing data on backfill
 // forbids it, since those rows are exactly the data being retained.
 func truncateAfterBackfill(flags map[string]bool) bool {
-	return flags["truncate_after_backfill"] && !flags["retain_existing_data_on_backfill"]
+	return flags["inferred_deletes"] && !flags["retain_existing_data_on_backfill"]
 }
 
 type AuthType string
