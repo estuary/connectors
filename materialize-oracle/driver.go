@@ -290,7 +290,7 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 
 			var schema = cfg.Schema
 			if schema == "" {
-				if err := db.QueryRowContext(ctx, "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual").Scan(&schema); err != nil {
+				if err := db.QueryRowContext(ctx, "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM SYS.DUAL").Scan(&schema); err != nil {
 					return nil, fmt.Errorf("querying the current schema: %w", err)
 				}
 			} else {
@@ -866,7 +866,7 @@ func (t *transactor) widenToCLOB(ctx context.Context, b *binding, columns []int)
 // the longest string or []byte the driver binds inline rather than as a LONG:
 // 4000, or 32767 when the server's MAX_STRING_SIZE is EXTENDED. RPAD cuts its
 // result to that length.
-const maxStringBytesQuery = "SELECT LENGTHB(RPAD('x', 32767, 'x')) FROM dual"
+const maxStringBytesQuery = "SELECT LENGTHB(RPAD('x', 32767, 'x')) FROM SYS.DUAL"
 
 // writeRows runs query once for each row of bind values, and each run must
 // affect exactly one row of the table.
