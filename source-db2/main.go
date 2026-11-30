@@ -176,9 +176,10 @@ func connectDB2(ctx context.Context, name string, cfg json.RawMessage, createdAt
 	}
 	config.SetDefaults()
 
-	// Db2 supports case-sensitive quoted identifiers. Resource and stream names must agree.
+	// Db2 supports case-sensitive quoted identifiers, so stream IDs keep their case.
+	// Collection names are lowercase, like source-db2-batch and source-oracle.
 	sqlcapture.LowercaseStreamIDs = false
-	sqlcapture.LowercaseRecommendedNames = false
+	sqlcapture.LowercaseRecommendedNames = true
 	var featureFlags = common.ResolveFlags(config.Advanced.FeatureFlags, featureFlagDefaults, createdAt)
 	if config.Advanced.FeatureFlags != "" {
 		log.WithField("flags", featureFlags).Info("parsed feature flags")

@@ -117,7 +117,7 @@ func TestCaseSensitiveDiscoverCatalog(t *testing.T) {
 	t.Cleanup(func() {
 		sqlcapture.LowercaseStreamIDs, sqlcapture.LowercaseRecommendedNames = lowercaseStreams, lowercaseNames
 	})
-	sqlcapture.LowercaseStreamIDs, sqlcapture.LowercaseRecommendedNames = true, true
+	sqlcapture.LowercaseStreamIDs, sqlcapture.LowercaseRecommendedNames = true, false
 	// Apply the connector's naming settings, then fail before opening a connection.
 	var ctx, cancel = context.WithCancel(context.Background())
 	cancel()
@@ -145,7 +145,7 @@ func TestCaseSensitiveDiscoverCatalog(t *testing.T) {
 		require.Equal(t, "Mixed", resource.Namespace)
 		names[resource.Stream] = binding.RecommendedName
 	}
-	require.Equal(t, map[string]string{"Orders": "Mixed/Orders", "ORDERS": "Mixed/ORDERS"}, names)
+	require.Equal(t, map[string]string{"Orders": "mixed/orders", "ORDERS": "mixed/orders"}, names)
 }
 
 func TestDiscoveryFilters(t *testing.T) {
