@@ -19,7 +19,7 @@ func TestFlushFeatureFlags(t *testing.T) {
 		want  map[int]time.Time
 	}{
 		{flags: "", want: map[int]time.Time{0: boundary}},
-		{flags: "no_truncate_after_backfill", want: map[int]time.Time{}},
+		{flags: "no_inferred_deletes", want: map[int]time.Time{}},
 	} {
 		t.Run(tc.flags, func(t *testing.T) {
 			var flags = common.ResolveFlags(tc.flags, featureFlagDefaults, common.CreatedAt{})
