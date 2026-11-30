@@ -237,9 +237,9 @@ async def capture(
 
     async def stop_after_poll(task: Task, update: Any, merge_patch: bool = True):
         await checkpoint(task, update, merge_patch)
-        for name, patch in update.model_dump(exclude_unset=True).get(
-            "bindingStateV1", {}
-        ).items():
+        for name, patch in (
+            update.model_dump(exclude_unset=True).get("bindingStateV1", {}).items()
+        ):
             if (
                 patch.get("snapshot") is not None
                 or ("backfill" in patch and patch["backfill"] is None)
