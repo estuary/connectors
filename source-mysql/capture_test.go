@@ -894,3 +894,34 @@ func TestActivateStreamsBeforeCatchup(t *testing.T) {
 		})
 	}
 }
+
+// TestXATransactions checks that an XA transaction's rows are captured at its
+// prepare, and that the capture reaches its fence when an XA transaction is the
+// last thing in the binlog.
+func TestXATransactions(t *testing.T) {
+	var tb, ctx = mysqlTestBackend(t), context.Background()
+	var uniqueID = "47205918"
+	var tableName = tb.CreateTable(ctx, t, uniqueID, "(id INTEGER PRIMARY KEY, data TEXT)")
+	tb.Insert(ctx, t, tableName, [][]any{{0, "zero"}})
+
+	var cs = tb.CaptureSpec(ctx, t, regexp.MustCompile(uniqueID))
+	t.Run("backfill", func(t *testing.T) { tests.VerifiedCapture(ctx, t, cs) })
+
+	var insertXA = func(xid string, id int, statements ...string) {
+		t.Helper()
+		tb.Query(ctx, t, fmt.Sprintf("XA START '%s'", xid))
+		tb.Query(ctx, t, fmt.Sprintf("INSERT INTO %s VALUES (?, ?)", tableName), id, xid)
+		tb.Query(ctx, t, fmt.Sprintf("XA END '%s'", xid))
+		for _, statement := range statements {
+			tb.Query(ctx, t, fmt.Sprintf(statement, xid))
+		}
+	}
+
+	// The rolled-back transaction's row is captured because it was prepared
+	// before it was rolled back. The last transaction's XA COMMIT is the last
+	// thing in the binlog.
+	insertXA("rolled-back", 1, "XA PREPARE '%s'", "XA ROLLBACK '%s'")
+	insertXA("one-phase", 2, "XA COMMIT '%s' ONE PHASE")
+	insertXA("two-phase", 3, "XA PREPARE '%s'", "XA COMMIT '%s'")
+	t.Run("replication", func(t *testing.T) { tests.VerifiedCapture(ctx, t, cs) })
+}
