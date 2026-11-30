@@ -171,9 +171,8 @@ byte each, so a name that contains them has to be shorter than 128 characters.
 Oracle only allows certain types in a primary key, so key fields are mapped
 differently:
 
-- String keys, including dates and date-times, are `VARCHAR2(n CHAR)`, where
-  `n` is the field's `maxLength`. If the field has no `maxLength`, or it's more
-  than 1000, `n` is 1000.
+- String keys, including dates and date-times, are `VARCHAR2(1000 CHAR)`,
+  whatever the field's `maxLength`.
 - Binary keys are `RAW(2000)`.
 
 The materialization fails if a key value is longer than its column.
