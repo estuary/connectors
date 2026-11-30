@@ -96,7 +96,7 @@ or object-array property requires a backfill. Weaviate cannot add nested fields 
 API, and its auto-schema infers their types from the first value written.
 
 Changing a property's type, the vector settings, or the vector dimensions requires a
-[backfill](/guides/backfilling-data/), which recreates the destination collection. A new binding to an
+[backfill](/reference/backfilling-data/#materialization-backfill), which recreates the destination collection. A new binding to an
 existing compatible collection requires `allow_existing_tables_for_new_bindings` in
 `advanced.feature_flags`; enable it only for a collection this materialization should manage.
 
