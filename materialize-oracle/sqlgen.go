@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	// Keys are a VARCHAR2 of at most this many characters, which always fits
-	// in 4000 bytes, at up to 4 bytes per AL32UTF8 character.
-	maxVarcharChars = 1000
+	// Keys are a VARCHAR2 of this many characters, which always fits in 4000
+	// bytes, at up to 4 bytes per AL32UTF8 character. A field's maxLength
+	// doesn't size the column, since a key column isn't migrated when it grows.
+	keyVarcharChars = 1000
 
 	timestampFormat   = `YYYY-MM-DD"T"HH24:MI:SS.FF9TZH:TZM`
 	goTimestampFormat = "2006-01-02T15:04:05.000000000-07:00"
@@ -127,7 +128,7 @@ func newOracleDialect(defaultSchema string, maxStringBytes int) sql.Dialect {
 	jsonMapping := sql.MapStatic("CLOB", sql.UsingConverter(sql.ToJsonString))
 	floatMapping := sql.MapStatic("BINARY_DOUBLE", sql.UsingConverter(floatConverter))
 
-	stringKey := mapVarchar(maxVarcharChars)
+	stringKey := mapVarchar(keyVarcharChars)
 	stringValue := sql.MapPrimaryKey(stringKey, mapText(maxStringBytes, nil))
 	numberAsText := mapText(maxStringBytes, sql.ToStr)
 
@@ -254,15 +255,10 @@ func mapText(maxStringBytes int, toText sql.ElementConverter) sql.MapProjectionF
 	}
 }
 
-// mapVarchar maps to a VARCHAR2 of the projection's maxLength, or of
-// maxChars when projection has no maxLength
-func mapVarchar(maxChars int) sql.MapProjectionFn {
-	return func(p *sql.Projection) (sql.DDLer, sql.CompatibleColumnTypes, sql.ElementConverter) {
-		var n = maxChars
-		if s := p.Inference.String_; s != nil && s.MaxLength > 0 && int(s.MaxLength) < n {
-			n = int(s.MaxLength)
-		}
-		var col = &varcharColumn{Chars: n}
+// mapVarchar maps to a VARCHAR2 of chars characters.
+func mapVarchar(chars int) sql.MapProjectionFn {
+	var col = &varcharColumn{Chars: chars}
+	return func(*sql.Projection) (sql.DDLer, sql.CompatibleColumnTypes, sql.ElementConverter) {
 		return col, sql.CompatibleColumnTypes{col}, nil
 	}
 }

@@ -98,11 +98,11 @@ func TestStringAndBinaryColumns(t *testing.T) {
 	var binary = mapType(pf.Inference{Types: []string{"string"}, String_: &pf.Inference_String{ContentEncoding: "base64"}})
 	require.Equal(t, "BLOB", binary.DDL)
 
-	// Only a key's VARCHAR2 is sized by its maxLength.
+	// A maxLength doesn't size a VARCHAR2, and a key's holds 1000 characters.
 	var short = pf.Inference{Types: []string{"string"}, String_: &pf.Inference_String{MaxLength: 10}}
 	require.Equal(t, "VARCHAR2(4000 CHAR)", mapType(short).DDL)
 	var key = testDialect.MapType(&sql.Projection{Projection: pf.Projection{Inference: short, IsPrimaryKey: true}}, sql.FieldConfig{})
-	require.Equal(t, "VARCHAR2(10 CHAR)", key.BareDDL)
+	require.Equal(t, "VARCHAR2(1000 CHAR)", key.BareDDL)
 
 	// A string's VARCHAR2 also accepts an existing CLOB.
 	var unbounded = mapType(pf.Inference{Types: []string{"string"}, String_: &pf.Inference_String{}})
