@@ -1,5 +1,15 @@
 # materialize-elasticsearch
 
+## 2026-11-25
+
+### Changed
+- Starting a task no longer fetches the metadata of every index.
+
+## 2026-11-23
+
+### Added
+- New `knownHosts` network tunnel option makes the connector verify the SSH server's host key.
+
 ## 2026-11-17
 
 ### Added

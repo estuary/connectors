@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -35,15 +36,6 @@ var featureFlagDefaults = map[string]common.FlagDefault{
 	"ignore_mapping_format_changes": common.FlagDisabled,
 }
 
-type sshForwarding struct {
-	SshEndpoint string `json:"sshEndpoint"`
-	PrivateKey  string `json:"privateKey"`
-}
-
-type tunnelConfig struct {
-	SshForwarding *sshForwarding `json:"sshForwarding,omitempty"`
-}
-
 // credentials is a union representing either an api key or a username/password.
 // It's allowed for all credentials to be missing, which is used for connecting to servers
 // without authentication enabled.
@@ -60,7 +52,7 @@ type config struct {
 
 	Advanced advancedConfig `json:"advanced,omitempty"`
 
-	NetworkTunnel *tunnelConfig `json:"networkTunnel,omitempty"`
+	NetworkTunnel *networkTunnel.TunnelConfig `json:"networkTunnel,omitempty"`
 }
 
 type advancedConfig struct {
@@ -72,6 +64,9 @@ type advancedConfig struct {
 // to output a schema that works with Flow's UI. So the endpoint config schema is written out manually
 // instead of being generated from the structs.
 func configSchema() json.RawMessage {
+	knownHostsDescription, _ := json.Marshal(networkTunnel.SSHForwardingConfig{}.GetFieldDocString("KnownHosts"))
+	skipHostKeyVerificationDescription, _ := json.Marshal(networkTunnel.SSHForwardingConfig{}.GetFieldDocString("SkipHostKeyVerification"))
+
 	var schemaStr = `{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",
 		"$id": "https://github.com/estuary/connectors/materialize-elasticsearch/config",
@@ -169,6 +164,19 @@ func configSchema() json.RawMessage {
 					"description": "Private key to connect to the remote SSH server.",
 					"multiline": true,
 					"secret": true
+				  },
+				  "knownHosts": {
+					"type": "string",
+					"title": "SSH Known Hosts",
+					"description": ` + string(knownHostsDescription) + `,
+					"multiline": true
+				  },
+				  "skipHostKeyVerification": {
+					"type": "boolean",
+					"title": "Skip Host Key Verification",
+					"description": ` + string(skipHostKeyVerificationDescription) + `,
+					"nonsensitive": true,
+					"x-hidden-field": true
 				  }
 				},
 				"additionalProperties": false,
@@ -253,22 +261,13 @@ func (c config) toClient() (*client, error) {
 	endpoint := c.Endpoint
 
 	// If SSH Endpoint is configured, then try to start a tunnel before establishing connections
-	if c.NetworkTunnel != nil && c.NetworkTunnel.SshForwarding != nil && c.NetworkTunnel.SshForwarding.SshEndpoint != "" {
+	if c.NetworkTunnel.InUse() {
 		u, err := url.Parse(c.Endpoint)
 		if err != nil {
 			return nil, fmt.Errorf("parsing endpoint URL: %w", err)
 		}
 
-		var sshConfig = &networkTunnel.SshConfig{
-			SshEndpoint: c.NetworkTunnel.SshForwarding.SshEndpoint,
-			PrivateKey:  []byte(c.NetworkTunnel.SshForwarding.PrivateKey),
-			ForwardHost: u.Hostname(),
-			ForwardPort: u.Port(),
-			LocalPort:   "9200",
-		}
-		var tunnel = sshConfig.CreateTunnel()
-
-		if err := tunnel.Start(); err != nil {
+		if _, err := c.NetworkTunnel.Start(context.Background(), net.JoinHostPort(u.Hostname(), u.Port()), "9200"); err != nil {
 			return nil, err
 		}
 
@@ -668,7 +667,6 @@ func (d *materialization) UpdateResource(
 func (d *materialization) NewTransactor(
 	ctx context.Context,
 	req pm.Request_Open,
-	is boilerplate.InfoSchema,
 	mappedBindings []boilerplate.MappedBinding[config, resource, property],
 	be *m.BindingEvents,
 ) (m.Transactor, error) {
@@ -775,30 +773,24 @@ func (d *materialization) NewTransactor(
 // error explains why no field qualifies.
 func findPublishedAtField(ps []boilerplate.MappedProjection[property]) (string, error) {
 	var reason error
-	for _, p := range ps {
+	for i := range ps {
+		var p = &ps[i]
 		if p.Ptr != "/_meta/uuid" {
 			continue
 		}
-
-		s := p.Inference.String_
-		if s == nil {
-			if reason == nil {
-				reason = fmt.Errorf("field %q projects /_meta/uuid without a string type, where a date-time with uuid encoding is required", p.Field)
-			}
-		} else if s.Format != "date-time" || s.ContentEncoding != "uuid" {
-			if reason == nil {
-				reason = fmt.Errorf("field %q projects /_meta/uuid with the unexpected format %q and content encoding %q, where a date-time with uuid encoding is required", p.Field, s.Format, s.ContentEncoding)
-			}
-		} else if p.Mapped.Type != elasticTypeDate {
-			if reason == nil {
-				reason = fmt.Errorf("field %q is mapped as type %q, where a %q mapping is required", p.Field, p.Mapped.Type, elasticTypeDate)
-			}
-		} else {
-			return translateField(p.Field), nil
+		var err = boilerplate.PublishedAtMismatch(&p.Projection.Projection)
+		if err != nil {
+			reason = err
+			continue
 		}
+		if p.Mapped.Type != elasticTypeDate {
+			reason = fmt.Errorf("field %q is mapped as type %q, where a %q mapping is required", p.Field, p.Mapped.Type, elasticTypeDate)
+			continue
+		}
+		return translateField(p.Field), nil
 	}
 	if reason == nil {
-		reason = fmt.Errorf("the binding excludes the flow_published_at field, which must be included to enable deletion after a backfill")
+		reason = boilerplate.ErrPublishedAtExcluded
 	}
 	return "", reason
 }

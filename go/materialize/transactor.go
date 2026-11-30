@@ -7,11 +7,11 @@ import (
 	"io"
 	"time"
 
+	pc "github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/gogo/protobuf/types"
 	log "github.com/sirupsen/logrus"
-	pc "go.gazette.dev/core/consumer/protocol"
 )
 
 // RuntimeCheckpoint is the raw bytes of a persisted Flow checkpoint. In the

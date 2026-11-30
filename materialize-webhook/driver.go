@@ -30,7 +30,7 @@ func NewDriver() boilerplate.Connector { return driver{} }
 
 type customHeader struct {
 	Name  string `json:"name,omitempty" jsonschema:"title=Name"`
-	Value string `json:"value,omitempty" jsonschema:"title=Value"`
+	Value string `json:"value,omitempty" jsonschema:"title=Value" jsonschema_extras:"secret=true"`
 }
 
 func (h customHeader) Validate() error {
@@ -302,7 +302,6 @@ func (d *materialization) MustRecreateResource(req *pm.Request_Apply, lastBindin
 func (d *materialization) NewTransactor(
 	ctx context.Context,
 	req pm.Request_Open,
-	is boilerplate.InfoSchema,
 	mappedBindings []boilerplate.MappedBinding[config, resource, mappedType],
 	be *m.BindingEvents,
 ) (m.Transactor, error) {

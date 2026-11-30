@@ -538,15 +538,7 @@ func (c *Capture) reconcileStateWithBindings(_ context.Context) error {
 	// produce going forward.
 	for _, binding := range c.Bindings {
 		if state, ok := c.State.Streams[binding.StateKey]; ok && binding.Resource.Mode == BackfillModeOnlyChanges && state.Mode == TableStateActive && state.KeyColumns == nil {
-			if !slices.Equal(binding.CollectionKey, c.Database.FallbackCollectionKey()) {
-				for _, ptr := range binding.CollectionKey {
-					state.KeyColumns = append(state.KeyColumns, collectionKeyToPrimaryKey(ptr))
-				}
-			}
-			if len(binding.Resource.PrimaryKey) > 0 {
-				log.WithFields(log.Fields{"stateKey": binding.StateKey, "key": binding.Resource.PrimaryKey}).Debug("key overriden by resource config")
-				state.KeyColumns = binding.Resource.PrimaryKey
-			}
+			state.KeyColumns = binding.keyColumns(c.Database.FallbackCollectionKey())
 			log.WithField("stateKey", binding.StateKey).WithField("key", state.KeyColumns).Info("initialized missing KeyColumns state for only-changes binding")
 			c.setStreamState(binding.StateKey, state)
 		}
@@ -620,21 +612,7 @@ func (c *Capture) activatePendingStreams(ctx context.Context) error {
 			continue
 		}
 
-		// Translate the collection key pointers back into a list of column names which form the key.
-		//
-		// NOTE(2024-12-12): This can also be overridden by explicitly specifying a key in the resource
-		// config, but that ability isn't surfaced to users and is such an old backwards-compatibility
-		// feature that there may not actually be anyone using it. We should consider deprecation.
-		state.KeyColumns = nil
-		if !slices.Equal(binding.CollectionKey, c.Database.FallbackCollectionKey()) {
-			for _, ptr := range binding.CollectionKey {
-				state.KeyColumns = append(state.KeyColumns, collectionKeyToPrimaryKey(ptr))
-			}
-		}
-		if len(binding.Resource.PrimaryKey) > 0 {
-			log.WithFields(log.Fields{"stream": streamID, "key": binding.Resource.PrimaryKey}).Debug("key overriden by resource config")
-			state.KeyColumns = binding.Resource.PrimaryKey
-		}
+		state.KeyColumns = binding.keyColumns(c.Database.FallbackCollectionKey())
 
 		// Log when a user-provided backfill filter is set, since it's an expert
 		// feature whose presence is important context when anything goes wrong.

@@ -12,11 +12,11 @@ import (
 
 	"github.com/estuary/connectors/filesink"
 	m "github.com/estuary/connectors/go/materialize"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	"github.com/estuary/flow/go/protocols/fdb/tuple"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/stretchr/testify/require"
-	"go.gazette.dev/core/consumer/protocol"
 )
 
 type testStream struct {
