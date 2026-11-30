@@ -17,13 +17,13 @@ import (
 	"github.com/bradleyjkemp/cupaloy"
 	m "github.com/estuary/connectors/go/materialize"
 	bptest "github.com/estuary/connectors/materialize-boilerplate/testutil"
+	pb "github.com/estuary/flow/go/gazette/broker/protocol"
+	pc "github.com/estuary/flow/go/gazette/consumer/protocol"
 	"github.com/estuary/flow/go/protocols/fdb/tuple"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/stretchr/testify/require"
-	pb "go.gazette.dev/core/broker/protocol"
-	pc "go.gazette.dev/core/consumer/protocol"
 )
 
 var integrationConfig = json.RawMessage(`{"host":"localhost","port":5674,"username":"test","password":"test-password"}`)

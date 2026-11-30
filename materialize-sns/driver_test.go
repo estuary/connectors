@@ -17,11 +17,11 @@ import (
 	sqstypes "github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/bradleyjkemp/cupaloy"
 	testutil "github.com/estuary/connectors/materialize-boilerplate/testutil"
+	pb "github.com/estuary/flow/go/gazette/broker/protocol"
+	pc "github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/stretchr/testify/require"
-	pb "go.gazette.dev/core/broker/protocol"
-	pc "go.gazette.dev/core/consumer/protocol"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -210,7 +210,7 @@ func applyOnBindings(t *testing.T, ctx context.Context, d driver, cfg *config, r
 		bindings = append(bindings, &pf.MaterializationSpec_Binding{
 			ResourceConfigJson: rJSON,
 			ResourcePath:       []string{r.TopicName},
-			Collection: dummyCollectionSpec("tests/dummy"),
+			Collection:         dummyCollectionSpec("tests/dummy"),
 		})
 	}
 

@@ -76,6 +76,102 @@
             "title": "Discover Tables Without Change Tracking",
             "description": "When set the connector will discover all tables even if they do not have Change Tracking enabled. Combined as a union with the equivalent setting under Advanced Options.",
             "nonsensitive": true
+          },
+          "rules": {
+            "items": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "const": "include",
+                      "default": "include",
+                      "nonsensitive": true,
+                      "order": 0
+                    },
+                    "pattern": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Glob matching a table name or a schema-qualified table name.",
+                      "nonsensitive": true
+                    }
+                  },
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "action",
+                    "pattern"
+                  ],
+                  "title": "Include"
+                },
+                {
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "const": "exclude",
+                      "default": "exclude",
+                      "nonsensitive": true,
+                      "order": 0
+                    },
+                    "pattern": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Glob matching a table name or a schema-qualified table name.",
+                      "nonsensitive": true
+                    }
+                  },
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "action",
+                    "pattern"
+                  ],
+                  "title": "Exclude"
+                },
+                {
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "const": "map",
+                      "default": "map",
+                      "nonsensitive": true,
+                      "order": 0
+                    },
+                    "pattern": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Glob matching a table name or a schema-qualified table name.",
+                      "nonsensitive": true
+                    },
+                    "collection": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Destination collection name. Use {schema} and {table} to substitute source names.",
+                      "nonsensitive": true
+                    }
+                  },
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "action",
+                    "pattern",
+                    "collection"
+                  ],
+                  "title": "Map to Collection"
+                }
+              ],
+              "type": "object",
+              "title": "Discovery Rule",
+              "default": {
+                "action": "include"
+              },
+              "discriminator": {
+                "propertyName": "action"
+              }
+            },
+            "type": "array",
+            "title": "Discovery Rules",
+            "description": "Rules run in order on tables that pass the existing discovery filters. Use them to include or exclude tables or to set their destination collections. Tables that share a collection must have the same structure and primary key."
           }
         },
         "additionalProperties": false,

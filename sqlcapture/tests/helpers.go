@@ -18,10 +18,10 @@ import (
 	"github.com/bradleyjkemp/cupaloy"
 	st "github.com/estuary/connectors/source-boilerplate/testing"
 	"github.com/estuary/connectors/sqlcapture"
+	"github.com/estuary/flow/go/gazette/broker/protocol"
 	"github.com/estuary/flow/go/protocols/capture"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	"github.com/stretchr/testify/require"
-	"go.gazette.dev/core/broker/protocol"
 )
 
 // VerifiedCapture performs a capture using the provided st.CaptureSpec and shuts it
