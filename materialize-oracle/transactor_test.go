@@ -15,6 +15,8 @@ import (
 	m "github.com/estuary/connectors/go/materialize"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	sql "github.com/estuary/connectors/materialize-sql"
+	pb "github.com/estuary/flow/go/gazette/broker/protocol"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	"github.com/estuary/flow/go/protocols/fdb/tuple"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
@@ -22,8 +24,6 @@ import (
 	"github.com/sijms/go-ora/v2/network"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
-	pb "go.gazette.dev/core/broker/protocol"
-	"go.gazette.dev/core/consumer/protocol"
 )
 
 func TestStoreDeletes(t *testing.T) {

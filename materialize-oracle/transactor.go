@@ -16,13 +16,13 @@ import (
 	m "github.com/estuary/connectors/go/materialize"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	sql "github.com/estuary/connectors/materialize-sql"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	go_ora "github.com/sijms/go-ora/v2"
 	"github.com/sijms/go-ora/v2/network"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
-	"go.gazette.dev/core/consumer/protocol"
 )
 
 var _ m.Transactor = (*transactor)(nil)
