@@ -53,6 +53,7 @@ members = [
     "source-linear",
     "source-linkedin-ads-v2",
     "source-linkedin-pages",
+    "source-lob",
     "source-looker",
     "source-mailchimp-native",
     "source-mixpanel-native",
@@ -2439,6 +2440,21 @@ dependencies = [
 requires-dist = [
     { name = "estuary-cdk", editable = "estuary-cdk" },
     { name = "estuary-cdk-airbyte-shim", editable = "estuary-cdk/vendor" },
+]
+
+[[package]]
+name = "source-lob"
+version = "0.1.0"
+source = { editable = "source-lob" }
+dependencies = [
+    { name = "estuary-cdk" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "estuary-cdk", editable = "estuary-cdk" },
+    { name = "pydantic", specifier = ">=2,<3" },
 ]
 
 [[package]]

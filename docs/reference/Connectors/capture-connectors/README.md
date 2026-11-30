@@ -94,6 +94,7 @@ Integrations with streaming systems, queue services, and webhooks.
 - [Iterable](./iterable-native.md)
 - [Klaviyo](./klaviyo-native.md)
 - [LinkedIn Pages](./linkedin-pages.md)
+- [Lob](./lob.md)
 - [Mailchimp](./mailchimp-native.md)
 - [TikTok Ads](./tiktok-ads-native.md)
 

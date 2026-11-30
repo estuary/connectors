@@ -1,0 +1,709 @@
+[
+  {
+    "bindings": [
+      {
+        "recommendedName": "letters",
+        "resourceConfig": {
+          "name": "letters",
+          "interval": "PT30M"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "MailPiece",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "letters"
+        ]
+      },
+      {
+        "recommendedName": "postcards",
+        "resourceConfig": {
+          "name": "postcards",
+          "interval": "PT30M"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "MailPiece",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "postcards"
+        ]
+      },
+      {
+        "recommendedName": "checks",
+        "resourceConfig": {
+          "name": "checks",
+          "interval": "PT30M"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "MailPiece",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "checks"
+        ]
+      },
+      {
+        "recommendedName": "snap_packs",
+        "resourceConfig": {
+          "name": "snap_packs",
+          "interval": "PT30M"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "MailPiece",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "snap_packs"
+        ]
+      },
+      {
+        "recommendedName": "addresses",
+        "resourceConfig": {
+          "name": "addresses",
+          "interval": "PT1H"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            }
+          },
+          "title": "BaseDocument",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/_meta/row_id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "addresses"
+        ]
+      },
+      {
+        "recommendedName": "templates",
+        "resourceConfig": {
+          "name": "templates",
+          "interval": "PT1H"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            }
+          },
+          "title": "BaseDocument",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/_meta/row_id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "templates"
+        ]
+      },
+      {
+        "recommendedName": "campaigns",
+        "resourceConfig": {
+          "name": "campaigns",
+          "interval": "PT1H"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            }
+          },
+          "title": "BaseDocument",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/_meta/row_id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "campaigns"
+        ]
+      },
+      {
+        "recommendedName": "cards",
+        "resourceConfig": {
+          "name": "cards",
+          "interval": "PT1H"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            }
+          },
+          "title": "BaseDocument",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/_meta/row_id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "cards"
+        ]
+      },
+      {
+        "recommendedName": "uploads",
+        "resourceConfig": {
+          "name": "uploads",
+          "interval": "PT1H"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            }
+          },
+          "title": "BaseDocument",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/_meta/row_id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "uploads"
+        ]
+      }
+    ]
+  }
+]
