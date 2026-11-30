@@ -301,7 +301,7 @@ func bindExpr(c sql.Column, index int) string {
 const defaultTempTablePrefix = "ORA$PTT_"
 
 // tempTablePrefixQuery returns the session's PRIVATE_TEMP_TABLE_PREFIX.
-const tempTablePrefixQuery = "SELECT value FROM v$parameter WHERE name = 'private_temp_table_prefix'"
+const tempTablePrefixQuery = "SELECT value FROM SYS.V_$PARAMETER WHERE name = 'private_temp_table_prefix'"
 
 // loadTableName names the private temporary table that holds a binding's Load
 // keys. A private temporary table exists only in its session, and its name

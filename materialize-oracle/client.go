@@ -55,7 +55,7 @@ func preReqs(ctx context.Context, cfg config, _ map[string]bool) *cerrors.Prereq
 
 	var version string
 	if err := db.QueryRowContext(ctx,
-		"SELECT version_full FROM product_component_version",
+		"SELECT version_full FROM SYS.PRODUCT_COMPONENT_VERSION",
 	).Scan(&version); err != nil {
 		errs.Err(fmt.Errorf("querying the database version: %w", err))
 	} else if major, err := strconv.Atoi(strings.Split(version, ".")[0]); err != nil {
@@ -66,7 +66,7 @@ func preReqs(ctx context.Context, cfg config, _ map[string]bool) *cerrors.Prereq
 
 	var charset string
 	if err := db.QueryRowContext(ctx,
-		"SELECT value FROM nls_database_parameters WHERE parameter = 'NLS_CHARACTERSET'",
+		"SELECT value FROM SYS.NLS_DATABASE_PARAMETERS WHERE parameter = 'NLS_CHARACTERSET'",
 	).Scan(&charset); err != nil {
 		errs.Err(fmt.Errorf("querying the database character set: %w", err))
 	} else if charset != "AL32UTF8" {
@@ -75,7 +75,7 @@ func preReqs(ctx context.Context, cfg config, _ map[string]bool) *cerrors.Prereq
 
 	var canCreate int
 	if err := db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM session_privs WHERE privilege IN ('CREATE TABLE', 'CREATE ANY TABLE')",
+		"SELECT COUNT(*) FROM SYS.SESSION_PRIVS WHERE privilege IN ('CREATE TABLE', 'CREATE ANY TABLE')",
 	).Scan(&canCreate); err != nil {
 		errs.Err(fmt.Errorf("querying privileges: %w", err))
 	} else if canCreate == 0 {
@@ -89,9 +89,9 @@ func preReqs(ctx context.Context, cfg config, _ map[string]bool) *cerrors.Prereq
 		var quotas int
 		if err := db.QueryRowContext(ctx, `
 			SELECT u.default_tablespace,
-				(SELECT COUNT(*) FROM session_privs WHERE privilege = 'UNLIMITED TABLESPACE') +
-				(SELECT COUNT(*) FROM user_ts_quotas q WHERE q.tablespace_name = u.default_tablespace AND q.max_bytes != 0)
-			FROM user_users u`,
+				(SELECT COUNT(*) FROM SYS.SESSION_PRIVS WHERE privilege = 'UNLIMITED TABLESPACE') +
+				(SELECT COUNT(*) FROM SYS.USER_TS_QUOTAS q WHERE q.tablespace_name = u.default_tablespace AND q.max_bytes != 0)
+			FROM SYS.USER_USERS u`,
 		).Scan(&tablespace, &quotas); err != nil {
 			errs.Err(fmt.Errorf("querying tablespace quotas: %w", err))
 		} else if quotas == 0 {
@@ -142,7 +142,7 @@ func (c *client) PopulateInfoSchema(ctx context.Context, is *boilerplate.InfoSch
 	var owners = strings.Join(schemas, ", ")
 
 	tables, err := c.db.QueryContext(ctx, fmt.Sprintf(
-		"SELECT owner, table_name FROM all_tables WHERE owner IN (%s) AND dropped = 'NO'", owners))
+		"SELECT owner, table_name FROM SYS.ALL_TABLES WHERE owner IN (%s) AND dropped = 'NO'", owners))
 	if err != nil {
 		return fmt.Errorf("querying tables: %w", err)
 	}
@@ -161,8 +161,8 @@ func (c *client) PopulateInfoSchema(ctx context.Context, is *boilerplate.InfoSch
 	columns, err := c.db.QueryContext(ctx, fmt.Sprintf(`
 		SELECT c.owner, c.table_name, c.column_name, c.nullable, c.data_type,
 			c.data_precision, c.data_scale, c.data_length, c.char_length, c.char_used, c.default_length
-		FROM all_tab_columns c
-		JOIN all_tables t ON t.owner = c.owner AND t.table_name = c.table_name
+		FROM SYS.ALL_TAB_COLUMNS c
+		JOIN SYS.ALL_TABLES t ON t.owner = c.owner AND t.table_name = c.table_name
 		WHERE c.owner IN (%s) AND t.dropped = 'NO'`, owners))
 	if err != nil {
 		return fmt.Errorf("querying columns: %w", err)
