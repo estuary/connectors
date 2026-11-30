@@ -293,6 +293,8 @@ type Database interface {
 	// ListTables returns all tables visible for capture after the connector's
 	// configured discovery filters are applied.
 	ListTables(ctx context.Context) ([]TableID, error)
+	// DiscoveryRules selects and maps tables returned by ListTables.
+	DiscoveryRules() DiscoveryRules
 	// DiscoverTableDetails fetches detailed schema info for the specified
 	// tables. Implementations may chunk internally.
 	DiscoverTableDetails(ctx context.Context, tables []TableID) (map[StreamID]*DiscoveryInfo, error)
