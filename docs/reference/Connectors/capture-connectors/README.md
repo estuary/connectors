@@ -39,6 +39,7 @@ connectors for batch and NoSQL databases.
 - [Microsoft SQL Server Batch](./SQLServer/sqlserver-batch.md)
 - [MongoDB](./MongoDB/mongodb.md)
 - [MySQL Batch](./MySQL/mysql-batch.md)
+- [OpenSearch](./opensearch.md)
 - [OracleDB Batch](./OracleDB/oracle-batch.md)
 - [PostgreSQL Batch](./PostgreSQL/postgres-batch.md)
 
