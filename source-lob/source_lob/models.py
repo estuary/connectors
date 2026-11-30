@@ -75,6 +75,7 @@ ConnectorState = GenericConnectorState[ResourceState]
 
 class MailPiece(BaseDocument, extra="allow"):
     id: str
+    date_created: str
 
 
 class ErrorResponse(BaseModel):

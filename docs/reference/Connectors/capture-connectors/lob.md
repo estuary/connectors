@@ -38,9 +38,9 @@ API fields retain their original names and values, including nested objects, arr
 
 ### Mail pieces
 
-The connector first backfills mail created from `start_date` up to a fixed cutoff. Polling for each mail resource starts only after its backfill has completed, so a slow or resumed backfill cannot overwrite a newer polled status. Each subsequent poll reads mail created within the most recent `lookback_days`, bounded by `start_date`. Polls trail the present by approximately 61 seconds, so newly created mail becomes eligible on a later poll.
+The connector first backfills mail created from `start_date` up to a fixed cutoff. Backfills checkpoint progress by creation time. After an interruption, a backfill resumes at the saved timestamp, including mail sharing that timestamp. Polling for each mail resource starts only after its backfill has completed, so a slow or resumed backfill cannot overwrite a newer polled status.
 
-When the interval between polls exceeds the lookback window, including after an outage, the next poll extends back to the previous query's upper bound. This keeps creation-time coverage continuous while respecting `start_date`.
+Each poll reads mail created from `lookback_days` before the previous poll's upper bound through a new upper bound, bounded by `start_date`. The first poll uses the backfill cutoff as the previous upper bound. This retains the lookback across long backfills and outages, so mail in that window is read again for status changes even if it has since aged out. Polls trail the present by approximately 61 seconds, so newly created mail becomes eligible on a later poll.
 
 Recent mail is captured again even when unchanged. These overlapping reads capture changes to tracking events, delivery dates, and statuses without relying on a modification timestamp. The collection key `/id` identifies each mail piece across polls.
 

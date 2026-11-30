@@ -413,6 +413,7 @@ async def test_pages_follow_verbatim_next_url_and_preserve_json_types():
     )
     first = {
         "id": "chk_synthetic_1",
+        "date_created": "2026-11-01T00:00:00Z",
         "amount": 12.34,
         "check_number": 1001,
         "tracking_events": [],
@@ -420,7 +421,11 @@ async def test_pages_follow_verbatim_next_url_and_preserve_json_types():
         "to": {"address_city": "SAN FRANCISCO", "address_line2": None},
         "metadata": {"reference": "50"},
     }
-    second = {"id": "chk_synthetic_2", "canary": "page-two"}
+    second = {
+        "id": "chk_synthetic_2",
+        "date_created": "2026-11-02T00:00:00Z",
+        "canary": "page-two",
+    }
     c, transport = connector(
         response(page(first, next_url=next_url, total_count=2)), response(page(second))
     )
@@ -473,7 +478,16 @@ async def test_repeated_next_url_fails_without_reusing_token():
 
 @pytest.mark.asyncio
 async def test_full_page_with_null_next_url_completes():
-    c, transport = connector(response(page(*({"id": f"ltr_{i}"} for i in range(100)))))
+    c, transport = connector(
+        response(
+            page(
+                *(
+                    {"id": f"ltr_{i}", "date_created": NOW.isoformat()}
+                    for i in range(100)
+                )
+            )
+        )
+    )
     documents = [
         d async for d in api.LobClient(c, BASE_URL).pages(LOG, "letters", MailPiece)
     ]
@@ -519,7 +533,9 @@ async def test_interrupted_window_restarts_without_consumed_token(incremental: b
         backfill=common.ResourceState.Backfill(cutoff=cutoff, next_page=None),
     )
     committed = state.model_dump_json()
-    first, second = {"id": "ltr_first"}, {"id": "ltr_second"}
+    created = (cutoff - timedelta(days=1)).isoformat()
+    first = {"id": "ltr_first", "date_created": created}
+    second = {"id": "ltr_second", "date_created": created}
     consumed = f"{BASE_URL}/letters?after=consumed"
     c, _ = connector(
         response(page(first, next_url=consumed)), RuntimeError("interrupted")
@@ -579,7 +595,15 @@ async def test_interrupted_window_restarts_without_consumed_token(incremental: b
 async def test_poll_reads_recent_creation_window_and_then_waits():
     now = NOW + timedelta(microseconds=123456)
     c, transport = connector(
-        response(page({"id": "ltr_recent", "tracking_events": []}))
+        response(
+            page(
+                {
+                    "id": "ltr_recent",
+                    "date_created": (NOW - timedelta(days=1)).isoformat(),
+                    "tracking_events": [],
+                }
+            )
+        )
     )
     client = api.LobClient(c, BASE_URL)
     start = datetime(2010, 1, 1, tzinfo=UTC)
@@ -595,7 +619,7 @@ async def test_poll_reads_recent_creation_window_and_then_waits():
     params = transport.await_args.kwargs["params"]
     assert set(params) == {"limit", "date_created", "sort_by"}
     assert json.loads(params["date_created"]) == {
-        "gte": (now - timedelta(days=30)).isoformat(),
+        "gte": (cursor - api.LAG - timedelta(days=30)).isoformat(),
         "lt": (NOW - api.LAG).isoformat(),
     }
     assert [
@@ -705,22 +729,26 @@ async def test_cdk_scheduler_polls_without_gaps(
 @pytest.mark.parametrize(
     "previous_poll, start, expected_lower",
     [
-        (NOW - timedelta(hours=18), NOW - timedelta(days=60), NOW - timedelta(days=1)),
+        (
+            NOW - timedelta(hours=18),
+            NOW - timedelta(days=60),
+            NOW - timedelta(days=1, hours=18) - api.LAG,
+        ),
         (
             NOW - timedelta(days=3),
             NOW - timedelta(days=60),
-            NOW - timedelta(days=3) - api.LAG,
+            NOW - timedelta(days=4) - api.LAG,
         ),
         (
             NOW - timedelta(days=3) + timedelta(microseconds=123456),
             NOW - timedelta(days=60),
-            NOW - timedelta(days=3) - api.LAG,
+            NOW - timedelta(days=4) - api.LAG,
         ),
         (NOW - timedelta(days=3), NOW - timedelta(days=2), NOW - timedelta(days=2)),
         (NOW - timedelta(hours=18), NOW - timedelta(hours=6), NOW - timedelta(hours=6)),
     ],
 )
-async def test_poll_window_covers_previous_upper_bound(
+async def test_poll_window_covers_previous_lookback(
     previous_poll: datetime, start: datetime, expected_lower: datetime
 ):
     c, transport = connector(response(page()))

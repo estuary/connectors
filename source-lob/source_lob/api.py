@@ -173,13 +173,13 @@ async def fetch_mail(
 ) -> AsyncGenerator[MailPiece | LogCursor, None]:
     """Re-read recent mail, checkpointing only a fully drained window.
 
-                  lower                  upper = now - LAG
-    ────────────────┼──────────────────────┼────▶ time
+                   lower                 upper = now - LAG
+    ─────────────────┼─────────────────────┼────▶ time
     date_created.gte [═════════════════════╪════▶
     date_created.lt ═╪═════════════════════)
-    window ─────────[══════════════════════)
-                    └─ max(start_date, min(previous upper,
-                           now - lookback_days))
+    window ──────────[═════════════════════)
+                     └─ max(start_date,
+                            previous upper - lookback_days)
 
     Creation-time lookback intentionally misses later changes to older mail.
     The cursor records poll time, while query bounds retain the settling lag.
@@ -190,7 +190,7 @@ async def fetch_mail(
     if now - cursor < max(interval, timedelta(seconds=1)):
         return
     previous_upper = cursor.replace(microsecond=0) - LAG
-    lower = max(start_date, min(previous_upper, now - timedelta(days=lookback_days)))
+    lower = max(start_date, previous_upper - timedelta(days=lookback_days))
     async for document in _mail_window(client, name, log, lower, upper):
         yield document
     yield now
@@ -206,19 +206,30 @@ async def backfill_mail(
 ) -> AsyncGenerator[MailPiece | PageCursor, None]:
     """Read history before the fixed cutoff without persisting page tokens.
 
-                 start_date               cutoff
-    ────────────────┼──────────────────────┼────▶ time
+                   lower                  cutoff
+    ─────────────────┼─────────────────────┼────▶ time
     date_created.gte [═════════════════════╪════▶
     date_created.lt ═╪═════════════════════)
-    window ─────────[══════════════════════)
-                                           └─ belongs to subsequent polls
+    window ──────────[═════════════════════)
+                     │                     └─ belongs to subsequent polls
+                     └─ page or start_date
 
-    An interrupted window restarts from its first page, including timestamp ties.
+    A cursor T commits dates strictly before T; timestamp ties replay on resume.
+    A completed or empty window returns without a trailing cursor.
     """
     assert isinstance(cutoff, datetime)
-    assert page is None
-    async for document in _mail_window(client, name, log, start_date, cutoff):
+    assert page is None or isinstance(page, str)
+    lower = start_date if page is None else datetime.fromisoformat(page)
+    previous_created = lower
+    documents_since_cursor = 0
+    async for document in _mail_window(client, name, log, lower, cutoff):
+        created = datetime.fromisoformat(document.date_created)
+        if created > previous_created and documents_since_cursor >= PAGE_SIZE:
+            yield created.isoformat()
+            documents_since_cursor = 0
         yield document
+        previous_created = created
+        documents_since_cursor += 1
 
 
 async def snapshot_resources(

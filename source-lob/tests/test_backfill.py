@@ -15,6 +15,7 @@ from estuary_cdk.utils import json_merge_patch
 from freezegun import freeze_time
 
 from source_lob import api
+from source_lob.models import MailPiece
 from source_lob.resources import all_resources
 
 from .test_connector import (
@@ -27,6 +28,143 @@ from .test_connector import (
     probe_responses,
     response,
 )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("documents_after_cursor", [0, 1])
+async def test_backfill_resumes_from_timestamp_cursor(
+    monkeypatch: pytest.MonkeyPatch, documents_after_cursor: int
+):
+    monkeypatch.setattr(api, "PAGE_SIZE", 3)
+    start = config().start_date
+    dates = [5, 4, 4, 4, 3, 3, 3, 3, 2, 1, 1, 0.5, 0.5]
+    rows = [
+        {"id": f"ltr_{i}", "date_created": (NOW - timedelta(days=age)).isoformat()}
+        for i, age in enumerate(dates)
+    ]
+
+    def paginated_client(records: list[dict[str, Any]]):
+        replies = [
+            response(
+                page(
+                    *records[i : i + api.PAGE_SIZE],
+                    next_url=f"{BASE_URL}/letters?after=opaque-{i + api.PAGE_SIZE}"
+                    if i + api.PAGE_SIZE < len(records)
+                    else None,
+                )
+            )
+            for i in range(0, len(records), api.PAGE_SIZE)
+        ]
+        c, transport = connector(*replies)
+        return api.LobClient(c, BASE_URL), transport
+
+    client, _ = paginated_client(rows)
+    backfill = api.backfill_mail(client, "letters", start, LOG, None, NOW)
+    captured: list[MailPiece] = []
+    cursor = None
+    try:
+        async for item in backfill:
+            if isinstance(item, str):
+                cursor = item
+                break
+            assert isinstance(item, MailPiece)
+            captured.append(item)
+        assert isinstance(cursor, str)
+        assert cursor == rows[4]["date_created"]
+        assert [d.id for d in captured] == [r["id"] for r in rows[:4]]
+        for _ in range(documents_after_cursor):
+            item = await anext(backfill)
+            assert isinstance(item, MailPiece)
+            captured.append(item)
+    finally:
+        await backfill.aclose()
+
+    state = ResourceState.Backfill(cutoff=NOW, next_page=cursor)
+    restored = ResourceState.Backfill.model_validate_json(state.model_dump_json())
+    client, transport = paginated_client(rows[4:])
+    output = [
+        item
+        async for item in api.backfill_mail(
+            client, "letters", start, LOG, restored.next_page, restored.cutoff
+        )
+    ]
+    resumed = [item for item in output if isinstance(item, MailPiece)]
+    assert [d.id for d in resumed] == [r["id"] for r in rows[4:]]
+    assert {d.id for d in captured + resumed} == {r["id"] for r in rows}
+    assert all(
+        datetime.fromisoformat(d.date_created) >= datetime.fromisoformat(cursor)
+        for d in resumed
+    )
+    assert isinstance(output[-1], MailPiece)
+    params = transport.await_args_list[0].kwargs["params"]
+    assert json.loads(params["date_created"]) == {"gte": cursor, "lt": NOW.isoformat()}
+    assert json.loads(params["sort_by"]) == {"date_created": "asc"}
+    assert [item for item in output if isinstance(item, str)] == [
+        rows[8]["date_created"],
+        rows[11]["date_created"],
+    ]
+    for i, item in enumerate(output):
+        if isinstance(item, str):
+            document = output[i + 1]
+            assert isinstance(document, MailPiece)
+            assert document.date_created == item
+            assert all(
+                d.date_created < item for d in output[:i] if isinstance(d, MailPiece)
+            )
+
+
+@pytest.mark.asyncio
+async def test_resumed_backfill_without_documents_finishes():
+    c, transport = connector(response(page()))
+    cursor = (NOW - timedelta(days=1)).isoformat()
+    output = [
+        item
+        async for item in api.backfill_mail(
+            api.LobClient(c, BASE_URL), "letters", config().start_date, LOG, cursor, NOW
+        )
+    ]
+    assert output == []
+    assert transport.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_first_poll_rereads_mail_aged_out_during_backfill():
+    cutoff = NOW - api.LAG
+    row = {
+        "id": "ltr_updated",
+        "date_created": (cutoff - timedelta(hours=1)).isoformat(),
+        "status": "mailed",
+    }
+    c, transport = connector(response(page(row)))
+    client = api.LobClient(c, BASE_URL)
+    start = config().start_date
+    documents = [
+        item
+        async for item in api.backfill_mail(client, "letters", start, LOG, None, cutoff)
+        if isinstance(item, MailPiece)
+    ]
+    row["status"] = "delivered"
+
+    def mail_response(**kwargs: Any) -> Any:
+        bounds = json.loads(kwargs["params"]["date_created"])
+        return response(
+            page(
+                *([row] if bounds["gte"] <= row["date_created"] < bounds["lt"] else [])
+            )
+        )
+
+    transport.side_effect = mail_response
+    with freeze_time(NOW + timedelta(days=2)):
+        documents.extend(
+            [
+                item
+                async for item in api.fetch_mail(
+                    client, "letters", start, 1, timedelta(minutes=1), LOG, NOW
+                )
+                if isinstance(item, MailPiece)
+            ]
+        )
+    assert [d.model_dump()["status"] for d in documents] == ["mailed", "delivered"]
 
 
 @pytest.mark.asyncio
@@ -172,16 +310,14 @@ async def test_incremental_waits_for_backfill_commit(
     messages = [json.loads(line) for line in output.getvalue().splitlines()]
     documents = [m["captured"]["doc"] for m in messages if "captured" in m]
     statuses = [d["status"] for d in documents if d["id"] == old["id"]]
-    assert statuses == (
-        ["mailed", "delivered"] if delay < timedelta(days=1) else ["mailed"]
-    )
+    assert statuses == ["mailed", "delivered"]
     assert cursors_before_commit == [cursor, cursor]
     assert windows_before_commit == []
     assert output_before_commit == b""
     assert [d["id"] for d in documents].count(new["id"]) == 1
 
     now = NOW + delay + timedelta(minutes=1)
-    assert windows == [(min(cutoff, now - timedelta(days=1)), now - api.LAG)]
+    assert windows == [(cutoff - timedelta(days=1), now - api.LAG)]
     for message in messages:
         if "checkpoint" in message:
             json_merge_patch(committed, message["checkpoint"]["state"]["updated"])
