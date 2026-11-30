@@ -261,6 +261,7 @@ these filters exclude will be deactivated the next time discovery runs.
 | `/discoveryFilters/exclude_schemas` | Exclude Schemas | Tables in the listed schemas are excluded from discovery. | string array |  |
 | `/discoveryFilters/table_patterns` | Table Patterns | If specified, only tables matching at least one of these glob patterns are discovered. A pattern containing a `.` matches against the qualified `schema.table` name. A pattern without a `.` matches the unqualified table name in any schema. Use `*` or `?` as wildcards. | string array |  |
 | `/discoveryFilters/discover_only_enabled` | Discover Only CDC-Enabled Tables | When set, the connector only discovers tables which already have CDC capture instances enabled. Combined as a union with the equivalent setting under Advanced Options. | boolean |  |
+| `/discoveryFilters/rules` | Discovery Rules | [Ordered rules](../sql-discovery-rules.md) that include or exclude tables or set their destination collections. | array of objects | |
 
 ##### Advanced options
 

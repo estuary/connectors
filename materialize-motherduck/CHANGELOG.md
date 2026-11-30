@@ -1,5 +1,10 @@
 # materialize-motherduck
 
+## 2026-11-23
+
+### Changed
+- A Bucket Path with a `.` or `..` path segment is now rejected.
+
 ## 2026-11-04
 
 ### Fixed

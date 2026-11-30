@@ -84,7 +84,7 @@ type Resource struct {
 	TableName  string   `json:"table,omitempty" jsonschema:"title=Table Name,description=The name of the table to be captured. The query template must be overridden if this is unset."  jsonschema_extras:"order=2"`
 	Cursor     []string `json:"cursor,omitempty" jsonschema:"title=Cursor Columns,description=The names of columns which should be persisted between query executions as a cursor." jsonschema_extras:"order=3"`
 
-	PollSchedule string `json:"poll,omitempty" jsonschema:"title=Polling Schedule,description=When and how often to execute the fetch query (overrides the connector default setting). Accepts a Go duration string like '5m' or '6h' for frequency-based polling or a string like 'daily at 12:34Z' to poll at a specific time (specified in UTC) every day." jsonschema_extras:"order=4,pattern=^([-+]?([0-9]+([.][0-9]+)?(h|m|s|ms))+|daily at [0-9][0-9]?:[0-9]{2}Z)$,nonsensitive=true"`
+	PollSchedule string `json:"poll,omitempty" jsonschema:"title=Polling Schedule,description=When and how often to execute the fetch query (overrides the connector default setting). Accepts a Go duration string like '5m' or '6h' for frequency-based polling or a string like 'daily at 12:34Z' to poll at a specific time (specified in UTC) every day." jsonschema_extras:"order=4,pattern=^([+]?([0-9]+([.][0-9]+)?(h|m|s|ms))+|daily at [0-9][0-9]?:[0-9]{2}Z)$,nonsensitive=true"`
 	Template     string `json:"template,omitempty" jsonschema:"title=Query Template Override,description=Optionally overrides the query template which will be rendered and then executed. Consult documentation for examples." jsonschema_extras:"multiline=true,order=5"`
 }
 
@@ -113,6 +113,57 @@ func (r Resource) Validate() error {
 		if err := schedule.Validate(r.PollSchedule); err != nil {
 			return fmt.Errorf("invalid polling schedule %q: %w", r.PollSchedule, err)
 		}
+	}
+	return nil
+}
+
+// validateTemplateCursorUse rejects a template that uses cursor values when the
+// binding has no cursor columns. Without cursor columns `.IsFirstQuery` is always
+// true, so the branch with cursor values never runs and every poll reads the
+// whole table.
+//
+// It is not in Resource.Validate because Pull also calls that, and a running
+// task should not start to fail when it restarts.
+func validateTemplateCursorUse(res Resource) error {
+	if res.Template == "" || len(res.Cursor) > 0 {
+		return nil
+	}
+	queryTemplate, err := template.New("query").Funcs(templateFuncs).Parse(res.Template)
+	if err != nil {
+		return fmt.Errorf("binding %q: error parsing template: %w", res.Name, err)
+	}
+	var placeholders = func(isFirstQuery bool) ([]string, error) {
+		var queryBuf = new(strings.Builder)
+		if err := queryTemplate.Execute(queryBuf, map[string]any{
+			"IsFirstQuery": isFirstQuery,
+			"CursorFields": []string(nil),
+			"SchemaName":   res.SchemaName,
+			"TableName":    res.TableName,
+		}); err != nil {
+			return nil, fmt.Errorf("binding %q: error generating query: %w", res.Name, err)
+		}
+		return queryPlaceholderRegexp.FindAllString(queryBuf.String(), -1), nil
+	}
+	firstPlaceholders, err := placeholders(true)
+	if err != nil {
+		return err
+	}
+	laterPlaceholders, err := placeholders(false)
+	if err != nil {
+		return err
+	}
+	// The first query already runs with no cursor values, so placeholder text in
+	// it, such as in a string literal, is not a real placeholder. Counting that
+	// text would reject templates that work.
+	var firstCounts = make(map[string]int)
+	for _, p := range firstPlaceholders {
+		firstCounts[p]++
+	}
+	for _, p := range laterPlaceholders {
+		if firstCounts[p] == 0 {
+			return fmt.Errorf("binding %q: the query template uses cursor values, but no cursor columns are set; set cursor columns, or remove the cursor values from the template", res.Name)
+		}
+		firstCounts[p]--
 	}
 	return nil
 }
@@ -177,6 +228,9 @@ func (drv *BatchSQLDriver) Validate(ctx context.Context, req *pc.Request_Validat
 		var res Resource
 		if err := pf.UnmarshalStrict(binding.ResourceConfigJson, &res); err != nil {
 			return nil, fmt.Errorf("parsing resource config: %w", err)
+		}
+		if err := validateTemplateCursorUse(res); err != nil {
+			return nil, err
 		}
 
 		out = append(out, &pc.Response_Validated_Binding{

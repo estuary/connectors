@@ -1,5 +1,15 @@
 # source-bigquery-batch
 
+## 2026-11-24
+
+### Changed
+- A publish now fails when a binding's query template override uses cursor values but the binding has no cursor columns.
+
+## 2026-11-23
+
+### Changed
+- Polling schedules no longer accept negative intervals.
+
 ## 2026-11-02
 
 ### Changed

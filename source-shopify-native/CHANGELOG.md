@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-11-24
+
+### Added
+- `order_refunds` refunds now include `orderAdjustments`, `refundShippingLines`
+  with the refunded shipping line's `id`, and `transactions` with each
+  transaction's `id`.
+- `orders` line items now include `title` and `variantTitle`.
+
+## 2026-11-23
+
+### Changed
+- Bulk query results are downloaded without the store's access token.
+- Waits at most 5 minutes at a time for Shopify's API rate limit to recover.
+- `store` only accepts letters, digits, dots, and hyphens.
+
 ## 2026-11-18
 
 ### Added

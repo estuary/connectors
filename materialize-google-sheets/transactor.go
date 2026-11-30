@@ -9,9 +9,9 @@ import (
 	"time"
 
 	m "github.com/estuary/connectors/go/materialize"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	"github.com/estuary/flow/go/protocols/fdb/tuple"
 	pf "github.com/estuary/flow/go/protocols/flow"
-	"go.gazette.dev/core/consumer/protocol"
 	"google.golang.org/api/sheets/v4"
 )
 
@@ -68,8 +68,10 @@ func (b transactorBinding) columnCount() int {
 	return len(b.Fields.Keys) + len(b.Fields.Values) + 1
 }
 
-func (t *transactor) UnmarshalState(state json.RawMessage) error                  { return nil }
-func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMessage, stateKeys []string) (*pf.ConnectorState, error) { return nil, nil }
+func (t *transactor) UnmarshalState(state json.RawMessage) error { return nil }
+func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMessage, stateKeys []string) (*pf.ConnectorState, error) {
+	return nil, nil
+}
 
 func (t *transactor) Flush(context.Context, map[int]time.Time) error {
 	return nil
