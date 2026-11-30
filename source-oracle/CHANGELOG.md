@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-03
+
+### Fixed
+- The connector reads archived redo logs from every working local archive destination, and keeps reading a redo log from its online file until one of them has a copy.
+
 ## 2026-12-02
 
 ### Fixed
