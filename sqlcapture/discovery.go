@@ -27,6 +27,8 @@ func DiscoverCatalog(ctx context.Context, db Database) ([]*pc.Response_Discovere
 	}
 
 	var catalog []*pc.Response_Discovered_Binding
+	var nameCounts = make(map[string]int)
+	var bindingTables = make(map[*pc.Response_Discovered_Binding]*DiscoveryInfo)
 	for streamID, table := range tables {
 		var logEntry = log.WithFields(log.Fields{
 			"table":      table.Name,
@@ -90,14 +92,24 @@ func DiscoverCatalog(ctx context.Context, db Database) ([]*pc.Response_Discovere
 			return nil, fmt.Errorf("error serializing resource spec: %w", err)
 		}
 
-		catalog = append(catalog, &pc.Response_Discovered_Binding{
+		var binding = &pc.Response_Discovered_Binding{
 			RecommendedName:    recommendedCatalogName(table.Schema, table.Name),
 			ResourceConfigJson: resourceSpecJSON,
 			DocumentSchemaJson: documentSchema,
 			Key:                keyPointers,
 			IsFallbackKey:      isFallback,
-		})
+		}
+		nameCounts[binding.RecommendedName]++
+		bindingTables[binding] = table
+		catalog = append(catalog, binding)
+	}
 
+	// With case-sensitive stream IDs, tables that differ only by case would share a
+	// lowercased name. Keep the original case for those so each gets its own collection.
+	for binding, table := range bindingTables {
+		if nameCounts[binding.RecommendedName] > 1 {
+			binding.RecommendedName = sanitizeCatalogNameComponent(table.Schema) + "/" + sanitizeCatalogNameComponent(table.Name)
+		}
 	}
 
 	if len(catalog) == 0 {

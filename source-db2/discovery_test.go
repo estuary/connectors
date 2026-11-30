@@ -125,19 +125,21 @@ func TestCaseSensitiveDiscoverCatalog(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	var db, mock = testDatabase(t)
 	mock.ExpectQuery(`FROM SYSCAT.TABLES T JOIN`).WillReturnRows(sqlmock.NewRows([]string{"TABSCHEMA", "TABNAME"}).
-		AddRow("Mixed", "Orders").AddRow("Mixed", "ORDERS"))
-	var args = []driver.Value{"Mixed", "Orders", "Mixed", "ORDERS", "DB2INST1", "FLOW_WATERMARKS"}
+		AddRow("Mixed", "Orders").AddRow("Mixed", "ORDERS").AddRow("Mixed", "Lines"))
+	var args = []driver.Value{"Mixed", "Orders", "Mixed", "ORDERS", "Mixed", "Lines", "DB2INST1", "FLOW_WATERMARKS"}
 	mock.ExpectQuery(`FROM SYSCAT.TABLES T LEFT JOIN`).WithArgs(args...).WillReturnRows(sqlmock.NewRows(tableDetailColumns).
 		AddRow("Mixed", "Orders", "T", "Y", "Mixed", "CDOrders", "A", "N", "X").
-		AddRow("Mixed", "ORDERS", "T", "Y", "Mixed", "CDORDERS", "A", "Y", nil))
+		AddRow("Mixed", "ORDERS", "T", "Y", "Mixed", "CDORDERS", "A", "Y", nil).
+		AddRow("Mixed", "Lines", "T", "Y", "Mixed", "CDLines", "A", "Y", nil))
 	mock.ExpectQuery(`FROM SYSCAT.COLUMNS C LEFT JOIN`).WithArgs(args...).WillReturnRows(sqlmock.NewRows(columnDetailColumns).
 		AddRow("Mixed", "Orders", "Id", 0, "N", "VARCHAR", 100, 0, 1208, nil).
-		AddRow("Mixed", "ORDERS", "ID", 0, "N", "INTEGER", 4, 0, 0, nil))
+		AddRow("Mixed", "ORDERS", "ID", 0, "N", "INTEGER", 4, 0, 0, nil).
+		AddRow("Mixed", "Lines", "Id", 0, "N", "INTEGER", 4, 0, 0, nil))
 	mock.ExpectQuery(`FROM SYSCAT.KEYCOLUSE`).WithArgs(args...).WillReturnRows(sqlmock.NewRows(primaryKeyColumns).
-		AddRow("Mixed", "Orders", "Id", 1).AddRow("Mixed", "ORDERS", "ID", 1))
+		AddRow("Mixed", "Orders", "Id", 1).AddRow("Mixed", "ORDERS", "ID", 1).AddRow("Mixed", "Lines", "Id", 1))
 	var bindings, discoverErr = sqlcapture.DiscoverCatalog(context.Background(), db)
 	require.NoError(t, discoverErr)
-	require.Len(t, bindings, 2)
+	require.Len(t, bindings, 3)
 	var names = make(map[string]string)
 	for _, binding := range bindings {
 		var resource sqlcapture.Resource
@@ -145,7 +147,8 @@ func TestCaseSensitiveDiscoverCatalog(t *testing.T) {
 		require.Equal(t, "Mixed", resource.Namespace)
 		names[resource.Stream] = binding.RecommendedName
 	}
-	require.Equal(t, map[string]string{"Orders": "mixed/orders", "ORDERS": "mixed/orders"}, names)
+	// Names that would clash when lowercased keep their case; the rest are lowercased.
+	require.Equal(t, map[string]string{"Orders": "Mixed/Orders", "ORDERS": "Mixed/ORDERS", "Lines": "mixed/lines"}, names)
 }
 
 func TestDiscoveryFilters(t *testing.T) {

@@ -49,10 +49,10 @@ host. The credentials in the Compose file are made-up test credentials.
 image's setup to finish, and runs `docker-initdb.sh`. The initializer performs
 these setup steps:
 
-1. Locate the single executable matching `/opt/ibm/db2/V*/instance/db2icrt` and
-   run it with `-update-instance-if-exists -u db2fenc1 -nosharedgroup db2inst1`.
-   This also repairs instance setup when the image leaves `sqllib` missing under
-   amd64 emulation.
+1. Locate the single executable matching `/opt/ibm/db2/V*/instance/db2icrt`. If
+   the image left `~db2inst1/sqllib/db2profile` missing (as can happen under amd64
+   emulation), run it with `-update-instance-if-exists -u db2fenc1 -nosharedgroup
+   db2inst1`; otherwise use the image's instance unchanged.
 2. Run `db2start`, create `TESTDB`, set `LOGARCHMETH1` to `DISK:$HOME/arch`, and
    run `BACKUP DB TESTDB TO /dev/null`. Discarding the backup is appropriate only
    for this disposable fixture.
