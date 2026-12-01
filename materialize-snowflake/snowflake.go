@@ -927,6 +927,9 @@ func (d *transactor) buildState(ctx context.Context, runtimeCheckpoint *protocol
 				Round:     round,
 				Rows:      rows,
 			}
+			if d.rangeKey != stateFullRangeKey {
+				item.Bounds = boundsLiterals(bounds)
+			}
 			patch.StagedFile.put(stateKey, d.rangeKey, item)
 			d.state.StagedFile.put(stateKey, d.rangeKey, item)
 			d.commitProfile.SetBounds(idx, bounds)

@@ -15,6 +15,10 @@ func stateRangeKey(keyBegin, keyEnd uint32) string {
 	return fmt.Sprintf("%08x-%08x", keyBegin, keyEnd)
 }
 
+// stateFullRangeKey names the whole key range, which the only shard of a task
+// covers.
+var stateFullRangeKey = stateRangeKey(0, math.MaxUint32)
+
 // shardedEntries are pending entries by state key, then by the range key of
 // the shard that staged them. A nil entry encodes as the null that clears it
 // in a merge patch.
@@ -102,6 +106,11 @@ type stateStagedFile struct {
 	TruncateBefore *time.Time `json:",omitempty"`
 	// Version is the spec version of the binding that staged the entry.
 	Version string `json:",omitempty"`
+	// Bounds are the rendered merge-bound literals of the keys staged for a
+	// MERGE INTO, positional with the target table's key columns. A shard
+	// records them when it covers part of the key range, so that the primary
+	// can bound the MERGE INTO it combines from every shard's entries.
+	Bounds []mergeBoundLiterals `json:",omitempty"`
 	// Round and Rows are the transaction round and number of rows staged,
 	// for reporting the commit's row stats when it is applied.
 	Round int   `json:",omitempty"`

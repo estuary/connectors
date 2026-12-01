@@ -12,7 +12,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const fullRangeKey = "00000000-ffffffff"
+const (
+	fullRangeKey  = "00000000-ffffffff"
+	lowerRangeKey = "00000000-7fffffff"
+	upperRangeKey = "80000000-ffffffff"
+)
 
 // stateOf is the state that holds one flat-layout item, or nothing for a nil
 // item.
