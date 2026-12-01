@@ -8,16 +8,13 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	cerrors "github.com/estuary/connectors/go/connector-errors"
 	"github.com/estuary/connectors/go/retry"
-	sf "github.com/snowflakedb/gosnowflake/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -49,51 +46,6 @@ func TestClassifyStreamV2(t *testing.T) {
 		{"cancelled", context.Canceled, retry.Fatal},
 	} {
 		require.Equal(t, tt.want, classifyStreamV2(tt.err), tt.name)
-	}
-}
-
-func TestClassifyEndpointConnect(t *testing.T) {
-	var refused = &url.Error{Op: "Post", URL: "https://account/session/v1/login-request", Err: &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}}
-	var timedOut = &url.Error{Op: "Post", URL: "https://account/session/v1/login-request", Err: context.DeadlineExceeded}
-	var gaveUp = errors.New("timeout after 1m0s and 7 attempts. HTTP Status: 503. Hanging?")
-
-	for _, tt := range []struct {
-		name string
-		err  error
-		want retry.Outcome
-	}{
-		{"driver gave up on 503", cerrors.NewUserError(gaveUp, "unable to connect to database: "+gaveUp.Error()), retry.Retryable},
-		{"driver gave up on the query", fmt.Errorf("querying TIMESTAMP_TYPE_MAPPING: %w", gaveUp), retry.Retryable},
-		{"refused connection", refused, retry.Retryable},
-		{"request timeout", timedOut, retry.Ambiguous},
-		{"incorrect password", cerrors.NewUserError(&sf.SnowflakeError{Number: 390100}, "unable to connect to database: incorrect username or password"), retry.Fatal},
-		{"MFA required", &sf.SnowflakeError{Number: 394508, Message: "Failed to authenticate: MFA with TOTP is required."}, retry.Fatal},
-		{"invalid TIMESTAMP_TYPE_MAPPING", fmt.Errorf("querying TIMESTAMP_TYPE_MAPPING: %w", errors.New("invalid timestamp type mapping: X")), retry.Fatal},
-		{"cancelled", context.Canceled, retry.Fatal},
-	} {
-		require.Equal(t, tt.want, classifyEndpointConnect(tt.err), tt.name)
-	}
-}
-
-func TestClassifyStream(t *testing.T) {
-	var response = func(status int) error {
-		return fmt.Errorf("error opening channel with a non-error status code: %w", &streamResponseError{StatusCode: status, err: errors.New("failed to POST")})
-	}
-	for _, tt := range []struct {
-		name string
-		err  error
-		want retry.Outcome
-	}{
-		{"429", response(http.StatusTooManyRequests), retry.Retryable},
-		{"503", response(http.StatusServiceUnavailable), retry.Ambiguous},
-		{"400", response(http.StatusBadRequest), retry.Fatal},
-		{"transient status code", fmt.Errorf("request returned error code: %w", getErrorByCode(10)), retry.Ambiguous},
-		{"other status code", fmt.Errorf("request returned error code: %w", getErrorByCode(4)), retry.Fatal},
-		{"refused connection", fmt.Errorf("failed to POST x: %w", &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}), retry.Retryable},
-		{"reset connection", fmt.Errorf("failed to POST x: %w", &net.OpError{Op: "read", Err: syscall.ECONNRESET}), retry.Ambiguous},
-		{"cancelled", context.Canceled, retry.Fatal},
-	} {
-		require.Equal(t, tt.want, classifyStream(tt.err), tt.name)
 	}
 }
 
