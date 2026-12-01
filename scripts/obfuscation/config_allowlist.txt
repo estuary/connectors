@@ -58,6 +58,7 @@ hard_delete
 delta_updates
 no_flow_document
 raw_messages
+column_level_lineage
 disableFieldTruncation
 disable_key_distribution_optimization
 lowercase_column_names
@@ -94,6 +95,7 @@ interval
 poll
 pollSchedule
 polling_interval
+poll_interval
 heartbeat_interval
 maxAwaitTime
 minBackfillInterval
