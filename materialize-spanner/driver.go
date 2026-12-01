@@ -21,17 +21,17 @@ import (
 	m "github.com/estuary/connectors/go/materialize"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	sql "github.com/estuary/connectors/materialize-sql"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	log "github.com/sirupsen/logrus"
-	"go.gazette.dev/core/consumer/protocol"
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
 )
 
 var featureFlagDefaults = map[string]common.FlagDefault{
 	"datetimes_as_string":              common.FlagEnabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 	"retain_existing_data_on_backfill": common.FlagDisabled,
 }
 
@@ -502,7 +502,7 @@ func newTransactor(
 
 	// Setup bindings first to get the createLoadTableSQL for each
 	for _, binding := range bindings {
-		if err := t.addBinding(ctx, binding, is); err != nil {
+		if err := t.addBinding(ctx, binding); err != nil {
 			return nil, fmt.Errorf("addBinding of %s: %w", binding.Path, err)
 		}
 		// Debug: dump actual table schema from Spanner
@@ -554,7 +554,7 @@ func newTransactor(
 	return t, nil
 }
 
-func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boilerplate.InfoSchema) error {
+func (t *transactor) addBinding(ctx context.Context, target sql.Table) error {
 	b := &spannerBinding{target: target}
 
 	if t.cfg.Advanced.NoFlowDocument {

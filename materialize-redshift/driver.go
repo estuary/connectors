@@ -26,13 +26,13 @@ import (
 	networkTunnel "github.com/estuary/connectors/go/network-tunnel"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	sql "github.com/estuary/connectors/materialize-sql"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	log "github.com/sirupsen/logrus"
-	"go.gazette.dev/core/consumer/protocol"
 
 	// Imported for side-effects (registers the required stdsql driver)
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -64,7 +64,7 @@ var featureFlagDefaults = map[string]common.FlagDefault{
 	"s3_use_dualstack_endpoints":       common.FlagDisabled,
 	"retain_existing_data_on_backfill": common.FlagDisabled,
 	"native_binary_column_type":        common.FlagEnabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
 type advancedConfig struct {

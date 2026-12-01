@@ -22,12 +22,12 @@ import (
 	schemagen "github.com/estuary/connectors/go/schema-gen"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	sql "github.com/estuary/connectors/materialize-sql"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/invopop/jsonschema"
 	"github.com/jackc/pgx/v5"
 	log "github.com/sirupsen/logrus"
-	"go.gazette.dev/core/consumer/protocol"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
@@ -56,7 +56,7 @@ var featureFlagDefaults = map[string]common.FlagDefault{
 	"native_binary_column_type":        common.FlagEnabled,
 	"enum":                             common.FlagEnabled,
 	"jsonb":                            common.FlagEnabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
 func ctxWithQueryTimeout(ctx context.Context) (context.Context, context.CancelFunc) {

@@ -139,7 +139,7 @@ func NewMaterializer(ctx context.Context, materializationName string, cfg config
 	return &materialization{
 		cfg:                   cfg,
 		client:                client,
-		truncateAfterBackfill: featureFlags["truncate_after_backfill"],
+		truncateAfterBackfill: featureFlags["inferred_deletes"],
 	}, nil
 }
 
