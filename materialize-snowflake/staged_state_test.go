@@ -287,6 +287,44 @@ func TestStageRecordsOwnEntry(t *testing.T) {
 	require.Empty(t, peer.state.StagedFile)
 }
 
+// An entry staged under an earlier spec runs its own query, because its
+// columns may not match the binding's.
+func TestAcknowledgeRunsEntriesOfEarlierSpecIndividually(t *testing.T) {
+	var d = stagedTransactor(t, lowerRangeKey, "a_table.v1")
+	var own = mergeEntry("a_table", "@flow_v1/al", "v1", "1", "5")
+	var peer = mergeEntry("a_table", "@flow_v1/au", "v0", "10", "20")
+	d.state.StagedFile.put("a_table.v1", lowerRangeKey, own)
+	var patch = stagedPatch(t, shardedEntries[stateStagedFile]{
+		"a_table.v1": {lowerRangeKey: own, upperRangeKey: peer},
+	})
+
+	update, err := d.Acknowledge(context.Background(), []json.RawMessage{patch}, nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{own.Query, peer.Query}, recordedQueries())
+	require.JSONEq(t, drainedStagedState, reduce(t, string(patch), update.UpdatedJson))
+}
+
+func TestAcknowledgeCoalescesShardCopies(t *testing.T) {
+	var d = stagedTransactor(t, lowerRangeKey, "a_table.v1")
+	var own = copyEntry("a_table", "@flow_v1/al")
+	var peer = mergeEntry("a_table", "@flow_v1/au", "v1", "10", "20")
+	peer.CopyQuery, peer.CopyStagedDir = "\nCOPY INTO a_table FROM @flow_v1/auc", "@flow_v1/auc"
+	d.state.StagedFile.put("a_table.v1", lowerRangeKey, own)
+	var patch = stagedPatch(t, shardedEntries[stateStagedFile]{
+		"a_table.v1": {lowerRangeKey: own, upperRangeKey: peer},
+	})
+
+	update, err := d.Acknowledge(context.Background(), []json.RawMessage{patch}, nil)
+	require.NoError(t, err)
+
+	var queries = recordedQueries()
+	require.Len(t, queries, 2, "the peer's MERGE, then one COPY of every shard's new rows")
+	require.Equal(t, peer.Query, queries[0])
+	require.True(t, strings.HasPrefix(queries[1], "\nCOPY INTO a_table"), queries[1])
+	require.Contains(t, queries[1], "FROM @flow_v1/a\n) PATTERN = '.*(al|auc)/.*';")
+	require.JSONEq(t, drainedStagedState, reduce(t, string(patch), update.UpdatedJson))
+}
+
 func TestAcknowledgeNonPrimaryExecutesNothing(t *testing.T) {
 	var d = stagedTransactor(t, upperRangeKey, "a_table.v1")
 	var patch = stagedPatch(t, shardedEntries[stateStagedFile]{
@@ -381,7 +419,10 @@ func TestTwoShardsApplyEveryEntryOnce(t *testing.T) {
 				t.Fatalf("transaction %d ran an unexpected statement: %q", txn, s)
 			}
 		}
-		require.Equal(t, []string{own.Query, theirs.Query}, merges, "transaction %d", txn)
+		require.Len(t, merges, 1, "transaction %d", txn)
+		require.Contains(t, merges[0], "FROM @flow_v1/ (PATTERN => '"+stagedDirsPattern([]string{lowerDir, upperDir})+"')")
+		require.Contains(t, merges[0], "LEAST(")
+		require.Contains(t, merges[0], "GREATEST(")
 		require.Len(t, truncations, map[bool]int{true: 1}[txn == 1], "transaction %d", txn)
 		require.ElementsMatch(t, []string{"REMOVE " + lowerDir, "REMOVE " + upperDir}, removes)
 
@@ -389,6 +430,76 @@ func TestTwoShardsApplyEveryEntryOnce(t *testing.T) {
 		require.JSONEq(t, drainedStagedState, state, "transaction %d", txn)
 		require.Empty(t, primary.state.StagedFile)
 		require.Empty(t, peer.state.StagedFile)
+	}
+}
+
+func TestCombineBounds(t *testing.T) {
+	var keys = stagedTable(t, "a_table.v1").Keys
+	var bounded = func(lower, upper string) *stateStagedFile {
+		return &stateStagedFile{Bounds: []mergeBoundLiterals{{Lower: lower, Upper: upper}}}
+	}
+
+	var got = combineBounds(keys, []*stateStagedFile{bounded("1", "5"), bounded("10", "20"), bounded("1", "20")})
+	require.Equal(t, "LEAST(1::INTEGER, 10::INTEGER)", got[0].LiteralLower)
+	require.Equal(t, "GREATEST(5::INTEGER, 20::INTEGER)", got[0].LiteralUpper)
+
+	got = combineBounds(keys, []*stateStagedFile{bounded("1", "5"), bounded("1", "20")})
+	require.Equal(t, "1", got[0].LiteralLower)
+	require.Equal(t, "GREATEST(5::INTEGER, 20::INTEGER)", got[0].LiteralUpper)
+
+	got = combineBounds(keys, []*stateStagedFile{bounded("1", "5"), {Bounds: []mergeBoundLiterals{{}}}})
+	require.Empty(t, got[0].LiteralLower)
+	require.Empty(t, got[0].LiteralUpper)
+
+	require.Nil(t, combineBounds(keys, []*stateStagedFile{bounded("1", "5"), bounded("10", "20")})[0].Ranges)
+
+	var ranged = func(ranges ...[2]string) *stateStagedFile {
+		return &stateStagedFile{Bounds: []mergeBoundLiterals{{Lower: ranges[0][0], Upper: ranges[len(ranges)-1][1], Ranges: ranges}}}
+	}
+	var rangesOf = func(items ...*stateStagedFile) [][2]string {
+		var out [][2]string
+		for _, r := range combineBounds(keys, items)[0].Ranges {
+			out = append(out, [2]string{r.LiteralLower, r.LiteralUpper})
+		}
+		return out
+	}
+
+	// Ranges that overlap or repeat become one, and an item without ranges
+	// adds its whole bound.
+	var split = ranged([2]string{"'c'", "'e'"}, [2]string{"'m'", "'p'"})
+	got = combineBounds(keys, []*stateStagedFile{bounded("'a'", "'b'"), split, split, ranged([2]string{"'d'", "'f'"}, [2]string{"'o'", "'o'"})})
+	require.Equal(t, "LEAST('a'::INTEGER, 'c'::INTEGER, 'd'::INTEGER)", got[0].LiteralLower)
+	require.Equal(t, "GREATEST('b'::INTEGER, 'p'::INTEGER, 'o'::INTEGER)", got[0].LiteralUpper)
+	require.Equal(t, []sql.MergeRange{{LiteralLower: "'a'", LiteralUpper: "'b'"}, {LiteralLower: "'c'", LiteralUpper: "'f'"}, {LiteralLower: "'m'", LiteralUpper: "'p'"}}, got[0].Ranges)
+
+	// Keys compare unquoted: "it's" sorts before "it0", though its literal
+	// sorts after.
+	require.Equal(t, [][2]string{{"'a'", "'it''s'"}, {"'it0'", "'z'"}},
+		rangesOf(ranged([2]string{"'a'", "'it''s'"}, [2]string{"'y'", "'z'"}), ranged([2]string{"'it0'", "'y'"})))
+
+	// Ranges that cover everything between them leave no split.
+	require.Nil(t, rangesOf(ranged([2]string{"'a'", "'c'"}, [2]string{"'x'", "'z'"}), bounded("'b'", "'y'")))
+
+	// Past the most ranges of a bound, the narrowest gaps close.
+	var many []*stateStagedFile
+	for _, c := range "acegikmoqs" {
+		many = append(many, ranged([2]string{"'" + string(c) + "'", "'" + string(c) + "'"}, [2]string{"'" + string(c) + "z'", "'" + string(c) + "z'"}))
+	}
+	var capped = rangesOf(many...)
+	require.Len(t, capped, 8)
+	require.Equal(t, "'a'", capped[0][0])
+	require.Equal(t, "'sz'", capped[7][1])
+}
+
+func TestUnquoteLiteral(t *testing.T) {
+	for _, s := range []string{"", "plain", "it's", `a\b`, `\'`, `'\`, `\\''`, `''\\`, "2026-11-20"} {
+		var got, ok = unquoteLiteral(testDialect.Literal(s))
+		require.True(t, ok, s)
+		require.Equal(t, s, got)
+	}
+	for _, literal := range []string{"", "'", "5", "'a", "a'", "NULL"} {
+		var _, ok = unquoteLiteral(literal)
+		require.False(t, ok, literal)
 	}
 }
 
@@ -403,4 +514,41 @@ func TestAcknowledgeRejectsResetPatch(t *testing.T) {
 	update, err := stagedTransactor(t, upperRangeKey, "a_table.v1").Acknowledge(context.Background(), reset, nil)
 	require.NoError(t, err)
 	require.Nil(t, update)
+}
+
+func TestCombineBoundsOfStagedKeys(t *testing.T) {
+	table, err := sql.ResolveTable(sql.TableShape{
+		Path: sql.TablePath{"a_table"},
+		Keys: []sql.Projection{
+			{Projection: pf.Projection{Field: "name", Ptr: "/name", IsPrimaryKey: true,
+				Inference: pf.Inference{Types: []string{"string"}, Exists: pf.Inference_MUST}}},
+			{Projection: pf.Projection{Field: "ts", Ptr: "/ts", IsPrimaryKey: true,
+				Inference: pf.Inference{Types: []string{"string"}, String_: &pf.Inference_String{Format: "date-time"}, Exists: pf.Inference_MUST}}},
+		},
+	}, testDialect)
+	require.NoError(t, err)
+
+	// staged is the entry of a shard that stored the given keys.
+	var staged = func(keys ...[]any) *stateStagedFile {
+		var builder = sql.NewMergeBoundsBuilder(table.Keys, testDialect.Literal)
+		for _, key := range keys {
+			var converted []any
+			for i, v := range key {
+				c, err := table.Keys[i].Converter(v)
+				require.NoError(t, err)
+				converted = append(converted, c)
+			}
+			builder.NextKey(converted)
+		}
+		return &stateStagedFile{Bounds: boundsLiterals(builder.Build())}
+	}
+
+	var got = combineBounds(table.Keys, []*stateStagedFile{
+		staged([]any{"a", "2026-01-01T00:00:00Z"}, []any{"c", "2026-01-02T00:00:00Z"}),
+		staged([]any{"m", "2026-02-01T00:00:00Z"}, []any{"z", "2026-02-02T00:00:00Z"}),
+	})
+	require.Equal(t, []string{"LEAST('a'::TEXT, 'm'::TEXT)", "GREATEST('c'::TEXT, 'z'::TEXT)"},
+		[]string{got[0].LiteralLower, got[0].LiteralUpper})
+	require.Equal(t, []string{"LEAST('2025-12-31'::TEXT, '2026-01-31'::TEXT)", "GREATEST('2026-01-04'::TEXT, '2026-02-04'::TEXT)"},
+		[]string{got[1].LiteralLower, got[1].LiteralUpper})
 }

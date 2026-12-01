@@ -936,12 +936,12 @@ func (d *transactor) buildState(ctx context.Context, runtimeCheckpoint *protocol
 				Round:     round,
 				Rows:      rows,
 			}
-			if d.rangeKey != stateFullRangeKey {
+			if d.rangeKey == stateFullRangeKey {
+				d.commitProfile.SetBounds(idx, bounds)
+			} else {
 				item.Bounds = boundsLiterals(bounds)
 			}
 			d.stage(&patch, stateKey, item)
-			d.commitProfile.SetBounds(idx, bounds)
-			d.commitProfile.SetBounds(idx, bounds)
 		}
 
 		if !b.store.copyStage.started {
@@ -1509,7 +1509,7 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 // staged is positive. A result that can't be read is logged and skipped; only
 // the query itself can fail the commit.
 func (d *transactor) runStoreQuery(ctx context.Context, item *stateStagedFile, query string, staged int64, binding int, path []string) error {
-	isMerge := strings.HasPrefix(query, "\nMERGE INTO")
+	isMerge := isMergeQuery(query)
 
 	var queryCtx, trace = d.commitProfile.Trace(ctx, binding, boilerplate.StatementKind(query))
 	rows, err := d.db.QueryContext(queryCtx, query)
