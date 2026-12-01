@@ -1,7 +1,6 @@
 package connector
 
 import (
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -44,7 +43,7 @@ func TestFlushDeltaUpdatesExempt(t *testing.T) {
 	require.Equal(t, map[int]time.Time{}, d.truncations)
 }
 
-func TestCheckpointCarriesTruncation(t *testing.T) {
+func TestStateCarriesTruncation(t *testing.T) {
 	var boundary = time.Date(2026, 9, 29, 0, 0, 0, 100, time.UTC)
 	var newBinding = func(stateKey string) *binding {
 		var b = &binding{target: sql.Table{StateKey: stateKey, Identifier: stateKey}}
@@ -54,26 +53,18 @@ func TestCheckpointCarriesTruncation(t *testing.T) {
 	}
 	var d = &transactor{
 		bindings:    []*binding{newBinding("truncated"), newBinding("untouched")},
-		cp:          make(checkpoint),
+		rangeKey:    fullRangeKey,
+		primary:     true,
 		truncations: map[int]time.Time{0: boundary},
 	}
 
-	cpJSON, err := d.buildDriverCheckpoint(t.Context(), nil, 7)
+	stateJSON, err := d.buildState(t.Context(), nil, 7)
 	require.NoError(t, err)
 	require.Nil(t, d.truncations)
 
-	// A binding that stored nothing still gets an item carrying the boundary,
-	// and an item without one stays readable by builds that predate it.
-	var got map[string]map[string]any
-	require.NoError(t, json.Unmarshal(cpJSON, &got))
-	require.Equal(t, map[string]map[string]any{
-		"truncated": {
-			"Table": "truncated", "Query": "", "StagedDir": "", "StreamBlobs": nil,
-			"PipeName": "", "PipeFiles": nil, "Version": "", "EncryptionKey": "",
-			"Round": float64(7), "Rows": float64(0),
-			"TruncateBefore": "2026-09-29T00:00:00.0000001Z",
-		},
-	}, got)
+	// A binding that stored nothing still gets an entry carrying the boundary.
+	require.JSONEq(t, `{"$stagedFile":{"truncated":{"00000000-ffffffff":{
+		"Table":"truncated","Round":7,"TruncateBefore":"2026-09-29T00:00:00.0000001Z"}}}}`, string(stateJSON))
 }
 
 func TestMergeBoundsCoverOnlyTheirRound(t *testing.T) {
@@ -88,7 +79,8 @@ func TestMergeBoundsCoverOnlyTheirRound(t *testing.T) {
 	b.store.mergeBounds = sql.NewMergeBoundsBuilder(b.target.Keys, testDialect.Literal)
 	var d = &transactor{
 		bindings:  []*binding{b},
-		cp:        make(checkpoint),
+		rangeKey:  fullRangeKey,
+		primary:   true,
 		templates: testTemplates,
 		profiler:  newQueryProfiler(nil, []*binding{b}),
 	}
@@ -96,14 +88,14 @@ func TestMergeBoundsCoverOnlyTheirRound(t *testing.T) {
 	var staged = func(started bool) *stagedFile {
 		return &stagedFile{started: started, finished: started, group: &errgroup.Group{}}
 	}
-	var round = func(copied bool, merged ...string) *checkpointItem {
+	var round = func(copied bool, merged ...string) *stateStagedFile {
 		b.store.mergeStage, b.store.copyStage = staged(len(merged) > 0), staged(copied)
 		for _, k := range merged {
 			b.store.mergeBounds.NextKey([]any{k})
 		}
-		_, err := d.buildDriverCheckpoint(t.Context(), nil, 0)
+		_, err := d.buildState(t.Context(), nil, 0)
 		require.NoError(t, err)
-		return d.cp["t"]
+		return d.state.StagedFile["t"][fullRangeKey]
 	}
 
 	require.Contains(t, round(true, "a", "z").CopyQuery, "COPY INTO")
@@ -111,4 +103,36 @@ func TestMergeBoundsCoverOnlyTheirRound(t *testing.T) {
 	var merge = round(false, "m").Query
 	require.Contains(t, merge, "MERGE INTO")
 	require.Contains(t, merge, "l.ID >= 'm' AND l.ID <= 'm'")
+}
+
+// A shard that covers part of the key range records the bounds of its MERGE
+// INTO in the entry, and the shard that covers all of it does not.
+func TestMergeBoundsRecordedByPartialRangeShard(t *testing.T) {
+	var key = sql.Column{
+		Projection: sql.Projection{Projection: pf.Projection{
+			Field:     "id",
+			Inference: pf.Inference{Types: []string{"string"}, Exists: pf.Inference_MUST},
+		}},
+		Identifier: "ID",
+	}
+	var staged = func(rangeKey string) *stateStagedFile {
+		var b = &binding{target: sql.Table{StateKey: "t", Identifier: "T", Keys: []sql.Column{key}}}
+		b.store.mergeBounds = sql.NewMergeBoundsBuilder(b.target.Keys, testDialect.Literal)
+		b.store.mergeStage = &stagedFile{started: true, finished: true, group: &errgroup.Group{}}
+		b.store.copyStage = &stagedFile{group: &errgroup.Group{}}
+		b.store.mergeBounds.NextKey([]any{"m"})
+		var d = &transactor{
+			bindings:  []*binding{b},
+			rangeKey:  rangeKey,
+			primary:   true,
+			templates: testTemplates,
+			profiler:  newQueryProfiler(nil, []*binding{b}),
+		}
+		_, err := d.buildState(t.Context(), nil, 0)
+		require.NoError(t, err)
+		return d.state.StagedFile["t"][rangeKey]
+	}
+
+	require.Empty(t, staged(fullRangeKey).Bounds)
+	require.Equal(t, []mergeBoundLiterals{{Lower: "'m'", Upper: "'m'"}}, staged(lowerRangeKey).Bounds)
 }

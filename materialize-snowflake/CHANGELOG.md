@@ -1,10 +1,27 @@
 # materialize-snowflake
 
+## 2026-12-02
+
+### Added
+- Tasks can run on more than one shard with bindings that stage files. The
+  shard whose key range begins at zero applies every shard's staged files,
+  and combines the shards' MERGE INTO statements into one per table.
+
+### Fixed
+- Tasks that run on more than one shard now fail at startup only if a
+  delta-updates binding writes through `snowpipe_streaming` or Snowpipe.
+
 ## 2026-12-01
 
 ### Changed
 - Logging in to Snowflake now gives up after a minute instead of 5, so an
   unreachable account is reported sooner.
+- The connector stores its state in a new layout, which it migrates to at the
+  first transaction after the upgrade. Do not pin a task to an older image
+  after it has run on this one. The older image cannot read the new layout, so
+  it skips work that was staged but not yet applied, and high-performance
+  Snowpipe Streaming channels start over, skipping documents. Moving the task
+  back to a newer image then fails at startup.
 
 ## 2026-11-30
 

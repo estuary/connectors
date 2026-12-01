@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 
 	m "github.com/estuary/connectors/go/materialize"
@@ -77,22 +78,18 @@ func requireStreamingV2Runtime(spec *pf.MaterializationSpec, stateJson json.RawM
 	if len(stateJson) == 0 {
 		return nil
 	}
-	var cp checkpoint
-	if err := json.Unmarshal(stateJson, &cp); err != nil {
+	state, _, err := decodeState(stateJson, streamV2Range{keyEnd: math.MaxUint32})
+	if err != nil {
 		return nil
 	}
 
 	for _, binding := range spec.Bindings {
-		var item = cp[binding.StateKey]
-		if item == nil {
-			continue
-		}
-		var channels = item.StreamV2.channelNames()
+		var channels = state.StreamingV2[binding.StateKey].channelNames()
 		if len(channels) == 0 {
 			continue
 		}
 		return fmt.Errorf(
-			"the task's checkpoint still records the snowpipe_streaming_v2 channel(s) %s for %s, and this task is not running the v2 materialization runtime: dropping them requires that runtime, so add %q to the task's shards.flags, or restore %q to the endpoint configuration's feature_flags",
+			"the task's connector state still records the snowpipe_streaming_v2 channel(s) %s for %s, and this task is not running the v2 materialization runtime: dropping them requires that runtime, so add %q to the task's shards.flags, or restore %q to the endpoint configuration's feature_flags",
 			strings.Join(channels, ", "), strings.Join(binding.ResourcePath, "."), boilerplate.RuntimeV2FlagName, flagSnowpipeStreamingV2,
 		)
 	}
