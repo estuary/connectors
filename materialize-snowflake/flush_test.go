@@ -54,6 +54,7 @@ func TestStateCarriesTruncation(t *testing.T) {
 	var d = &transactor{
 		bindings:    []*binding{newBinding("truncated"), newBinding("untouched")},
 		rangeKey:    fullRangeKey,
+		primary:     true,
 		truncations: map[int]time.Time{0: boundary},
 	}
 
@@ -79,6 +80,7 @@ func TestMergeBoundsCoverOnlyTheirRound(t *testing.T) {
 	var d = &transactor{
 		bindings:  []*binding{b},
 		rangeKey:  fullRangeKey,
+		primary:   true,
 		templates: testTemplates,
 		profiler:  newQueryProfiler(nil, []*binding{b}),
 	}
@@ -122,6 +124,7 @@ func TestMergeBoundsRecordedByPartialRangeShard(t *testing.T) {
 		var d = &transactor{
 			bindings:  []*binding{b},
 			rangeKey:  rangeKey,
+			primary:   true,
 			templates: testTemplates,
 			profiler:  newQueryProfiler(nil, []*binding{b}),
 		}

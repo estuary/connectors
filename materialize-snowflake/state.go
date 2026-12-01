@@ -222,6 +222,26 @@ func decodeState(doc json.RawMessage, shard streamV2Range) (connectorState, map[
 	return state, legacy, nil
 }
 
+// decodePatchStagedFile strictly decodes the staged-file section of a state
+// merge patch, in which a nil entry is one the patch clears.
+func decodePatchStagedFile(patch json.RawMessage) (shardedEntries[stateStagedFile], error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(patch, &top); err != nil {
+		return nil, err
+	}
+	var raw, ok = top["$stagedFile"]
+	if !ok {
+		return nil, nil
+	}
+	var entries shardedEntries[stateStagedFile]
+	var dec = json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&entries); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
 // splitLegacy adds a flat-layout item to the sections, except what they
 // already hold for its state key. It adds the item's pending work only when
 // withPending is set.
