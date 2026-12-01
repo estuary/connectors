@@ -108,5 +108,5 @@ class InventoryLevels(ShopifyGraphQLResource):
 
                 current_inventory_level[SCHEDULED_CHANGES_KEY].append(record)
 
-            if current_inventory_level:
-                yield current_inventory_level
+        if current_inventory_level:
+            yield current_inventory_level
