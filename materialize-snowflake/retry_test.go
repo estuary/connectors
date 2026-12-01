@@ -75,6 +75,28 @@ func TestClassifyEndpointConnect(t *testing.T) {
 	}
 }
 
+func TestClassifyStream(t *testing.T) {
+	var response = func(status int) error {
+		return fmt.Errorf("error opening channel with a non-error status code: %w", &streamResponseError{StatusCode: status, err: errors.New("failed to POST")})
+	}
+	for _, tt := range []struct {
+		name string
+		err  error
+		want retry.Outcome
+	}{
+		{"429", response(http.StatusTooManyRequests), retry.Retryable},
+		{"503", response(http.StatusServiceUnavailable), retry.Ambiguous},
+		{"400", response(http.StatusBadRequest), retry.Fatal},
+		{"transient status code", fmt.Errorf("request returned error code: %w", getErrorByCode(10)), retry.Ambiguous},
+		{"other status code", fmt.Errorf("request returned error code: %w", getErrorByCode(4)), retry.Fatal},
+		{"refused connection", fmt.Errorf("failed to POST x: %w", &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}), retry.Retryable},
+		{"reset connection", fmt.Errorf("failed to POST x: %w", &net.OpError{Op: "read", Err: syscall.ECONNRESET}), retry.Ambiguous},
+		{"cancelled", context.Canceled, retry.Fatal},
+	} {
+		require.Equal(t, tt.want, classifyStream(tt.err), tt.name)
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

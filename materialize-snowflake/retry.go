@@ -74,10 +74,46 @@ func classifyPipeVisible(err error) retry.Outcome {
 	return retry.Fatal
 }
 
+// streamRetry retries Snowpipe Streaming requests that leave the same result
+// when repeated: configuring the client, and opening or dropping a channel.
+var streamRetry = retry.Policy{
+	Classify:       classifyStream,
+	RetryAmbiguous: true,
+	MaxAttempts:    6,
+	InitialBackoff: time.Second,
+	MaxBackoff:     30 * time.Second,
+	Jitter:         0.5,
+}
+
+// streamWriteRetry retries registering a blob only when Snowflake did not
+// receive the request or refused it, since a repeat of one it acted on would
+// register the blob twice.
+var streamWriteRetry = retry.Policy{
+	Classify:       classifyStream,
+	MaxAttempts:    6,
+	InitialBackoff: time.Second,
+	MaxBackoff:     30 * time.Second,
+	Jitter:         0.5,
+}
+
+// classifyStream classifies a failed Snowpipe Streaming request. Snowflake
+// asks for a request that failed with status code 10 to be retried, but may
+// have acted on part of it.
+func classifyStream(err error) retry.Outcome {
+	if resErr, ok := errors.AsType[*streamResponseError](err); ok {
+		return retry.HTTPStatus(resErr.StatusCode)
+	} else if errors.Is(err, ErrTemporary) {
+		return retry.Ambiguous
+	}
+	return retry.Network(err)
+}
+
 // tokenPersistedRetry polls a Snowpipe Streaming channel until it has
-// persisted the offset token of the last file registered to it.
+// persisted the offset token of the last file registered to it. Polling only
+// reads the channel's status, so ambiguous failures are retried too.
 var tokenPersistedRetry = retry.Policy{
 	Classify:       classifyTokenPersisted,
+	RetryAmbiguous: true,
 	MaxElapsed:     5 * time.Minute,
 	InitialBackoff: 100 * time.Millisecond,
 	MaxBackoff:     2 * time.Second,
@@ -87,10 +123,10 @@ var tokenPersistedRetry = retry.Policy{
 var errTokenNotPersisted = errors.New("channel offset token not persisted yet")
 
 func classifyTokenPersisted(err error) retry.Outcome {
-	if errors.Is(err, errTokenNotPersisted) || errors.Is(err, ErrTemporary) {
+	if errors.Is(err, errTokenNotPersisted) {
 		return retry.Retryable
 	}
-	return retry.Fatal
+	return classifyStream(err)
 }
 
 // streamV2CommitRetry polls Snowpipe Streaming channels until they commit the
