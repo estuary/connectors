@@ -31,6 +31,8 @@ func classPropertyTypes(class *models.Class) map[string][]string {
 	return types
 }
 
+// TestClassSchema guards the Weaviate class built from a collection schema: property types, no
+// vectorizer, a skipped index without a vector field, and cosine distance plus dimensions with one.
 func TestClassSchema(t *testing.T) {
 	res := resource{Collection: "Articles"}
 	schema, err := collectionSchema(pf.CollectionSpec{WriteSchemaJson: json.RawMessage(articlesSchema)}, res)
@@ -52,6 +54,8 @@ func TestClassSchema(t *testing.T) {
 	require.Equal(t, map[string]any{"distance": "cosine"}, schema.class(res).VectorIndexConfig)
 }
 
+// TestPropertyTypesAndValues guards the JSON-to-Weaviate type mapping and document conversion:
+// nulls and top-level _meta are dropped, nested _meta is kept, mismatched values are rejected.
 func TestPropertyTypesAndValues(t *testing.T) {
 	res := resource{Collection: "Documents"}
 	schema, err := collectionSchema(pf.CollectionSpec{WriteSchemaJson: json.RawMessage(`{
@@ -88,6 +92,8 @@ func TestPropertyTypesAndValues(t *testing.T) {
 	}
 }
 
+// TestInvalidPropertySchemas guards that reserved or invalid property names, and field schemas
+// Weaviate cannot store (mixed types, untyped, nested arrays, empty objects), are rejected.
 func TestInvalidPropertySchemas(t *testing.T) {
 	for _, name := range []string{"id", "_id", "_additional", "Uppercase", "contains space", "with-dash", "7start", "café", ""} {
 		t.Run(name, func(t *testing.T) {
@@ -107,6 +113,8 @@ func TestInvalidPropertySchemas(t *testing.T) {
 	}
 }
 
+// TestSuppliedVectors guards that supplied vectors must be finite numbers of the expected length,
+// that the length stays fixed across documents, and that the vector field selects a number array.
 func TestSuppliedVectors(t *testing.T) {
 	res := resource{Collection: "Vectors", VectorField: "/embedding"}
 	schema, err := collectionSchema(pf.CollectionSpec{WriteSchemaJson: json.RawMessage(embeddingsSchema)}, res)
@@ -135,6 +143,8 @@ func TestSuppliedVectors(t *testing.T) {
 	require.Equal(t, json.Number("1"), pointerValue(map[string]any{"a/b": map[string]any{"c~d": []any{json.Number("1")}}}, "/a~1b/c~0d/0"))
 }
 
+// TestNestedUpdates guards that nested fields keep their exact type and that a new nested field
+// fails with a backfill error, since Weaviate cannot add nested fields reliably.
 func TestNestedUpdates(t *testing.T) {
 	field := func(name, dataType string, children ...*models.NestedProperty) *models.NestedProperty {
 		return &models.NestedProperty{Name: name, DataType: []string{dataType}, NestedProperties: children}
@@ -175,6 +185,8 @@ func TestNestedUpdates(t *testing.T) {
 	}
 }
 
+// TestApplyLifecycle guards Apply across schema changes: new top-level fields are added in place,
+// incompatible types and vector settings fail, and a backfill drops the class and its objects.
 func TestApplyLifecycle(t *testing.T) {
 	ctx := context.Background()
 	fixture, spec := newRestFixture(t), fixtureSpec(t)
@@ -214,6 +226,8 @@ func TestApplyLifecycle(t *testing.T) {
 	require.Contains(t, fixture.calls, "DELETE /v1/schema/FactoryArticles")
 }
 
+// TestApplyNestedProperties guards that a new nested field is refused by Validate, Apply and Store
+// with a backfill error, and that only schema reads reach Weaviate, leaving classes and data as is.
 func TestApplyNestedProperties(t *testing.T) {
 	for _, tc := range []struct {
 		name, schema, before, fieldPath string
@@ -271,6 +285,8 @@ func TestApplyNestedProperties(t *testing.T) {
 	}
 }
 
+// TestApplyPropertyConflict guards that a failed property add (422 conflict) leaves the class and
+// objects untouched even on retry, and that only an explicit backfill recreates the collection.
 func TestApplyPropertyConflict(t *testing.T) {
 	ctx := t.Context()
 	fixture, spec := newRestFixture(t), fixtureSpec(t)
@@ -319,6 +335,8 @@ func TestApplyPropertyConflict(t *testing.T) {
 	require.Equal(t, classPropertyTypes(want.class(resource{Collection: "FactoryArticles"})), classPropertyTypes(fixture.classes["FactoryArticles"]))
 }
 
+// TestLinkedSpecifications guards that bindings pointing at linked collections by index still
+// apply and open, without mutating the caller's specification.
 func TestLinkedSpecifications(t *testing.T) {
 	fixture, spec := newRestFixture(t), fixtureSpec(t)
 	for i, binding := range spec.Bindings {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -80,6 +81,8 @@ func parseSchema(raw map[string]any, root map[string]any, path string, refs []st
 		}
 	}
 	types = slices.DeleteFunc(types, func(t string) bool { return t == "null" })
+	// A type of only "null" becomes a placeholder: Weaviate has no null data
+	// type, so class() leaves it out, and value() drops its null values.
 	if len(types) == 0 && raw["type"] != nil {
 		return &propertySchema{dataType: "null"}, nil
 	} else if len(types) != 1 {
@@ -102,6 +105,9 @@ func parseSchema(raw map[string]any, root map[string]any, path string, refs []st
 			if path == "" && name == "_meta" {
 				continue
 			}
+			// Weaviate rejects id, _id and _additional as property names (its
+			// reservedPropertyNames list). We refuse them at every level, including
+			// nested ones, which is stricter than Weaviate.
 			if !propertyNamePattern.MatchString(name) || name == "id" || name == "_id" || name == "_additional" {
 				return nil, fmt.Errorf("invalid or reserved property name %q at %q", name, path)
 			}
@@ -115,6 +121,8 @@ func parseSchema(raw map[string]any, root map[string]any, path string, refs []st
 			}
 			out.properties[name] = parsed
 		}
+		// Weaviate rejects an object or object[] property with no nested properties,
+		// and fields typed only "null" do not count, since class() leaves them out.
 		if path != "" && len(out.nestedProperties()) == 0 {
 			return nil, fmt.Errorf("object property %q must declare non-null nested properties", path)
 		}
@@ -131,6 +139,8 @@ func parseSchema(raw map[string]any, root map[string]any, path string, refs []st
 		}
 		out.dataType, out.items = parsed.dataType+"[]", parsed
 		out.properties = parsed.properties
+		// minItems == maxItems fixes the vector length (enforced by
+		// checkVectorChange and binding.object).
 		if minItems, ok := raw["minItems"].(float64); ok && minItems > 0 && raw["maxItems"] == minItems {
 			out.dimensions = int(minItems)
 		}
@@ -151,6 +161,65 @@ func (s *propertySchema) nestedProperties() []*models.NestedProperty {
 		}
 	}
 	return properties
+}
+
+// value checks a decoded document value against the schema and returns what
+// is sent to Weaviate. Null object properties are left out of the result.
+func (s *propertySchema) value(value any, path string) (any, error) {
+	if s.items != nil {
+		array, ok := value.([]any)
+		if ok {
+			out := make([]any, len(array))
+			for i, value := range array {
+				v, err := s.items.value(value, fmt.Sprintf("%s/%d", path, i))
+				if err != nil {
+					return nil, err
+				}
+				out[i] = v
+			}
+			return out, nil
+		}
+	} else {
+		switch s.dataType {
+		case "object":
+			if object, ok := value.(map[string]any); ok {
+				out := make(map[string]any, len(object))
+				for name, value := range object {
+					property, ok := s.properties[name]
+					if !ok {
+						return nil, fmt.Errorf("undeclared property %q", path+"/"+name)
+					} else if value == nil {
+						continue
+					}
+					converted, err := property.value(value, path+"/"+name)
+					if err != nil {
+						return nil, err
+					}
+					out[name] = converted
+				}
+				return out, nil
+			}
+		case "text":
+			if _, ok := value.(string); ok {
+				return value, nil
+			}
+		case "boolean":
+			if _, ok := value.(bool); ok {
+				return value, nil
+			}
+		case "int", "number":
+			if number, ok := value.(json.Number); ok {
+				if s.dataType == "int" {
+					if _, err := number.Int64(); err == nil {
+						return number, nil
+					}
+				} else if f, err := number.Float64(); err == nil && !math.IsInf(f, 0) && !math.IsNaN(f) {
+					return number, nil
+				}
+			}
+		}
+	}
+	return nil, fmt.Errorf("property %q does not match schema type %s", path, strings.TrimSuffix(s.dataType, "[]"))
 }
 
 func (s *propertySchema) class(res resource) *models.Class {

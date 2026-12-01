@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strings"
 
 	cerrors "github.com/estuary/connectors/go/connector-errors"
 	m "github.com/estuary/connectors/go/materialize"
@@ -141,6 +140,8 @@ func (d *materialization) UpdateResource(ctx context.Context, path []string, exi
 }
 
 func classUpdates(existing, desired *models.Class) ([]*models.Property, error) {
+	// Accept only the settings class() creates. Store sends its own vectors and
+	// no tenant, so other settings are refused here, before any data is written.
 	indexConfig, _ := existing.VectorIndexConfig.(map[string]any)
 	wantIndex := desired.VectorIndexConfig.(map[string]any)
 	skip, _ := indexConfig["skip"].(bool)
@@ -230,6 +231,10 @@ func (d *materialization) NewTransactor(ctx context.Context, req pm.Request_Open
 func (d *materialization) ListTestTasks(context.Context) ([]string, error) { return nil, nil }
 func (d *materialization) CleanupTestTask(context.Context, string) error   { return nil }
 
+// Only tests read snapshots. With two objects per page, the three objects in
+// TestSnapshotTestResource walk the "after" cursor.
+const snapshotPageSize = "2"
+
 func (d *materialization) SnapshotTestResource(ctx context.Context, path []string) ([]string, [][]any, error) {
 	if len(path) != 1 || !collectionNamePattern.MatchString(path[0]) {
 		return nil, nil, fmt.Errorf("invalid collection path %q", path)
@@ -238,14 +243,12 @@ func (d *materialization) SnapshotTestResource(ctx context.Context, path []strin
 	seen := make(map[string]bool)
 	after := ""
 	for {
-		// Use an explicit class parameter without the client's background version probe.
-		query := url.Values{"class": {path[0]}, "after": {after}, "limit": {"2"}, "include": {"vector"}}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(d.cfg.Endpoint, "/")+"/v1/objects?"+query.Encode(), nil)
+		// Use an explicit class parameter without the client's version probe.
+		query := url.Values{"class": {path[0]}, "after": {after}, "limit": {snapshotPageSize}, "include": {"vector"}}
+		req, err := d.cfg.newRequest(ctx, http.MethodGet, "/v1/objects?"+query.Encode())
 		if err != nil {
 			return nil, nil, err
 		}
-		req.Header.Set("Authorization", "Bearer "+d.cfg.ApiKey)
-		req.Header.Set("Content-Type", "application/json")
 		resp, err := d.httpClient.Do(req)
 		if err != nil {
 			return nil, nil, requestError(ctx, err)

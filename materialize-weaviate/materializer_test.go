@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestSnapshotTestResource guards cursor paging through every object with auth and the base path,
+// keeping large integers exact and returning an empty vector when an object has none.
 func TestSnapshotTestResource(t *testing.T) {
 	cfg := config{Endpoint: "http://weaviate.example.test/prefix/", ApiKey: "made-up-key"}
 	m, err := NewMaterializer(t.Context(), "test", cfg, nil)
@@ -52,6 +54,8 @@ func TestSnapshotTestResource(t *testing.T) {
 	}, rows)
 }
 
+// TestSnapshotFailures guards that snapshots fail on HTTP errors, bad JSON, null, id-less or
+// wrong-class objects, a repeated object that would page forever, bad paths and a canceled context.
 func TestSnapshotFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

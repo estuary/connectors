@@ -21,6 +21,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// TestIntegration guards end-to-end loads, updates, deletes and replays against a live Weaviate,
+// plus Apply schema changes: fields added, nested additions need a backfill, bad types refused.
 func TestIntegration(t *testing.T) {
 	if testing.Short() || (os.Getenv("WEAVIATE_INTEGRATION") != "yes" && os.Getenv("VERSION") != "local") {
 		t.Skip("set WEAVIATE_INTEGRATION=yes or VERSION=local to run the Compose integration tests")

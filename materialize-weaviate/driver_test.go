@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestSpecification guards the spec response, including the config schemas users see, against
+// unreviewed changes by comparing it to the saved snapshot.
 func TestSpecification(t *testing.T) {
 	resp, err := driver{}.Spec(context.Background(), &pm.Request_Spec{})
 	require.NoError(t, err)
@@ -22,6 +24,8 @@ func TestSpecification(t *testing.T) {
 	cupaloy.SnapshotT(t, formatted)
 }
 
+// TestEndpointConfig guards endpoint checks: bad URLs, URLs carrying secrets, blank keys and
+// unknown fields are rejected without echoing secrets, and hard delete stays off by default.
 func TestEndpointConfig(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -59,6 +63,8 @@ func TestEndpointConfig(t *testing.T) {
 	}
 }
 
+// TestFeatureFlags guards config parsing of hardDelete and feature flags, and the default and
+// overridden values of truncate_after_backfill and retain_existing_data_on_backfill.
 func TestFeatureFlags(t *testing.T) {
 	cfg, err := resolveEndpointConfig(json.RawMessage(`{
 		"endpoint":"http://factory-weaviate:8080",
@@ -90,6 +96,8 @@ func TestFeatureFlags(t *testing.T) {
 	require.True(t, flags["retain_existing_data_on_backfill"])
 }
 
+// TestResourceConfig guards binding config: only capitalized ASCII collection names and valid JSON
+// Pointers pass, and every valid binding maps to its collection name with delta updates on.
 func TestResourceConfig(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -130,6 +138,8 @@ func TestResourceConfig(t *testing.T) {
 	}
 }
 
+// TestValidate guards binding checks: field constraints, linked collections, duplicate targets,
+// vectorField or vector size changes needing a new backfill, and clashing existing collections.
 func TestValidate(t *testing.T) {
 	d := newRestFixture(t).driver()
 	req := &pm.Request_Validate{
@@ -152,6 +162,7 @@ func TestValidate(t *testing.T) {
 		}},
 	}
 
+	// Keys and the root document are required; every other field is forbidden.
 	resp, err := d.Validate(context.Background(), req)
 	require.NoError(t, err)
 	require.Len(t, resp.Bindings, 1)
@@ -174,6 +185,8 @@ func TestValidate(t *testing.T) {
 		"_meta/op":      pm.Response_Validated_Constraint_FIELD_FORBIDDEN,
 	}, constraints)
 
+	// A binding that names its collection by index into LinkedCollections
+	// validates the same way, and a bad index is refused.
 	linkedReq := *req
 	linkedReq.LinkedCollections = []pf.CollectionSpec{req.Bindings[0].Collection}
 	linkedReq.Bindings = []*pm.Request_Validate_Binding{{
@@ -188,6 +201,7 @@ func TestValidate(t *testing.T) {
 	_, err = d.Validate(context.Background(), &linkedReq)
 	require.ErrorContains(t, err, "missing source collection")
 
+	// A second binding without a vectorField.
 	req.Bindings = append(req.Bindings, &pm.Request_Validate_Binding{
 		ResourceConfigJson: json.RawMessage(`{"collection":"FactoryArticles"}`),
 		Collection:         req.Bindings[0].Collection,
@@ -198,6 +212,8 @@ func TestValidate(t *testing.T) {
 	require.Equal(t, []string{"FactoryArticles"}, resp.Bindings[1].ResourcePath)
 	require.True(t, resp.Bindings[1].DeltaUpdates)
 
+	// Changing vectorField needs a backfill: the new binding's backfill count
+	// must be higher than the last one's.
 	last := &pf.MaterializationSpec_Binding{
 		ResourcePath:       []string{"FactoryEmbeddings"},
 		ResourceConfigJson: json.RawMessage(`{"collection":"FactoryEmbeddings","vectorField":"/embedding_v1"}`),
@@ -213,6 +229,7 @@ func TestValidate(t *testing.T) {
 	_, err = d.Validate(context.Background(), req)
 	require.ErrorContains(t, err, `collection "FactoryEmbeddings" cannot change vectorField without a backfill`)
 
+	// Changing fixed vector dimensions (minItems == maxItems) also needs a backfill.
 	last.Backfill = 0
 	last.ResourceConfigJson = req.Bindings[0].ResourceConfigJson
 	req.LastMaterialization.LinkedCollections = []pf.CollectionSpec{{WriteSchemaJson: json.RawMessage(embeddingsSchema)}}
@@ -227,6 +244,7 @@ func TestValidate(t *testing.T) {
 	require.NoError(t, err)
 	req.LastMaterialization = nil
 
+	// Two bindings may not write to one Weaviate collection.
 	req.Bindings = append(req.Bindings, req.Bindings[0])
 	_, err = d.Validate(context.Background(), req)
 	require.ErrorContains(t, err, `duplicate destination collection "FactoryEmbeddings"`)

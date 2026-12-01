@@ -31,14 +31,21 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { re
 
 // Exercise the official client's HTTP requests without a network listener.
 type restFixture struct {
-	t             *testing.T
-	classes       map[string]*models.Class
-	objects       map[string]*models.Object
-	calls         []string
-	batches       []int
-	status        string
-	short         bool
-	errors        bool
+	t       *testing.T
+	classes map[string]*models.Class
+	objects map[string]*models.Object
+	calls   []string
+	batches []int
+
+	// Fault switches, set by TestBatchFailuresAndReplay unless noted.
+	// status replaces the last object's batch result status, and that object
+	// is not stored.
+	status string
+	// short drops the last batch result.
+	short bool
+	// errors adds an item error to every batch result.
+	errors bool
+	// propertyError fails every property add with a 422 (TestApplyPropertyConflict).
 	propertyError string
 }
 
@@ -68,14 +75,17 @@ func (s *restFixture) roundTrip(req *http.Request) (*http.Response, error) {
 	write := func(value any) { require.NoError(s.t, json.NewEncoder(w).Encode(value)) }
 	path := strings.TrimPrefix(req.URL.Path, "/v1/")
 	switch {
+	// GET /v1/meta: the client's version probe.
 	case path == "meta":
 		write(map[string]any{"version": "1.40.7"})
+	// POST /v1/schema: create a collection.
 	case path == "schema" && req.Method == http.MethodPost:
 		var class models.Class
 		require.NoError(s.t, json.NewDecoder(req.Body).Decode(&class))
 		require.NotContains(s.t, s.classes, class.Class)
 		s.classes[class.Class] = &class
 		write(class)
+	// /v1/schema/{class}: get or delete a collection; /properties adds a property.
 	case strings.HasPrefix(path, "schema/"):
 		name := strings.TrimPrefix(path, "schema/")
 		if strings.HasSuffix(name, "/properties") {
@@ -113,6 +123,7 @@ func (s *restFixture) roundTrip(req *http.Request) (*http.Response, error) {
 			require.Equal(s.t, http.MethodGet, req.Method)
 			write(class)
 		}
+	// POST /v1/batch/objects: upsert a batch, applying the fault switches.
 	case path == "batch/objects":
 		require.Equal(s.t, http.MethodPost, req.Method)
 		var body struct {
@@ -142,6 +153,7 @@ func (s *restFixture) roundTrip(req *http.Request) (*http.Response, error) {
 			results = results[:len(results)-1]
 		}
 		write(results)
+	// DELETE /v1/objects/{class}/{id}: hard delete; 404 when absent.
 	case strings.HasPrefix(path, "objects/"):
 		require.Equal(s.t, http.MethodDelete, req.Method, "Load must not read destination objects")
 		key := strings.TrimPrefix(path, "objects/")
@@ -243,6 +255,8 @@ func storeDocuments(ctx context.Context, transactor m.Transactor, requests ...pm
 	return err
 }
 
+// TestFirstLoad guards the first sync: stable object IDs, exact properties and vectors written
+// before the checkpoint, and a no-op re-Apply and replay that leave the same six objects.
 func TestFirstLoad(t *testing.T) {
 	ctx := context.Background()
 	fixture, spec := newRestFixture(t), fixtureSpec(t)
@@ -317,6 +331,8 @@ func TestFirstLoad(t *testing.T) {
 	require.Len(t, fixture.objects, 6)
 }
 
+// TestMissingCollection guards that a deleted Weaviate class fails its binding as missing while
+// other bindings still write, and that a later Apply recreates it and adds new properties.
 func TestMissingCollection(t *testing.T) {
 	ctx := t.Context()
 	fixture, spec := newRestFixture(t), fixtureSpec(t)
@@ -341,6 +357,8 @@ func TestMissingCollection(t *testing.T) {
 	require.Equal(t, []string{"text"}, classPropertyTypes(fixture.classes["FactoryArticles"])["newField"])
 }
 
+// TestBatchFailuresAndReplay guards that any failed, pending, errored or missing batch result
+// fails the Store, and that replaying the same documents after a restart writes them all.
 func TestBatchFailuresAndReplay(t *testing.T) {
 	for _, mode := range []string{"FAILED", "PENDING", "errors", "short"} {
 		t.Run(mode, func(t *testing.T) {
@@ -370,6 +388,8 @@ func TestBatchFailuresAndReplay(t *testing.T) {
 	}
 }
 
+// TestBoundedBatchesAndKeyOrder guards the 100-object batch limit and that repeated writes and
+// deletes of one key in a transaction apply in order, so the last document wins.
 func TestBoundedBatchesAndKeyOrder(t *testing.T) {
 	ctx := context.Background()
 	fixture, spec := newRestFixture(t), fixtureSpec(t)
@@ -398,6 +418,8 @@ func TestBoundedBatchesAndKeyOrder(t *testing.T) {
 	require.Len(t, fixture.objects, 205)
 }
 
+// TestMissingDeleteAndSoftDelete guards that hard deletes tolerate absent objects and honor _meta
+// op "d", and that soft deletes write the document, so vector bindings need the vector field.
 func TestMissingDeleteAndSoftDelete(t *testing.T) {
 	ctx := context.Background()
 	fixture, spec := newRestFixture(t), fixtureSpec(t)
@@ -419,6 +441,8 @@ func TestMissingDeleteAndSoftDelete(t *testing.T) {
 	require.Len(t, fixture.objects, 1)
 }
 
+// TestCancellationAndIteratorFailure guards that a canceled context stops writes with
+// context.Canceled, and that a stream ending without a commit request returns io.EOF.
 func TestCancellationAndIteratorFailure(t *testing.T) {
 	fixture, spec := newRestFixture(t), fixtureSpec(t)
 	d := fixture.driver()

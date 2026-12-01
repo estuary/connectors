@@ -9,7 +9,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"strings"
 	"time"
 
 	m "github.com/estuary/connectors/go/materialize"
@@ -21,6 +20,8 @@ import (
 	"github.com/weaviate/weaviate/entities/models"
 )
 
+// Objects per batch request; 100 follows materialize-pinecone and is not
+// tuned for Weaviate.
 const batchSize = 100
 
 type binding struct {
@@ -39,6 +40,8 @@ type transactor struct {
 	be         *m.BindingEvents
 }
 
+// No connector state: Store writes synchronously, so a restart may replay the
+// last transaction, which objectID and deleteObject make safe.
 func (t *transactor) UnmarshalState(json.RawMessage) error           { return nil }
 func (t *transactor) Flush(context.Context, map[int]time.Time) error { return nil }
 func (t *transactor) Acknowledge(context.Context, []json.RawMessage, []string) (*pf.ConnectorState, error) {
@@ -52,6 +55,9 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	return it.Err()
 }
 
+// Weaviate IDs must be UUIDs. A hash of collection and key makes a replayed
+// write overwrite the same object; the NUL keeps the two parts from running
+// together.
 func objectID(collection string, packedKey []byte) strfmt.UUID {
 	return strfmt.UUID(uuid.NewSHA1(uuid.NameSpaceURL, []byte(collection+"\x00"+hex.EncodeToString(packedKey))).String())
 }
@@ -86,8 +92,10 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 			return nil, b.schemaErr
 		}
 		id := objectID(b.resource.Collection, it.PackedKey)
-		// Batches are synchronous and contain each key at most once, preserving
-		// operation order even when the runtime supplies a key more than once.
+		// A batch holds one binding's objects, so flush can credit its rows to
+		// lastBinding. A repeated key also ends the batch: each request then carries
+		// a key at most once, and writes to that key apply in the order the runtime
+		// sent them instead of the server picking one copy within a batch.
 		if it.Binding != lastBinding || seen[id] {
 			if err := flush(); err != nil {
 				return nil, err
@@ -95,6 +103,9 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 			lastBinding = it.Binding
 		}
 
+		// With hardDelete on, the runtime's delete flag or _meta.op "d" in the
+		// document means delete. Flush first so an earlier pending write to this
+		// key cannot land after the delete.
 		if t.cfg.HardDelete && (it.Delete || gjson.GetBytes(it.RawJSON, "_meta.op").String() == "d") {
 			if err := flush(); err != nil {
 				return nil, err
@@ -138,18 +149,16 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 func (t *transactor) deleteObject(ctx context.Context, collection string, id strfmt.UUID) error {
 	// The client's deleter probes the server version with context.Background()
 	// and can fall back to an unqualified UUID path if the probe fails.
-	url := strings.TrimRight(t.cfg.Endpoint, "/") + "/v1/objects/" + collection + "/" + string(id)
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, url, nil)
+	req, err := t.cfg.newRequest(ctx, http.MethodDelete, "/v1/objects/"+collection+"/"+string(id))
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+t.cfg.ApiKey)
-	req.Header.Set("Content-Type", "application/json")
 	resp, err := t.httpClient.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	// 404 means already gone (a replayed delete, or never written).
 	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotFound {
 		_, err := io.Copy(io.Discard, resp.Body)
 		return err
@@ -161,7 +170,10 @@ func (t *transactor) sendBatch(ctx context.Context, objects []*models.Object) er
 	results, err := t.client.Batch().ObjectsBatcher().WithObjects(objects...).Do(ctx)
 	if err != nil {
 		return fmt.Errorf("upserting batch: %w", requestError(ctx, err))
-	} else if len(results) != len(objects) {
+	}
+	// The endpoint answers 200 even when objects fail and the client checks
+	// only that, so require one SUCCESS result per object, in order.
+	if len(results) != len(objects) {
 		return fmt.Errorf("batch returned %d results for %d objects", len(results), len(objects))
 	}
 	for i, result := range results {
@@ -224,63 +236,6 @@ func suppliedVector(value any) ([]float32, error) {
 		vector[i] = float32(f)
 	}
 	return vector, nil
-}
-
-func (s *propertySchema) value(value any, path string) (any, error) {
-	if s.items != nil {
-		array, ok := value.([]any)
-		if ok {
-			out := make([]any, len(array))
-			for i, value := range array {
-				v, err := s.items.value(value, fmt.Sprintf("%s/%d", path, i))
-				if err != nil {
-					return nil, err
-				}
-				out[i] = v
-			}
-			return out, nil
-		}
-	} else {
-		switch s.dataType {
-		case "object":
-			if object, ok := value.(map[string]any); ok {
-				out := make(map[string]any, len(object))
-				for name, value := range object {
-					property, ok := s.properties[name]
-					if !ok {
-						return nil, fmt.Errorf("undeclared property %q", path+"/"+name)
-					} else if value == nil {
-						continue
-					}
-					converted, err := property.value(value, path+"/"+name)
-					if err != nil {
-						return nil, err
-					}
-					out[name] = converted
-				}
-				return out, nil
-			}
-		case "text":
-			if _, ok := value.(string); ok {
-				return value, nil
-			}
-		case "boolean":
-			if _, ok := value.(bool); ok {
-				return value, nil
-			}
-		case "int", "number":
-			if number, ok := value.(json.Number); ok {
-				if s.dataType == "int" {
-					if _, err := number.Int64(); err == nil {
-						return number, nil
-					}
-				} else if f, err := number.Float64(); err == nil && !math.IsInf(f, 0) && !math.IsNaN(f) {
-					return number, nil
-				}
-			}
-		}
-	}
-	return nil, fmt.Errorf("property %q does not match schema type %s", path, strings.TrimSuffix(s.dataType, "[]"))
 }
 
 func (t *transactor) Destroy() { t.httpClient.CloseIdleConnections() }

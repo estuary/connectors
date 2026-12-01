@@ -79,6 +79,8 @@ func (c config) FeatureFlags() (string, map[string]common.FlagDefault) {
 var collectionNamePattern = regexp.MustCompile(`^[A-Z][A-Za-z0-9_]*$`)
 var jsonPointerPattern = regexp.MustCompile(`^(/([^~/]|~[01])*)*$`)
 
+// Weaviate's API still calls a collection a "class" (models.Class and the
+// "class" JSON field); both words mean the same thing here.
 type resource struct {
 	Collection  string `json:"collection" jsonschema:"title=Collection,pattern=^[A-Z][A-Za-z0-9_]*$" jsonschema_extras:"x-collection-name=true"`
 	VectorField string `json:"vectorField,omitempty" jsonschema:"title=Vector Field,pattern=^(/([^~/]|~[01])*)*$"`
@@ -110,7 +112,15 @@ func (r resource) Parameters() ([]string, bool, error) {
 	return []string{r.Collection}, true, nil
 }
 
+// driver is the connector entry point. Read the files in this order:
+// driver.go: config, resource, and Validate, Apply and Open checks;
+// materializer.go: applying specs (create, update and check collections);
+// schema.go: mapping source JSON schemas to Weaviate classes;
+// transactor.go: writing objects (batch upserts and deletes);
+// client.go: the Weaviate and HTTP clients, raw REST requests, error helpers.
 type driver struct {
+	// Test seam: nil in production. restFixture.driver (transactor_test.go)
+	// sets it to send HTTP requests to an in-memory fake Weaviate.
 	newMaterializer boilerplate.NewMaterializerFn[config, fieldConfig, resource, mappedType]
 }
 
@@ -172,11 +182,11 @@ func (d driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Res
 		}
 		destinations[res.Collection] = true
 
-		collection := req.BindingCollection(b)
-		if collection == nil {
+		source := req.BindingCollection(b)
+		if source == nil {
 			return nil, fmt.Errorf("missing source collection for destination %q", res.Collection)
 		}
-		schema, err := collectionSchema(*collection, res)
+		schema, err := collectionSchema(*source, res)
 		if err != nil {
 			return nil, fmt.Errorf("collection %q: %w", res.Collection, err)
 		}
@@ -184,7 +194,7 @@ func (d driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Res
 		resources = append(resources, res)
 
 		var constraints []*pm.Response_Validated_ProjectionConstraint
-		for _, projection := range collection.Projections {
+		for _, projection := range source.Projections {
 			constraint := (&materialization{}).NewConstraint(projection, true, fieldConfig{})
 			constraints = append(constraints, &pm.Response_Validated_ProjectionConstraint{
 				Field:      projection.Field,
@@ -217,41 +227,72 @@ func (d driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Res
 		existing := is.GetResource(paths[i])
 		last := boilerplate.FindLastBinding(paths[i], req.LastMaterialization)
 		if last != nil && b.Backfill <= last.Backfill {
-			previous, err := resolveResourceConfig(last.ResourceConfigJson)
-			if err != nil {
+			if err := checkVectorChange(req, last, resources[i], schemas[i]); err != nil {
 				return nil, err
-			} else if previous.VectorField != resources[i].VectorField {
-				return nil, fmt.Errorf("collection %q cannot change vectorField without a backfill", resources[i].Collection)
-			}
-			if previous.VectorField != "" {
-				collection := req.LastMaterialization.BindingCollection(last)
-				if collection == nil {
-					return nil, fmt.Errorf("missing previous source collection for destination %q", previous.Collection)
-				}
-				// A previous schema that no longer parses has no dimensions to compare.
-				if schema, err := collectionSchema(*collection, previous); err == nil {
-					before := schema.atPointer(previous.VectorField).dimensions
-					after := schemas[i].atPointer(previous.VectorField).dimensions
-					if before != 0 && after != 0 && before != after {
-						return nil, fmt.Errorf("collection %q cannot change vector dimensions without a backfill", previous.Collection)
-					}
-				}
 			}
 		}
 		if existing == nil || (last != nil && last.Backfill != b.Backfill) {
 			continue
-		} else if last == nil && !flags["allow_existing_tables_for_new_bindings"] {
-			return nil, fmt.Errorf("collection %q already exists for a new binding; enable allow_existing_tables_for_new_bindings to use it", resources[i].Collection)
 		}
-		if _, err := classUpdates(existing.Meta.(*models.Class), schemas[i].class(resources[i])); err != nil {
-			if last == nil {
-				return nil, fmt.Errorf("existing collection %q is not compatible with this new binding, so drop it in Weaviate or change the source schema: %w", resources[i].Collection, err)
-			}
+		if err := checkExistingCollection(existing, last, flags, resources[i], schemas[i]); err != nil {
 			return nil, err
 		}
 	}
 
 	return &pm.Response_Validated{Bindings: out}, nil
+}
+
+// checkVectorChange runs when a binding is not being backfilled. It refuses a
+// vectorField change, or a change in the vector length the source schema
+// fixes, since stored objects keep the vectors they were written with.
+func checkVectorChange(req *pm.Request_Validate, last *pf.MaterializationSpec_Binding, next resource, schema *propertySchema) error {
+	previous, err := resolveResourceConfig(last.ResourceConfigJson)
+	if err != nil {
+		return err
+	} else if err := vectorFieldUnchanged(previous, next); err != nil {
+		return err
+	}
+	if previous.VectorField == "" {
+		return nil
+	}
+	previousSource := req.LastMaterialization.BindingCollection(last)
+	if previousSource == nil {
+		return fmt.Errorf("missing previous source collection for destination %q", previous.Collection)
+	}
+	// A previous schema that no longer parses has no dimensions to compare.
+	if previousSchema, err := collectionSchema(*previousSource, previous); err == nil {
+		before := previousSchema.atPointer(previous.VectorField).dimensions
+		after := schema.atPointer(previous.VectorField).dimensions
+		if before != 0 && after != 0 && before != after {
+			return fmt.Errorf("collection %q cannot change vector dimensions without a backfill", previous.Collection)
+		}
+	}
+	return nil
+}
+
+// checkExistingCollection checks a collection that already exists in Weaviate
+// against this binding. Validate skips it when a backfill will recreate the
+// collection.
+func checkExistingCollection(existing *boilerplate.ExistingResource, last *pf.MaterializationSpec_Binding, flags map[string]bool, res resource, schema *propertySchema) error {
+	if last == nil && !flags["allow_existing_tables_for_new_bindings"] {
+		return fmt.Errorf("collection %q already exists for a new binding; enable allow_existing_tables_for_new_bindings to use it", res.Collection)
+	}
+	if _, err := classUpdates(existing.Meta.(*models.Class), schema.class(res)); err != nil {
+		if last == nil {
+			return fmt.Errorf("existing collection %q is not compatible with this new binding, so drop it in Weaviate or change the source schema: %w", res.Collection, err)
+		}
+		return err
+	}
+	return nil
+}
+
+// vectorFieldUnchanged is the rule Validate and Apply share: vectorField can
+// change only with a backfill.
+func vectorFieldUnchanged(previous, next resource) error {
+	if previous.VectorField != next.VectorField {
+		return fmt.Errorf("collection %q cannot change vectorField without a backfill", next.Collection)
+	}
+	return nil
 }
 
 func (d driver) Apply(ctx context.Context, req *pm.Request_Apply) (*pm.Response_Applied, error) {
@@ -273,9 +314,10 @@ func (d driver) Apply(ctx context.Context, req *pm.Request_Apply) (*pm.Response_
 		if err != nil {
 			return nil, err
 		}
+		// Already parsed by validateBindings above.
 		next, _ := resolveResourceConfig(b.ResourceConfigJson)
-		if previous.VectorField != next.VectorField {
-			return nil, fmt.Errorf("collection %q cannot change vectorField without a backfill", next.Collection)
+		if err := vectorFieldUnchanged(previous, next); err != nil {
+			return nil, err
 		}
 	}
 	return boilerplate.RunApply(ctx, &request, d.materializer())
@@ -291,7 +333,8 @@ func (d driver) NewTransactor(ctx context.Context, open pm.Request_Open, be *m.B
 	return boilerplate.RunNewTransactor(ctx, open, be, d.materializer())
 }
 
-// The boilerplate currently consumes inline collection specifications.
+// inlineSpec copies each binding's linked collection (CollectionIndex) into
+// b.Collection, which the boilerplate and validateBindings read directly.
 func inlineSpec(spec *pf.MaterializationSpec) (*pf.MaterializationSpec, error) {
 	if spec == nil || len(spec.LinkedCollections) == 0 {
 		return spec, nil
@@ -335,6 +378,9 @@ func validateBindings(spec *pf.MaterializationSpec) error {
 			return fmt.Errorf("resource path must match collection %q", res.Collection)
 		}
 		seen[res.Collection] = true
+		// Each object is built from the root document alone and keyed by the
+		// collection key, and Load is not supported, so a binding must use delta
+		// updates and select only the root document plus the collection keys.
 		fs := b.FieldSelection
 		if !b.DeltaUpdates || fs.Document == "" || len(fs.Values) != 0 || len(fs.Keys) != len(b.Collection.Key) {
 			return fmt.Errorf("collection %q requires delta updates, the root document, and collection keys only", res.Collection)
