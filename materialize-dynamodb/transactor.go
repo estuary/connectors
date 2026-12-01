@@ -123,10 +123,10 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			log.WithFields(log.Fields{
 				"table":    b.path,
 				"boundary": boundary,
-			}).Info("items published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		} else if b.publishedAtField == "" {
-			t.be.Warn(b.tableName, fmt.Sprintf("Items published before the backfill of table %s were not deleted because %s.", b.tableName, b.publishedAtErr))
+			t.be.Warn(b.tableName, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.tableName, b.publishedAtErr))
 			continue
 		}
 		t.truncations[binding] = boundary
@@ -277,16 +277,16 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		b := t.bindings[binding]
 		deleted, err := truncateStaleItems(ctx, t.client, b, boundary)
 		if isAccessDenied(err) {
-			t.be.Warn(b.tableName, fmt.Sprintf("Items published before the backfill of table %s were not deleted because the credentials lack the permissions to do so: %s.", b.tableName, err))
+			t.be.Warn(b.tableName, fmt.Sprintf("Inferred deletes were not applied to table %s because the credentials lack the permissions to do so: %s.", b.tableName, err))
 			continue
 		} else if err != nil {
-			return nil, fmt.Errorf("truncating table %q after backfill: %w", b.tableName, err)
+			return nil, fmt.Errorf("applying inferred deletes to table %q: %w", b.tableName, err)
 		}
 		log.WithFields(log.Fields{
 			"table":    b.path,
 			"boundary": boundary,
 			"deleted":  deleted,
-		}).Info("truncated items published before the backfill")
+		}).Info("applied inferred deletes")
 		t.be.ReportRowStats(round, b.path, m.TotalRowStats(0).WithTruncated(deleted))
 	}
 	clear(t.truncations)
@@ -508,13 +508,13 @@ func (b binding) isStale(item map[string]types.AttributeValue, boundary time.Tim
 	}
 	s, ok := av.(*types.AttributeValueMemberS)
 	if !ok {
-		log.WithField("table", b.tableName).Warn("skipping truncation of an item whose published-at field is not a string")
+		log.WithField("table", b.tableName).Warn("skipping inferred delete of an item whose published-at field is not a string")
 		return false
 	}
 	parsed, err := time.Parse(time.RFC3339Nano, s.Value)
 	if err != nil {
 		log.WithFields(log.Fields{"table": b.tableName, "value": s.Value}).WithError(err).
-			Warn("skipping truncation of an item whose published-at field could not be parsed")
+			Warn("skipping inferred delete of an item whose published-at field could not be parsed")
 		return false
 	}
 	return parsed.Before(boundary)
@@ -533,12 +533,12 @@ func deleteWorker(ctx context.Context, client *client, tableName string, batches
 			}
 
 			batch := map[string][]types.WriteRequest{tableName: reqs}
-			if err := unprocessedRetry.Do(ctx, "BatchWriteItem (truncate)", func(ctx context.Context) error {
+			if err := unprocessedRetry.Do(ctx, "BatchWriteItem (inferred deletes)", func(ctx context.Context) error {
 				res, err := client.db.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{
 					RequestItems: batch,
 				})
 				if err != nil {
-					return fmt.Errorf("BatchWriteItem for truncation: %w", err)
+					return fmt.Errorf("BatchWriteItem for inferred deletes: %w", err)
 				}
 
 				deleted.Add(int64(len(batch[tableName]) - len(res.UnprocessedItems[tableName])))

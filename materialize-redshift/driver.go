@@ -918,12 +918,12 @@ func (d *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
 		if b.truncateSQL == "" {
 			var _, reason = b.target.PublishedAtColumn()
-			d.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, reason))
+			d.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
 			continue
 		}
 		d.truncations[binding] = boundary
@@ -1248,10 +1248,10 @@ func (d *transactor) applyStaged(ctx context.Context, conn *pgx.Conn, groups []*
 			// Pass.
 		} else if b.truncateSQL == "" {
 			var _, reason = b.target.PublishedAtColumn()
-			return nil, fmt.Errorf("unable to apply truncation boundary %s for table %s: %w",
+			return nil, fmt.Errorf("unable to apply inferred deletes before %s to table %s: %w",
 				g.merged.TruncateBefore.Format(time.RFC3339), b.target.Identifier, reason)
 		} else if tag, err := txn.Exec(ctx, b.truncateSQL, *g.merged.TruncateBefore); err != nil {
-			return nil, fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err)
+			return nil, fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
 		} else {
 			var n = tag.RowsAffected()
 			g.truncated = &n
@@ -1259,7 +1259,7 @@ func (d *transactor) applyStaged(ctx context.Context, conn *pgx.Conn, groups []*
 				"table":    b.target.Identifier,
 				"boundary": *g.merged.TruncateBefore,
 				"deleted":  n,
-			}).Info("truncated rows published before the backfill")
+			}).Info("applied inferred deletes")
 		}
 
 		d.be.FinishedResourceCommit(b.target.Path)

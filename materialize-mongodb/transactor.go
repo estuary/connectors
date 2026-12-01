@@ -97,7 +97,7 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			logrus.WithFields(logrus.Fields{
 				"collection": b.path,
 				"boundary":   boundary,
-			}).Info("documents published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
 		t.truncations[binding] = boundary
@@ -263,14 +263,14 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 			bson.D{{Key: publishedAtField, Value: bson.D{{Key: "$exists", Value: false}}}},
 		}}})
 		if err != nil {
-			return nil, fmt.Errorf("truncating %s after backfill: %w", b.path, err)
+			return nil, fmt.Errorf("applying inferred deletes to %s: %w", b.path, err)
 		}
 		logrus.WithFields(logrus.Fields{
 			"collection": b.path,
 			"boundary":   boundary,
 			"before":     before.Time().UTC(),
 			"deleted":    res.DeletedCount,
-		}).Info("truncated documents published before the backfill")
+		}).Info("applied inferred deletes")
 		t.be.ReportRowStats(it.Round, b.path, m.ExactRowStats(0, 0, 0).WithTruncated(res.DeletedCount))
 	}
 

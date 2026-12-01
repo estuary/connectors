@@ -104,10 +104,10 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			log.WithFields(log.Fields{
 				"index":    b.index,
 				"boundary": boundary,
-			}).Info("documents published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		} else if b.publishedAtField == "" {
-			t.be.Warn(b.index, fmt.Sprintf("Documents published before the backfill of index %q were not deleted because %s.", b.index, b.publishedAtFieldErr))
+			t.be.Warn(b.index, fmt.Sprintf("Inferred deletes were not applied to index %q because %s.", b.index, b.publishedAtFieldErr))
 			continue
 		}
 		t.truncations[idx] = boundary
@@ -338,16 +338,16 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		b := t.bindings[idx]
 		deleted, err := t.client.deleteBefore(ctx, b.index, b.publishedAtField, boundary, truncationTagPrefix(t.materializationName, b.index), t.isServerless)
 		if isForbidden(err) {
-			t.be.Warn(b.index, fmt.Sprintf("Documents published before the backfill of index %q were not deleted because the credentials lack the privileges to do so: %s.", b.index, err))
+			t.be.Warn(b.index, fmt.Sprintf("Inferred deletes were not applied to index %q because the credentials lack the privileges to do so: %s.", b.index, err))
 			continue
 		} else if err != nil {
-			return nil, fmt.Errorf("truncating index %q after backfill: %w", b.index, err)
+			return nil, fmt.Errorf("applying inferred deletes to index %q: %w", b.index, err)
 		}
 		log.WithFields(log.Fields{
 			"index":    b.index,
 			"boundary": boundary,
 			"deleted":  deleted,
-		}).Info("truncated documents published before the backfill")
+		}).Info("applied inferred deletes")
 		t.be.ReportRowStats(it.Round, b.path, m.ExactRowStats(0, 0, 0).WithTruncated(deleted))
 	}
 	clear(t.truncations)
@@ -377,13 +377,13 @@ func (t *transactor) cancelTruncations(ctx context.Context) error {
 	}
 
 	var running map[string]string
-	err := requestRetry.Do(ctx, "listing running truncations", func(ctx context.Context) error {
+	err := requestRetry.Do(ctx, "listing running inferred deletes", func(ctx context.Context) error {
 		var err error
 		running, err = t.client.listDeleteByQueryTasks(ctx, prefixes)
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("listing running truncations: %w", err)
+		return fmt.Errorf("listing running inferred deletes: %w", err)
 	}
 
 	for taskID, tag := range running {
@@ -396,16 +396,16 @@ func (t *transactor) cancelTruncations(ctx context.Context) error {
 		}
 		err := t.client.cancelTask(ctx, taskID)
 		if isForbidden(err) {
-			t.be.Warn("cancel truncation "+index, fmt.Sprintf("A truncation of index %q from an earlier run is still running and was not cancelled because the credentials lack the privileges to do so: %s.", index, err))
+			t.be.Warn("cancel inferred deletes "+index, fmt.Sprintf("Inferred deletes of index %q from an earlier run are still running and were not cancelled because the credentials lack the privileges to do so: %s.", index, err))
 			continue
 		} else if err != nil {
-			t.be.Warn("cancel truncation "+index, fmt.Sprintf("A truncation of index %q from an earlier run is still running and could not be cancelled: %s.", index, err))
+			t.be.Warn("cancel inferred deletes "+index, fmt.Sprintf("Inferred deletes of index %q from an earlier run are still running and could not be cancelled: %s.", index, err))
 			continue
 		}
 		log.WithFields(log.Fields{
 			"index": index,
 			"task":  taskID,
-		}).Info("cancelled truncation from an earlier run")
+		}).Info("cancelled inferred deletes from an earlier run")
 	}
 	return nil
 }

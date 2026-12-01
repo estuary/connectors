@@ -1122,11 +1122,11 @@ func (d *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		} else if b.truncateSQL == "" {
 			var _, reason = b.target.PublishedAtColumn()
-			d.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, reason))
+			d.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
 			continue
 		}
 		d.truncations[idx] = boundary
@@ -1507,7 +1507,7 @@ func (d *transactor) runTruncation(ctx context.Context, item *checkpointItem, bi
 	var b = d.bindings[binding]
 	if b.truncateSQL == "" {
 		var _, reason = b.target.PublishedAtColumn()
-		return fmt.Errorf("unable to apply truncation boundary %s for table %s: %w",
+		return fmt.Errorf("unable to apply inferred deletes before %s to table %s: %w",
 			item.TruncateBefore.Format(time.RFC3339Nano), b.target.Identifier, reason)
 	}
 
@@ -1515,11 +1515,11 @@ func (d *transactor) runTruncation(ctx context.Context, item *checkpointItem, bi
 	result, err := d.db.ExecContext(queryCtx, b.truncateSQL, item.TruncateBefore.UTC().Format(time.RFC3339Nano))
 	trace.Finish(err)
 	if err != nil {
-		return fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err)
+		return fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
 	}
 	deleted, err := result.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("reading rows deleted from %s after backfill: %w", b.target.Identifier, err)
+		return fmt.Errorf("reading rows deleted from %s by inferred deletes: %w", b.target.Identifier, err)
 	}
 
 	d.be.ReportRowStats(item.Round, path, m.ExactRowStats(0, 0, 0).WithTruncated(deleted))
@@ -1527,7 +1527,7 @@ func (d *transactor) runTruncation(ctx context.Context, item *checkpointItem, bi
 		"table":    b.target.Identifier,
 		"boundary": *item.TruncateBefore,
 		"deleted":  deleted,
-	}).Info("truncated rows published before the backfill")
+	}).Info("applied inferred deletes")
 	return nil
 }
 

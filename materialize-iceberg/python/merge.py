@@ -78,7 +78,7 @@ def run(spark: SparkSession, input: dict[str, Any]) -> None:
         # of an existing row is a MERGE that would match nothing if its old
         # row were already deleted.
         if truncate_query:
-            _run_with_retries(spark, bindingIdx, truncate_query, "truncate")
+            _run_with_retries(spark, bindingIdx, truncate_query, "inferred deletes")
 
 
 if __name__ == "__main__":

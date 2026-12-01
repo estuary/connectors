@@ -139,12 +139,12 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
 		if b.publishedAtColumn == nil {
 			var _, reason = b.target.PublishedAtColumn()
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, reason))
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
 			continue
 		}
 		t.truncations[binding] = boundary
@@ -450,12 +450,12 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 					PublishedAtColumn: b.publishedAtColumn.Identifier,
 					Boundary:          boundary.UTC().Format("2006-01-02T15:04:05.999999"),
 				}); err != nil {
-					return fmt.Errorf("evaluating truncate query for %s: %w", b.target.Identifier, err)
+					return fmt.Errorf("evaluating inferred deletes query for %s: %w", b.target.Identifier, err)
 				}
 				res, err := txn.ExecContext(ctx, query.String())
 				if err != nil {
-					log.WithField("query", redactedQuery(query, t.cfg.StorageAccountKey)).Error("truncate query failed")
-					return fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err)
+					log.WithField("query", redactedQuery(query, t.cfg.StorageAccountKey)).Error("inferred deletes query failed")
+					return fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
 				}
 				deleted, _ := res.RowsAffected()
 				truncated[binding] = deleted
@@ -494,7 +494,7 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 				"table":    b.target.Identifier,
 				"boundary": boundary,
 				"deleted":  deleted,
-			}).Info("truncated rows published before the backfill")
+			}).Info("applied inferred deletes")
 			t.be.ReportRowStats(round, b.target.Path, m.TotalRowStats(0).WithTruncated(deleted))
 		}
 

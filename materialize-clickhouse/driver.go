@@ -957,12 +957,12 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
 		if b.truncate.deleteSQL == "" {
 			var _, reason = b.target.PublishedAtColumn()
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, reason))
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
 			continue
 		}
 		t.truncations[binding] = boundary
@@ -1310,7 +1310,7 @@ func (t *transactor) truncateTarget(ctx context.Context, b *binding, boundary ti
 			"table":    b.target.Identifier,
 			"boundary": boundary,
 			"reason":   reason.Error(),
-		}).Warn("skipping staged truncation because the binding no longer supports it")
+		}).Warn("skipping staged inferred deletes because the binding no longer supports them")
 		return nil, nil
 	}
 
@@ -1322,13 +1322,13 @@ func (t *transactor) truncateTarget(ctx context.Context, b *binding, boundary ti
 	// restarts the pair: rows deleted by a first attempt are absent from the
 	// second count.
 	var count uint64
-	if err := idempotentRetry.Do(ctx, "truncating target table", func(ctx context.Context) error {
+	if err := idempotentRetry.Do(ctx, "applying inferred deletes", func(ctx context.Context) error {
 		if err := t.store.conn.QueryRow(ctx, b.truncate.countSQL, before).Scan(&count); err != nil {
-			return fmt.Errorf("counting rows to truncate: %w", err)
+			return fmt.Errorf("counting rows to delete: %w", err)
 		}
 		return t.store.conn.Exec(ctx, b.truncate.deleteSQL, before)
 	}); err != nil {
-		return nil, fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err)
+		return nil, fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
 	}
 
 	var truncated = int64(count)
@@ -1336,7 +1336,7 @@ func (t *transactor) truncateTarget(ctx context.Context, b *binding, boundary ti
 		"table":    b.target.Identifier,
 		"boundary": boundary,
 		"deleted":  truncated,
-	}).Info("truncated rows published before the backfill")
+	}).Info("applied inferred deletes")
 	return &truncated, nil
 }
 

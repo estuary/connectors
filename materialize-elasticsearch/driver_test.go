@@ -619,7 +619,7 @@ func testCancelTruncations(t *testing.T, flowYAML string, users []*testUser) {
 func truncationWarnings(hook *logtest.Hook) []string {
 	var out []string
 	for _, e := range hook.AllEntries() {
-		if e.Level == log.WarnLevel && strings.Contains(e.Message, "truncation of index") {
+		if e.Level == log.WarnLevel && strings.Contains(e.Message, "Inferred deletes of index") {
 			out = append(out, e.Message)
 		}
 	}

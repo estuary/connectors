@@ -434,11 +434,11 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
 		if b.truncateSQL == "" {
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, b.truncateReason))
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, b.truncateReason))
 			continue
 		}
 		t.truncations[binding] = boundary
@@ -994,9 +994,9 @@ func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 				var before = truncateBefore(boundary, d.tzLocation, b.truncatePrecision)
 				var n int64
 				if res, err := txn.ExecContext(ctx, b.truncateSQL, before); err != nil {
-					return nil, m.FinishedOperation(fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err))
+					return nil, m.FinishedOperation(fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err))
 				} else if n, err = res.RowsAffected(); err != nil {
-					return nil, m.FinishedOperation(fmt.Errorf("truncating %s after backfill (rows affected): %w", b.target.Identifier, err))
+					return nil, m.FinishedOperation(fmt.Errorf("applying inferred deletes to %s (rows affected): %w", b.target.Identifier, err))
 				}
 				stats = stats.WithTruncated(n)
 				log.WithFields(log.Fields{
@@ -1004,7 +1004,7 @@ func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 					"boundary": boundary,
 					"before":   before,
 					"deleted":  n,
-				}).Info("truncated rows published before the backfill")
+				}).Info("applied inferred deletes")
 			}
 			if b.hasData || truncate {
 				d.be.ReportRowStats(round, b.target.Path, stats)

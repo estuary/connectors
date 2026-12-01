@@ -673,12 +673,12 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
 		if b.truncateSQL == "" {
 			var _, reason = b.target.PublishedAtColumn()
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, reason))
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
 			continue
 		}
 		t.truncations[binding] = boundary
@@ -819,9 +819,9 @@ func (t *transactor) acknowledgeApply(ctx context.Context, shouldProcess func(st
 					"table":    b.target.Identifier,
 					"boundary": *truncateBefore,
 					"reason":   reason.Error(),
-				}).Warn("skipping staged truncation because the binding no longer supports it")
+				}).Warn("skipping staged inferred deletes because the binding no longer supports them")
 			} else if stat, err := t.client.queryIdempotent(groupCtx, nil, fmt.Sprintf(b.truncateSQL, timestampLiteral(*truncateBefore)), truncateJobPrefix+"-truncate", nil, ""); err != nil {
-				return fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err)
+				return fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
 			} else {
 				var n = dmlRowStats(stat).Deleted
 				stats = stats.WithTruncated(n)
@@ -829,7 +829,7 @@ func (t *transactor) acknowledgeApply(ctx context.Context, shouldProcess func(st
 					"table":    b.target.Identifier,
 					"boundary": *truncateBefore,
 					"deleted":  n,
-				}).Info("truncated rows published before the backfill")
+				}).Info("applied inferred deletes")
 			}
 			if len(coalescedURIs) > 0 || stats.Truncated != nil {
 				t.be.ReportRowStats(round, b.target.Path, stats)

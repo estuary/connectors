@@ -349,12 +349,12 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
 		if b.store.truncateSQL == "" {
 			var _, reason = b.target.PublishedAtColumn()
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, reason))
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
 			continue
 		}
 		t.truncations[binding] = boundary
@@ -463,7 +463,7 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		var b = d.bindings[binding]
 		var res, err = txn.ExecContext(it.Context(), b.store.truncateSQL, boundary.UTC().Format(publishedAtLayout))
 		if err != nil {
-			return nil, fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err)
+			return nil, fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
 		}
 		var n, _ = res.RowsAffected()
 		truncated[binding] = n
@@ -471,7 +471,7 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 			"table":    b.target.Identifier,
 			"boundary": boundary,
 			"deleted":  n,
-		}).Info("truncated rows published before the backfill")
+		}).Info("applied inferred deletes")
 	}
 
 	if err := txn.Commit(); err != nil {

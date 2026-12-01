@@ -124,7 +124,7 @@ func (c *client) deleteBefore(ctx context.Context, index string, dateField strin
 	// delete with version conflicts.
 	err := c.refreshIndex(ctx, index)
 	if err != nil {
-		return 0, fmt.Errorf("refreshing index %q before truncation: %w", index, err)
+		return 0, fmt.Errorf("refreshing index %q before inferred deletes: %w", index, err)
 	}
 
 	// A version conflict stops the delete and fails the transaction. A
@@ -197,7 +197,7 @@ func (c *client) deleteBefore(ctx context.Context, index string, dateField strin
 				"total":   running.total,
 				"deleted": running.deleted,
 				"elapsed": time.Since(started).Truncate(time.Second).String(),
-			}).Info("truncation in progress")
+			}).Info("inferred deletes in progress")
 		}
 		return err
 	})

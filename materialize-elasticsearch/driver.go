@@ -759,7 +759,7 @@ func (d *materialization) NewTransactor(
 	if transactor.truncateAfterBackfill && !isServerless {
 		err = transactor.cancelTruncations(ctx)
 		if err != nil {
-			log.WithError(err).Warn("unable to cancel pre-existing truncations")
+			log.WithError(err).Warn("unable to cancel pre-existing inferred deletes")
 		}
 	}
 	return transactor, nil

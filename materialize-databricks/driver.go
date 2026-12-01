@@ -1162,12 +1162,12 @@ func (d *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
 		if b.truncateSQL == "" {
 			var _, reason = b.target.PublishedAtColumn()
-			d.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, reason))
+			d.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
 			continue
 		}
 		d.truncations[binding] = boundary
@@ -1372,17 +1372,17 @@ func (d *transactor) commitBindingCheckpointItems(ctx context.Context, db *stdsq
 		// Pass.
 	} else if b.truncateSQL == "" {
 		var _, reason = b.target.PublishedAtColumn()
-		return fmt.Errorf("unable to apply truncation boundary %s for table %s: %w",
+		return fmt.Errorf("unable to apply inferred deletes before %s to table %s: %w",
 			truncateBefore.Format(time.RFC3339), b.target.Identifier, reason)
 	} else if stats, err := d.execQuery(ctx, db, d.profiler.NewProfile(), idx, b.truncateSQL, truncateBefore.UTC().Truncate(time.Microsecond)); err != nil {
-		return fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err)
+		return fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
 	} else {
 		report(m.ExactRowStats(0, 0, 0).WithTruncated(stats.Total))
 		log.WithFields(log.Fields{
 			"table":    b.target.Identifier,
 			"boundary": *truncateBefore,
 			"deleted":  stats.Total,
-		}).Info("truncated rows published before the backfill")
+		}).Info("applied inferred deletes")
 	}
 
 	d.be.FinishedResourceCommit(b.target.Path)

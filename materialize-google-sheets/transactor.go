@@ -95,10 +95,10 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			log.WithFields(log.Fields{
 				"sheet":    b.UserSheetName,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not marked deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		} else if b.opColumn < 0 {
-			t.be.Warn(b.UserSheetName, fmt.Sprintf("Rows published before the backfill of sheet %q were not marked deleted because the binding excludes the _meta/op field, which must be included to mark them.", b.UserSheetName))
+			t.be.Warn(b.UserSheetName, fmt.Sprintf("Inferred deletes were not applied to sheet %q because the binding excludes the _meta/op field, which must be included to apply inferred deletes.", b.UserSheetName))
 			continue
 		}
 		t.truncations[binding] = boundary
@@ -313,7 +313,7 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 			var b = &d.bindings[bindInd]
 			marks, marked, err := markStaleRowsDeleted(next, d.round, boundary, b.UserSheetId, b.opColumn)
 			if err != nil {
-				return nil, fmt.Errorf("marking rows of sheet %q deleted after backfill: %w", b.UserSheetName, err)
+				return nil, fmt.Errorf("applying inferred deletes to sheet %q: %w",b.UserSheetName, err)
 			}
 			batchRequests = append(batchRequests, marks...)
 			stats = stats.WithTruncated(marked)
@@ -342,7 +342,7 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 				"sheet":    b.UserSheetName,
 				"boundary": d.truncations[bindInd],
 				"marked":   *stats.Truncated,
-			}).Info("marked rows published before the backfill deleted")
+			}).Info("applied inferred deletes")
 		}
 		d.be.ReportRowStats(it.Round, []string{b.UserSheetName}, stats)
 	}

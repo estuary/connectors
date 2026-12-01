@@ -296,12 +296,12 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			log.WithFields(log.Fields{
 				"table":    b.Mapped.ResourcePath,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
 		if b.publishedAtColumn == nil {
 			var _, reason = publishedAtColumn(b.Mapped)
-			t.be.Warn(strings.Join(b.Mapped.ResourcePath, "."), fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", strings.Join(b.Mapped.ResourcePath, "."), reason))
+			t.be.Warn(strings.Join(b.Mapped.ResourcePath, "."), fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", strings.Join(b.Mapped.ResourcePath, "."), reason))
 			continue
 		}
 		t.truncations[idx] = boundary
