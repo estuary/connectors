@@ -49,7 +49,7 @@ func TestStreamV2StateHoldsOneItemPerChannel(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	state, _, err := decodeState(reduced, fullRangeKey)
+	state, _, err := decodeState(reduced, fullKeyRange)
 	require.NoError(t, err)
 	require.Len(t, state.StreamingV2[stateKey], 2)
 }

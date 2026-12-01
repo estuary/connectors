@@ -311,7 +311,7 @@ func (d *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSp
 
 func (d *transactor) UnmarshalState(state json.RawMessage) error {
 	var err error
-	d.state, d.legacyState, err = decodeState(state, d.rangeKey)
+	d.state, d.legacyState, err = decodeState(state, streamV2Range{keyBegin: d._range.KeyBegin, keyEnd: d._range.KeyEnd})
 	return err
 }
 

@@ -46,12 +46,15 @@ func (s shardedEntries[E]) prune() {
 	}
 }
 
-// fill copies the entries of stateKey from src that s does not already set.
-func (s *shardedEntries[E]) fill(src shardedEntries[E], stateKey string) {
-	for rangeKey, e := range src[stateKey] {
-		if _, ok := (*s)[stateKey][rangeKey]; !ok {
-			s.put(stateKey, rangeKey, e)
-		}
+// fill copies the entry of stateKey and rangeKey from src unless s already
+// sets it.
+func (s *shardedEntries[E]) fill(src shardedEntries[E], stateKey, rangeKey string) {
+	var e, ok = src[stateKey][rangeKey]
+	if !ok {
+		return
+	}
+	if _, set := (*s)[stateKey][rangeKey]; !set {
+		s.put(stateKey, rangeKey, e)
 	}
 }
 
@@ -144,12 +147,13 @@ type legacyStateItem struct {
 	TruncateBefore *time.Time
 }
 
-// decodeState decodes a persisted state document. A top-level key that
-// begins with "$" names a section. Any other key is the state key of a
-// flat-layout item, which is split across the sections, with its pending work
-// keyed by rangeKey, and also returned. A section entry takes precedence over
-// the flat-layout item of the same state key.
-func decodeState(doc json.RawMessage, rangeKey string) (connectorState, map[string]*legacyStateItem, error) {
+// decodeState decodes a persisted state document for the shard of key range
+// shard. A top-level key that begins with "$" names a section. Any other key
+// is the state key of a flat-layout item, which is split across the sections
+// and also returned. The item's pending work belongs to the shard whose range
+// begins at zero, which keys it by its range key. A section entry takes
+// precedence over the flat-layout item of the same state key.
+func decodeState(doc json.RawMessage, shard streamV2Range) (connectorState, map[string]*legacyStateItem, error) {
 	var state connectorState
 	if len(doc) == 0 {
 		return state, nil, nil
@@ -196,8 +200,9 @@ func decodeState(doc json.RawMessage, rangeKey string) (connectorState, map[stri
 		}
 	}
 
+	var rangeKey = stateRangeKey(shard.keyBegin, shard.keyEnd)
 	for stateKey, item := range legacy {
-		state.splitLegacy(stateKey, rangeKey, item)
+		state.splitLegacy(stateKey, rangeKey, item, shard.keyBegin == 0)
 	}
 	if len(legacy) == 0 {
 		legacy = nil
@@ -206,8 +211,9 @@ func decodeState(doc json.RawMessage, rangeKey string) (connectorState, map[stri
 }
 
 // splitLegacy adds a flat-layout item to the sections, except what they
-// already hold for its state key.
-func (s *connectorState) splitLegacy(stateKey, rangeKey string, item *legacyStateItem) {
+// already hold for its state key. It adds the item's pending work only when
+// withPending is set.
+func (s *connectorState) splitLegacy(stateKey, rangeKey string, item *legacyStateItem, withPending bool) {
 	for keyRange, ch := range item.StreamV2 {
 		if _, ok := s.StreamingV2[stateKey][keyRange]; ok {
 			continue
@@ -221,6 +227,9 @@ func (s *connectorState) splitLegacy(stateKey, rangeKey string, item *legacyStat
 		s.StreamingV2[stateKey][keyRange] = ch
 	}
 
+	if !withPending {
+		return
+	}
 	var e = make(shardedEntries[stateStagedFile])
 	var c = make(shardedEntries[stateSnowpipeClassic])
 	var v1 = make(shardedEntries[stateStreamingV1])
@@ -253,9 +262,9 @@ func (s *connectorState) splitLegacy(stateKey, rangeKey string, item *legacyStat
 			Rows:           item.Rows,
 		})
 	}
-	s.StagedFile.fill(e, stateKey)
-	s.SnowpipeClassic.fill(c, stateKey)
-	s.StreamingV1.fill(v1, stateKey)
+	s.StagedFile.fill(e, stateKey, rangeKey)
+	s.SnowpipeClassic.fill(c, stateKey, rangeKey)
+	s.StreamingV1.fill(v1, stateKey, rangeKey)
 }
 
 // pending reports whether the item holds work of a write path that splitLegacy
@@ -264,16 +273,25 @@ func (item *legacyStateItem) pending() bool {
 	return item.PipeName != "" || len(item.StreamBlobs) > 0 || item.Query != "" || item.TruncateBefore != nil
 }
 
+// legacyPendingFields are the fields of a flat-layout item that hold its
+// pending work.
+var legacyPendingFields = []string{
+	"Query", "StagedDir", "CopyQuery", "CopyStagedDir", "TruncateBefore",
+	"PipeName", "PipeFiles", "StreamBlobs", "EncryptionKey", "Round", "Rows",
+}
+
 // migrateLegacy adds to patch the move of a shard's part of the flat-layout
 // items into the sections, and returns the merge patch of the flat-layout keys
-// that the move clears. A shard covering the full key range owns every item,
-// so it clears each item whole and records all of s's entries for its state
-// key. Any other shard owns only the streaming v2 channels within its range,
-// so it moves just those, and clears an item whole once it holds no channels
-// and no pending work. Entries that patch already sets take precedence.
+// that the move clears. A shard owns the streaming v2 channels within its
+// range, and the shard whose range begins at zero also owns each item's
+// pending work. A shard moves what it owns and clears it from the item, and
+// clears the item whole once nothing in it belongs to another shard. Entries
+// that patch already sets take precedence.
 func (s connectorState) migrateLegacy(legacy map[string]*legacyStateItem, shard streamV2Range, patch *connectorState) map[string]any {
 	var clears = make(map[string]any)
 	var full = shard.keyBegin == 0 && shard.keyEnd == math.MaxUint32
+	var ownsPending = shard.keyBegin == 0
+	var rangeKey = stateRangeKey(shard.keyBegin, shard.keyEnd)
 
 	for stateKey, item := range legacy {
 		var moved = make(map[string]any)
@@ -284,18 +302,24 @@ func (s connectorState) migrateLegacy(legacy map[string]*legacyStateItem, shard 
 			}
 		}
 
-		if !full {
-			if len(item.StreamV2) == 0 && !item.pending() {
-				clears[stateKey] = nil
-			} else if len(moved) > 0 {
-				clears[stateKey] = map[string]any{"StreamV2": moved}
-			}
-			continue
+		var clear = make(map[string]any)
+		if len(moved) > 0 {
+			clear["StreamV2"] = moved
 		}
-		clears[stateKey] = nil
-		patch.StagedFile.fill(s.StagedFile, stateKey)
-		patch.SnowpipeClassic.fill(s.SnowpipeClassic, stateKey)
-		patch.StreamingV1.fill(s.StreamingV1, stateKey)
+		if ownsPending && item.pending() {
+			for _, field := range legacyPendingFields {
+				clear[field] = nil
+			}
+			patch.StagedFile.fill(s.StagedFile, stateKey, rangeKey)
+			patch.SnowpipeClassic.fill(s.SnowpipeClassic, stateKey, rangeKey)
+			patch.StreamingV1.fill(s.StreamingV1, stateKey, rangeKey)
+		}
+
+		if len(moved) == len(item.StreamV2) && (ownsPending || !item.pending()) {
+			clears[stateKey] = nil
+		} else if len(clear) > 0 {
+			clears[stateKey] = clear
+		}
 	}
 	return clears
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 
 	m "github.com/estuary/connectors/go/materialize"
@@ -77,7 +78,7 @@ func requireStreamingV2Runtime(spec *pf.MaterializationSpec, stateJson json.RawM
 	if len(stateJson) == 0 {
 		return nil
 	}
-	state, _, err := decodeState(stateJson, "")
+	state, _, err := decodeState(stateJson, streamV2Range{keyEnd: math.MaxUint32})
 	if err != nil {
 		return nil
 	}
