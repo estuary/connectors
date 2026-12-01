@@ -6,11 +6,6 @@
 - Logging in to Snowflake now gives up after a minute instead of 5, so an
   unreachable account is reported sooner.
 
-### Fixed
-- Snowpipe Streaming requests that fail with an HTTP 5xx or 429 response
-  are now retried when opening or checking channels. Registering a file is
-  retried only when Snowflake did not receive the request or refused it.
-
 ## 2026-11-30
 
 ### Changed
