@@ -85,16 +85,17 @@ func classifyStreamV2Commit(err error) retry.Outcome {
 	return retry.Fatal
 }
 
-// streamV2Retry retries Snowpipe Streaming requests, ambiguous failures
-// included. An append of rows or of a staged file presents the channel's
+// streamRetry retries Snowpipe Streaming requests, ambiguous failures
+// included. A v2 append of rows or of a staged file presents the channel's
 // continuation token, and Snowflake buffers a repeat of the same token and rows
 // once. Every other request reads state, mints a credential, or opens or drops
-// a channel, which a repeat does again to the same effect.
+// a channel, which a repeat does again to the same effect. The exception is a
+// v1 blob registration, which a repeat would register twice.
 //
 // Each attempt has its own deadline, because one append carries megabytes and
 // may need all of it.
-var streamV2Retry = retry.Policy{
-	Classify:       classifyStreamV2,
+var streamRetry = retry.Policy{
+	Classify:       classifyStream,
 	RetryAmbiguous: true,
 	MaxAttempts:    6,
 	InitialBackoff: time.Second,
@@ -106,9 +107,11 @@ var streamV2Retry = retry.Policy{
 // streamV2MaxRetryAfter caps the delay a Retry-After header can ask for.
 const streamV2MaxRetryAfter = time.Minute
 
-func classifyStreamV2(err error) retry.Outcome {
+func classifyStream(err error) retry.Outcome {
 	if apiErr, ok := errors.AsType[*streamV2APIError](err); ok {
 		return apiErr.outcome
+	} else if resErr, ok := errors.AsType[*streamResponseError](err); ok {
+		return retry.HTTPStatus(resErr.StatusCode)
 	} else if _, ok := errors.AsType[*streamV2ReadError](err); ok {
 		return retry.Ambiguous
 	}
