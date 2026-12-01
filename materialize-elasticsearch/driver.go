@@ -28,7 +28,7 @@ import (
 
 var featureFlagDefaults = map[string]common.FlagDefault{
 	"retain_existing_data_on_backfill": common.FlagDisabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 
 	// Enable this flag to avoid a one time backfill due to change in date
 	// format in the mapping (a581ab1b761816b2b93b525c63153aac3493d49a).  This
@@ -752,7 +752,7 @@ func (d *materialization) NewTransactor(
 		// Retaining existing data on backfill forbids deleting the documents
 		// published before a completed backfill, since those documents are
 		// exactly the data being retained.
-		truncateAfterBackfill: d.featureFlags["truncate_after_backfill"] && !d.featureFlags["retain_existing_data_on_backfill"],
+		truncateAfterBackfill: d.featureFlags["inferred_deletes"] && !d.featureFlags["retain_existing_data_on_backfill"],
 	}
 
 	// Serverless clusters don't support listing or cancelling tasks.

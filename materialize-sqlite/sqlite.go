@@ -31,7 +31,7 @@ const databasePath = "/tmp/sqlite.db"
 const publishedAtLayout = "2006-01-02T15:04:05.000000000Z"
 
 var featureFlagDefaults = map[string]common.FlagDefault{
-	"truncate_after_backfill": common.FlagEnabled,
+	"inferred_deletes": common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
 type config struct {

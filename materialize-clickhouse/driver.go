@@ -123,7 +123,7 @@ func (c config) DefaultNamespace() string {
 }
 
 var featureFlagDefaults = map[string]common.FlagDefault{
-	"truncate_after_backfill": common.FlagEnabled,
+	"inferred_deletes": common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
 func (c config) FeatureFlags() (string, map[string]common.FlagDefault) {

@@ -31,7 +31,7 @@ import (
 
 var featureFlagDefaults = map[string]common.FlagDefault{
 	"datetimes_as_string":              common.FlagEnabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 	"retain_existing_data_on_backfill": common.FlagDisabled,
 }
 
