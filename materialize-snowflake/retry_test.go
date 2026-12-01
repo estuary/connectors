@@ -8,13 +8,16 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	cerrors "github.com/estuary/connectors/go/connector-errors"
 	"github.com/estuary/connectors/go/retry"
+	sf "github.com/snowflakedb/gosnowflake/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -46,6 +49,29 @@ func TestClassifyStreamV2(t *testing.T) {
 		{"cancelled", context.Canceled, retry.Fatal},
 	} {
 		require.Equal(t, tt.want, classifyStreamV2(tt.err), tt.name)
+	}
+}
+
+func TestClassifyEndpointConnect(t *testing.T) {
+	var refused = &url.Error{Op: "Post", URL: "https://account/session/v1/login-request", Err: &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}}
+	var timedOut = &url.Error{Op: "Post", URL: "https://account/session/v1/login-request", Err: context.DeadlineExceeded}
+	var gaveUp = errors.New("timeout after 1m0s and 7 attempts. HTTP Status: 503. Hanging?")
+
+	for _, tt := range []struct {
+		name string
+		err  error
+		want retry.Outcome
+	}{
+		{"driver gave up on 503", cerrors.NewUserError(gaveUp, "unable to connect to database: "+gaveUp.Error()), retry.Retryable},
+		{"driver gave up on the query", fmt.Errorf("querying TIMESTAMP_TYPE_MAPPING: %w", gaveUp), retry.Retryable},
+		{"refused connection", refused, retry.Retryable},
+		{"request timeout", timedOut, retry.Ambiguous},
+		{"incorrect password", cerrors.NewUserError(&sf.SnowflakeError{Number: 390100}, "unable to connect to database: incorrect username or password"), retry.Fatal},
+		{"MFA required", &sf.SnowflakeError{Number: 394508, Message: "Failed to authenticate: MFA with TOTP is required."}, retry.Fatal},
+		{"invalid TIMESTAMP_TYPE_MAPPING", fmt.Errorf("querying TIMESTAMP_TYPE_MAPPING: %w", errors.New("invalid timestamp type mapping: X")), retry.Fatal},
+		{"cancelled", context.Canceled, retry.Fatal},
+	} {
+		require.Equal(t, tt.want, classifyEndpointConnect(tt.err), tt.name)
 	}
 }
 
