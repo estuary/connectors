@@ -76,6 +76,12 @@ of Estuary's [Dekaf connectors](#dekaf-connectors).
 * [HTTP Webhook](./http-webhook.md)
 * [OpenSearch](./Elasticsearch/opensearch.md)
 
+### Lineage connectors
+
+Publish the lineage of your Estuary pipeline to a data catalog.
+
+* [OpenLineage](./openlineage.md)
+
 ### SaaS/reverse ETL connectors
 
 * [HubSpot](./hubspot.md)
