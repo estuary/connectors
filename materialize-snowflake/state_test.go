@@ -372,6 +372,7 @@ func TestBuildStateNamesOnlyTheTransaction(t *testing.T) {
 	var d = &transactor{
 		bindings: []*binding{b},
 		rangeKey: fullRangeKey,
+		primary:  true,
 		_range:   &pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32},
 		state: connectorState{
 			StagedFile: shardedEntries[stateStagedFile]{"removed.v1": {fullRangeKey: {Table: "REMOVED", Query: "MERGE"}}},
@@ -393,6 +394,7 @@ func TestBuildStateNamesOnlyTheTransaction(t *testing.T) {
 func TestBuildStateMigratesTheFlatLayoutOnce(t *testing.T) {
 	var d = &transactor{
 		rangeKey: fullRangeKey,
+		primary:  true,
 		_range:   &pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32},
 	}
 	require.NoError(t, d.UnmarshalState([]byte(`{"v2.v1": {"Table": "V2",

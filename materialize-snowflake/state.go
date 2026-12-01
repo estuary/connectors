@@ -425,6 +425,37 @@ func decodeStrict(raw json.RawMessage, v any) error {
 	return dec.Decode(v)
 }
 
+// decodePatchStagedFile strictly decodes the staged-file entries of a state
+// merge patch, in which a nil entry is one the patch clears.
+func decodePatchStagedFile(patch json.RawMessage) (shardedEntries[stateStagedFile], error) {
+	var top map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(patch, &top); err != nil {
+		return nil, err
+	}
+	var entries shardedEntries[stateStagedFile]
+	for stateKey, fields := range top {
+		for rangeKey, raw := range fields {
+			if !stateRangeKeyPattern.MatchString(rangeKey) {
+				continue
+			}
+			var paths map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &paths); err != nil {
+				return nil, fmt.Errorf("decoding %q of state key %q: %w", rangeKey, stateKey, err)
+			}
+			var raw, ok = paths[stagedFileKey]
+			if !ok {
+				continue
+			}
+			var e *stateStagedFile
+			if err := decodeStrict(raw, &e); err != nil {
+				return nil, fmt.Errorf("decoding %q of state key %q: %w", rangeKey, stateKey, err)
+			}
+			entries.put(stateKey, rangeKey, e)
+		}
+	}
+	return entries, nil
+}
+
 // splitLegacy adds a flat-layout item to the sections, except what they
 // already hold for its state key. It adds the item's pending work only when
 // withPending is set.

@@ -159,6 +159,7 @@ func TestStreamV2LeavingTheWritePathSweepsItsChannels(t *testing.T) {
 			_range:              &pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32},
 			version:             "v1",
 			rangeKey:            fullRangeKey,
+			primary:             true,
 			state:               connectorState{Streaming: streamingSection{stateKey: {fullRangeKey: prior}}},
 			snowpipeStreamingV2: singleChannelLayout(newFakeStreamV2Manager(t, ctx, &cfg, task, &pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32})),
 		}

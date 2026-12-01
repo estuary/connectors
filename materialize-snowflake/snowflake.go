@@ -283,6 +283,9 @@ type transactor struct {
 	legacyState map[string]*legacyStateItem
 	// rangeKey names this shard's range in the state's pending work.
 	rangeKey string
+	// primary is set for the shard whose key range begins at zero, which
+	// applies the staged-file entries of every shard.
+	primary bool
 	// streamV2Left are the state keys of bindings that left the streaming v2
 	// write path at open while their channel state was still recorded.
 	streamV2Left []string
@@ -315,6 +318,9 @@ func (d *transactor) UnmarshalState(state json.RawMessage) error {
 	var err error
 	d.state, d.legacyState, err = decodeState(state, streamV2Range{keyBegin: d._range.KeyBegin, keyEnd: d._range.KeyEnd},
 		func(stateKey string) bool { return d.stateKeys[stateKey] })
+	if !d.primary {
+		d.state.StagedFile = nil
+	}
 	return err
 }
 
@@ -371,6 +377,7 @@ func newTransactor(
 		version:             open.Version,
 		be:                  be,
 		rangeKey:            stateRangeKey(open.Range.KeyBegin, open.Range.KeyEnd),
+		primary:             open.Range.KeyBegin == 0,
 		uploads:             newUploadLimiter(),
 
 		inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
@@ -965,8 +972,7 @@ func (d *transactor) buildState(ctx context.Context, runtimeCheckpoint *protocol
 			if d.rangeKey != stateFullRangeKey {
 				item.Bounds = boundsLiterals(bounds)
 			}
-			patch.StagedFile.put(stateKey, d.rangeKey, item)
-			d.state.StagedFile.put(stateKey, d.rangeKey, item)
+			d.stage(&patch, stateKey, item)
 			d.commitProfile.SetBounds(idx, bounds)
 		}
 
@@ -1030,16 +1036,14 @@ func (d *transactor) buildState(ctx context.Context, runtimeCheckpoint *protocol
 			item.CopyQuery = copyIntoQuery
 			item.CopyStagedDir = dir
 		} else {
-			var e = &stateStagedFile{
+			d.stage(&patch, stateKey, &stateStagedFile{
 				Table:     b.target.Identifier,
 				Query:     copyIntoQuery,
 				StagedDir: dir,
 				Version:   d.version,
 				Round:     round,
 				Rows:      rows,
-			}
-			patch.StagedFile.put(stateKey, d.rangeKey, e)
-			d.state.StagedFile.put(stateKey, d.rangeKey, e)
+			})
 		}
 	}
 
@@ -1048,8 +1052,7 @@ func (d *transactor) buildState(ctx context.Context, runtimeCheckpoint *protocol
 		var item = patch.StagedFile[b.target.StateKey][d.rangeKey]
 		if item == nil {
 			item = &stateStagedFile{Table: b.target.Identifier, Round: round}
-			patch.StagedFile.put(b.target.StateKey, d.rangeKey, item)
-			d.state.StagedFile.put(b.target.StateKey, d.rangeKey, item)
+			d.stage(&patch, b.target.StateKey, item)
 		}
 		item.InferredDeletesBefore = &boundary
 	}
@@ -1194,6 +1197,10 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 	defer func() {
 		d.didRecovery = true
 	}()
+
+	if err := d.mergePeerStatePatches(statePatches); err != nil {
+		return nil, err
+	}
 
 	// Run store queries concurrently, as each independently operates on a separate table.
 	group, groupCtx := errgroup.WithContext(ctx)
