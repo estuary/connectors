@@ -21,6 +21,12 @@ const (
 	// doesn't size the column, since a key column isn't migrated when it grows.
 	keyVarcharChars = 1000
 
+	// keyVarcharCharsNoNative is keyVarcharChars before 23ai, which checks
+	// that a primary key's declared column lengths fit an index entry: 6398
+	// bytes with 8 KB blocks (ORA-01450). At 2000 bytes each, three string keys
+	// fit, or two and a binary one.
+	keyVarcharCharsNoNative = 500
+
 	timestampFormat   = `YYYY-MM-DD"T"HH24:MI:SS.FF9TZH:TZM`
 	goTimestampFormat = "2006-01-02T15:04:05.000000000-07:00"
 
@@ -124,11 +130,42 @@ var timestampConverter sql.ElementConverter = sql.StringCastConverter(func(str s
 	return parsed.Format(goTimestampFormat), nil
 })
 
-func newOracleDialect(defaultSchema string, maxStringBytes int) sql.Dialect {
+// boolNumberConverter renders a boolean as the text of a NUMBER(1,0), for
+// databases without the BOOLEAN type.
+var boolNumberConverter sql.ElementConverter = func(te tuple.TupleElement) (any, error) {
+	switch v := te.(type) {
+	case nil:
+		return nil, nil
+	case bool:
+		if v {
+			return "1", nil
+		}
+		return "0", nil
+	default:
+		return nil, fmt.Errorf("could not convert %#v (%T) to a boolean", te, te)
+	}
+}
+
+// boolNumberDDL is the column type of a boolean before 23ai, as
+// PopulateInfoSchema reports it.
+const boolNumberDDL = "NUMBER(1,0)"
+
+// newOracleDialect is the dialect of a database of major version majorVersion.
+func newOracleDialect(defaultSchema string, maxStringBytes int, majorVersion int) sql.Dialect {
+	var native = hasNativeFeatures(majorVersion)
+
+	boolMapping := sql.MapStatic("BOOLEAN")
+	if !native {
+		boolMapping = sql.MapStatic(boolNumberDDL, sql.UsingConverter(boolNumberConverter))
+	}
 	jsonMapping := sql.MapStatic("CLOB", sql.UsingConverter(sql.ToJsonString))
 	floatMapping := sql.MapStatic("BINARY_DOUBLE", sql.UsingConverter(floatConverter))
 
-	stringKey := mapVarchar(keyVarcharChars)
+	keyChars := keyVarcharChars
+	if !native {
+		keyChars = keyVarcharCharsNoNative
+	}
+	stringKey := mapVarchar(keyChars)
 	stringValue := sql.MapPrimaryKey(stringKey, mapText(maxStringBytes, nil))
 	numberAsText := mapText(maxStringBytes, sql.ToStr)
 
@@ -136,7 +173,7 @@ func newOracleDialect(defaultSchema string, maxStringBytes int) sql.Dialect {
 		sql.FlatTypeMappings{
 			sql.INTEGER:  sql.MapSignedInt64(mapNumber, numberAsText),
 			sql.NUMBER:   floatMapping,
-			sql.BOOLEAN:  sql.MapStatic("BOOLEAN"),
+			sql.BOOLEAN:  boolMapping,
 			sql.OBJECT:   jsonMapping,
 			sql.ARRAY:    jsonMapping,
 			sql.MULTIPLE: jsonMapping,
@@ -179,20 +216,27 @@ func newOracleDialect(defaultSchema string, maxStringBytes int) sql.Dialect {
 		}
 	}
 
-	return sql.Dialect{
-		MigratableTypes: sql.MigrationSpecs{
-			"number(38,0)": append(toText("TO_CHAR(%s)"),
-				sql.NewMigrationSpec([]string{"BINARY_DOUBLE"}, sql.WithCastSQL(castTo("TO_BINARY_DOUBLE(%s)")))),
-			"binary_double":               toText(binaryDoubleToText),
-			"boolean":                     toText("LOWER(TO_CHAR(%s))"),
-			"date":                        toText("TO_CHAR(%s, 'YYYY-MM-DD')"),
-			"timestamp(9) with time zone": toText(`TO_CHAR(SYS_EXTRACT_UTC(%s), 'YYYY-MM-DD"T"HH24:MI:SS.FF9"Z"')`),
-			"varchar2": {
-				// Oracle widens a VARCHAR2 in place, without rewriting the table.
-				sql.NewMigrationSpec([]string{text}, sql.WithDirectCast()),
-				sql.NewMigrationSpec([]string{"CLOB"}, sql.WithCastSQL(castTo("TO_CLOB(%s)"))),
-			},
+	var migratable = sql.MigrationSpecs{
+		"number(38,0)": append(toText("TO_CHAR(%s)"),
+			sql.NewMigrationSpec([]string{"BINARY_DOUBLE"}, sql.WithCastSQL(castTo("TO_BINARY_DOUBLE(%s)")))),
+		"binary_double":               toText(binaryDoubleToText),
+		"boolean":                     toText("LOWER(TO_CHAR(%s))"),
+		"date":                        toText("TO_CHAR(%s, 'YYYY-MM-DD')"),
+		"timestamp(9) with time zone": toText(`TO_CHAR(SYS_EXTRACT_UTC(%s), 'YYYY-MM-DD"T"HH24:MI:SS.FF9"Z"')`),
+		"varchar2": {
+			// Oracle widens a VARCHAR2 in place, without rewriting the table.
+			sql.NewMigrationSpec([]string{text}, sql.WithDirectCast()),
+			sql.NewMigrationSpec([]string{"CLOB"}, sql.WithCastSQL(castTo("TO_CLOB(%s)"))),
 		},
+	}
+	if !native {
+		delete(migratable, "boolean")
+		migratable["number(1,0)"] = toText("CASE %s WHEN 1 THEN 'true' WHEN 0 THEN 'false' END")
+		migratable["binary_double"] = toText(binaryDoubleToTextNoScalar)
+	}
+
+	return sql.Dialect{
+		MigratableTypes: migratable,
 		DirectCastSQL: sql.DirectCastPerColumn(func(table sql.Table, m sql.ColumnTypeMigration) string {
 			return fmt.Sprintf("ALTER TABLE %s MODIFY (%s %s)", table.Identifier, m.Identifier, m.BareDDL)
 		}),
@@ -225,6 +269,15 @@ const binaryDoubleToText = `CASE
 	WHEN %[1]s = BINARY_DOUBLE_INFINITY THEN 'Infinity'
 	WHEN %[1]s = -BINARY_DOUBLE_INFINITY THEN '-Infinity'
 	ELSE JSON_SERIALIZE(JSON_SCALAR(%[1]s))
+END`
+
+// binaryDoubleToTextNoScalar is binaryDoubleToText for databases without
+// JSON_SCALAR, which takes the number's text out of a JSON object.
+const binaryDoubleToTextNoScalar = `CASE
+	WHEN %[1]s IS NAN THEN 'NaN'
+	WHEN %[1]s = BINARY_DOUBLE_INFINITY THEN 'Infinity'
+	WHEN %[1]s = -BINARY_DOUBLE_INFINITY THEN '-Infinity'
+	ELSE JSON_VALUE(JSON_OBJECT('v' VALUE %[1]s), '$.v')
 END`
 
 func castTo(format string) sql.CastSQLFunc {
@@ -319,12 +372,18 @@ type templates struct {
 	updateFence       *template.Template
 }
 
-// renderTemplates renders the connector's SQL. Only the Load templates use
-// tempTablePrefix.
-func renderTemplates(dialect sql.Dialect, tempTablePrefix string) templates {
+// renderTemplates renders the connector's SQL for a database of major version
+// majorVersion. Only the Load templates use tempTablePrefix.
+func renderTemplates(dialect sql.Dialect, tempTablePrefix string, majorVersion int) templates {
+	// Before 23ai, client.CreateTable ignores the error of an existing table.
+	var createTable = "CREATE TABLE"
+	if hasNativeFeatures(majorVersion) {
+		createTable = "CREATE TABLE IF NOT EXISTS"
+	}
+
 	var tplAll = sql.MustParseTemplate(dialect, "root", `
 {{ define "createTargetTable" -}}
-CREATE TABLE IF NOT EXISTS {{$.Identifier}} (
+{{ CreateTable }} {{$.Identifier}} (
 	{{- range $ind, $col := $.Columns }}
 	{{- if $ind }},{{ end }}
 	{{$col.Identifier}} {{$col.DDL}}
@@ -448,8 +507,9 @@ UPDATE {{ Identifier $.TablePath }}
 	AND   {{ ColumnIdentifier "fence" }} = {{ $.Fence }}
 {{ end }}
 `, template.FuncMap{
-		"Bind":      bindExpr,
-		"LoadTable": func(binding int) string { return loadTableName(dialect, tempTablePrefix, binding) },
+		"Bind":        bindExpr,
+		"CreateTable": func() string { return createTable },
+		"LoadTable":   func(binding int) string { return loadTableName(dialect, tempTablePrefix, binding) },
 	})
 
 	return templates{
