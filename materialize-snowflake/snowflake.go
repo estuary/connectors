@@ -125,31 +125,46 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 			if err != nil {
 				return nil, fmt.Errorf("building snowflake dsn: %w", err)
 			}
-
-			db, err := stdsql.Open("snowflake", dsn)
+			sfCfg, err := sf.ParseDSN(dsn)
 			if err != nil {
-				return nil, fmt.Errorf("newSnowflakeDriver stdsql.Open: %w", err)
+				return nil, fmt.Errorf("parsing snowflake dsn: %w", err)
 			}
+			sfCfg.LoginTimeout = endpointConnectTimeout
+			sfCfg.RequestTimeout = endpointConnectTimeout
+
+			db := stdsql.OpenDB(sf.NewConnector(sf.SnowflakeDriver{}, *sfCfg))
 			defer db.Close()
 
-			// sql.Open does not connect. db.Conn logs in without running a query,
-			// so a failure here is a connection failure. Closing it returns the
-			// connection to the pool for the queries below.
-			conn, err := db.Conn(ctx)
-			if err != nil {
-				return nil, cerrors.NewUserError(err, "unable to connect to database: "+connectError(err, cfg).Error())
+			// A Validate or Apply reports an outage after one attempt, rather
+			// than keep a publication waiting.
+			var policy = endpointConnectRetry
+			if !boilerplate.Opening(ctx) {
+				policy.MaxAttempts = 1
 			}
-			conn.Close()
+			var mapping timestampTypeMapping
+			var isExplicit bool
+			if err := policy.Do(ctx, "connecting to Snowflake", func(ctx context.Context) error {
+				// db.Conn logs in without running a query, so a failure here is a
+				// connection failure. Closing it returns the connection to the
+				// pool for the query below.
+				conn, err := db.Conn(ctx)
+				if err != nil {
+					return cerrors.NewUserError(err, "unable to connect to database: "+connectError(err, cfg).Error())
+				}
+				conn.Close()
 
-			timestampTypeMapping, isExplicit, err := getTimestampTypeMapping(ctx, db)
-			if err != nil {
-				return nil, fmt.Errorf("querying TIMESTAMP_TYPE_MAPPING: %w", err)
+				if mapping, isExplicit, err = getTimestampTypeMapping(ctx, db); err != nil {
+					return fmt.Errorf("querying TIMESTAMP_TYPE_MAPPING: %w", err)
+				}
+				return nil
+			}); err != nil {
+				return nil, err
 			}
 
 			// Apply backward compatibility logic for missing timestamp_type field
 			if cfg.TimestampType == "" {
 				// If not set, infer from warehouse TIMESTAMP_TYPE_MAPPING
-				switch timestampTypeMapping {
+				switch mapping {
 				case timestampTZ:
 					cfg.TimestampType = timestampTypeTZ
 				case timestampLTZ:
@@ -163,13 +178,13 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				log.WithField("inferred_timestamp_type", cfg.TimestampType).Info("timestamp type not configured, inferred from warehouse")
 			} else if isExplicit {
 				// Only validate consistency when warehouse has an explicit TIMESTAMP_TYPE_MAPPING
-				if !cfg.TimestampType.isCompatibleWith(timestampTypeMapping) {
+				if !cfg.TimestampType.isCompatibleWith(mapping) {
 					return nil, fmt.Errorf(
 						"your warehouse session has an explicit TIMESTAMP_TYPE_MAPPING of %s configured, which doesn't match the Snowflake Timestamp Type setting of %s. "+
 							"To eliminate the chance of confusion, we require that these settings are aligned. "+
 							"You can resolve this error by removing or changing the explicit TIMESTAMP_TYPE_MAPPING setting within your warehouse, "+
 							"or by selecting a Snowflake Timestamp Type that matches your warehouse's setting",
-						timestampTypeMapping, cfg.TimestampType,
+						mapping, cfg.TimestampType,
 					)
 				}
 			}

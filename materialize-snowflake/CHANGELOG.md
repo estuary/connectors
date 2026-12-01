@@ -1,5 +1,12 @@
 # materialize-snowflake
 
+## 2026-12-01
+
+### Fixed
+- A task that starts while Snowflake is not accepting logins now keeps
+  retrying for up to 10 minutes instead of failing. Validating a
+  publication reports an unreachable account within about a minute.
+
 ## 2026-11-30
 
 ### Changed

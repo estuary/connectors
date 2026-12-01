@@ -882,6 +882,14 @@ func pinFeatureFlags[EC EndpointConfiger](
 	common.EmitConfigUpdate("Recording default values for newly introduced settings in the endpoint config.", pinned)
 }
 
+type openingKey struct{}
+
+// Opening reports whether ctx is that of an Open request, which runs the task,
+// rather than a Validate or Apply that a publication waits on.
+func Opening(ctx context.Context) bool {
+	return ctx.Value(openingKey{}) != nil
+}
+
 // RunNewTransactor builds a transactor and Opened response from an Open
 // request.
 func RunNewTransactor[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT MappedTyper](
@@ -894,6 +902,7 @@ func RunNewTransactor[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC
 	if err := req.Validate(); err != nil {
 		return nil, nil, nil, fmt.Errorf("validating request: %w", err)
 	}
+	ctx = context.WithValue(ctx, openingKey{}, true)
 
 	var openOpts openOptions
 	for _, opt := range opts {

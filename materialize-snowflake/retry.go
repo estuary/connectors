@@ -5,6 +5,7 @@ import (
 	"errors"
 	"mime"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/estuary/connectors/go/retry"
@@ -26,6 +27,33 @@ var putRetry = retry.Policy{
 // reports a failed upload only as a message.
 func classifyPut(error) retry.Outcome {
 	return retry.Ambiguous
+}
+
+// endpointConnectRetry retries logging in to Snowflake and reading
+// TIMESTAMP_TYPE_MAPPING when a task starts during an outage. Both only read,
+// so ambiguous failures are retried too.
+var endpointConnectRetry = retry.Policy{
+	Classify:       classifyEndpointConnect,
+	RetryAmbiguous: true,
+	MaxElapsed:     10 * time.Minute,
+	InitialBackoff: 5 * time.Second,
+	MaxBackoff:     time.Minute,
+	Jitter:         0.5,
+}
+
+// endpointConnectTimeout bounds the driver's own retries of the login and of
+// the query, so that each attempt of endpointConnectRetry ends promptly.
+const endpointConnectTimeout = time.Minute
+
+// classifyEndpointConnect retries failures to reach Snowflake. Everything
+// Snowflake answers with, such as a rejected login, is Fatal.
+func classifyEndpointConnect(err error) retry.Outcome {
+	// The driver reports only by this message that it gave up retrying 5xx
+	// and 429 responses.
+	if strings.Contains(err.Error(), "Hanging?") {
+		return retry.Retryable
+	}
+	return retry.Network(err)
 }
 
 // pipeVisibleRetry waits out the eventual consistency of CREATE PIPE.
