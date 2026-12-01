@@ -1,5 +1,11 @@
 # materialize-postgres
 
+## 2026-12-01
+
+### Fixed
+- The materialization now reconnects when a connection was closed while idle
+  between transactions, instead of failing with "broken pipe".
+
 ## 2026-11-30
 
 ### Changed
