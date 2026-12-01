@@ -77,13 +77,13 @@ func requireStreamingV2Runtime(spec *pf.MaterializationSpec, stateJson json.RawM
 	if len(stateJson) == 0 {
 		return nil
 	}
-	var cp checkpoint
-	if err := json.Unmarshal(stateJson, &cp); err != nil {
+	var items stateItems
+	if err := json.Unmarshal(stateJson, &items); err != nil {
 		return nil
 	}
 
 	for _, binding := range spec.Bindings {
-		var item = cp[binding.StateKey]
+		var item = items[binding.StateKey]
 		if item == nil {
 			continue
 		}
@@ -92,7 +92,7 @@ func requireStreamingV2Runtime(spec *pf.MaterializationSpec, stateJson json.RawM
 			continue
 		}
 		return fmt.Errorf(
-			"the task's checkpoint still records the snowpipe_streaming_v2 channel(s) %s for %s, and this task is not running the v2 materialization runtime: dropping them requires that runtime, so add %q to the task's shards.flags, or restore %q to the endpoint configuration's feature_flags",
+			"the task's connector state still records the snowpipe_streaming_v2 channel(s) %s for %s, and this task is not running the v2 materialization runtime: dropping them requires that runtime, so add %q to the task's shards.flags, or restore %q to the endpoint configuration's feature_flags",
 			strings.Join(channels, ", "), strings.Join(binding.ResourcePath, "."), boilerplate.RuntimeV2FlagName, flagSnowpipeStreamingV2,
 		)
 	}

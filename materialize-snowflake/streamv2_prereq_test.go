@@ -240,9 +240,9 @@ func TestRequireStreamingV2RuntimeWithState(t *testing.T) {
 		return spec
 	}
 
-	var stateWith = func(t *testing.T, sv2Checkpoint streamV2Checkpoint) json.RawMessage {
+	var stateWith = func(t *testing.T, sv2State streamV2State) json.RawMessage {
 		t.Helper()
-		var out, err = json.Marshal(checkpoint{stateKey: &checkpointItem{StreamV2: sv2Checkpoint}})
+		var out, err = json.Marshal(stateItems{stateKey: &stateItem{StreamV2: sv2State}})
 		require.NoError(t, err)
 		return out
 	}
@@ -252,18 +252,18 @@ func TestRequireStreamingV2RuntimeWithState(t *testing.T) {
 	})
 
 	t.Run("the v2 runtime is already running is allowed", func(t *testing.T) {
-		var sv2Checkpoint = streamV2Checkpoint{fullKeyRange: {ChannelName: channel, Routed: 3}}
-		require.NoError(t, requireStreamingV2Runtime(specOf(t, true), stateWith(t, sv2Checkpoint)))
+		var sv2State = streamV2State{fullKeyRange: {ChannelName: channel, Routed: 3}}
+		require.NoError(t, requireStreamingV2Runtime(specOf(t, true), stateWith(t, sv2State)))
 	})
 
 	t.Run("nil items name nothing to drop", func(t *testing.T) {
-		var sv2Checkpoint = streamV2Checkpoint{fullKeyRange: nil}
-		require.NoError(t, requireStreamingV2Runtime(specOf(t, false), stateWith(t, sv2Checkpoint)))
+		var sv2State = streamV2State{fullKeyRange: nil}
+		require.NoError(t, requireStreamingV2Runtime(specOf(t, false), stateWith(t, sv2State)))
 	})
 
 	t.Run("an item off the v2 runtime is rejected", func(t *testing.T) {
-		var sv2Checkpoint = streamV2Checkpoint{fullKeyRange: {ChannelName: channel, Routed: 3}}
-		var err = requireStreamingV2Runtime(specOf(t, false), stateWith(t, sv2Checkpoint))
+		var sv2State = streamV2State{fullKeyRange: {ChannelName: channel, Routed: 3}}
+		var err = requireStreamingV2Runtime(specOf(t, false), stateWith(t, sv2State))
 		require.ErrorContains(t, err, boilerplate.RuntimeV2FlagName)
 		require.ErrorContains(t, err, channel)
 	})
@@ -275,14 +275,14 @@ func TestRequireStreamingV2RuntimeWithState(t *testing.T) {
 	// The runtime prerequisite check is what puts this ahead of the wrapped driver,
 	// so the rejection reaches the operator without Snowflake being touched at all.
 	t.Run("publishing an item off the v2 runtime is rejected", func(t *testing.T) {
-		var state = stateWith(t, streamV2Checkpoint{fullKeyRange: {ChannelName: channel, Routed: 3}})
+		var state = stateWith(t, streamV2State{fullKeyRange: {ChannelName: channel, Routed: 3}})
 		_, err := NewRuntimePrereqDriver().Apply(context.Background(), &pm.Request_Apply{Materialization: specOf(t, false), StateJson: state})
 		require.ErrorContains(t, err, boilerplate.RuntimeV2FlagName)
 		require.ErrorContains(t, err, channel)
 	})
 
 	t.Run("opening an item off the v2 runtime is rejected", func(t *testing.T) {
-		var state = stateWith(t, streamV2Checkpoint{fullKeyRange: {ChannelName: channel, Routed: 3}})
+		var state = stateWith(t, streamV2State{fullKeyRange: {ChannelName: channel, Routed: 3}})
 		_, _, _, err := NewRuntimePrereqDriver().NewTransactor(context.Background(), pm.Request_Open{Materialization: specOf(t, false), StateJson: state}, nil)
 		require.ErrorContains(t, err, boilerplate.RuntimeV2FlagName)
 		require.ErrorContains(t, err, channel)

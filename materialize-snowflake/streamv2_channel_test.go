@@ -116,7 +116,7 @@ func TestStreamV2OversizedAppendUsesFileMode(t *testing.T) {
 	var entries, err = m.flush(ctx)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), fakeSnowpipeFileAppends.Load(), "only the oversized row goes through file mode")
-	require.Equal(t, int64(3), soleCheckpointItem(t, entries, 0).Routed)
+	require.Equal(t, int64(3), soleStateItem(t, entries, 0).Routed)
 
 	status, err := m.client.ChannelStatus(ctx, m.bindings[0].activeChannels[0].channelName)
 	require.NoError(t, err)

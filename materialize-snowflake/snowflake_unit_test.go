@@ -23,7 +23,7 @@ import (
 	"resty.dev/v3"
 )
 
-func TestCheckpointSplitsExistingAndNewRows(t *testing.T) {
+func TestStateSplitsExistingAndNewRows(t *testing.T) {
 	var staged = func(uuid string) *stagedFile {
 		return &stagedFile{uuid: uuid, started: true, finished: true, group: new(errgroup.Group)}
 	}
@@ -31,15 +31,15 @@ func TestCheckpointSplitsExistingAndNewRows(t *testing.T) {
 		var b = &binding{target: sql.Table{StateKey: "a_table", Identifier: "a_table"}}
 		b.store.mergeStage, b.store.copyStage = merge, copy
 		b.store.mergeBounds = sql.NewMergeBoundsBuilder(nil, nil)
-		return &transactor{bindings: []*binding{b}, cp: make(checkpoint), templates: testTemplates}
+		return &transactor{bindings: []*binding{b}, state: make(stateItems), templates: testTemplates}
 	}
 
 	t.Run("existing and new rows", func(t *testing.T) {
 		var d = newTransactor(staged("merged"), staged("copied"))
-		_, err := d.buildDriverCheckpoint(t.Context(), nil, 3)
+		_, err := d.buildState(t.Context(), nil, 3)
 		require.NoError(t, err)
 
-		var item = d.cp["a_table"]
+		var item = d.state["a_table"]
 		require.True(t, strings.HasPrefix(item.Query, "\nMERGE INTO"))
 		require.Contains(t, item.Query, "@flow_v1/merged")
 		require.Equal(t, "@flow_v1/merged", item.StagedDir)
@@ -50,10 +50,10 @@ func TestCheckpointSplitsExistingAndNewRows(t *testing.T) {
 
 	t.Run("only new rows", func(t *testing.T) {
 		var d = newTransactor(newStagedFile("", nil), staged("copied"))
-		cpJSON, err := d.buildDriverCheckpoint(t.Context(), nil, 3)
+		cpJSON, err := d.buildState(t.Context(), nil, 3)
 		require.NoError(t, err)
 
-		var item = d.cp["a_table"]
+		var item = d.state["a_table"]
 		require.True(t, strings.HasPrefix(item.Query, "\nCOPY INTO"))
 		require.Equal(t, "@flow_v1/copied", item.StagedDir)
 		require.NotContains(t, string(cpJSON), "CopyQuery")
@@ -62,10 +62,10 @@ func TestCheckpointSplitsExistingAndNewRows(t *testing.T) {
 
 	t.Run("only existing rows", func(t *testing.T) {
 		var d = newTransactor(staged("merged"), newStagedFile("", nil))
-		_, err := d.buildDriverCheckpoint(t.Context(), nil, 3)
+		_, err := d.buildState(t.Context(), nil, 3)
 		require.NoError(t, err)
 
-		var item = d.cp["a_table"]
+		var item = d.state["a_table"]
 		require.True(t, strings.HasPrefix(item.Query, "\nMERGE INTO"))
 		require.Empty(t, item.CopyQuery)
 	})
@@ -73,7 +73,7 @@ func TestCheckpointSplitsExistingAndNewRows(t *testing.T) {
 
 func TestAcknowledgeSubsetLeavesOtherKeysPending(t *testing.T) {
 	d := &transactor{
-		cp: checkpoint{
+		state: stateItems{
 			"a_table.v1": {Table: "a_table", Query: "MERGE INTO a", StagedDir: "dir"},
 		},
 		bindings: []*binding{{target: sql.Table{StateKey: "a_table.v1"}}},
@@ -85,25 +85,25 @@ func TestAcknowledgeSubsetLeavesOtherKeysPending(t *testing.T) {
 	state, err := d.Acknowledge(context.Background(), nil, []string{"other_table.v1"})
 	require.NoError(t, err)
 	require.Nil(t, state)
-	require.NotNil(t, d.cp["a_table.v1"])
+	require.NotNil(t, d.state["a_table.v1"])
 	require.True(t, d.didRecovery)
 }
 
 // The streaming v2 item is durable per-binding state, not a staged
-// transaction: the checkpoint-clearing pass of Acknowledge - which is also what
+// transaction: the state-clearing pass of Acknowledge - which is also what
 // the Apply-time pending-transaction drain relies on - must leave it in place,
 // and must report no state update on its account, since an update which changes
 // nothing would burn an iteration of the runtime's bounded Apply loop.
 func TestAcknowledgeKeepsStreamV2Item(t *testing.T) {
 	d := &transactor{
-		cp: checkpoint{
-			"a_table.v1": {Table: "a_table", StreamV2: streamV2Checkpoint{
+		state: stateItems{
+			"a_table.v1": {Table: "a_table", StreamV2: streamV2State{
 				fullKeyRange: {ChannelName: "chan", Routed: 42},
 			}},
 		},
 		bindings: []*binding{{target: sql.Table{StateKey: "a_table.v1"}, streamingV2: true}},
 		be:       m.NewBindingEvents(),
-		// The rows the item accounts for were committed as the checkpoint was
+		// The rows the item accounts for were committed as the state was
 		// produced, so Acknowledge needs nothing from the manager and no client
 		// is started.
 		snowpipeStreamingV2: &streamV2Manager{},
@@ -112,7 +112,7 @@ func TestAcknowledgeKeepsStreamV2Item(t *testing.T) {
 	state, err := d.Acknowledge(context.Background(), nil, []string{"a_table.v1"})
 	require.NoError(t, err)
 	require.Nil(t, state)
-	require.Equal(t, int64(42), d.cp["a_table.v1"].StreamV2[fullKeyRange].Routed)
+	require.Equal(t, int64(42), d.state["a_table.v1"].StreamV2[fullKeyRange].Routed)
 }
 
 func TestSpecification(t *testing.T) {
@@ -145,13 +145,13 @@ func TestValidHost(t *testing.T) {
 	}
 }
 
-// A checkpoint item of staged work leaves a prior streaming v2 item's state in
-// place, because the runtime applies each checkpoint as an RFC 7396 merge patch
+// A state item of staged work leaves a prior streaming v2 item's state in
+// place, because the runtime applies each state as an RFC 7396 merge patch
 // and the staged item omits StreamV2. Acknowledge drains such an item all the
 // same, and its clearing removes the streaming v2 state with it.
 func TestAcknowledgeDrainsStagedWorkBesideStreamV2(t *testing.T) {
-	var persisted, err = json.Marshal(checkpoint{
-		"a_table.v1": {Table: "a_table", StreamV2: streamV2Checkpoint{
+	var persisted, err = json.Marshal(stateItems{
+		"a_table.v1": {Table: "a_table", StreamV2: streamV2State{
 			fullKeyRange: {ChannelName: "chan", Routed: 42},
 		}},
 	})
@@ -159,7 +159,7 @@ func TestAcknowledgeDrainsStagedWorkBesideStreamV2(t *testing.T) {
 
 	// The first flush of the snowpipe_streaming path after a downgrade.
 	var token = "base:1"
-	patch, err := json.Marshal(checkpoint{
+	patch, err := json.Marshal(stateItems{
 		"a_table.v1": {StreamBlobs: []*blobMetadata{{Path: "blob", Chunks: []uploadChunkMetadata{{
 			Database: "D", Schema: "S", Table: "T",
 			Channels: []uploadChunkChannelMetadata{{ChannelName: "C", OffsetToken: token}},
@@ -202,13 +202,13 @@ func TestAcknowledgeDrainsStagedWorkBesideStreamV2(t *testing.T) {
 		},
 	}
 	require.NoError(t, d.UnmarshalState(merged))
-	require.NotEmpty(t, d.cp["a_table.v1"].StreamV2, "the recovered item carries both")
+	require.NotEmpty(t, d.state["a_table.v1"].StreamV2, "the recovered item carries both")
 
 	state, err := d.Acknowledge(context.Background(), nil, []string{"a_table.v1"})
 	require.NoError(t, err)
 	require.NotNil(t, state)
 	require.JSONEq(t, `{"a_table.v1":null}`, string(state.UpdatedJson))
-	require.Nil(t, d.cp["a_table.v1"])
+	require.Nil(t, d.state["a_table.v1"])
 }
 
 func TestStreamingChannelQuotesSchema(t *testing.T) {
@@ -254,7 +254,7 @@ func TestStreamingChannelQuotesSchema(t *testing.T) {
 				},
 			}
 			var target = sql.Table{TableShape: sql.TableShape{Path: []string{tc.schema, "my-table"}, DeltaUpdates: true}}
-			require.NoError(t, d.addBinding(context.Background(), target, checkpointItem{}, nil))
+			require.NoError(t, d.addBinding(context.Background(), target, stateItem{}, nil))
 			require.Equal(t, tc.want, gotSchema)
 			require.Equal(t, `"my-table"`, gotTable)
 		})
