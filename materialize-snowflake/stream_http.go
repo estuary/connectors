@@ -195,18 +195,24 @@ func (s *streamClient) configure(ctx context.Context) (*streamConfig, error) {
 		Role *string `json:"role,omitempty"`
 	}
 
-	res, err := post[streamConfig](ctx, s, "/client/configure", req{
-		Role: s.role,
-	})
-	if err != nil {
+	var out *streamConfig
+	if err := streamRetry.Do(ctx, "configuring the streaming client", func(ctx context.Context) error {
+		res, err := post[streamConfig](ctx, s, "/client/configure", req{
+			Role: s.role,
+		})
+		if err != nil {
+			return err
+		} else if err := getErrorByCode(res.StatusCode); err != nil {
+			return fmt.Errorf("request was not successful: %w", err)
+		} else if res.Message != "Success" {
+			return fmt.Errorf("unexpected response message: %s", res.Message)
+		}
+		out = res
+		return nil
+	}); err != nil {
 		return nil, err
-	} else if err := getErrorByCode(res.StatusCode); err != nil {
-		return nil, fmt.Errorf("request was not successful: %w", err)
-	} else if res.Message != "Success" {
-		return nil, fmt.Errorf("unexpected response message: %s", res.Message)
 	}
-
-	return res, nil
+	return out, nil
 }
 
 func (s *streamClient) openChannel(ctx context.Context, schema, table, channelName string) (*channel, error) {
@@ -219,25 +225,33 @@ func (s *streamClient) openChannel(ctx context.Context, schema, table, channelNa
 		WriteMode   string  `json:"write_mode"`
 	}
 
-	res, err := post[channel](ctx, s, "/channels/open", req{
-		Role:        s.role,
-		Database:    s.database,
-		Schema:      schema,
-		Table:       table,
-		ChannelName: channelName,
-		WriteMode:   "CLOUD_STORAGE",
-	})
-	if err != nil && res == nil {
+	// Opening the channel again only increments its client sequencer, which
+	// the last successful open returns.
+	var out *channel
+	if err := streamRetry.Do(ctx, "opening channel "+channelName, func(ctx context.Context) error {
+		res, err := post[channel](ctx, s, "/channels/open", req{
+			Role:        s.role,
+			Database:    s.database,
+			Schema:      schema,
+			Table:       table,
+			ChannelName: channelName,
+			WriteMode:   "CLOUD_STORAGE",
+		})
+		if err != nil && res == nil {
+			return err
+		} else if codeErr := getErrorByCode(res.StatusCode); codeErr != nil {
+			return fmt.Errorf("request returned error code: %w", codeErr)
+		} else if err != nil {
+			return fmt.Errorf("error opening channel with a non-error status code: %w", err)
+		} else if res.Message != "Success" {
+			return fmt.Errorf("unexpected response message: %s", res.Message)
+		}
+		out = res
+		return nil
+	}); err != nil {
 		return nil, err
-	} else if codeErr := getErrorByCode(res.StatusCode); codeErr != nil {
-		return nil, fmt.Errorf("request returned error code: %w", codeErr)
-	} else if err != nil {
-		return nil, fmt.Errorf("error opening channel with a non-error status code: %w", err)
-	} else if res.Message != "Success" {
-		return nil, fmt.Errorf("unexpected response message: %s", res.Message)
 	}
-
-	return res, nil
+	return out, nil
 }
 
 // dropChannel drops a channel of a table. A channel Snowflake no longer holds
@@ -255,24 +269,25 @@ func (s *streamClient) dropChannel(ctx context.Context, schema, table, channelNa
 		Message    string `json:"message"`
 	}
 
-	res, err := post[dropResponse](ctx, s, "/channels/drop", req{
-		Role:        s.role,
-		Database:    s.database,
-		Schema:      schema,
-		Table:       table,
-		ChannelName: channelName,
-	})
-	if apiErr, ok := errors.AsType[*streamingApiError](err); ok && (apiErr.Code == 19 || apiErr.Code == 25) {
+	return streamRetry.Do(ctx, "dropping channel "+channelName, func(ctx context.Context) error {
+		res, err := post[dropResponse](ctx, s, "/channels/drop", req{
+			Role:        s.role,
+			Database:    s.database,
+			Schema:      schema,
+			Table:       table,
+			ChannelName: channelName,
+		})
+		if apiErr, ok := errors.AsType[*streamingApiError](err); ok && (apiErr.Code == 19 || apiErr.Code == 25) {
+			return nil
+		} else if err != nil {
+			return err
+		} else if codeErr := getErrorByCode(res.StatusCode); codeErr != nil {
+			return fmt.Errorf("request returned error code: %w", codeErr)
+		} else if res.Message != "Success" {
+			return fmt.Errorf("unexpected response message: %s", res.Message)
+		}
 		return nil
-	} else if err != nil {
-		return err
-	} else if codeErr := getErrorByCode(res.StatusCode); codeErr != nil {
-		return fmt.Errorf("request returned error code: %w", codeErr)
-	} else if res.Message != "Success" {
-		return fmt.Errorf("unexpected response message: %s", res.Message)
-	}
-
-	return nil
+	})
 }
 
 func (s *streamClient) write(ctx context.Context, blob *blobMetadata) error {
@@ -282,13 +297,17 @@ func (s *streamClient) write(ctx context.Context, blob *blobMetadata) error {
 		Blobs []*blobMetadata `json:"blobs"`
 	}
 
-	res, err := post[writeResponse](ctx, s, "/channels/write/blobs", req{
-		Role: s.role,
-		Blobs: []*blobMetadata{
-			blob,
-		},
-	})
-	if err != nil {
+	var res *writeResponse
+	if err := streamWriteRetry.Do(ctx, "registering blob "+blob.Path, func(ctx context.Context) error {
+		var err error
+		res, err = post[writeResponse](ctx, s, "/channels/write/blobs", req{
+			Role: s.role,
+			Blobs: []*blobMetadata{
+				blob,
+			},
+		})
+		return err
+	}); err != nil {
 		return err
 	} else if err := getErrorByCode(res.StatusCode); err != nil {
 		return fmt.Errorf("request was not successful: %w", err)
@@ -418,11 +437,23 @@ func post[T any](ctx context.Context, c *streamClient, path string, body any) (*
 		return nil, fmt.Errorf("failed to POST %s: %w", path, err)
 	}
 	if !got.IsSuccess() {
-		return &res, fmt.Errorf("failed to POST %s: %s: %w", got.Request.URL, got.Status(), got.Error().(error))
+		return &res, &streamResponseError{
+			StatusCode: got.StatusCode(),
+			err:        fmt.Errorf("failed to POST %s: %s: %w", got.Request.URL, got.Status(), got.Error().(error)),
+		}
 	}
 
 	return &res, nil
 }
+
+// streamResponseError is a response whose HTTP status is not 2xx.
+type streamResponseError struct {
+	StatusCode int
+	err        error
+}
+
+func (e *streamResponseError) Error() string { return e.err.Error() }
+func (e *streamResponseError) Unwrap() error { return e.err }
 
 // Ref: https://github.com/snowflakedb/snowflake-ingest-java/blob/3cbaebfe26f59dc3a8b8e973649e3f1a1014438c/src/main/java/net/snowflake/ingest/streaming/internal/StreamingIngestResponseCode.java
 var streamingIngestResponseCodes = map[int]string{
