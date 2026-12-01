@@ -23,6 +23,13 @@ import (
 // SYNCHPOINT is the frontier through which every CD table has been published.
 const replicationBatchSize = 1000
 
+// With this many tables or more, one EXISTS probe per chunk of CD tables finds
+// the tables with changes in the poll's range, and only those are read.
+const (
+	probeMinTables = 4
+	probeChunkSize = 100
+)
+
 func (db *db2Database) ReplicationStream(ctx context.Context, startCursor json.RawMessage) (sqlcapture.ReplicationStream, error) {
 	var cursor string
 	if len(startCursor) > 0 {
@@ -274,6 +281,12 @@ func (rs *db2ReplicationStream) mergeChanges(ctx context.Context, frontier []byt
 		tables = append(tables, table)
 	}
 	slices.SortFunc(tables, func(a, b *tableReplicationInfo) int { return a.StreamID.Compare(b.StreamID) })
+	if len(tables) >= probeMinTables {
+		var err error
+		if tables, err = rs.tablesWithChanges(ctx, tables, frontier); err != nil {
+			return err
+		}
+	}
 	var queue changeHeap
 	for _, table := range tables {
 		var cursor = &cdTableCursor{stream: rs, table: table, fromSeq: bytes.Clone(rs.fromSeq), toSeq: frontier}
@@ -297,6 +310,50 @@ func (rs *db2ReplicationStream) mergeChanges(ctx context.Context, frontier []byt
 		}
 	}
 	return nil
+}
+
+// tablesWithChanges returns the tables whose CD table has a row committed in
+// (fromSeq, frontier]. It reads the CD tables themselves, so it never depends
+// on when ASN Capture updates IBMSNAP_REGISTER.
+func (rs *db2ReplicationStream) tablesWithChanges(ctx context.Context, tables []*tableReplicationInfo, frontier []byte) ([]*tableReplicationInfo, error) {
+	var changed []*tableReplicationInfo
+	for chunk := range slices.Chunk(tables, probeChunkSize) {
+		var parts []string
+		var args []any
+		for i, table := range chunk {
+			parts = append(parts, fmt.Sprintf("SELECT %d AS K FROM SYSIBM.SYSDUMMY1 WHERE EXISTS (SELECT 1 FROM %s WHERE IBMSNAP_COMMITSEQ > ? AND IBMSNAP_COMMITSEQ <= ?)",
+				i, quoteTableName(table.Registration.CDSchema, table.Registration.CDTable)))
+			args = append(args, rs.fromSeq, frontier)
+		}
+		var rows, err = rs.db.conn.QueryContext(ctx, strings.Join(parts, " UNION ALL "), args...)
+		if err != nil {
+			return nil, fmt.Errorf("error probing CD tables for changes: %w", err)
+		}
+		var found = make([]bool, len(chunk))
+		for rows.Next() {
+			var index int
+			if err := rows.Scan(&index); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if index < 0 || index >= len(chunk) {
+				rows.Close()
+				return nil, fmt.Errorf("CD table probe returned unexpected index %d", index)
+			}
+			found[index] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+		for i, table := range chunk {
+			if found[i] {
+				changed = append(changed, table)
+			}
+		}
+	}
+	return changed, nil
 }
 
 type cdTableCursor struct {

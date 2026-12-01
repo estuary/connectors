@@ -746,3 +746,47 @@ func TestPeriodicRegistrationChecks(t *testing.T) {
 		})
 	}
 }
+
+func TestReplicationProbeSkipsUnchangedTables(t *testing.T) {
+	var db, mock = testDatabase(t)
+	var rs = testReplicationStream(t, db, "01")
+	var linesColumns = append(append([]string{}, cdMetadataColumns...), "ORDER_ID", "LINE_NO", "SKU", "QTY")
+	var ordersColumns = append(append([]string{}, cdMetadataColumns...), "ID", "NAME", "QTY", "XID", "XNAME", "XQTY")
+	activateTestTable(t, rs, mock, testLinesInfo(), linesColumns)
+	for i := range probeMinTables - 1 {
+		var info = testOrdersInfo()
+		info.Name = fmt.Sprintf("ORDERS%d", i)
+		info.ExtraDetails.(*db2TableDiscoveryDetails).Registration.CDTable = fmt.Sprintf("CDORDERS%d", i)
+		activateTestTable(t, rs, mock, info, ordersColumns)
+	}
+
+	// Only LINES (index 0 in stream order) has changes, so no CDORDERS table is read.
+	var probe = `SELECT 0 AS K FROM SYSIBM.SYSDUMMY1 WHERE EXISTS \(SELECT 1 FROM "DB2INST1"\."CDLINES" WHERE IBMSNAP_COMMITSEQ > \? AND IBMSNAP_COMMITSEQ <= \?\)` +
+		` UNION ALL SELECT 1 AS K .*"CDORDERS0".* UNION ALL SELECT 2 AS K .*"CDORDERS1".* UNION ALL SELECT 3 AS K .*"CDORDERS2"`
+	var probeArgs = []driver.Value{[]byte{1}, []byte{3}, []byte{1}, []byte{3}, []byte{1}, []byte{3}, []byte{1}, []byte{3}}
+	expectFrontier(mock, []byte{3})
+	mock.ExpectQuery(probe).WithArgs(probeArgs...).WillReturnRows(sqlmock.NewRows([]string{"K"}).AddRow(0)).RowsWillBeClosed()
+	mock.ExpectQuery(`FROM "DB2INST1"\."CDLINES" WHERE IBMSNAP_COMMITSEQ > \?`).WithArgs([]byte{1}, []byte{3}).
+		WillReturnRows(sqlmock.NewRows(linesColumns).AddRow([]byte{2}, []byte{1}, "I", 1, 2, "SKU-B", 6))
+	var events []string
+	var collect = func(event sqlcapture.DatabaseEvent) error {
+		events = append(events, event.String())
+		return nil
+	}
+	require.NoError(t, rs.pollChanges(context.Background(), collect))
+	require.Equal(t, []string{"Insert(DB2INST1.LINES)", "Commit(02)", "Commit(03)"}, events)
+
+	// With no table changed, the poll still advances to the frontier.
+	events = nil
+	for i := range probeArgs {
+		if i%2 == 0 {
+			probeArgs[i] = []byte{3}
+		} else {
+			probeArgs[i] = []byte{4}
+		}
+	}
+	expectFrontier(mock, []byte{4})
+	mock.ExpectQuery(probe).WithArgs(probeArgs...).WillReturnRows(sqlmock.NewRows([]string{"K"})).RowsWillBeClosed()
+	require.NoError(t, rs.pollChanges(context.Background(), collect))
+	require.Equal(t, []string{"Commit(04)"}, events)
+}
