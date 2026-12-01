@@ -416,7 +416,7 @@ func newTransactor(
 		}
 	}
 
-	if err := requireMultiShardCapable(open.Range, d.bindings); err != nil {
+	if err := requireMultiShardCapable(open.Range, boilerplate.IsMaterializationSpecRuntimeV2(open.Materialization), d.bindings); err != nil {
 		return nil, err
 	}
 
