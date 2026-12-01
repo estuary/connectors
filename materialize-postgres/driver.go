@@ -820,8 +820,7 @@ func fenceUpdateArgs(fence sql.Fence) []any {
 }
 
 // reconnect replaces *conn when the server no longer answers on it, and runs
-// setup on the new connection. Temporary tables lose nothing by it, being
-// empty between transactions.
+// setup on the new connection.
 func (d *transactor) reconnect(ctx context.Context, conn **pgx.Conn, setup ...string) error {
 	var pingErr = (*conn).Ping(ctx)
 	if pingErr == nil {
