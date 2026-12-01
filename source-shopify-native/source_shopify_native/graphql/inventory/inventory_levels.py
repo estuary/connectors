@@ -33,17 +33,6 @@ class InventoryLevels(ShopifyGraphQLResource):
                     quantity
                     updatedAt
                 }
-                scheduledChanges {
-                    edges {
-                        node {
-                            expectedAt
-                            fromName
-                            toName
-                            ledgerDocumentUri
-                            quantity
-                        }
-                    }
-                }
             }
         }
     }
@@ -69,44 +58,12 @@ class InventoryLevels(ShopifyGraphQLResource):
     async def process_result(
         log: Logger, lines: AsyncGenerator[bytes, None]
     ) -> AsyncGenerator[dict, None]:
-        SCHEDULED_CHANGES_KEY = "scheduledChanges"
-        current_inventory_level = None
-
         async for line in lines:
             record: dict[str, Any] = json.loads(line)
             id: str = record.get("id", "")
 
             if "gid://shopify/InventoryLevel/" in id:
-                if current_inventory_level:
-                    yield current_inventory_level
-
-                current_inventory_level = record
-                current_inventory_level[SCHEDULED_CHANGES_KEY] = []
-
-            elif "gid://shopify/InventoryLevelScheduledChange/" in id:
-                if not current_inventory_level:
-                    log.error(
-                        "Found an inventory level scheduled change before finding an inventory level."
-                    )
-                    raise RuntimeError()
-                elif record.get("__parentId", "") != current_inventory_level.get(
-                    "id", ""
-                ):
-                    log.error(
-                        "Inventory level scheduled change's parent id does not match the current inventory level's id. Check if the JSONL response from Shopify is not ordered correctly.",
-                        {
-                            "inventoryLevelScheduledChange.id": id,
-                            "inventoryLevelScheduledChange.__parentId": record.get(
-                                "__parentId"
-                            ),
-                            "current_inventory_level.id": current_inventory_level.get(
-                                "id"
-                            ),
-                        },
-                    )
-                    raise RuntimeError()
-
-                current_inventory_level[SCHEDULED_CHANGES_KEY].append(record)
-
-        if current_inventory_level:
-            yield current_inventory_level
+                yield record
+            elif "gid://shopify/InventoryItem/" not in id:
+                log.error("Unidentified line in JSONL response.", record)
+                raise RuntimeError()
