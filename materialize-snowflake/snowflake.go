@@ -126,20 +126,13 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				return nil, fmt.Errorf("building snowflake dsn: %w", err)
 			}
 
-			sfCfg, err := sf.ParseDSN(dsn)
+			db, err := stdsql.Open("snowflake", dsn)
 			if err != nil {
-				return nil, fmt.Errorf("parsing snowflake dsn: %w", err)
+				return nil, fmt.Errorf("newSnowflakeDriver stdsql.Open: %w", err)
 			}
-			if !boilerplate.Opening(ctx) {
-				// A Validate or Apply reports an outage within a minute, rather
-				// than keep a publication waiting out the driver's retries.
-				sfCfg.LoginTimeout = time.Minute
-				sfCfg.RequestTimeout = time.Minute
-			}
-			db := stdsql.OpenDB(sf.NewConnector(sf.SnowflakeDriver{}, *sfCfg))
 			defer db.Close()
 
-			// sql.OpenDB does not connect. db.Conn logs in without running a query,
+			// sql.Open does not connect. db.Conn logs in without running a query,
 			// so a failure here is a connection failure. Closing it returns the
 			// connection to the pool for the queries below.
 			conn, err := db.Conn(ctx)
