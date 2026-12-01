@@ -1,0 +1,350 @@
+package connector
+
+import (
+	"encoding/json"
+	"math"
+	"testing"
+	"time"
+
+	sql "github.com/estuary/connectors/materialize-sql"
+	pf "github.com/estuary/flow/go/protocols/flow"
+	jsonpatch "github.com/evanphx/json-patch/v5"
+	"github.com/stretchr/testify/require"
+)
+
+const fullRangeKey = "00000000-ffffffff"
+
+// stateOf is the state that holds one flat-layout item, or nothing for a nil
+// item.
+func stateOf(stateKey string, item *legacyStateItem) connectorState {
+	var s connectorState
+	if item != nil {
+		s.splitLegacy(stateKey, fullRangeKey, item)
+	}
+	return s
+}
+
+func TestStateRangeKeyFormat(t *testing.T) {
+	require.Equal(t, fullRangeKey, stateRangeKey(0, math.MaxUint32))
+	require.Equal(t, "80000000-bfffffff", stateRangeKey(0x80000000, 0xbfffffff))
+}
+
+func TestStateEncoding(t *testing.T) {
+	var boundary = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	var s connectorState
+	s.StagedFile.put("staged.v1", fullRangeKey, &stateStagedFile{
+		Table: "STAGED", Query: "MERGE", StagedDir: "@m", CopyQuery: "COPY", CopyStagedDir: "@c",
+		TruncateBefore: &boundary, Round: 2, Rows: 10,
+	})
+	s.SnowpipeClassic.put("pipe.v1", fullRangeKey, &stateSnowpipeClassic{
+		Table: "PIPED", PipeName: "P", StagedDir: "@p", PipeFiles: []fileRecord{{Path: "f", Size: 1}},
+	})
+	s.StreamingV1.put("v1.v1", fullRangeKey, &stateStreamingV1{StreamBlobs: []*blobMetadata{{Path: "b"}}, EncryptionKey: "k"})
+	s.applyStreamV2("v2.v1", streamV2State{fullKeyRange: {ChannelName: "chan", Routed: 3}})
+
+	var encoded, err = json.Marshal(s)
+	require.NoError(t, err)
+	require.JSONEq(t, `{
+		"$stagedFile": {"staged.v1": {"00000000-ffffffff": {
+			"Table": "STAGED", "Query": "MERGE", "StagedDir": "@m", "CopyQuery": "COPY", "CopyStagedDir": "@c",
+			"TruncateBefore": "2026-12-01T00:00:00Z", "Round": 2, "Rows": 10}}},
+		"$snowpipeClassic": {"pipe.v1": {"00000000-ffffffff": {
+			"Table": "PIPED", "PipeName": "P", "StagedDir": "@p", "PipeFiles": [{"Path": "f", "Size": 1}]}}},
+		"$streamingV1": {"v1.v1": {"00000000-ffffffff": {
+			"StreamBlobs": [{"path": "b", "md5": "", "chunks": null, "bdec_version": 0,
+				"blob_stats": {"flush_start_ms": 0, "build_duration_ms": 0, "upload_duration_ms": 0}}],
+			"EncryptionKey": "k"}}},
+		"$streamingV2": {"v2.v1": {"00000000-ffffffff": {"ChannelName": "chan", "Routed": 3}}}
+	}`, string(encoded))
+
+	decoded, legacy, err := decodeState(encoded, fullRangeKey)
+	require.NoError(t, err)
+	require.Nil(t, legacy)
+	require.Equal(t, s, decoded)
+
+	// An empty state encodes as an empty patch.
+	encoded, err = json.Marshal(connectorState{})
+	require.NoError(t, err)
+	require.Equal(t, `{}`, string(encoded))
+}
+
+// A shard clears only its own range's entry, and clearing the last entry of a
+// state key leaves an empty object under it.
+func TestStateClearingPatch(t *testing.T) {
+	var doc = []byte(`{"$stagedFile": {"t.v1": {
+		"00000000-7fffffff": {"Table": "T", "Query": "lo"},
+		"80000000-ffffffff": {"Table": "T", "Query": "hi"}}}}`)
+
+	var cleared connectorState
+	cleared.StagedFile.put("t.v1", "00000000-7fffffff", nil)
+	patch, err := encodeStatePatch(cleared, nil)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"$stagedFile": {"t.v1": {"00000000-7fffffff": null}}}`, string(patch))
+
+	doc, err = jsonpatch.MergePatch(doc, patch)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"$stagedFile": {"t.v1": {"80000000-ffffffff": {"Table": "T", "Query": "hi"}}}}`, string(doc))
+
+	cleared = connectorState{}
+	cleared.StagedFile.put("t.v1", "80000000-ffffffff", nil)
+	patch, err = encodeStatePatch(cleared, nil)
+	require.NoError(t, err)
+	doc, err = jsonpatch.MergePatch(doc, patch)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"$stagedFile": {"t.v1": {}}}`, string(doc))
+
+	state, legacy, err := decodeState(doc, fullRangeKey)
+	require.NoError(t, err)
+	require.Nil(t, legacy)
+	require.Empty(t, state.StagedFile["t.v1"])
+}
+
+func TestDecodeStateRejects(t *testing.T) {
+	for name, doc := range map[string]string{
+		"an unknown section":         `{"$future": {}}`,
+		"an unknown field":           `{"$stagedFile": {"t.v1": {"00000000-ffffffff": {"Table": "T", "Extra": 1}}}}`,
+		"an undecodable flat item":   `{"t.v1": "not an item"}`,
+		"a channel key range typo":   `{"$streamingV2": {"t.v1": {"nonsense": {"ChannelName": "c"}}}}`,
+		"a document that isn't JSON": `nope`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var _, _, err = decodeState(json.RawMessage(doc), fullRangeKey)
+			require.Error(t, err)
+		})
+	}
+}
+
+// An older image decodes each section as a flat-layout item and writes the
+// item's fields back into the section. The error names that cause.
+func TestDecodeStateRejectsADowngradedState(t *testing.T) {
+	var doc = `{"$stagedFile": {"Table": "", "Query": "", "Round": 0,
+		"t.v1": {"00000000-ffffffff": {"Table": "T", "Query": "MERGE"}}}}`
+	var _, _, err = decodeState(json.RawMessage(doc), fullRangeKey)
+	require.ErrorContains(t, err, "different connector image")
+}
+
+// Each flat-layout item is one write path's pending work, possibly beside
+// streaming v2 channel state, and decodes into that path's section.
+func TestDecodeStateSplitsTheFlatLayout(t *testing.T) {
+	var doc = []byte(`{
+		"staged.v1": {"Table": "STAGED", "Query": "MERGE", "StagedDir": "@m", "CopyQuery": "COPY",
+			"CopyStagedDir": "@c", "Version": "old", "Round": 2, "Rows": 10,
+			"StreamBlobs": null, "PipeName": "", "PipeFiles": null, "EncryptionKey": ""},
+		"truncated.v1": {"Table": "TRUNC", "Query": "", "TruncateBefore": "2026-12-01T00:00:00Z"},
+		"pipe.v1": {"Table": "PIPED", "PipeName": "P", "StagedDir": "@p", "PipeFiles": [{"Path": "f", "Size": 1}]},
+		"v1.v1": {"StreamBlobs": [{"path": "b"}], "EncryptionKey": "k", "Round": 3, "Rows": 4},
+		"v2.v1": {"Table": "V2", "StreamV2": {"00000000-ffffffff": {"ChannelName": "chan", "Routed": 7}}},
+		"left.v1": {"Table": "LEFT", "Query": "COPY", "StreamV2": {"00000000-ffffffff": {"ChannelName": "old", "Routed": 1}}},
+		"drained.v1": {"Table": "DRAINED"},
+		"cleared.v1": null
+	}`)
+
+	var state, legacy, err = decodeState(doc, fullRangeKey)
+	require.NoError(t, err)
+	require.Len(t, legacy, 7)
+
+	var boundary = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	require.Equal(t, shardedEntries[stateStagedFile]{
+		"staged.v1": {fullRangeKey: {Table: "STAGED", Query: "MERGE", StagedDir: "@m", CopyQuery: "COPY",
+			CopyStagedDir: "@c", Round: 2, Rows: 10}},
+		"truncated.v1": {fullRangeKey: {Table: "TRUNC", TruncateBefore: &boundary}},
+		"left.v1":      {fullRangeKey: {Table: "LEFT", Query: "COPY"}},
+	}, state.StagedFile)
+	require.Equal(t, shardedEntries[stateSnowpipeClassic]{
+		"pipe.v1": {fullRangeKey: {Table: "PIPED", PipeName: "P", StagedDir: "@p", PipeFiles: []fileRecord{{Path: "f", Size: 1}}}},
+	}, state.SnowpipeClassic)
+	require.Equal(t, shardedEntries[stateStreamingV1]{
+		"v1.v1": {fullRangeKey: {StreamBlobs: []*blobMetadata{{Path: "b"}}, EncryptionKey: "k", Round: 3, Rows: 4}},
+	}, state.StreamingV1)
+	require.Equal(t, map[string]streamV2State{
+		"v2.v1":   {fullKeyRange: {ChannelName: "chan", Routed: 7}},
+		"left.v1": {fullKeyRange: {ChannelName: "old", Routed: 1}},
+	}, state.StreamingV2)
+}
+
+// A document holding both layouts is one that a multi-shard task left part
+// way through moving its channels. The sections hold what has moved.
+func TestDecodeStateSectionsTakePrecedence(t *testing.T) {
+	var doc = []byte(`{
+		"v2.v1": {"StreamV2": {
+			"00000000-7fffffff": {"ChannelName": "lo", "Routed": 1},
+			"80000000-ffffffff": {"ChannelName": "hi", "Routed": 1}}},
+		"$streamingV2": {"v2.v1": {"00000000-7fffffff": {"ChannelName": "lo", "Routed": 9}}}
+	}`)
+
+	var state, legacy, err = decodeState(doc, fullRangeKey)
+	require.NoError(t, err)
+	require.Len(t, legacy, 1)
+	require.Equal(t, streamV2State{
+		{keyBegin: 0, keyEnd: 0x7fffffff}:          {ChannelName: "lo", Routed: 9},
+		{keyBegin: 0x80000000, keyEnd: 0xffffffff}: {ChannelName: "hi", Routed: 1},
+	}, state.StreamingV2["v2.v1"])
+}
+
+// A section entry of pending work takes precedence over the flat-layout item
+// of the same state key, because the section holds the newer work.
+func TestDecodeStateSectionEntriesTakePrecedence(t *testing.T) {
+	var doc = []byte(`{
+		"t.v1": {"Table": "T", "Query": "MERGE OLD"},
+		"$stagedFile": {"t.v1": {"00000000-ffffffff": {"Table": "T", "Query": "MERGE NEW"}}}
+	}`)
+
+	var state, legacy, err = decodeState(doc, fullRangeKey)
+	require.NoError(t, err)
+	require.Len(t, legacy, 1)
+	require.Equal(t, shardedEntries[stateStagedFile]{
+		"t.v1": {fullRangeKey: {Table: "T", Query: "MERGE NEW"}},
+	}, state.StagedFile)
+}
+
+// A shard of the full key range owns every flat-layout item, so its first
+// state update clears each item whole and records what is left of it in the
+// sections. Applied to the persisted document, that update leaves only the
+// sections.
+func TestMigrateLegacyFullRange(t *testing.T) {
+	var doc = []byte(`{
+		"pending.v1": {"Table": "PENDING", "Query": "MERGE", "StagedDir": "@m"},
+		"drained.v1": {"Table": "DRAINED", "Query": "COPY", "StagedDir": "@c"},
+		"v2.v1": {"Table": "V2", "StreamV2": {"00000000-ffffffff": {"ChannelName": "chan", "Routed": 7}}},
+		"switched.v1": {"Table": "SW", "StreamV2": {
+			"00000000-7fffffff": {"ChannelName": "a", "Routed": 7},
+			"80000000-ffffffff": {"ChannelName": "b", "Routed": 7}}}
+	}`)
+	var state, legacy, err = decodeState(doc, fullRangeKey)
+	require.NoError(t, err)
+
+	// This update drains one item's work and switches one binding's layout,
+	// whose patch deletes both of its old channels and records a new one.
+	var patch connectorState
+	patch.StagedFile.put("drained.v1", fullRangeKey, nil)
+	state.StagedFile.remove("drained.v1", fullRangeKey)
+	var switched = streamV2State{
+		{keyBegin: 0, keyEnd: 0x7fffffff}:          nil,
+		{keyBegin: 0x80000000, keyEnd: 0xffffffff}: nil,
+		fullKeyRange: {ChannelName: "c"},
+	}
+	patch.StreamingV2 = map[string]streamV2State{"switched.v1": switched}
+	state.applyStreamV2("switched.v1", switched)
+
+	var clears = state.migrateLegacy(legacy, fullKeyRange, &patch)
+	encoded, err := encodeStatePatch(patch, clears)
+	require.NoError(t, err)
+
+	doc, err = jsonpatch.MergePatch(doc, encoded)
+	require.NoError(t, err)
+	require.JSONEq(t, `{
+		"$stagedFile": {
+			"pending.v1": {"00000000-ffffffff": {"Table": "PENDING", "Query": "MERGE", "StagedDir": "@m"}},
+			"drained.v1": {}
+		},
+		"$streamingV2": {
+			"v2.v1": {"00000000-ffffffff": {"ChannelName": "chan", "Routed": 7}},
+			"switched.v1": {"00000000-ffffffff": {"ChannelName": "c", "Routed": 0}}
+		}
+	}`, string(doc))
+
+	recovered, legacy, err := decodeState(doc, fullRangeKey)
+	require.NoError(t, err)
+	require.Nil(t, legacy)
+	require.Equal(t, state, recovered)
+}
+
+// A shard of part of the key range owns only the flat-layout channels within
+// its range. It moves those and leaves the rest of each item to their owners,
+// until an item holds no channels and no pending work, which any shard clears.
+func TestMigrateLegacyPartialRange(t *testing.T) {
+	var lo = streamV2Range{keyBegin: 0, keyEnd: 0x7fffffff}
+	var hi = streamV2Range{keyBegin: 0x80000000, keyEnd: 0xffffffff}
+	var doc = []byte(`{
+		"v2.v1": {"Table": "V2", "StreamV2": {
+			"00000000-3fffffff": {"ChannelName": "a", "Routed": 1},
+			"40000000-7fffffff": {"ChannelName": "b", "Routed": 2},
+			"80000000-ffffffff": {"ChannelName": "c", "Routed": 3}}},
+		"gone.v1": {"Table": "GONE", "Query": "MERGE"}
+	}`)
+
+	var migrate = func(t *testing.T, doc []byte, shard streamV2Range) []byte {
+		var state, legacy, err = decodeState(doc, stateRangeKey(shard.keyBegin, shard.keyEnd))
+		require.NoError(t, err)
+		var patch connectorState
+		var clears = state.migrateLegacy(legacy, shard, &patch)
+		encoded, err := encodeStatePatch(patch, clears)
+		require.NoError(t, err)
+		doc, err = jsonpatch.MergePatch(doc, encoded)
+		require.NoError(t, err)
+		return doc
+	}
+
+	doc = migrate(t, doc, hi)
+	require.JSONEq(t, `{
+		"v2.v1": {"Table": "V2", "StreamV2": {
+			"00000000-3fffffff": {"ChannelName": "a", "Routed": 1},
+			"40000000-7fffffff": {"ChannelName": "b", "Routed": 2}}},
+		"gone.v1": {"Table": "GONE", "Query": "MERGE"},
+		"$streamingV2": {"v2.v1": {"80000000-ffffffff": {"ChannelName": "c", "Routed": 3}}}
+	}`, string(doc))
+
+	doc = migrate(t, doc, lo)
+	require.JSONEq(t, `{
+		"v2.v1": {"Table": "V2", "StreamV2": {}},
+		"gone.v1": {"Table": "GONE", "Query": "MERGE"},
+		"$streamingV2": {"v2.v1": {
+			"00000000-3fffffff": {"ChannelName": "a", "Routed": 1},
+			"40000000-7fffffff": {"ChannelName": "b", "Routed": 2},
+			"80000000-ffffffff": {"ChannelName": "c", "Routed": 3}}}
+	}`, string(doc))
+
+	doc = migrate(t, doc, hi)
+	require.JSONEq(t, `{
+		"gone.v1": {"Table": "GONE", "Query": "MERGE"},
+		"$streamingV2": {"v2.v1": {
+			"00000000-3fffffff": {"ChannelName": "a", "Routed": 1},
+			"40000000-7fffffff": {"ChannelName": "b", "Routed": 2},
+			"80000000-ffffffff": {"ChannelName": "c", "Routed": 3}}}
+	}`, string(doc))
+}
+
+// A StartCommit patch names only that transaction's entries. Recovered
+// entries are already in the persisted state.
+func TestBuildStateNamesOnlyTheTransaction(t *testing.T) {
+	var b = &binding{target: sql.Table{StateKey: "stored.v1", Identifier: "STORED"}}
+	b.store.mergeStage = &stagedFile{}
+	b.store.copyStage = &stagedFile{}
+	var d = &transactor{
+		bindings: []*binding{b},
+		rangeKey: fullRangeKey,
+		_range:   &pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32},
+		state: connectorState{
+			StagedFile:  shardedEntries[stateStagedFile]{"removed.v1": {fullRangeKey: {Table: "REMOVED", Query: "MERGE"}}},
+			StreamingV2: map[string]streamV2State{"v2.v1": {fullKeyRange: {ChannelName: "chan", Routed: 7}}},
+		},
+		truncations: map[int]time.Time{0: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)},
+	}
+
+	patch, err := d.buildState(t.Context(), nil, 4)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"$stagedFile": {"stored.v1": {"00000000-ffffffff": {
+		"Table": "STORED", "Round": 4, "TruncateBefore": "2026-12-01T00:00:00Z"}}}}`, string(patch))
+	require.Len(t, d.state.StagedFile, 2)
+	require.Len(t, d.state.StreamingV2, 1)
+}
+
+// The first state update after recovering the flat layout migrates it, and
+// later updates do not.
+func TestBuildStateMigratesTheFlatLayoutOnce(t *testing.T) {
+	var d = &transactor{
+		rangeKey: fullRangeKey,
+		_range:   &pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32},
+	}
+	require.NoError(t, d.UnmarshalState([]byte(`{"v2.v1": {"Table": "V2",
+		"StreamV2": {"00000000-ffffffff": {"ChannelName": "chan", "Routed": 7}}}}`)))
+
+	patch, err := d.buildState(t.Context(), nil, 1)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"v2.v1": null,
+		"$streamingV2": {"v2.v1": {"00000000-ffffffff": {"ChannelName": "chan", "Routed": 7}}}}`, string(patch))
+
+	patch, err = d.buildState(t.Context(), nil, 2)
+	require.NoError(t, err)
+	require.JSONEq(t, `{}`, string(patch))
+}

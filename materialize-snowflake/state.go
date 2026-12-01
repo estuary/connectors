@@ -1,0 +1,343 @@
+package connector
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+)
+
+// stateRangeKey names a shard's key range in connectorState. It mirrors
+// boilerplate.RangeKey.
+func stateRangeKey(keyBegin, keyEnd uint32) string {
+	return fmt.Sprintf("%08x-%08x", keyBegin, keyEnd)
+}
+
+// shardedEntries are pending entries by state key, then by the range key of
+// the shard that staged them. A nil entry encodes as the null that clears it
+// in a merge patch.
+type shardedEntries[E any] map[string]map[string]*E
+
+func (s *shardedEntries[E]) put(stateKey, rangeKey string, e *E) {
+	if *s == nil {
+		*s = make(shardedEntries[E])
+	}
+	if (*s)[stateKey] == nil {
+		(*s)[stateKey] = make(map[string]*E)
+	}
+	(*s)[stateKey][rangeKey] = e
+}
+
+func (s shardedEntries[E]) remove(stateKey, rangeKey string) {
+	delete(s[stateKey], rangeKey)
+	if len(s[stateKey]) == 0 {
+		delete(s, stateKey)
+	}
+}
+
+// prune removes the state keys that hold no entries.
+func (s shardedEntries[E]) prune() {
+	for stateKey, entries := range s {
+		if len(entries) == 0 {
+			delete(s, stateKey)
+		}
+	}
+}
+
+// fill copies the entries of stateKey from src that s does not already set.
+func (s *shardedEntries[E]) fill(src shardedEntries[E], stateKey string) {
+	for rangeKey, e := range src[stateKey] {
+		if _, ok := (*s)[stateKey][rangeKey]; !ok {
+			s.put(stateKey, rangeKey, e)
+		}
+	}
+}
+
+// applyStreamV2 applies a binding's streaming v2 state patch, in which a nil
+// channel state clears the channel.
+func (s *connectorState) applyStreamV2(stateKey string, patch streamV2State) {
+	for keyRange, ch := range patch {
+		if ch == nil {
+			delete(s.StreamingV2[stateKey], keyRange)
+			continue
+		}
+		if s.StreamingV2 == nil {
+			s.StreamingV2 = make(map[string]streamV2State)
+		}
+		if s.StreamingV2[stateKey] == nil {
+			s.StreamingV2[stateKey] = make(streamV2State)
+		}
+		s.StreamingV2[stateKey][keyRange] = ch
+	}
+}
+
+// connectorState is the persisted state of every write path, one section per
+// path, each keyed by state key. The pending work of the staged-file, classic
+// Snowpipe and streaming v1 paths is keyed next by the range key of the shard
+// that staged it, so the merge patches of different shards never overlap.
+// Streaming v2 holds durable channel state, keyed next by channel key range.
+type connectorState struct {
+	StagedFile      shardedEntries[stateStagedFile]      `json:"$stagedFile,omitempty"`
+	SnowpipeClassic shardedEntries[stateSnowpipeClassic] `json:"$snowpipeClassic,omitempty"`
+	StreamingV1     shardedEntries[stateStreamingV1]     `json:"$streamingV1,omitempty"`
+	StreamingV2     map[string]streamV2State             `json:"$streamingV2,omitempty"`
+}
+
+// stateStagedFile is a staged-file transaction's pending work for one table.
+// Applying it runs Query, then CopyQuery, then deletes the rows published
+// before TruncateBefore. Query is a MERGE of the round's existing rows, or a
+// COPY of its new rows when there were none. CopyQuery is a COPY of the new
+// rows that accompanies a MERGE.
+type stateStagedFile struct {
+	Table          string
+	Query          string     `json:",omitempty"`
+	StagedDir      string     `json:",omitempty"`
+	CopyQuery      string     `json:",omitempty"`
+	CopyStagedDir  string     `json:",omitempty"`
+	TruncateBefore *time.Time `json:",omitempty"`
+	// Round and Rows are the transaction round and number of rows staged,
+	// for reporting the commit's row stats when it is applied.
+	Round int   `json:",omitempty"`
+	Rows  int64 `json:",omitempty"`
+}
+
+// stateSnowpipeClassic is a transaction's staged files for one table, which
+// applying submits to the table's pipe.
+type stateSnowpipeClassic struct {
+	Table     string
+	PipeName  string
+	StagedDir string       `json:",omitempty"`
+	PipeFiles []fileRecord `json:",omitempty"`
+	Round     int          `json:",omitempty"`
+	Rows      int64        `json:",omitempty"`
+}
+
+// stateStreamingV1 is a transaction's uploaded blobs for one table, which
+// applying registers with the table's Snowpipe Streaming channel.
+type stateStreamingV1 struct {
+	StreamBlobs   []*blobMetadata
+	EncryptionKey string `json:",omitempty"`
+	Round         int    `json:",omitempty"`
+	Rows          int64  `json:",omitempty"`
+}
+
+// legacyStateItem is a state key's item in the flat {stateKey: item} layout,
+// which holds every write path's state in one object.
+//
+// TODO(#5681): remove the flat layout's readers three months after the release
+// that stops writing it.
+type legacyStateItem struct {
+	Table          string
+	Query          string
+	StagedDir      string
+	StreamBlobs    []*blobMetadata
+	StreamV2       streamV2State
+	PipeName       string
+	PipeFiles      []fileRecord
+	EncryptionKey  string
+	CopyQuery      string
+	CopyStagedDir  string
+	Round          int
+	Rows           int64
+	TruncateBefore *time.Time
+}
+
+// decodeState decodes a persisted state document. A top-level key that
+// begins with "$" names a section. Any other key is the state key of a
+// flat-layout item, which is split across the sections, with its pending work
+// keyed by rangeKey, and also returned. A section entry takes precedence over
+// the flat-layout item of the same state key.
+func decodeState(doc json.RawMessage, rangeKey string) (connectorState, map[string]*legacyStateItem, error) {
+	var state connectorState
+	if len(doc) == 0 {
+		return state, nil, nil
+	}
+
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(doc, &top); err != nil {
+		return state, nil, err
+	}
+
+	var sections = make(map[string]json.RawMessage)
+	var legacy = make(map[string]*legacyStateItem)
+	for key, raw := range top {
+		if strings.HasPrefix(key, "$") {
+			sections[key] = raw
+			continue
+		}
+		var item *legacyStateItem
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return state, nil, fmt.Errorf("decoding the flat-layout item of state key %q: %w", key, err)
+		} else if item != nil {
+			legacy[key] = item
+		}
+	}
+
+	if len(sections) > 0 {
+		var encoded, err = json.Marshal(sections)
+		if err != nil {
+			return state, nil, err
+		}
+		var dec = json.NewDecoder(bytes.NewReader(encoded))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&state); err != nil {
+			return state, nil, fmt.Errorf("decoding state sections, which a different connector image may have written in a form this one cannot read: %w", err)
+		}
+	}
+
+	state.StagedFile.prune()
+	state.SnowpipeClassic.prune()
+	state.StreamingV1.prune()
+	for stateKey, channels := range state.StreamingV2 {
+		if len(channels) == 0 {
+			delete(state.StreamingV2, stateKey)
+		}
+	}
+
+	for stateKey, item := range legacy {
+		state.splitLegacy(stateKey, rangeKey, item)
+	}
+	if len(legacy) == 0 {
+		legacy = nil
+	}
+	return state, legacy, nil
+}
+
+// splitLegacy adds a flat-layout item to the sections, except what they
+// already hold for its state key.
+func (s *connectorState) splitLegacy(stateKey, rangeKey string, item *legacyStateItem) {
+	for keyRange, ch := range item.StreamV2 {
+		if _, ok := s.StreamingV2[stateKey][keyRange]; ok {
+			continue
+		}
+		if s.StreamingV2 == nil {
+			s.StreamingV2 = make(map[string]streamV2State)
+		}
+		if s.StreamingV2[stateKey] == nil {
+			s.StreamingV2[stateKey] = make(streamV2State)
+		}
+		s.StreamingV2[stateKey][keyRange] = ch
+	}
+
+	var e = make(shardedEntries[stateStagedFile])
+	var c = make(shardedEntries[stateSnowpipeClassic])
+	var v1 = make(shardedEntries[stateStreamingV1])
+	switch {
+	case item.PipeName != "":
+		c.put(stateKey, rangeKey, &stateSnowpipeClassic{
+			Table:     item.Table,
+			PipeName:  item.PipeName,
+			StagedDir: item.StagedDir,
+			PipeFiles: item.PipeFiles,
+			Round:     item.Round,
+			Rows:      item.Rows,
+		})
+	case len(item.StreamBlobs) > 0:
+		v1.put(stateKey, rangeKey, &stateStreamingV1{
+			StreamBlobs:   item.StreamBlobs,
+			EncryptionKey: item.EncryptionKey,
+			Round:         item.Round,
+			Rows:          item.Rows,
+		})
+	case item.Query != "" || item.TruncateBefore != nil:
+		e.put(stateKey, rangeKey, &stateStagedFile{
+			Table:          item.Table,
+			Query:          item.Query,
+			StagedDir:      item.StagedDir,
+			CopyQuery:      item.CopyQuery,
+			CopyStagedDir:  item.CopyStagedDir,
+			TruncateBefore: item.TruncateBefore,
+			Round:          item.Round,
+			Rows:           item.Rows,
+		})
+	}
+	s.StagedFile.fill(e, stateKey)
+	s.SnowpipeClassic.fill(c, stateKey)
+	s.StreamingV1.fill(v1, stateKey)
+}
+
+// pending reports whether the item holds work of a write path that splitLegacy
+// moves into a section.
+func (item *legacyStateItem) pending() bool {
+	return item.PipeName != "" || len(item.StreamBlobs) > 0 || item.Query != "" || item.TruncateBefore != nil
+}
+
+// migrateLegacy adds to patch the move of a shard's part of the flat-layout
+// items into the sections, and returns the merge patch of the flat-layout keys
+// that the move clears. A shard covering the full key range owns every item,
+// so it clears each item whole and records all of s's entries for its state
+// key. Any other shard owns only the streaming v2 channels within its range,
+// so it moves just those, and clears an item whole once it holds no channels
+// and no pending work. Entries that patch already sets take precedence.
+func (s connectorState) migrateLegacy(legacy map[string]*legacyStateItem, shard streamV2Range, patch *connectorState) map[string]any {
+	var clears = make(map[string]any)
+	var full = shard.keyBegin == 0 && shard.keyEnd == math.MaxUint32
+
+	for stateKey, item := range legacy {
+		var moved = make(map[string]any)
+		for keyRange := range item.StreamV2 {
+			if full || classifyKeyRange(keyRange, shard) == streamV2KeyRangeOwned {
+				moved[stateRangeKey(keyRange.keyBegin, keyRange.keyEnd)] = nil
+				patch.fillStreamV2(s.StreamingV2[stateKey], stateKey, keyRange)
+			}
+		}
+
+		if !full {
+			if len(item.StreamV2) == 0 && !item.pending() {
+				clears[stateKey] = nil
+			} else if len(moved) > 0 {
+				clears[stateKey] = map[string]any{"StreamV2": moved}
+			}
+			continue
+		}
+		clears[stateKey] = nil
+		patch.StagedFile.fill(s.StagedFile, stateKey)
+		patch.SnowpipeClassic.fill(s.SnowpipeClassic, stateKey)
+		patch.StreamingV1.fill(s.StreamingV1, stateKey)
+	}
+	return clears
+}
+
+// fillStreamV2 sets the channel state of keyRange from src unless the patch
+// already sets it or clears the whole state key. A channel that src no longer
+// holds is left unset.
+func (p *connectorState) fillStreamV2(src streamV2State, stateKey string, keyRange streamV2Range) {
+	var ch, ok = src[keyRange]
+	if !ok {
+		return
+	}
+	if cur, present := p.StreamingV2[stateKey]; present && cur == nil {
+		return
+	} else if _, set := cur[keyRange]; set {
+		return
+	}
+	if p.StreamingV2 == nil {
+		p.StreamingV2 = make(map[string]streamV2State)
+	}
+	if p.StreamingV2[stateKey] == nil {
+		p.StreamingV2[stateKey] = make(streamV2State)
+	}
+	p.StreamingV2[stateKey][keyRange] = ch
+}
+
+// encodeStatePatch encodes a merge patch of the sections in patch and of the
+// flat-layout keys in legacy.
+func encodeStatePatch(patch connectorState, legacy map[string]any) (json.RawMessage, error) {
+	var encoded, err = json.Marshal(patch)
+	if err != nil || len(legacy) == 0 {
+		return encoded, err
+	}
+
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &top); err != nil {
+		return nil, err
+	}
+	for key, v := range legacy {
+		if top[key], err = json.Marshal(v); err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(top)
+}

@@ -1,7 +1,6 @@
 package connector
 
 import (
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -54,26 +53,17 @@ func TestStateCarriesTruncation(t *testing.T) {
 	}
 	var d = &transactor{
 		bindings:    []*binding{newBinding("truncated"), newBinding("untouched")},
-		state:       make(stateItems),
+		rangeKey:    fullRangeKey,
 		truncations: map[int]time.Time{0: boundary},
 	}
 
-	cpJSON, err := d.buildState(t.Context(), nil, 7)
+	stateJSON, err := d.buildState(t.Context(), nil, 7)
 	require.NoError(t, err)
 	require.Nil(t, d.truncations)
 
-	// A binding that stored nothing still gets an item carrying the boundary,
-	// and an item without one stays readable by builds that predate it.
-	var got map[string]map[string]any
-	require.NoError(t, json.Unmarshal(cpJSON, &got))
-	require.Equal(t, map[string]map[string]any{
-		"truncated": {
-			"Table": "truncated", "Query": "", "StagedDir": "", "StreamBlobs": nil,
-			"PipeName": "", "PipeFiles": nil, "Version": "", "EncryptionKey": "",
-			"Round": float64(7), "Rows": float64(0),
-			"TruncateBefore": "2026-09-29T00:00:00.0000001Z",
-		},
-	}, got)
+	// A binding that stored nothing still gets an entry carrying the boundary.
+	require.JSONEq(t, `{"$stagedFile":{"truncated":{"00000000-ffffffff":{
+		"Table":"truncated","Round":7,"TruncateBefore":"2026-09-29T00:00:00.0000001Z"}}}}`, string(stateJSON))
 }
 
 func TestMergeBoundsCoverOnlyTheirRound(t *testing.T) {
@@ -88,7 +78,7 @@ func TestMergeBoundsCoverOnlyTheirRound(t *testing.T) {
 	b.store.mergeBounds = sql.NewMergeBoundsBuilder(b.target.Keys, testDialect.Literal)
 	var d = &transactor{
 		bindings:  []*binding{b},
-		state:     make(stateItems),
+		rangeKey:  fullRangeKey,
 		templates: testTemplates,
 		profiler:  newQueryProfiler(nil, []*binding{b}),
 	}
@@ -96,14 +86,14 @@ func TestMergeBoundsCoverOnlyTheirRound(t *testing.T) {
 	var staged = func(started bool) *stagedFile {
 		return &stagedFile{started: started, finished: started, group: &errgroup.Group{}}
 	}
-	var round = func(copied bool, merged ...string) *stateItem {
+	var round = func(copied bool, merged ...string) *stateStagedFile {
 		b.store.mergeStage, b.store.copyStage = staged(len(merged) > 0), staged(copied)
 		for _, k := range merged {
 			b.store.mergeBounds.NextKey([]any{k})
 		}
 		_, err := d.buildState(t.Context(), nil, 0)
 		require.NoError(t, err)
-		return d.state["t"]
+		return d.state.StagedFile["t"][fullRangeKey]
 	}
 
 	require.Contains(t, round(true, "a", "z").CopyQuery, "COPY INTO")

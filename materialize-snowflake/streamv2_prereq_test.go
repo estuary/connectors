@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -242,7 +243,7 @@ func TestRequireStreamingV2RuntimeWithState(t *testing.T) {
 
 	var stateWith = func(t *testing.T, sv2State streamV2State) json.RawMessage {
 		t.Helper()
-		var out, err = json.Marshal(stateItems{stateKey: &stateItem{StreamV2: sv2State}})
+		var out, err = json.Marshal(connectorState{StreamingV2: map[string]streamV2State{stateKey: sv2State}})
 		require.NoError(t, err)
 		return out
 	}
@@ -264,6 +265,13 @@ func TestRequireStreamingV2RuntimeWithState(t *testing.T) {
 	t.Run("an item off the v2 runtime is rejected", func(t *testing.T) {
 		var sv2State = streamV2State{fullKeyRange: {ChannelName: channel, Routed: 3}}
 		var err = requireStreamingV2Runtime(specOf(t, false), stateWith(t, sv2State))
+		require.ErrorContains(t, err, boilerplate.RuntimeV2FlagName)
+		require.ErrorContains(t, err, channel)
+	})
+
+	t.Run("a flat-layout item off the v2 runtime is rejected", func(t *testing.T) {
+		var state = fmt.Appendf(nil, `{%q:{"StreamV2":{"00000000-ffffffff":{"ChannelName":%q,"Routed":3}}}}`, stateKey, channel)
+		var err = requireStreamingV2Runtime(specOf(t, false), state)
 		require.ErrorContains(t, err, boilerplate.RuntimeV2FlagName)
 		require.ErrorContains(t, err, channel)
 	})

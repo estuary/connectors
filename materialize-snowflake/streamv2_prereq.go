@@ -77,17 +77,13 @@ func requireStreamingV2Runtime(spec *pf.MaterializationSpec, stateJson json.RawM
 	if len(stateJson) == 0 {
 		return nil
 	}
-	var items stateItems
-	if err := json.Unmarshal(stateJson, &items); err != nil {
+	state, _, err := decodeState(stateJson, "")
+	if err != nil {
 		return nil
 	}
 
 	for _, binding := range spec.Bindings {
-		var item = items[binding.StateKey]
-		if item == nil {
-			continue
-		}
-		var channels = item.StreamV2.channelNames()
+		var channels = state.StreamingV2[binding.StateKey].channelNames()
 		if len(channels) == 0 {
 			continue
 		}

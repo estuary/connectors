@@ -2,7 +2,6 @@ package connector
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -36,8 +35,8 @@ func TestStreamV2StateHoldsOneItemPerChannel(t *testing.T) {
 	// the scalars of the object they share, so only the shard which reduced last
 	// is left. This is the loss the per-channel key exists to prevent.
 	collided, err := jsonpatch.MergePatch(
-		fmt.Appendf(nil, `{%q:{"StreamV2":%s}}`, stateKey, lo),
-		fmt.Appendf(nil, `{%q:{"StreamV2":%s}}`, stateKey, hi),
+		fmt.Appendf(nil, `{"$streamingV2":{%q:%s}}`, stateKey, lo),
+		fmt.Appendf(nil, `{"$streamingV2":{%q:%s}}`, stateKey, hi),
 	)
 	require.NoError(t, err)
 	require.NotContains(t, string(collided), loChannel)
@@ -45,14 +44,14 @@ func TestStreamV2StateHoldsOneItemPerChannel(t *testing.T) {
 	// Under one key per channel, each shard patches a key of its own and both
 	// items survive the reduce.
 	reduced, err := jsonpatch.MergePatch(
-		fmt.Appendf(nil, `{%q:{"StreamV2":{%q:%s}}}`, stateKey, loKey, lo),
-		fmt.Appendf(nil, `{%q:{"StreamV2":{%q:%s}}}`, stateKey, hiKey, hi),
+		fmt.Appendf(nil, `{"$streamingV2":{%q:{%q:%s}}}`, stateKey, loKey, lo),
+		fmt.Appendf(nil, `{"$streamingV2":{%q:{%q:%s}}}`, stateKey, hiKey, hi),
 	)
 	require.NoError(t, err)
 
-	var items stateItems
-	require.NoError(t, json.Unmarshal(reduced, &items))
-	require.Len(t, items[stateKey].StreamV2, 2)
+	state, _, err := decodeState(reduced, fullRangeKey)
+	require.NoError(t, err)
+	require.Len(t, state.StreamingV2[stateKey], 2)
 }
 
 // TestStreamV2CommitPrecedesState pins where the commit is awaited. The
