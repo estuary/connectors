@@ -52,11 +52,22 @@ func TestIntegration(t *testing.T) {
 	}
 	startDatabase(t)
 
+	// Servers before 23ai create other column types, so their snapshots are
+	// their own.
+	var db = testConfig().openDB()
+	_, major, err := queryMajorVersion(context.Background(), db)
+	db.Close()
+	require.NoError(t, err)
+	var snapshotSuffix string
+	if !hasNativeFeatures(major) {
+		snapshotSuffix = "-pre23"
+	}
+
 	makeResourceFn := func(table string, delta bool) tableConfig {
 		return tableConfig{Table: table, Delta: delta}
 	}
 
-	t.Run("materialize", func(t *testing.T) {
+	t.Run("materialize"+snapshotSuffix, func(t *testing.T) {
 		sql.RunMaterializationTest(t, NewDriver(), "testdata/materialize.flow.yaml", makeResourceFn, nil,
 			sql.RuntimeConfig{Shards: 1, Fidelity: m.FidelityExact})
 	})
@@ -382,20 +393,41 @@ func TestIntegration(t *testing.T) {
 		require.Equal(t, []int{2, 3, 4}, kept)
 	})
 
-	t.Run("apply", func(t *testing.T) {
+	// Before 23ai, CreateTable of an existing table succeeds.
+	t.Run("create-existing", func(t *testing.T) {
+		if hasNativeFeatures(major) {
+			t.Skip("CREATE TABLE IF NOT EXISTS")
+		}
+		var ctx = context.Background()
+		var cfg = testConfig()
+		cfg.majorVersion = major
+		var c = &client{db: cfg.openDB(), ep: &sql.Endpoint[config]{Config: cfg}}
+		defer c.Close()
+
+		var name = fmt.Sprintf("CREATE_EXISTING_%d", time.Now().UnixNano())
+		var schema string
+		require.NoError(t, c.db.QueryRowContext(ctx, "SELECT USER FROM SYS.DUAL").Scan(&schema))
+		var create = func(table string) error {
+			return c.CreateTable(ctx, sql.TableCreate{
+				Table:          sql.Table{InfoLocation: sql.InfoTableLocation{TableSchema: schema, TableName: table}},
+				TableCreateSql: "CREATE TABLE " + table + " (id NUMBER(38,0) PRIMARY KEY)",
+			})
+		}
+		defer c.db.ExecContext(ctx, "DROP TABLE "+name+" PURGE")
+		require.NoError(t, create(name))
+		require.NoError(t, create(name))
+	})
+
+	t.Run("apply"+snapshotSuffix, func(t *testing.T) {
 		sql.RunApplyTest(t, NewDriver(), "testdata/apply.flow.yaml", makeResourceFn)
 	})
 
-	t.Run("migrate", func(t *testing.T) {
+	t.Run("migrate"+snapshotSuffix, func(t *testing.T) {
 		sql.RunMigrationTest(t, NewDriver(), "testdata/migrate.flow.yaml", makeResourceFn, nil)
 	})
 
 	t.Run("fence", func(t *testing.T) {
 		// The CREATE TABLE of the database's version.
-		var db = testConfig().openDB()
-		_, major, err := queryMajorVersion(context.Background(), db)
-		db.Close()
-		require.NoError(t, err)
 		var testTemplates = renderTemplates(testDialect, defaultTempTablePrefix, major)
 
 		sql.RunFencingTest(
