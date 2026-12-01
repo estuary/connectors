@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -289,6 +290,44 @@ func TestStageRecordsOwnEntry(t *testing.T) {
 	require.Empty(t, peer.state.StagedFile)
 }
 
+// An entry staged under an earlier spec runs its own query, because its
+// columns may not match the binding's.
+func TestAcknowledgeRunsEntriesOfEarlierSpecIndividually(t *testing.T) {
+	var d = stagedTransactor(t, lowerRangeKey, "a_table.v1")
+	var own = mergeEntry("a_table", "@flow_v1/al", "v1", "1", "5")
+	var peer = mergeEntry("a_table", "@flow_v1/au", "v0", "10", "20")
+	d.state.StagedFile.put("a_table.v1", lowerRangeKey, own)
+	var patch = stagedPatch(t, shardedEntries[stateStagedFile]{
+		"a_table.v1": {lowerRangeKey: own, upperRangeKey: peer},
+	})
+
+	update, err := d.Acknowledge(context.Background(), []json.RawMessage{patch}, nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{own.Query, peer.Query}, recordedQueries())
+	require.JSONEq(t, drainedStagedState, reduce(t, string(patch), update.UpdatedJson))
+}
+
+func TestAcknowledgeCoalescesShardCopies(t *testing.T) {
+	var d = stagedTransactor(t, lowerRangeKey, "a_table.v1")
+	var own = copyEntry("a_table", "@flow_v1/al")
+	var peer = mergeEntry("a_table", "@flow_v1/au", "v1", "10", "20")
+	peer.CopyQuery, peer.CopyStagedDir = "\nCOPY INTO a_table FROM @flow_v1/ac", "@flow_v1/ac"
+	d.state.StagedFile.put("a_table.v1", lowerRangeKey, own)
+	var patch = stagedPatch(t, shardedEntries[stateStagedFile]{
+		"a_table.v1": {lowerRangeKey: own, upperRangeKey: peer},
+	})
+
+	update, err := d.Acknowledge(context.Background(), []json.RawMessage{patch}, nil)
+	require.NoError(t, err)
+
+	var queries = recordedQueries()
+	require.Len(t, queries, 2, "the peer's MERGE, then one COPY of every shard's new rows")
+	require.Equal(t, peer.Query, queries[0])
+	require.True(t, strings.HasPrefix(queries[1], "\nCOPY INTO a_table"), queries[1])
+	require.Contains(t, queries[1], "FROM @flow_v1/a\n) PATTERN = '.*(l|c)/.*';")
+	require.JSONEq(t, drainedStagedState, reduce(t, string(patch), update.UpdatedJson))
+}
+
 func TestAcknowledgeNonPrimaryExecutesNothing(t *testing.T) {
 	var d = stagedTransactor(t, upperRangeKey, "a_table.v1")
 	var patch = stagedPatch(t, shardedEntries[stateStagedFile]{
@@ -383,7 +422,10 @@ func TestTwoShardsApplyEveryEntryOnce(t *testing.T) {
 				t.Fatalf("transaction %d ran an unexpected statement: %q", txn, s)
 			}
 		}
-		require.Equal(t, []string{own.Query, theirs.Query}, merges, "transaction %d", txn)
+		require.Len(t, merges, 1, "transaction %d", txn)
+		require.Contains(t, merges[0], "FROM @flow_v1/ (PATTERN => '"+stagedDirsPattern([]string{lowerDir, upperDir})+"')")
+		require.Contains(t, merges[0], "LEAST(")
+		require.Contains(t, merges[0], "GREATEST(")
 		require.Len(t, deletes, map[bool]int{true: 1}[txn == 1], "transaction %d", txn)
 		require.ElementsMatch(t, []string{"REMOVE " + lowerDir, "REMOVE " + upperDir}, removes)
 
@@ -391,6 +433,76 @@ func TestTwoShardsApplyEveryEntryOnce(t *testing.T) {
 		require.JSONEq(t, drainedStagedState, state, "transaction %d", txn)
 		require.Empty(t, primary.state.StagedFile)
 		require.Empty(t, peer.state.StagedFile)
+	}
+}
+
+func TestCombineBounds(t *testing.T) {
+	var keys = stagedTable(t, "a_table.v1").Keys
+	var bounded = func(lower, upper string) *stateStagedFile {
+		return &stateStagedFile{Bounds: []mergeBoundLiterals{{Lower: lower, Upper: upper}}}
+	}
+
+	var got = combineBounds(keys, []*stateStagedFile{bounded("1", "5"), bounded("10", "20"), bounded("1", "20")})
+	require.Equal(t, "LEAST(1::INTEGER, 10::INTEGER)", got[0].LiteralLower)
+	require.Equal(t, "GREATEST(5::INTEGER, 20::INTEGER)", got[0].LiteralUpper)
+
+	got = combineBounds(keys, []*stateStagedFile{bounded("1", "5"), bounded("1", "20")})
+	require.Equal(t, "1", got[0].LiteralLower)
+	require.Equal(t, "GREATEST(5::INTEGER, 20::INTEGER)", got[0].LiteralUpper)
+
+	got = combineBounds(keys, []*stateStagedFile{bounded("1", "5"), {Bounds: []mergeBoundLiterals{{}}}})
+	require.Empty(t, got[0].LiteralLower)
+	require.Empty(t, got[0].LiteralUpper)
+
+	require.Nil(t, combineBounds(keys, []*stateStagedFile{bounded("1", "5"), bounded("10", "20")})[0].Ranges)
+
+	var ranged = func(ranges ...[2]string) *stateStagedFile {
+		return &stateStagedFile{Bounds: []mergeBoundLiterals{{Lower: ranges[0][0], Upper: ranges[len(ranges)-1][1], Ranges: ranges}}}
+	}
+	var rangesOf = func(items ...*stateStagedFile) [][2]string {
+		var out [][2]string
+		for _, r := range combineBounds(keys, items)[0].Ranges {
+			out = append(out, [2]string{r.LiteralLower, r.LiteralUpper})
+		}
+		return out
+	}
+
+	// Ranges that overlap or repeat become one, and an item without ranges
+	// adds its whole bound.
+	var split = ranged([2]string{"'c'", "'e'"}, [2]string{"'m'", "'p'"})
+	got = combineBounds(keys, []*stateStagedFile{bounded("'a'", "'b'"), split, split, ranged([2]string{"'d'", "'f'"}, [2]string{"'o'", "'o'"})})
+	require.Equal(t, "LEAST('a'::INTEGER, 'c'::INTEGER, 'd'::INTEGER)", got[0].LiteralLower)
+	require.Equal(t, "GREATEST('b'::INTEGER, 'p'::INTEGER, 'o'::INTEGER)", got[0].LiteralUpper)
+	require.Equal(t, []sql.MergeRange{{LiteralLower: "'a'", LiteralUpper: "'b'"}, {LiteralLower: "'c'", LiteralUpper: "'f'"}, {LiteralLower: "'m'", LiteralUpper: "'p'"}}, got[0].Ranges)
+
+	// Keys compare unquoted, so "it's" sorts before "it0", though its literal
+	// sorts after.
+	require.Equal(t, [][2]string{{"'a'", "'it''s'"}, {"'it0'", "'z'"}},
+		rangesOf(ranged([2]string{"'a'", "'it''s'"}, [2]string{"'y'", "'z'"}), ranged([2]string{"'it0'", "'y'"})))
+
+	// Ranges that cover everything between them leave no split.
+	require.Nil(t, rangesOf(ranged([2]string{"'a'", "'c'"}, [2]string{"'x'", "'z'"}), bounded("'b'", "'y'")))
+
+	// Past the most ranges of a bound, the narrowest gaps close.
+	var many []*stateStagedFile
+	for _, c := range "acegikmoqs" {
+		many = append(many, ranged([2]string{"'" + string(c) + "'", "'" + string(c) + "'"}, [2]string{"'" + string(c) + "z'", "'" + string(c) + "z'"}))
+	}
+	var capped = rangesOf(many...)
+	require.Len(t, capped, 8)
+	require.Equal(t, "'a'", capped[0][0])
+	require.Equal(t, "'sz'", capped[7][1])
+}
+
+func TestUnquoteLiteral(t *testing.T) {
+	for _, s := range []string{"", "plain", "it's", `a\b`, `\'`, `'\`, `\\''`, `''\\`, "2026-11-20"} {
+		var got, ok = unquoteLiteral(testDialect.Literal(s))
+		require.True(t, ok, s)
+		require.Equal(t, s, got)
+	}
+	for _, literal := range []string{"", "'", "5", "'a", "a'", "NULL"} {
+		var _, ok = unquoteLiteral(literal)
+		require.False(t, ok, literal)
 	}
 }
 
@@ -405,4 +517,139 @@ func TestAcknowledgeRejectsResetPatch(t *testing.T) {
 	update, err := stagedTransactor(t, upperRangeKey, "a_table.v1").Acknowledge(context.Background(), reset, nil)
 	require.NoError(t, err)
 	require.Nil(t, update)
+}
+
+func TestCombineBoundsOfStagedKeys(t *testing.T) {
+	table, err := sql.ResolveTable(sql.TableShape{
+		Path: sql.TablePath{"a_table"},
+		Keys: []sql.Projection{
+			{Projection: pf.Projection{Field: "name", Ptr: "/name", IsPrimaryKey: true,
+				Inference: pf.Inference{Types: []string{"string"}, Exists: pf.Inference_MUST}}},
+			{Projection: pf.Projection{Field: "ts", Ptr: "/ts", IsPrimaryKey: true,
+				Inference: pf.Inference{Types: []string{"string"}, String_: &pf.Inference_String{Format: "date-time"}, Exists: pf.Inference_MUST}}},
+		},
+	}, testDialect)
+	require.NoError(t, err)
+
+	// staged is the entry of a shard that stored the given keys.
+	var staged = func(keys ...[]any) *stateStagedFile {
+		var builder = sql.NewMergeBoundsBuilder(table.Keys, testDialect.Literal)
+		for _, key := range keys {
+			var converted []any
+			for i, v := range key {
+				c, err := table.Keys[i].Converter(v)
+				require.NoError(t, err)
+				converted = append(converted, c)
+			}
+			builder.NextKey(converted)
+		}
+		return &stateStagedFile{Bounds: boundsLiterals(builder.Build())}
+	}
+
+	var got = combineBounds(table.Keys, []*stateStagedFile{
+		staged([]any{"a", "2026-01-01T00:00:00Z"}, []any{"c", "2026-01-02T00:00:00Z"}),
+		staged([]any{"m", "2026-02-01T00:00:00Z"}, []any{"z", "2026-02-02T00:00:00Z"}),
+	})
+	require.Equal(t, []string{"LEAST('a'::TEXT, 'm'::TEXT)", "GREATEST('c'::TEXT, 'z'::TEXT)"},
+		[]string{got[0].LiteralLower, got[0].LiteralUpper})
+	require.Equal(t, []string{"LEAST('2025-12-31'::TEXT, '2026-01-31'::TEXT)", "GREATEST('2026-01-04'::TEXT, '2026-02-04'::TEXT)"},
+		[]string{got[1].LiteralLower, got[1].LiteralUpper})
+}
+
+func TestStagedDirsPattern(t *testing.T) {
+	var dirs = []string{"@flow_v1/a_table_0123-1111", "@flow_v1/a_table_0123-2222"}
+	require.Equal(t, "@flow_v1/a_table_0123-", stagedDirsPath(dirs))
+	require.Equal(t, ".*(1111|2222)/.*", stagedDirsPattern(dirs))
+
+	// The pattern matches the same files whether it applies to a file's whole
+	// path or to its path below stagedDirsPath.
+	var pattern = regexp.MustCompile("^" + stagedDirsPattern(dirs) + "$")
+	for path, want := range map[string]bool{
+		"@flow_v1/a_table_0123-1111/f.json.gz": true,
+		"1111/f.json.gz":                       true,
+		"@flow_v1/a_table_0123-2222/f.json.gz": true,
+		"2222/f.json.gz":                       true,
+		"@flow_v1/a_table_0123-3333/f.json.gz": false,
+		"3333/f.json.gz":                       false,
+	} {
+		require.Equal(t, want, pattern.MatchString(path), path)
+	}
+}
+
+// A restarted primary recovers every shard's entries from the task's state
+// and applies them, combined, in its recovery Acknowledge, which carries no
+// state patches. A replay of entries whose clearing wasn't committed runs the
+// same statements again.
+func TestRecoveryAppliesEveryShardsEntries(t *testing.T) {
+	const sk = "a_table.v1"
+	const deleteSQL = "DELETE FROM a_table WHERE flow_published_at < ?;"
+	var boundary = time.Date(2026, 9, 29, 0, 0, 0, 0, time.UTC)
+	var entry = func(dir, copyDir, lower, upper string) *stateStagedFile {
+		var e = mergeEntry("a_table", dir, "v1", lower, upper)
+		e.CopyQuery, e.CopyStagedDir = "\nCOPY INTO a_table FROM "+copyDir, copyDir
+		e.InferredDeletesBefore = &boundary
+		return e
+	}
+	var state = string(mustJSON(t, connectorState{StagedFile: shardedEntries[stateStagedFile]{sk: {
+		lowerRangeKey: entry("@flow_v1/X_A-1111", "@flow_v1/X_A-1112", "1", "5"),
+		upperRangeKey: entry("@flow_v1/X_A-2221", "@flow_v1/X_A-2222", "10", "20"),
+	}}}))
+	var mergeDirs = []string{"@flow_v1/X_A-1111", "@flow_v1/X_A-2221"}
+	var copyDirs = []string{"@flow_v1/X_A-1112", "@flow_v1/X_A-2222"}
+
+	var acknowledge = func(rangeKey, state string, stateKeys []string) (*transactor, *pf.ConnectorState, []string) {
+		var d = stagedTransactor(t, rangeKey, sk)
+		d.bindings[0].inferredDeletesSQL = deleteSQL
+		require.NoError(t, d.UnmarshalState(json.RawMessage(state)))
+		update, err := d.Acknowledge(context.Background(), nil, stateKeys)
+		require.NoError(t, err)
+		return d, update, recordedStatements()
+	}
+
+	d, update, statements := acknowledge(lowerRangeKey, state, nil)
+	var queries = recordedQueries()
+	require.Len(t, queries, 3, "one MERGE, one COPY, then the inferred deletes")
+	require.Contains(t, queries[0], "FROM "+stagedDirsPath(mergeDirs)+" (PATTERN => '"+stagedDirsPattern(mergeDirs)+"')")
+	require.Contains(t, queries[0], "LEAST(1::INTEGER, 10::INTEGER)")
+	require.Contains(t, queries[0], "GREATEST(5::INTEGER, 20::INTEGER)")
+	require.Contains(t, queries[1], "FROM "+stagedDirsPath(copyDirs)+"\n) PATTERN = '"+stagedDirsPattern(copyDirs)+"';")
+	require.Equal(t, deleteSQL, queries[2])
+	require.Equal(t, []any{boundary.UTC().Format(time.RFC3339Nano)}, recorded.args[2])
+	require.ElementsMatch(t, []string{
+		"REMOVE @flow_v1/X_A-1111", "REMOVE @flow_v1/X_A-1112", "REMOVE @flow_v1/X_A-2221", "REMOVE @flow_v1/X_A-2222",
+	}, slices.DeleteFunc(slices.Clone(statements), func(s string) bool { return !strings.HasPrefix(s, "REMOVE ") }))
+	require.Empty(t, d.state.StagedFile)
+	var drained = reduce(t, state, update.UpdatedJson)
+	require.JSONEq(t, drainedStagedState, drained)
+
+	t.Run("a replay before the clear commits runs the same statements", func(t *testing.T) {
+		_, replayed, again := acknowledge(lowerRangeKey, state, nil)
+		require.Equal(t, statements[:3], again[:3])
+		require.ElementsMatch(t, statements[3:], again[3:])
+		require.JSONEq(t, string(update.UpdatedJson), string(replayed.UpdatedJson))
+	})
+
+	t.Run("nothing runs once the clear commits", func(t *testing.T) {
+		_, update, statements := acknowledge(lowerRangeKey, drained, nil)
+		require.Nil(t, update)
+		require.Empty(t, statements)
+	})
+
+	t.Run("a non-primary shard runs nothing", func(t *testing.T) {
+		d, update, statements := acknowledge(upperRangeKey, state, nil)
+		require.Nil(t, update)
+		require.Empty(t, statements)
+		require.Empty(t, d.state.StagedFile)
+	})
+
+	t.Run("the Apply drain applies the requested state keys", func(t *testing.T) {
+		_, applied, again := acknowledge(fullRangeKey, state, []string{sk})
+		require.Equal(t, statements[:3], again[:3])
+		require.JSONEq(t, drainedStagedState, reduce(t, state, applied.UpdatedJson))
+
+		d, skipped, none := acknowledge(fullRangeKey, state, []string{"other.v1"})
+		require.Nil(t, skipped)
+		require.Empty(t, none)
+		require.Len(t, d.state.StagedFile[sk], 2)
+	})
 }
