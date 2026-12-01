@@ -1,0 +1,287 @@
+{
+  "eventTime": "<EVENT_TIME>",
+  "eventType": "COMPLETE",
+  "inputs": [
+    {
+      "facets": {
+        "schema": {
+          "_producer": "https://github.com/estuary/connectors/materialize-openlineage",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-1-1/SchemaDatasetFacet.json#/$defs/SchemaDatasetFacet",
+          "fields": [
+            {
+              "description": "location: /_meta/op",
+              "name": "_meta/op",
+              "type": "string"
+            },
+            {
+              "description": "location: /address/city",
+              "name": "address/city",
+              "type": "string"
+            },
+            {
+              "description": "location: /amount",
+              "name": "amount",
+              "type": "string"
+            },
+            {
+              "description": "location: /first name",
+              "name": "first name",
+              "type": "string"
+            },
+            {
+              "description": "location: the whole document",
+              "name": "flow_document",
+              "type": "string"
+            },
+            {
+              "description": "location: /id",
+              "name": "id",
+              "type": "string"
+            },
+            {
+              "description": "location: /order",
+              "name": "order",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "name": "estuary-test/openlineage-it/orders",
+      "namespace": "estuary"
+    },
+    {
+      "name": "shop.public.orders",
+      "namespace": "postgres://pg.example.com:5432"
+    },
+    {
+      "name": "<LINEAGE_TASK>",
+      "namespace": "estuary/published-by"
+    }
+  ],
+  "job": {
+    "facets": {
+      "jobType": {
+        "_producer": "https://github.com/estuary/connectors/materialize-openlineage",
+        "_schemaURL": "https://openlineage.io/spec/facets/2-0-3/JobTypeJobFacet.json#/$defs/JobTypeJobFacet",
+        "integration": "ESTUARY",
+        "jobType": "MATERIALIZATION",
+        "processingType": "STREAMING"
+      }
+    },
+    "name": "estuary-test/openlineage-it/materialize-snowflake:<DATABASE>.<SCHEMA>.<TABLE>",
+    "namespace": "estuary"
+  },
+  "outputs": [
+    {
+      "facets": {
+        "columnLineage": {
+          "_producer": "https://github.com/estuary/connectors/materialize-openlineage",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-2-0/ColumnLineageDatasetFacet.json#/$defs/ColumnLineageDatasetFacet",
+          "fields": {
+            "\"_meta/op\"": {
+              "inputFields": [
+                {
+                  "field": "_meta/op",
+                  "name": "estuary-test/openlineage-it/orders",
+                  "namespace": "estuary",
+                  "transformations": [
+                    {
+                      "description": "collection location /_meta/op",
+                      "masking": false,
+                      "subtype": "IDENTITY",
+                      "type": "DIRECT"
+                    }
+                  ]
+                }
+              ]
+            },
+            "\"address/city\"": {
+              "inputFields": [
+                {
+                  "field": "address/city",
+                  "name": "estuary-test/openlineage-it/orders",
+                  "namespace": "estuary",
+                  "transformations": [
+                    {
+                      "description": "collection location /address/city",
+                      "masking": false,
+                      "subtype": "IDENTITY",
+                      "type": "DIRECT"
+                    }
+                  ]
+                }
+              ]
+            },
+            "\"first name\"": {
+              "inputFields": [
+                {
+                  "field": "first name",
+                  "name": "estuary-test/openlineage-it/orders",
+                  "namespace": "estuary",
+                  "transformations": [
+                    {
+                      "description": "collection location /first name",
+                      "masking": false,
+                      "subtype": "IDENTITY",
+                      "type": "DIRECT"
+                    }
+                  ]
+                }
+              ]
+            },
+            "\"order\"": {
+              "inputFields": [
+                {
+                  "field": "order",
+                  "name": "estuary-test/openlineage-it/orders",
+                  "namespace": "estuary",
+                  "transformations": [
+                    {
+                      "description": "collection location /order",
+                      "masking": false,
+                      "subtype": "IDENTITY",
+                      "type": "DIRECT"
+                    }
+                  ]
+                }
+              ]
+            },
+            "amount": {
+              "inputFields": [
+                {
+                  "field": "amount",
+                  "name": "estuary-test/openlineage-it/orders",
+                  "namespace": "estuary",
+                  "transformations": [
+                    {
+                      "description": "collection location /amount",
+                      "masking": false,
+                      "subtype": "IDENTITY",
+                      "type": "DIRECT"
+                    }
+                  ]
+                }
+              ]
+            },
+            "flow_document": {
+              "inputFields": [
+                {
+                  "field": "flow_document",
+                  "name": "estuary-test/openlineage-it/orders",
+                  "namespace": "estuary",
+                  "transformations": [
+                    {
+                      "description": "collection location the whole document",
+                      "masking": false,
+                      "subtype": "IDENTITY",
+                      "type": "DIRECT"
+                    }
+                  ]
+                }
+              ]
+            },
+            "id": {
+              "inputFields": [
+                {
+                  "field": "id",
+                  "name": "estuary-test/openlineage-it/orders",
+                  "namespace": "estuary",
+                  "transformations": [
+                    {
+                      "description": "collection location /id",
+                      "masking": false,
+                      "subtype": "IDENTITY",
+                      "type": "DIRECT"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "schema": {
+          "_producer": "https://github.com/estuary/connectors/materialize-openlineage",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-1-1/SchemaDatasetFacet.json#/$defs/SchemaDatasetFacet",
+          "fields": [
+            {
+              "description": "location: /_meta/op",
+              "name": "\"_meta/op\"",
+              "type": "string"
+            },
+            {
+              "description": "location: /address/city",
+              "name": "\"address/city\"",
+              "type": "string"
+            },
+            {
+              "description": "location: /first name",
+              "name": "\"first name\"",
+              "type": "string"
+            },
+            {
+              "description": "location: /order",
+              "name": "\"order\"",
+              "type": "string"
+            },
+            {
+              "description": "location: /amount",
+              "name": "amount",
+              "type": "string"
+            },
+            {
+              "description": "location: the whole document",
+              "name": "flow_document",
+              "type": "string"
+            },
+            {
+              "description": "location: /id",
+              "name": "id",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "name": "<DATABASE>.<SCHEMA>.<TABLE>",
+      "namespace": "snowflake://<ACCOUNT>"
+    }
+  ],
+  "producer": "https://github.com/estuary/connectors/materialize-openlineage",
+  "run": {
+    "facets": {
+      "nominalTime": {
+        "_producer": "https://github.com/estuary/connectors/materialize-openlineage",
+        "_schemaURL": "https://openlineage.io/spec/facets/1-0-0/NominalTimeRunFacet.json#/$defs/NominalTimeRunFacet",
+        "nominalEndTime": "<EVENT_TIME>",
+        "nominalStartTime": "2026-08-01T00:00:00Z"
+      },
+      "processing_engine": {
+        "_producer": "https://github.com/estuary/connectors/materialize-openlineage",
+        "_schemaURL": "https://openlineage.io/spec/facets/1-1-1/ProcessingEngineRunFacet.json#/$defs/ProcessingEngineRunFacet",
+        "name": "estuary",
+        "version": "<CONNECTOR_VERSION>"
+      }
+    },
+    "runId": "<RUN_ID>"
+  },
+  "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent"
+}
+---
+EXTERNAL estuary estuary-test/openlineage-it/orders -> TABLE <DATABASE>.<SCHEMA>.<TABLE>
+EXTERNAL estuary/published-by <LINEAGE_TASK> -> TABLE <DATABASE>.<SCHEMA>.<TABLE>
+EXTERNAL postgres://pg.example.com:5432 shop.public.orders -> TABLE <DATABASE>.<SCHEMA>.<TABLE>
+EXTERNAL s3://another-producer raw/orders -> TABLE <DATABASE>.<SCHEMA>.<TABLE>
+---
+EXTERNAL_COLUMN estuary estuary-test/openlineage-it/orders [id] -> TABLE <DATABASE>.<SCHEMA>.<TABLE> [ID]
+EXTERNAL_COLUMN s3://another-producer raw/orders [id] -> TABLE <DATABASE>.<SCHEMA>.<TABLE> [ID]
+---
+EXTERNAL_COLUMN estuary estuary-test/openlineage-it/orders [address/city] -> TABLE <DATABASE>.<SCHEMA>.<TABLE> [address/city]
+---
+EXTERNAL_COLUMN estuary estuary-test/openlineage-it/orders [first name] -> TABLE <DATABASE>.<SCHEMA>.<TABLE> [first name]
+---
+EXTERNAL_COLUMN estuary estuary-test/openlineage-it/orders [order] -> TABLE <DATABASE>.<SCHEMA>.<TABLE> [order]
+---
+EXTERNAL_COLUMN estuary estuary-test/openlineage-it/orders [_meta/op] -> TABLE <DATABASE>.<SCHEMA>.<TABLE> [_meta/op]
+---
+EXTERNAL_COLUMN estuary estuary-test/openlineage-it/orders [amount] -> TABLE <DATABASE>.<SCHEMA>.<TABLE> [AMOUNT]
+---
+EXTERNAL_COLUMN estuary estuary-test/openlineage-it/orders [flow_document] -> TABLE <DATABASE>.<SCHEMA>.<TABLE> [FLOW_DOCUMENT]
