@@ -352,13 +352,14 @@ type transactor struct {
 
 	// Variables exclusively used by Load.
 	load struct {
-		session  *session
+		conn     *pgx.Conn
 		unionSQL string
+		tableSQL []string // Creates each binding's temporary table.
 	}
 	// Variables exclusively used by Store.
 	store struct {
-		session *session
-		fence   sql.Fence
+		conn  *pgx.Conn
+		fence sql.Fence
 	}
 	bindings []*binding
 	be       *m.BindingEvents
@@ -399,17 +400,28 @@ func newTransactor(
 	d.store.fence = fence
 
 	// Establish connections.
-	d.load.session = &session{cfg: cfg}
-	if err := d.load.session.connect(ctx, []string{noStatementTimeout}); err != nil {
-		return nil, fmt.Errorf("connecting the load session: %w", err)
+	var err error
+	var uri string
+	if uri, err = cfg.ToURI(ctx); err != nil {
+		return nil, fmt.Errorf("building connection URI: %w", err)
 	}
-	d.store.session = &session{cfg: cfg}
-	if err := d.store.session.connect(ctx, []string{noStatementTimeout}); err != nil {
-		return nil, fmt.Errorf("connecting the store session: %w", err)
+	if d.load.conn, err = pgx.Connect(ctx, uri); err != nil {
+		return nil, fmt.Errorf("load pgx.Connect: %w", err)
+	}
+	if d.store.conn, err = pgx.Connect(ctx, uri); err != nil {
+		return nil, fmt.Errorf("store pgx.Connect: %w", err)
+	}
+
+	// Override statement_timeout with a session-level setting to never timeout
+	// statements.
+	if _, err := d.load.conn.Exec(ctx, "set statement_timeout = 0;"); err != nil {
+		return nil, fmt.Errorf("load set statement_timeout: %w", err)
+	} else if _, err := d.store.conn.Exec(ctx, "set statement_timeout = 0;"); err != nil {
+		return nil, fmt.Errorf("store set statement_timeout: %w", err)
 	}
 
 	for _, binding := range bindings {
-		if err := d.addBinding(ctx, binding, is); err != nil {
+		if err = d.addBinding(ctx, binding, is); err != nil {
 			return nil, fmt.Errorf("addBinding of %s: %w", binding.Path, err)
 		}
 	}
@@ -424,20 +436,15 @@ func newTransactor(
 	return d, nil
 }
 
-// noStatementTimeout overrides statement_timeout with a session-level setting
-// to never timeout statements.
-const noStatementTimeout = "set statement_timeout = 0;"
-
 type binding struct {
-	target             sql.Table
-	nullFieldsToStrip  []string
-	createLoadTableSQL string
-	loadInsertSQL      string
-	storeUpdateSQL     string
-	storeInsertSQL     string
-	deleteQuerySQL     string
-	loadQuerySQL       string
-	truncateSQL        string
+	target            sql.Table
+	nullFieldsToStrip []string
+	loadInsertSQL     string
+	storeUpdateSQL    string
+	storeInsertSQL    string
+	deleteQuerySQL    string
+	loadQuerySQL      string
+	truncateSQL       string
 }
 
 func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boilerplate.InfoSchema) error {
@@ -490,22 +497,12 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boile
 	var w strings.Builder
 	if err := t.templates.createLoadTable.Execute(&w, &input); err != nil {
 		return fmt.Errorf("executing createLoadTable template: %w", err)
+	} else if _, err := t.load.conn.Exec(ctx, w.String()); err != nil {
+		return fmt.Errorf("Exec(%s): %w", w.String(), err)
 	}
-	b.createLoadTableSQL = w.String()
-	if _, err := t.load.session.conn.Exec(ctx, b.createLoadTableSQL); err != nil {
-		return fmt.Errorf("Exec(%s): %w", b.createLoadTableSQL, err)
-	}
+	t.load.tableSQL = append(t.load.tableSQL, w.String())
 
 	return nil
-}
-
-// loadSetup returns the statements that prepare a load session.
-func (t *transactor) loadSetup() []string {
-	var out = []string{noStatementTimeout}
-	for _, b := range t.bindings {
-		out = append(out, b.createLoadTableSQL)
-	}
-	return out
 }
 
 func (t *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSpec, _ pf.RangeSpec) (m.RuntimeCheckpoint, error) {
@@ -553,8 +550,11 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		if txn == nil {
 			// Use a read-only "load" transaction, which will automatically
 			// truncate the temporary key staging tables on commit.
+			if err := d.reconnect(ctx, &d.load.conn, d.load.tableSQL...); err != nil {
+				return err
+			}
 			var err error
-			txn, err = d.load.session.begin(ctx, d.loadSetup())
+			txn, err = d.load.conn.BeginTx(ctx, pgx.TxOptions{})
 			if err != nil {
 				return fmt.Errorf("DB.BeginTx: %w", err)
 			}
@@ -661,7 +661,10 @@ func (t *TxDefuser) Defuse() {
 
 func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error) {
 	ctx := it.Context()
-	txn, err := d.store.session.begin(ctx, []string{noStatementTimeout})
+	if err := d.reconnect(ctx, &d.store.conn); err != nil {
+		return nil, err
+	}
+	txn, err := d.store.conn.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("DB.BeginTx: %w", err)
 	}
@@ -816,9 +819,39 @@ func fenceUpdateArgs(fence sql.Fence) []any {
 	}
 }
 
+// reconnect replaces *conn when the server no longer answers on it, and runs
+// setup on the new connection. Temporary tables lose nothing by it, being
+// empty between transactions.
+func (d *transactor) reconnect(ctx context.Context, conn **pgx.Conn, setup ...string) error {
+	var pingErr = (*conn).Ping(ctx)
+	if pingErr == nil {
+		return nil
+	}
+	log.WithError(pingErr).Info("reconnecting because the connection to the database was lost")
+
+	// The URI is built anew because IAM tokens expire.
+	uri, err := d.cfg.ToURI(ctx)
+	if err != nil {
+		return fmt.Errorf("building connection URI: %w", err)
+	}
+	newConn, err := pgx.Connect(ctx, uri)
+	if err != nil {
+		return fmt.Errorf("reconnecting after %q: %w", pingErr, err)
+	}
+	for _, stmt := range append([]string{"set statement_timeout = 0;"}, setup...) {
+		if _, err := newConn.Exec(ctx, stmt); err != nil {
+			newConn.Close(ctx)
+			return fmt.Errorf("Exec(%s): %w", stmt, err)
+		}
+	}
+	(*conn).Close(ctx)
+	*conn = newConn
+	return nil
+}
+
 func (d *transactor) Destroy() {
-	d.load.session.close()
-	d.store.session.close()
+	d.load.conn.Close(context.Background())
+	d.store.conn.Close(context.Background())
 }
 
 // Send a single batch of queries with the given transaction, returning the rows affected by each
