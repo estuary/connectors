@@ -42,6 +42,8 @@ func (db *captureTestDatabase) EstimatedRowCounts(context.Context, []sqlcapture.
 	return nil, nil
 }
 
+// TestCaptureBackfill guards that a first run backfills every row once and commits a done state,
+// and that resuming from that checkpoint rescans no table and emits no rows again.
 func TestCaptureBackfill(t *testing.T) {
 	// The common capture test helper is opt-in even when its database is mocked.
 	t.Setenv("TEST_DATABASE", "yes")
@@ -170,6 +172,8 @@ func TestCaptureBackfill(t *testing.T) {
 	require.JSONEq(t, `"05"`, string(state.Cursor))
 }
 
+// TestCaptureCollectionKeyOrdering guards backfill restarts when the collection key leads with a
+// DECIMAL: each run resumes after the saved (price, id) cursor and reads each row once.
 func TestCaptureCollectionKeyOrdering(t *testing.T) {
 	t.Setenv("TEST_DATABASE", "yes")
 	t.Setenv("SHUTDOWN_AFTER_POLLING", "yes")
@@ -302,6 +306,8 @@ func (rs *keyTestStream) ActivateTable(_ context.Context, _ sqlcapture.StreamID,
 	return fmt.Errorf("stop after activation")
 }
 
+// TestEffectiveCollectionKeyMatchesFramework guards that the connector's backfill key matches the
+// key sqlcapture activates, and that decimal, time and text keys are flagged as unpredictable.
 func TestEffectiveCollectionKeyMatchesFramework(t *testing.T) {
 	t.Setenv("TEST_DATABASE", "yes")
 	for _, tc := range []struct {

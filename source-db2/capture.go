@@ -38,6 +38,8 @@ func (d *db2CaptureDriver) forCapture(capture *pf.CaptureSpec) sqlcapture.Driver
 	driver.Connect = func(ctx context.Context, name string, cfg json.RawMessage, createdAt common.CreatedAt) (sqlcapture.Database, error) {
 		var db, err = d.Connect(ctx, name, cfg, createdAt)
 		if err == nil {
+			// Connect returns sqlcapture.Database. Assert on the method rather than
+			// *db2Database so test wrappers that embed *db2Database also pass.
 			err = db.(interface{ setCapture(*pf.CaptureSpec) error }).setCapture(capture)
 			if err != nil {
 				db.Close(ctx)

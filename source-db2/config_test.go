@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestConfigDefaults guards the defaults a minimal config gets (port 50000, user, ASN schema,
+// watermarks table, chunk size, polling, UTC), that they validate, and that reapplying is a no-op.
 func TestConfigDefaults(t *testing.T) {
 	var cfg Config
 	require.NoError(t, pf.UnmarshalStrict(json.RawMessage(`{"address":"db2.example","password":"test-password","database":"TESTDB"}`), &cfg))
@@ -27,6 +29,8 @@ func TestConfigDefaults(t *testing.T) {
 	require.Equal(t, first, cfg)
 }
 
+// TestConfig guards that a full config, advanced options included, parses strictly and that
+// SetDefaults keeps the address, history mode and advanced values the user set.
 func TestConfig(t *testing.T) {
 	var cfg Config
 	require.NoError(t, pf.UnmarshalStrict(json.RawMessage(`{
@@ -50,6 +54,8 @@ func TestConfig(t *testing.T) {
 	require.Equal(t, "fixture", cfg.Advanced.SourceTag)
 }
 
+// TestConfigValidation guards that Validate rejects missing fields, bad addresses, intervals, chunk
+// sizes, time zones, watermark names, ';' in user, password or database, and edge-spaced passwords.
 func TestConfigValidation(t *testing.T) {
 	var cases = []struct {
 		name   string
@@ -91,6 +97,8 @@ func TestConfigValidation(t *testing.T) {
 	})
 }
 
+// TestConfigURI guards the host and port in the Db2 connection string, including the default port
+// and bracketed IPv6, and that an SSH tunnel points it at localhost:50000.
 func TestConfigURI(t *testing.T) {
 	for _, tc := range []struct {
 		address string
@@ -117,10 +125,14 @@ func TestConfigURI(t *testing.T) {
 	})
 }
 
+// TestQuoteIdentifier guards that schema and table names are double-quoted with inner quotes
+// doubled, so names with spaces, mixed case or quotes reach Db2 intact.
 func TestQuoteIdentifier(t *testing.T) {
 	require.Equal(t, `"Mixed Schema"."a""b"`, quoteTableName("Mixed Schema", `a"b`))
 }
 
+// TestConfigCredentialsUnchanged guards that braces, '=' and spaces in the user, password and
+// database pass validation and go into the connection string as typed, with no escaping.
 func TestConfigCredentialsUnchanged(t *testing.T) {
 	for _, value := range []string{"p}w1", "p{w1", "p=w1", "{abc}", "a b", "plain"} {
 		t.Run(value, func(t *testing.T) {

@@ -19,6 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// ---- Fakes and helpers ----
+
 var cdMetadataColumns = []string{"IBMSNAP_COMMITSEQ", "IBMSNAP_INTENTSEQ", "IBMSNAP_OPERATION"}
 
 func testReplicationStream(t *testing.T, db *db2Database, cursor string) *db2ReplicationStream {
@@ -84,6 +86,10 @@ func expectRegistrationChecks(mock sqlmock.Sqlmock, tables ...*sqlcapture.Discov
 	}
 }
 
+// ---- Merge, update pairing and batches ----
+
+// TestReplicationMerge guards that rows from several CD tables merge in commit order, paged batches
+// resume past the last row, delete+insert pairs become updates, and unregistered columns stay out.
 func TestReplicationMerge(t *testing.T) {
 	var db, mock = testDatabase(t)
 	var rs = testReplicationStream(t, db, "01")
@@ -136,6 +142,8 @@ func TestReplicationMerge(t *testing.T) {
 	require.NotContains(t, documents[0], "XID")
 }
 
+// TestReplicationPairAcrossBatches guards that a delete+insert pair split across batches still
+// becomes one update when both share a commit, and stays a separate delete and insert otherwise.
 func TestReplicationPairAcrossBatches(t *testing.T) {
 	for _, commit := range []byte{2, 3} {
 		t.Run(fmt.Sprint(commit), func(t *testing.T) {
@@ -168,6 +176,8 @@ func TestReplicationPairAcrossBatches(t *testing.T) {
 	}
 }
 
+// TestReplicationBatchRange guards that a resumed CD read starts after the saved commit and intent
+// sequence, and that a full batch moves the read position to its last row without marking it done.
 func TestReplicationBatchRange(t *testing.T) {
 	var db, mock = testDatabase(t)
 	var rs = testReplicationStream(t, db, "01")
@@ -176,7 +186,7 @@ func TestReplicationBatchRange(t *testing.T) {
 	var streamID = sqlcapture.JoinStreamID(info.Schema, info.Name)
 	var columns = append(append([]string{}, cdMetadataColumns...), "ORDER_ID", "LINE_NO", "SKU", "QTY")
 	activateTestTable(t, rs, mock, info, columns)
-	var cursor = &cdTableCursor{
+	var cursor = &cdTableReader{
 		stream: rs, table: rs.tables[streamID], fromSeq: []byte{1}, toSeq: []byte{9}, commit: []byte{7}, intent: []byte{3},
 	}
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT `+columnProjection(columns)+` FROM "DB2INST1"."CDLINES" WHERE IBMSNAP_COMMITSEQ >= ? AND IBMSNAP_COMMITSEQ <= ? AND (IBMSNAP_COMMITSEQ > ? OR IBMSNAP_INTENTSEQ > ?) ORDER BY IBMSNAP_COMMITSEQ, IBMSNAP_INTENTSEQ FETCH FIRST 2 ROWS ONLY`)).
@@ -191,6 +201,8 @@ func TestReplicationBatchRange(t *testing.T) {
 	require.False(t, cursor.done)
 }
 
+// TestReplicationIntentGap guards that delete+insert merges into an update only for consecutive
+// intents (with byte carry), the same key and the same commit, and that input rows stay unchanged.
 func TestReplicationIntentGap(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -238,6 +250,10 @@ func TestReplicationIntentGap(t *testing.T) {
 	}
 }
 
+// ---- Value types ----
+
+// TestReplicationTimestampPrecision guards that 12-digit fractional timestamps keep full precision
+// in values and row keys, so an update differing only past nanoseconds is a delete and an insert.
 func TestReplicationTimestampPrecision(t *testing.T) {
 	var db, mock = testDatabase(t)
 	var rs = testReplicationStream(t, db, "01")
@@ -264,6 +280,8 @@ func TestReplicationTimestampPrecision(t *testing.T) {
 	require.Equal(t, tuple.Tuple{"2026-01-02 03:04:05.123456789002"}.Pack(), changes[1].RowKey)
 }
 
+// TestReplicationEndOfDayTime guards that the 24:00:00 end-of-day time stays distinct from
+// 00:00:00 in values and row keys, so changes between the two are not merged or lost.
 func TestReplicationEndOfDayTime(t *testing.T) {
 	for _, paired := range []bool{false, true} {
 		t.Run(fmt.Sprintf("DeleteInsert=%t", paired), func(t *testing.T) {
@@ -326,6 +344,10 @@ func TestReplicationEndOfDayTime(t *testing.T) {
 	}
 }
 
+// ---- Saved position ----
+
+// TestReplicationCursor guards the saved position: a fresh start uses the current frontier, idle
+// polls replay nothing, bad cursors are rejected, and a failed callback does not move the cursor.
 func TestReplicationCursor(t *testing.T) {
 	t.Run("Fresh", func(t *testing.T) {
 		var db, mock = testDatabase(t)
@@ -360,6 +382,8 @@ func TestReplicationCursor(t *testing.T) {
 	})
 }
 
+// ---- Watermark fence ----
+
 // publishWatermark returns the generated UUID through the mocked CD table, just as asncap does.
 type publishWatermark struct {
 	rows      *sqlmock.Rows
@@ -383,6 +407,8 @@ func (w *publishWatermark) Match(value driver.Value) bool {
 	return true
 }
 
+// TestWatermarkFence guards that a fence writes a watermark, waits until it reads it back
+// from the CD table, and emits the table changes of that commit before stopping at its cursor.
 func TestWatermarkFence(t *testing.T) {
 	var db, mock = testDatabase(t)
 	db.name = "fixture/capture"
@@ -415,6 +441,8 @@ func TestWatermarkFence(t *testing.T) {
 	require.Equal(t, "02", hex.EncodeToString(rs.fromSeq))
 }
 
+// TestWatermarkDeadline guards when a missing watermark times out: a poll started at or past the
+// limit, or a frontier idle that long since the write or last move, but not a long busy poll.
 func TestWatermarkDeadline(t *testing.T) {
 	var db, _ = testDatabase(t)
 	var now = time.Unix(1000, 0)
@@ -440,6 +468,8 @@ func TestWatermarkDeadline(t *testing.T) {
 	}
 }
 
+// TestWatermarkCancellation guards that cancelling the context during a watermark fence returns
+// context.Canceled instead of a timeout error or a hang.
 func TestWatermarkCancellation(t *testing.T) {
 	var db, mock = testDatabase(t)
 	var rs = testReplicationStream(t, db, "01")
@@ -453,6 +483,8 @@ func TestWatermarkCancellation(t *testing.T) {
 	require.ErrorIs(t, rs.StreamToFence(ctx, 0, func(sqlcapture.DatabaseEvent) error { return nil }), context.Canceled)
 }
 
+// TestMissingWatermarkWithAdvancingFrontier guards that a watermark never seen fails with a clear
+// asncap diagnostic after the timeout, but only after the running poll and one fresh poll finish.
 func TestMissingWatermarkWithAdvancingFrontier(t *testing.T) {
 	var db, mock = testDatabase(t)
 	db.config.Advanced.PollingInterval = "1ms"
@@ -495,6 +527,8 @@ func TestMissingWatermarkWithAdvancingFrontier(t *testing.T) {
 	require.Equal(t, []byte{3}, rs.fromSeq)
 }
 
+// TestRegistrationCheckInterval guards that registration checks run at most once a minute: one at
+// start, none 59 seconds later, another at one minute, with the next check scheduled a minute out.
 func TestRegistrationCheckInterval(t *testing.T) {
 	var db, mock = testDatabase(t)
 	var now = time.Unix(1000, 0)
@@ -514,6 +548,8 @@ func TestRegistrationCheckInterval(t *testing.T) {
 	require.Equal(t, now.Add(time.Minute), db.registrationChecksAfter)
 }
 
+// TestInactiveWatermarkRegistrationDuringFence guards that an inactive watermarks registration
+// found during a fence fails with a clear error and emits nothing, leaving the cursor unchanged.
 func TestInactiveWatermarkRegistrationDuringFence(t *testing.T) {
 	var db, mock = testDatabase(t)
 	db.config.Advanced.PollingInterval = "1ms"
@@ -536,6 +572,8 @@ func TestInactiveWatermarkRegistrationDuringFence(t *testing.T) {
 	require.Equal(t, []byte{1}, rs.fromSeq)
 }
 
+// TestWatermarkDuringSlowProcessing guards that slow event handling inside a poll does not time
+// out the fence, which ends at the watermark commit whether it appears in this poll or the next.
 func TestWatermarkDuringSlowProcessing(t *testing.T) {
 	for _, frontier := range []byte{2, 3} {
 		t.Run(fmt.Sprint(frontier), func(t *testing.T) {
@@ -588,6 +626,8 @@ func TestWatermarkDuringSlowProcessing(t *testing.T) {
 	}
 }
 
+// TestStalledFrontierWithPendingWatermark guards that a frontier idle since before the watermark
+// write does not expire the fence early, since the timeout counts from the watermark write.
 func TestStalledFrontierWithPendingWatermark(t *testing.T) {
 	var db, mock = testDatabase(t)
 	db.config.Advanced.PollingInterval = "1ms"
@@ -616,6 +656,10 @@ func TestStalledFrontierWithPendingWatermark(t *testing.T) {
 	require.Equal(t, []byte{2}, rs.fromSeq)
 }
 
+// ---- CD columns and LOBs ----
+
+// TestCDColumnFilter guards that a LOB column is read from the CD table only when its CD type
+// matches the source LOB type, since CHAR or other types there hold only a changed flag.
 func TestCDColumnFilter(t *testing.T) {
 	for _, name := range []string{"CLOB", "BLOB", "DBCLOB", "XML"} {
 		t.Run(name, func(t *testing.T) {
@@ -629,6 +673,8 @@ func TestCDColumnFilter(t *testing.T) {
 	require.True(t, cdColumnHasData(db2ColumnType{Name: "VARCHAR"}, "CHARACTER"))
 }
 
+// TestReplicationLOBFlags guards that LOB columns registered as change flags are left out of
+// documents, while a real CLOB column and its before image are captured with their text.
 func TestReplicationLOBFlags(t *testing.T) {
 	var db, mock = testDatabase(t)
 	var rs = testReplicationStream(t, db, "01")
@@ -658,6 +704,8 @@ func TestReplicationLOBFlags(t *testing.T) {
 	require.Equal(t, 1, changes)
 }
 
+// TestReplicationDBCLOB guards that DBCLOB values read through a CLOB cast keep multibyte text
+// (accents, CJK and emoji) intact in both the before and after images.
 func TestReplicationDBCLOB(t *testing.T) {
 	var db, mock = testDatabase(t)
 	var rs = testReplicationStream(t, db, "01")
@@ -684,6 +732,10 @@ func TestReplicationDBCLOB(t *testing.T) {
 	require.Equal(t, 1, changes)
 }
 
+// ---- Activation, registration checks and probes ----
+
+// TestActivateCollectionKey guards that a collection key column with no before-image column fails
+// activation with a fix hint and leaves no table active, while having the before image succeeds.
 func TestActivateCollectionKey(t *testing.T) {
 	for _, beforeImage := range []bool{false, true} {
 		t.Run(fmt.Sprint(beforeImage), func(t *testing.T) {
@@ -714,6 +766,8 @@ func TestActivateCollectionKey(t *testing.T) {
 	}
 }
 
+// TestPeriodicRegistrationChecks guards that only an active registration (state A, padded or not)
+// passes, and a stopped, inactive or missing one fails and blocks the next poll from advancing.
 func TestPeriodicRegistrationChecks(t *testing.T) {
 	for _, state := range []string{"A", "A ", "S", "I", "missing"} {
 		t.Run(state, func(t *testing.T) {
@@ -747,6 +801,8 @@ func TestPeriodicRegistrationChecks(t *testing.T) {
 	}
 }
 
+// TestReplicationProbeSkipsUnchangedTables guards that with many tables one probe query finds the
+// CD tables with changes, so unchanged ones are not read, and a poll with none still commits.
 func TestReplicationProbeSkipsUnchangedTables(t *testing.T) {
 	var db, mock = testDatabase(t)
 	var rs = testReplicationStream(t, db, "01")

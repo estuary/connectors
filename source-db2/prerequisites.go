@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/estuary/connectors/sqlcapture"
 	log "github.com/sirupsen/logrus"
@@ -148,13 +147,8 @@ func (db *db2Database) PeriodicChecks(ctx context.Context) (err error) {
 	if db.now().Before(db.registrationChecksAfter) {
 		return nil
 	}
-	db.registrationChecksAfter = db.now().Add(time.Minute)
-	var tables []*tableReplicationInfo
-	for _, table := range db.activeTables {
-		tables = append(tables, table)
-	}
-	slices.SortFunc(tables, func(a, b *tableReplicationInfo) int { return a.StreamID.Compare(b.StreamID) })
-	for _, table := range tables {
+	db.registrationChecksAfter = db.now().Add(registrationCheckInterval)
+	for _, table := range sortedTables(db.activeTables) {
 		var state, err = db.registrationState(ctx, table)
 		if err != nil {
 			return err
@@ -237,6 +231,9 @@ func (db *db2Database) inspectTable(ctx context.Context, info *sqlcapture.Discov
 		StreamID: sqlcapture.JoinStreamID(info.Schema, info.Name), Discovery: info, Registration: registration,
 		KeyColumns: slices.Clone(key),
 	}
+	// Match each CD column to its source column; a before-image column
+	// matches through its prefix. Columns that hold only LOB/XML change
+	// flags are dropped, and LOB columns keep their index for recoverLOBs.
 	var projections []string
 	for _, cdColumn := range columns {
 		var name = cdColumn.Name
@@ -284,6 +281,8 @@ func (db *db2Database) inspectTable(ctx context.Context, info *sqlcapture.Discov
 		projections = append(projections, column.lengthProjection())
 	}
 	table.CDProjection = strings.Join(projections, ", ")
+	// Read no rows: this only proves the SELECT grant and the projection now,
+	// instead of failing at the first poll.
 	rows, err := db.conn.QueryContext(ctx, "SELECT "+table.CDProjection+" FROM "+cdTable+" WHERE 1 = 0")
 	if err != nil {
 		return nil, fmt.Errorf("CD table %s is not readable: %w; run GRANT SELECT ON TABLE %s TO USER %s", cdTable, err, cdTable, quoteIdentifier(db.config.User))
@@ -292,10 +291,8 @@ func (db *db2Database) inspectTable(ctx context.Context, info *sqlcapture.Discov
 }
 
 func cdColumnHasData(source db2ColumnType, cdType string) bool {
-	switch source.Name {
-	case "CLOB", "BLOB", "DBCLOB", "XML":
-		return source.Name == strings.ToUpper(strings.TrimSpace(cdType))
-	default:
+	if !source.isLOB() {
 		return true
 	}
+	return source.Name == strings.ToUpper(strings.TrimSpace(cdType))
 }

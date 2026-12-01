@@ -40,6 +40,8 @@ func decodeTestLOB(t *testing.T, data []byte, name string) driver.Value {
 	return value
 }
 
+// TestLOBRecoveryUnicode guards CLOB and DBCLOB values the driver misreads as NULL at 65535 bytes:
+// 4-byte characters are refetched in CODEUNITS32 pieces and rebuilt byte for byte.
 func TestLOBRecoveryUnicode(t *testing.T) {
 	for _, name := range []string{"CLOB", "DBCLOB"} {
 		t.Run(name, func(t *testing.T) {
@@ -69,6 +71,8 @@ func TestLOBRecoveryUnicode(t *testing.T) {
 	}
 }
 
+// TestBackfillLOBBoundaries guards backfilled CLOB, BLOB, DBCLOB and XML values near 65535-byte
+// multiples: each comes out whole, NULL stays null, and LOB length columns are not emitted.
 func TestBackfillLOBBoundaries(t *testing.T) {
 	for _, name := range []string{"CLOB", "BLOB", "DBCLOB", "XML"} {
 		var sizes = []int{-1, 0, 65534, 65535, 65536, 131070, 131071, 131072, 196606, 196607, 196608}
@@ -166,6 +170,8 @@ func TestBackfillLOBBoundaries(t *testing.T) {
 	}
 }
 
+// TestBackfillLOBKey guards which key refetches a misread LOB: the collection key, with quoted
+// names and Unicode values, or RID(T) for keyless backfills, and the resume cursor matches it.
 func TestBackfillLOBKey(t *testing.T) {
 	for _, mode := range []string{"CollectionKey", "KeylessWithPrimaryKey", "KeylessWithoutKey"} {
 		t.Run(mode, func(t *testing.T) {
@@ -211,6 +217,8 @@ func TestBackfillLOBKey(t *testing.T) {
 	}
 }
 
+// TestBackfillKeylessLOBBoundary guards keyless backfills where rows share a key value: each
+// misread LOB is refetched by its own RID, so every row keeps its own content, in order.
 func TestBackfillKeylessLOBBoundary(t *testing.T) {
 	for _, mode := range []string{"WithoutKey", "NonUniqueCollectionKey"} {
 		t.Run(mode, func(t *testing.T) {
@@ -253,6 +261,8 @@ func TestBackfillKeylessLOBBoundary(t *testing.T) {
 	}
 }
 
+// TestBackfillLOBChangesBetweenPieces guards backfill LOB reads when the row changes mid-read: a
+// deleted row or null LOB gives null; an empty or shorter rest keeps what was read, no error.
 func TestBackfillLOBChangesBetweenPieces(t *testing.T) {
 	for _, change := range []string{"Deleted", "Null", "Empty", "Shorter"} {
 		t.Run(change, func(t *testing.T) {
@@ -284,6 +294,8 @@ func TestBackfillLOBChangesBetweenPieces(t *testing.T) {
 	}
 }
 
+// TestReplicationLOBBoundaries guards CDC updates whose before and after LOBs the driver misreads
+// as NULL: both are refetched in full for CLOB, BLOB, DBCLOB and XML, and progress advances.
 func TestReplicationLOBBoundaries(t *testing.T) {
 	for _, name := range []string{"CLOB", "BLOB", "DBCLOB", "XML"} {
 		t.Run(name, func(t *testing.T) {
@@ -351,6 +363,8 @@ func TestReplicationLOBBoundaries(t *testing.T) {
 	}
 }
 
+// TestLOBRecoveryChangesAndFailures guards failed LOB refetches: CDC errors, naming the column,
+// table and key, without emitting or advancing; backfill errors only when the refetch query fails.
 func TestLOBRecoveryChangesAndFailures(t *testing.T) {
 	for _, path := range []string{"Backfill", "CDC"} {
 		for _, failure := range []string{"QueryError", "MissingRow", "NullPiece", "ShortPiece"} {

@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestTranslateDBToJSONType guards the JSON schema each Db2 column type maps to, so bit data
+// (no codepage) stays base64, nullable columns allow null, and unknown types return an error.
 func TestTranslateDBToJSONType(t *testing.T) {
 	var cases = []struct {
 		name     string
@@ -59,6 +61,8 @@ func TestTranslateDBToJSONType(t *testing.T) {
 	})
 }
 
+// TestTranslateDB2Values guards how driver values become document values: text becomes strings,
+// bit data stays bytes, TIME prints as HH:MM:SS, and TIMESTAMP keeps 12 digits and the set zone.
 func TestTranslateDB2Values(t *testing.T) {
 	var db, _ = testDatabase(t)
 	db.datetimeLocation = time.FixedZone("test", -7*60*60)
@@ -103,6 +107,8 @@ func TestTranslateDB2Values(t *testing.T) {
 	}
 }
 
+// TestSourceMetadataSchema guards the fixed fields of the source metadata schema, and that the
+// optional tag field appears only when the SourceTag advanced setting is set.
 func TestSourceMetadataSchema(t *testing.T) {
 	var db, _ = testDatabase(t)
 	for _, name := range []string{"schema", "table", "cursor", "intent", "ts_ms"} {

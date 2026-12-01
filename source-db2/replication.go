@@ -18,10 +18,22 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// CD (change-data) tables contain committed changes copied by ASN Capture.
-// COMMITSEQ identifies a transaction; INTENTSEQ orders its rows. The global
-// SYNCHPOINT is the frontier through which every CD table has been published.
+// Rows per CD table query. A cdTableReader fetches its next batch only when
+// the last one is used up, so a poll holds at most this many rows per table
+// it reads, however large the backlog.
 const replicationBatchSize = 1000
+
+// If ASN Capture stops, or stops capturing the watermarks table, a watermark
+// never reaches its CD table and StreamToFence would poll until cancelled.
+// After this long, fail with an error that names asncap. watermarkExpired
+// says how polls still draining a backlog are treated.
+const watermarkPublishTimeout = 5 * time.Minute
+
+// pollChanges calls PeriodicChecks on every poll (1s by default); once a
+// check fails, every later poll fails before the cursor moves. Each check
+// runs two queries per active table, so run them at most this often. A
+// registration that goes bad can go unnoticed for up to this long.
+const registrationCheckInterval = time.Minute
 
 // With this many tables or more, one EXISTS probe per chunk of CD tables finds
 // the tables with changes in the poll's range, and only those are read.
@@ -50,19 +62,55 @@ func (db *db2Database) ReplicationStream(ctx context.Context, startCursor json.R
 	db.activeTables = make(map[sqlcapture.StreamID]*tableReplicationInfo)
 	db.replication = &db2ReplicationStream{
 		db: db, fromSeq: fromSeq, tables: db.activeTables,
-		batchSize: replicationBatchSize, watermarkTimeout: 5 * time.Minute,
+		batchSize: replicationBatchSize, watermarkTimeout: watermarkPublishTimeout,
 		frontier: bytes.Clone(fromSeq), frontierChanged: db.now(),
 	}
 	return db.replication, nil
 }
 
+// db2ReplicationStream reads SQL Replication CD (change-data) tables, which
+// ASN Capture fills with committed changes. IBMSNAP_COMMITSEQ identifies a
+// transaction and IBMSNAP_INTENTSEQ orders the rows inside it. The global
+// SYNCHPOINT in IBMSNAP_REGISTER is the frontier: every CD table has been
+// published up to it, so a poll never reads past it.
+//
+// One poll (pollChanges), in order:
+//  1. PeriodicChecks re-checks registrations, at most once a minute.
+//  2. readFrontier reads the SYNCHPOINT; stop if it is not past fromSeq.
+//  3. With probeMinTables or more tables, tablesWithChanges drops CD
+//     tables that have no rows in (fromSeq, frontier].
+//  4. mergeChanges reads each CD table in batches (cdTableReader.fetch)
+//     and merges rows in (COMMITSEQ, INTENTSEQ) order with changeHeap.
+//  5. As each row comes out, updatePairer builds updates. On tables
+//     registered with UPDATE AS DELETE INSERT, a delete and the insert with
+//     the next INTENTSEQ in the same transaction become one update; a U row
+//     uses its before-image columns. Either becomes a delete and an insert
+//     if the key changed. emitCommit ends each transaction and moves fromSeq.
+//  6. A last emitCommit at the frontier moves fromSeq up to it, even when
+//     nothing committed at the frontier itself.
 type db2ReplicationStream struct {
-	db               *db2Database
-	fromSeq          []byte
-	tables           map[sqlcapture.StreamID]*tableReplicationInfo
-	batchSize        int
+	db *db2Database
+	// Saved position: polls read CD rows with a later COMMITSEQ, up to the
+	// frontier. Starts at the current SYNCHPOINT when there is no saved
+	// cursor, and may hold a SYNCHPOINT that no CD row has. sqlcapture keeps
+	// each committed value as its cursor, so a restart resumes from the last
+	// one it checkpointed, which can be older.
+	fromSeq []byte
+	tables  map[sqlcapture.StreamID]*tableReplicationInfo
+	// Rows per CD table query (replicationBatchSize). A field so tests can
+	// shrink it to force several batches per table.
+	batchSize int
+	// Deadline for a pending watermark to show up, and for an idle frontier
+	// while one is pending; see watermarkExpired.
 	watermarkTimeout time.Duration
-	frontier         []byte
+	// Last global SYNCHPOINT read from IBMSNAP_REGISTER (a copy of fromSeq
+	// until the first poll). Polls read CD rows only up to it. Kept between
+	// polls to see when it moves, which sets frontierChanged.
+	frontier []byte
+	// When the frontier last moved (or the stream started) and when the
+	// pending watermark was written. watermarkExpired uses both to fail a
+	// fence whose watermark does not show up in time; diagnostics report
+	// both ages.
 	frontierChanged  time.Time
 	watermarkWritten time.Time
 	mu               sync.Mutex // Protect progress snapshots read by concurrent diagnostics.
@@ -118,6 +166,8 @@ func (rs *db2ReplicationStream) StreamToFence(ctx context.Context, fenceAfter ti
 	var poll = time.NewTicker(rs.db.ReplicationPollingInterval())
 	defer poll.Stop()
 
+	// Keep emitting changes until fenceAfter passes. sqlcapture asks for this
+	// wait so streaming on an idle database does not busy-loop.
 	if fenceAfter > 0 {
 		var deadline = time.NewTimer(fenceAfter)
 		defer deadline.Stop()
@@ -136,6 +186,9 @@ func (rs *db2ReplicationStream) StreamToFence(ctx context.Context, fenceAfter ti
 		}
 	}
 
+	// Write a watermark and poll until its transaction commits. Changes come
+	// out in COMMITSEQ order, so by then every change committed before the
+	// watermark write has been emitted.
 	var watermark = uuid.NewString()
 	if err := rs.db.WriteWatermark(ctx, watermark); err != nil {
 		return err
@@ -164,14 +217,16 @@ func (rs *db2ReplicationStream) StreamToFence(ctx context.Context, fenceAfter ti
 			return ctx.Err()
 		case <-poll.C:
 			var started = rs.db.now()
-			var cursor = rs.fromSeq
+			// watermarkExpired can fail sooner after a poll that left fromSeq
+			// where it was.
+			var seqBeforePoll = rs.fromSeq
 			if err := rs.pollChanges(ctx, handleEvent); err != nil {
 				return err
 			}
 			if committed {
 				return nil
 			}
-			if rs.watermarkExpired(started, bytes.Equal(cursor, rs.fromSeq)) {
+			if rs.watermarkExpired(started, bytes.Equal(seqBeforePoll, rs.fromSeq)) {
 				return rs.watermarkError(ctx)
 			}
 		}
@@ -206,6 +261,9 @@ func (db *db2Database) readFrontier(ctx context.Context) ([]byte, error) {
 	return frontier, nil
 }
 
+// emitCommit hands seq to sqlcapture, which keeps it as the checkpoint
+// cursor. fromSeq moves only after that succeeds, so it never gets ahead of
+// the cursor sqlcapture holds.
 func (rs *db2ReplicationStream) emitCommit(seq []byte, callback func(sqlcapture.DatabaseEvent) error) error {
 	if err := callback(&db2CommitEvent{CommitSeq: seq}); err != nil {
 		return err
@@ -269,6 +327,10 @@ func (rs *db2ReplicationStream) pollChanges(ctx context.Context, callback func(s
 			return err
 		}
 	}
+	// This poll read every CD row up to the frontier, so move the saved
+	// position there even when no transaction committed at it. Otherwise the
+	// next poll would query the empty range above the last commit again, and
+	// a restart would resume below the frontier.
 	if !bytes.Equal(commit, frontier) {
 		return rs.emitCommit(frontier, callback)
 	}
@@ -276,11 +338,7 @@ func (rs *db2ReplicationStream) pollChanges(ctx context.Context, callback func(s
 }
 
 func (rs *db2ReplicationStream) mergeChanges(ctx context.Context, frontier []byte, emit func(*db2ChangeRow) error) error {
-	var tables []*tableReplicationInfo
-	for _, table := range rs.tables {
-		tables = append(tables, table)
-	}
-	slices.SortFunc(tables, func(a, b *tableReplicationInfo) int { return a.StreamID.Compare(b.StreamID) })
+	var tables = sortedTables(rs.tables)
 	if len(tables) >= probeMinTables {
 		var err error
 		if tables, err = rs.tablesWithChanges(ctx, tables, frontier); err != nil {
@@ -289,24 +347,24 @@ func (rs *db2ReplicationStream) mergeChanges(ctx context.Context, frontier []byt
 	}
 	var queue changeHeap
 	for _, table := range tables {
-		var cursor = &cdTableCursor{stream: rs, table: table, fromSeq: bytes.Clone(rs.fromSeq), toSeq: frontier}
-		if err := cursor.advance(ctx); err != nil {
+		var reader = &cdTableReader{stream: rs, table: table, fromSeq: bytes.Clone(rs.fromSeq), toSeq: frontier}
+		if err := reader.advance(ctx); err != nil {
 			return err
 		}
-		if cursor.row != nil {
-			heap.Push(&queue, cursor)
+		if reader.row != nil {
+			heap.Push(&queue, reader)
 		}
 	}
 	for queue.Len() > 0 {
-		var cursor = heap.Pop(&queue).(*cdTableCursor)
-		if err := emit(cursor.row); err != nil {
+		var reader = heap.Pop(&queue).(*cdTableReader)
+		if err := emit(reader.row); err != nil {
 			return err
 		}
-		if err := cursor.advance(ctx); err != nil {
+		if err := reader.advance(ctx); err != nil {
 			return err
 		}
-		if cursor.row != nil {
-			heap.Push(&queue, cursor)
+		if reader.row != nil {
+			heap.Push(&queue, reader)
 		}
 	}
 	return nil
@@ -356,7 +414,7 @@ func (rs *db2ReplicationStream) tablesWithChanges(ctx context.Context, tables []
 	return changed, nil
 }
 
-type cdTableCursor struct {
+type cdTableReader struct {
 	stream         *db2ReplicationStream
 	table          *tableReplicationInfo
 	fromSeq, toSeq []byte
@@ -366,7 +424,7 @@ type cdTableCursor struct {
 	done           bool
 }
 
-func (c *cdTableCursor) advance(ctx context.Context) error {
+func (c *cdTableReader) advance(ctx context.Context) error {
 	if len(c.batch) == 0 && !c.done {
 		if err := c.fetch(ctx); err != nil {
 			return err
@@ -379,7 +437,7 @@ func (c *cdTableCursor) advance(ctx context.Context) error {
 	return nil
 }
 
-func (c *cdTableCursor) fetch(ctx context.Context) error {
+func (c *cdTableReader) fetch(ctx context.Context) error {
 	var registration = c.table.Registration
 	var query = "SELECT " + c.table.CDProjection + " FROM " + quoteTableName(registration.CDSchema, registration.CDTable)
 	var args []any
@@ -422,40 +480,16 @@ func (c *cdTableCursor) fetch(ctx context.Context) error {
 		}
 		if len(c.table.LOBColumns) > 0 {
 			var key = []any{values[slices.Index(c.table.CDColumns, "IBMSNAP_COMMITSEQ")], values[slices.Index(c.table.CDColumns, "IBMSNAP_INTENTSEQ")]}
+			// Backfill tolerates a source row changing between reads. A CD row
+			// should not change, and this connector never prunes CD tables, so a
+			// missing row or short piece is an error, not a partial value.
 			if err := recoverLOBs(ctx, c.stream.db.conn, quoteTableName(registration.CDSchema, registration.CDTable)+" WHERE IBMSNAP_COMMITSEQ = ? AND IBMSNAP_INTENTSEQ = ?", key, c.table.LOBColumns, lengths, values, false); err != nil {
 				return err
 			}
 		}
-		var row = &db2ChangeRow{Table: c.table, Fields: make(map[string]any), Before: make(map[string]any)}
-		for i, name := range c.table.CDColumns {
-			var value = values[i]
-			switch name {
-			case "IBMSNAP_COMMITSEQ":
-				row.CommitSeq, _ = value.([]byte)
-			case "IBMSNAP_INTENTSEQ":
-				row.IntentSeq, _ = value.([]byte)
-			case "IBMSNAP_OPERATION":
-				if bs, ok := value.([]byte); ok {
-					value = string(bs)
-				}
-				row.Operation, _ = value.(string)
-				row.Operation = strings.TrimSpace(row.Operation)
-			case "IBMSNAP_LOGMARKER":
-				row.LogMarker, _ = value.(time.Time)
-			default:
-				if _, ok := c.table.Discovery.Columns[name]; ok {
-					row.Fields[name] = value
-				}
-				if prefix := registration.BeforeImagePrefix; prefix != "" && strings.HasPrefix(name, prefix) {
-					var sourceName = strings.TrimPrefix(name, prefix)
-					if _, ok := c.table.Discovery.Columns[sourceName]; ok {
-						row.Before[sourceName] = value
-					}
-				}
-			}
-		}
-		if len(row.CommitSeq) == 0 || len(row.IntentSeq) == 0 {
-			return fmt.Errorf("missing binary commit or intent sequence in CD table for %s", c.table.StreamID)
+		row, err := c.decodeRow(values)
+		if err != nil {
+			return err
 		}
 		c.batch = append(c.batch, row)
 		c.commit, c.intent = row.CommitSeq, row.IntentSeq
@@ -467,7 +501,57 @@ func (c *cdTableCursor) fetch(ctx context.Context) error {
 	return nil
 }
 
-type changeHeap []*cdTableCursor
+// decodeRow turns one scanned CD row into a change: the IBMSNAP_ columns fill the
+// sequences, operation and log marker. Other columns are kept when they name a
+// source column or, through the before-image prefix, its before image.
+func (c *cdTableReader) decodeRow(values []any) (*db2ChangeRow, error) {
+	var registration = c.table.Registration
+	var row = &db2ChangeRow{Table: c.table, Fields: make(map[string]any), Before: make(map[string]any)}
+	for i, name := range c.table.CDColumns {
+		var value = values[i]
+		switch name {
+		case "IBMSNAP_COMMITSEQ":
+			row.CommitSeq, _ = value.([]byte)
+		case "IBMSNAP_INTENTSEQ":
+			row.IntentSeq, _ = value.([]byte)
+		case "IBMSNAP_OPERATION":
+			if bs, ok := value.([]byte); ok {
+				value = string(bs)
+			}
+			row.Operation, _ = value.(string)
+			row.Operation = strings.TrimSpace(row.Operation)
+		case "IBMSNAP_LOGMARKER":
+			row.LogMarker, _ = value.(time.Time)
+		default:
+			if _, ok := c.table.Discovery.Columns[name]; ok {
+				row.Fields[name] = value
+			}
+			if prefix := registration.BeforeImagePrefix; prefix != "" && strings.HasPrefix(name, prefix) {
+				var sourceName = strings.TrimPrefix(name, prefix)
+				if _, ok := c.table.Discovery.Columns[sourceName]; ok {
+					row.Before[sourceName] = value
+				}
+			}
+		}
+	}
+	if len(row.CommitSeq) == 0 || len(row.IntentSeq) == 0 {
+		return nil, fmt.Errorf("missing binary commit or intent sequence in CD table for %s", c.table.StreamID)
+	}
+	return row, nil
+}
+
+// sortedTables lists the active tables in stream ID order, so every poll and
+// check visits them in the same order.
+func sortedTables(active map[sqlcapture.StreamID]*tableReplicationInfo) []*tableReplicationInfo {
+	var tables []*tableReplicationInfo
+	for _, table := range active {
+		tables = append(tables, table)
+	}
+	slices.SortFunc(tables, func(a, b *tableReplicationInfo) int { return a.StreamID.Compare(b.StreamID) })
+	return tables
+}
+
+type changeHeap []*cdTableReader
 
 func (h changeHeap) Len() int { return len(h) }
 func (h changeHeap) Less(i, j int) bool {
@@ -481,7 +565,7 @@ func (h changeHeap) Less(i, j int) bool {
 	return a.Table.StreamID.Compare(b.Table.StreamID) < 0
 }
 func (h changeHeap) Swap(i, j int)   { h[i], h[j] = h[j], h[i] }
-func (h *changeHeap) Push(value any) { *h = append(*h, value.(*cdTableCursor)) }
+func (h *changeHeap) Push(value any) { *h = append(*h, value.(*cdTableReader)) }
 func (h *changeHeap) Pop() any {
 	var last = len(*h) - 1
 	var value = (*h)[last]

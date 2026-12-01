@@ -19,6 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestIntegrationLOBBoundaries guards CLOB, BLOB, DBCLOB and XML values sized around 64 KiB read
+// boundaries: every backfill mode must return each row once with the full value intact.
 func TestIntegrationLOBBoundaries(t *testing.T) {
 	var cfg = integrationConfig(t)
 	cfg.Advanced.BackfillChunkSize = 1
@@ -143,6 +145,8 @@ func waitPublished(t *testing.T, ctx context.Context, db *db2Database) {
 	}
 }
 
+// TestIntegrationCDC guards change capture across a restart: inserts, updates, key changes and
+// deletes arrive in order, one transaction lands in one checkpoint, and resume repeats nothing.
 func TestIntegrationCDC(t *testing.T) {
 	var cfg = integrationConfig(t)
 	cfg.Advanced.PollingInterval = "100ms"

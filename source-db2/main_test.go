@@ -38,6 +38,8 @@ func TestMain(m *testing.M) {
 	}
 }
 
+// TestSpec guards the published spec: no config or advanced field name, required key, resource
+// path pointer or the password secret flag can be added, dropped or changed without a failure.
 func TestSpec(t *testing.T) {
 	var response, err = db2Driver.Spec(context.Background(), &pc.Request_Spec{})
 	require.NoError(t, err)

@@ -9,6 +9,11 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+// progress reports the saved position, the SYNCHPOINT, how long the watermark
+// and frontier have waited, and the watermarks registration state, for logs
+// and timeout errors. sqlcapture may run diagnostics while a poll is running,
+// so the fields are copied under mu. The SYNCHPOINT is then read again, so the
+// report shows its live value when the read works.
 func (rs *db2ReplicationStream) progress(ctx context.Context) (log.Fields, error) {
 	rs.mu.Lock()
 	var watermarkAge time.Duration

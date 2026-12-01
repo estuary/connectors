@@ -36,22 +36,13 @@ func (db *db2Database) ScanTableChunk(ctx context.Context, info *sqlcapture.Disc
 	for i := range lengths {
 		pointers = append(pointers, &lengths[i])
 	}
-	var keyless = state.Mode == sqlcapture.TableStateKeylessBackfill || len(state.KeyColumns) == 0
+	var keyless = isKeylessBackfill(state)
 	var rid int64
 	if keyless {
 		pointers = append(pointers, &rid)
 	}
 	var keyColumns = state.KeyColumns
-	var from = quoteTableName(info.Schema, info.Name)
-	if keyless {
-		from += " AS T WHERE RID(T) = ?"
-	} else {
-		var predicates = make([]string, len(keyColumns))
-		for i, name := range keyColumns {
-			predicates[i] = quoteIdentifier(name) + " = ?"
-		}
-		from += " WHERE " + strings.Join(predicates, " AND ")
-	}
+	var from = lobLookupFrom(info, keyColumns, keyless)
 	var count int
 	var rowKey = state.Scanned
 	for rows.Next() {
@@ -64,12 +55,7 @@ func (db *db2Database) ScanTableChunk(ctx context.Context, info *sqlcapture.Disc
 				key = make([]any, len(keyColumns))
 				for i, name := range keyColumns {
 					var value = values[slices.Index(info.ColumnNames, name)]
-					var ct = info.Columns[name].DataType.(db2ColumnType)
-					if ct.Name == "TIMESTAMP" {
-						key[i], err = db2TimestampText(value)
-					} else {
-						key[i], err = db.translateDB2Value(value, ct)
-					}
+					key[i], err = db.keyBindValue(value, info.Columns[name].DataType.(db2ColumnType))
 					if err != nil {
 						return false, nil, err
 					}
@@ -94,6 +80,10 @@ func (db *db2Database) ScanTableChunk(ctx context.Context, info *sqlcapture.Disc
 			return false, nil, err
 		}
 
+		// Backfill rows leave the cursor empty, so the intent field holds the
+		// row's position in the whole backfill. Discovery gives tables with no
+		// primary key the fallback collection key (cursor, intent), so each
+		// backfill row needs its own intent.
 		var intent [8]byte
 		binary.BigEndian.PutUint64(intent[:], uint64(offset))
 		var event = &sqlcapture.OldChangeEvent{
@@ -117,8 +107,27 @@ func (db *db2Database) ScanTableChunk(ctx context.Context, info *sqlcapture.Disc
 	return count < db.config.Advanced.BackfillChunkSize, rowKey, nil
 }
 
+// isKeylessBackfill reports whether a table is backfilled in RID order instead of by key.
+func isKeylessBackfill(state *sqlcapture.TableState) bool {
+	return state.Mode == sqlcapture.TableStateKeylessBackfill || len(state.KeyColumns) == 0
+}
+
+// lobLookupFrom is the FROM and WHERE text that re-reads one backfilled row's LOB pieces:
+// by RID for keyless tables, otherwise by every key column.
+func lobLookupFrom(info *sqlcapture.DiscoveryInfo, keyColumns []string, keyless bool) string {
+	var from = quoteTableName(info.Schema, info.Name)
+	if keyless {
+		return from + " AS T WHERE RID(T) = ?"
+	}
+	var predicates = make([]string, len(keyColumns))
+	for i, name := range keyColumns {
+		predicates[i] = quoteIdentifier(name) + " = ?"
+	}
+	return from + " WHERE " + strings.Join(predicates, " AND ")
+}
+
 func buildBackfillQuery(info *sqlcapture.DiscoveryInfo, state *sqlcapture.TableState, chunkSize int, backfillFilter string) (string, []any, error) {
-	var keyless = state.Mode == sqlcapture.TableStateKeylessBackfill || len(state.KeyColumns) == 0
+	var keyless = isKeylessBackfill(state)
 	var columns = make([]string, len(info.ColumnNames))
 	for i, name := range info.ColumnNames {
 		columns[i] = info.Columns[name].DataType.(db2ColumnType).projection(name)

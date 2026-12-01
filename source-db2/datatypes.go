@@ -84,6 +84,9 @@ func db2TimestampText(value any) (string, error) {
 	if len(timestamp) < 19 {
 		return "", fmt.Errorf("invalid Db2 timestamp %q", timestamp)
 	}
+	// Db2's text form of a timestamp is YYYY-MM-DD-HH.MM.SS[.fff], with 0 to
+	// 12 fraction digits. Rewrite it as YYYY-MM-DD HH:MM:SS[.fff], the form
+	// the time.Time case returns, so callers handle one layout.
 	if timestamp[10] == '-' {
 		timestamp = timestamp[:10] + " " + strings.ReplaceAll(timestamp[11:19], ".", ":") + timestamp[19:]
 	}
@@ -96,6 +99,10 @@ func (ct db2ColumnType) projection(name string) string {
 		// Preserve 24:00:00, which the driver's time.Time conversion normalizes to midnight.
 		return "CAST(" + column + " AS VARCHAR(8)) AS " + column
 	}
+	// The driver returns TIMESTAMP as a time.Time, which holds 9 fraction
+	// digits at most; Db2 allows 12, so read longer ones as text. Db2's
+	// longest timestamp text is 32 characters: 19 for date and time, a dot
+	// and 12 digits.
 	if ct.Name == "TIMESTAMP" && ct.Scale > 9 {
 		return "CAST(" + column + " AS VARCHAR(32)) AS " + column
 	}
@@ -142,12 +149,20 @@ func (db *db2Database) encodeRowKey(key []string, fields map[string]any, columns
 	}
 	return sqlcapture.EncodeRowKey(key, fields, columns, func(value any, column sqlcapture.ColumnInfo) (tuple.TupleElement, error) {
 		var columnType = column.DataType.(db2ColumnType)
-		// Keep timezone-naive timestamps in Db2 syntax so they can be bound back to a query.
-		if value != nil && columnType.Name == "TIMESTAMP" {
-			return db2TimestampText(value)
+		if value == nil {
+			return db.translateDB2Value(value, columnType)
 		}
-		return db.translateDB2Value(value, columnType)
+		return db.keyBindValue(value, columnType)
 	})
+}
+
+// keyBindValue converts a key value into a form Db2 can bind back into a query.
+// Timezone-naive timestamps stay in Db2 text syntax.
+func (db *db2Database) keyBindValue(value any, columnType db2ColumnType) (any, error) {
+	if columnType.Name == "TIMESTAMP" {
+		return db2TimestampText(value)
+	}
+	return db.translateDB2Value(value, columnType)
 }
 
 func (ct db2ColumnType) String() string {

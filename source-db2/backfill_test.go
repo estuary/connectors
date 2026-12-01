@@ -68,6 +68,8 @@ func testWatermarksInfo() *sqlcapture.DiscoveryInfo {
 	}
 }
 
+// TestBackfill guards chunked backfill resuming from a serialized cursor after a restart,
+// and the emitted documents: typed values, nulls, source tag and increasing intent offsets.
 func TestBackfill(t *testing.T) {
 	var db, mock = testDatabase(t)
 	db.config.Advanced.BackfillChunkSize = 2
@@ -109,6 +111,8 @@ func TestBackfill(t *testing.T) {
 	require.JSONEq(t, `{"ID":3,"NAME":"plum","QTY":3,"PRICE":"3.00","CREATED":"2026-01-02T03:04:07Z","NOTE":"third","_meta":{"op":"c","source":{"schema":"DB2INST1","table":"ORDERS","snapshot":true,"cursor":"","intent":"0000000000000002","tag":"fixture"}}}`, string(documents[2]))
 }
 
+// TestBackfillCompoundKey guards resuming a two-column key through an expanded OR range,
+// with row keys packing both columns and CHAR values decoded as strings.
 func TestBackfillCompoundKey(t *testing.T) {
 	var db, mock = testDatabase(t)
 	db.config.Advanced.BackfillChunkSize = 2
@@ -147,6 +151,8 @@ func testTimeInfo() *sqlcapture.DiscoveryInfo {
 	return info
 }
 
+// TestBackfillEndOfDayTime guards Db2's 24:00:00 TIME key, which must be emitted and resumed
+// as 24:00:00 instead of being folded into midnight by the driver.
 func TestBackfillEndOfDayTime(t *testing.T) {
 	var db, mock = testDatabase(t)
 	db.config.Advanced.BackfillChunkSize = 1
@@ -199,6 +205,8 @@ func testTimestampInfo() *sqlcapture.DiscoveryInfo {
 	return info
 }
 
+// TestBackfillTimestampPrecision guards 12-digit TIMESTAMP keys: values and resume cursors keep
+// every fractional digit, so rows that differ past nanoseconds stay distinct.
 func TestBackfillTimestampPrecision(t *testing.T) {
 	var db, mock = testDatabase(t)
 	db.config.Advanced.BackfillChunkSize = 1
@@ -235,6 +243,8 @@ func TestBackfillTimestampPrecision(t *testing.T) {
 	}, keys)
 }
 
+// TestBackfillDBCLOB guards DBCLOB backfill through the real driver decoder: accented, CJK,
+// emoji and empty text plus NULL all come out unchanged.
 func TestBackfillDBCLOB(t *testing.T) {
 	var db, mock = testDatabase(t)
 	var info = testOrdersInfo()
@@ -265,6 +275,8 @@ func TestBackfillDBCLOB(t *testing.T) {
 	require.Equal(t, []any{"A", "é", "漢", "🌍", "", nil}, contents)
 }
 
+// TestBackfillDBCLOBIntegration guards the same DBCLOB round trip against a live Db2, one row
+// per chunk, so accented, CJK, emoji, empty and NULL values survive the real read path.
 func TestBackfillDBCLOBIntegration(t *testing.T) {
 	var cfg = integrationConfig(t)
 	cfg.Advanced.BackfillChunkSize = 1
@@ -313,6 +325,8 @@ func TestBackfillDBCLOBIntegration(t *testing.T) {
 	require.Equal(t, texts, contents)
 }
 
+// TestBackfillTimestampQuery guards the resume query for TIMESTAMP keys: it casts to VARCHAR(32)
+// and compares against the full-precision cursor string.
 func TestBackfillTimestampQuery(t *testing.T) {
 	var info = testTimestampInfo()
 	var query, args, err = buildBackfillQuery(info, &sqlcapture.TableState{
@@ -323,6 +337,8 @@ func TestBackfillTimestampQuery(t *testing.T) {
 	require.Equal(t, []any{"2026-01-02 03:04:05.123456789001"}, args)
 }
 
+// TestBackfillEmptyAndFailures guards chunk completion: an empty table finishes, while query,
+// row read and callback errors surface and never mark the chunk complete.
 func TestBackfillEmptyAndFailures(t *testing.T) {
 	var failure = errors.New("interrupted")
 	for _, name := range []string{"Empty", "QueryError", "ReadError", "CallbackError"} {
@@ -353,6 +369,8 @@ func TestBackfillEmptyAndFailures(t *testing.T) {
 	}
 }
 
+// TestBackfillQuery guards backfill SQL: quoted names, filters joined to resume predicates, RID
+// paging for keyless tables without OFFSET, and errors for corrupt or unusable resume cursors.
 func TestBackfillQuery(t *testing.T) {
 	var info = testOrdersInfo()
 	info.Schema, info.Name = `Mixed"Schema`, `Order"Table`

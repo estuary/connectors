@@ -43,6 +43,8 @@ var tableDetailColumns = []string{"TABSCHEMA", "TABNAME", "TYPE", "DATACAPTURE",
 var columnDetailColumns = []string{"TABSCHEMA", "TABNAME", "COLNAME", "COLNO", "NULLS", "TYPENAME", "LENGTH", "SCALE", "CODEPAGE", "SOURCENAME"}
 var primaryKeyColumns = []string{"TABSCHEMA", "TABNAME", "COLNAME", "COLSEQ"}
 
+// TestDiscoverCatalog guards that discovery skips system, ASN and watermark tables, and keeps
+// uppercase column names, composite keys and types, with no change-table or before-image columns.
 func TestDiscoverCatalog(t *testing.T) {
 	var db, mock = testDatabase(t)
 	mock.ExpectQuery(`FROM SYSCAT.TABLES T JOIN "ASN"\."IBMSNAP_REGISTER" R .* WHERE T.TYPE IN \('T', 'U'\) AND R.STATE = 'A' AND NOT EXISTS`).
@@ -112,6 +114,8 @@ func TestDiscoverCatalog(t *testing.T) {
 	require.Equal(t, map[string][]string{"ORDERS": {"/ID"}, "LINES": {"/ORDER_ID", "/LINE_NO"}}, keys)
 }
 
+// TestCaseSensitiveDiscoverCatalog guards that the connector's naming settings lowercase
+// collection names, except tables whose names would clash, which keep their original case.
 func TestCaseSensitiveDiscoverCatalog(t *testing.T) {
 	var lowercaseStreams, lowercaseNames = sqlcapture.LowercaseStreamIDs, sqlcapture.LowercaseRecommendedNames
 	t.Cleanup(func() {
@@ -151,6 +155,8 @@ func TestCaseSensitiveDiscoverCatalog(t *testing.T) {
 	require.Equal(t, map[string]string{"Orders": "Mixed/Orders", "ORDERS": "Mixed/ORDERS", "Lines": "mixed/lines"}, names)
 }
 
+// TestDiscoveryFilters guards that discovery hides system, ASN and capture schemas and the set
+// watermarks table (not its namesakes), and that discoverSchemas matches schema case exactly.
 func TestDiscoveryFilters(t *testing.T) {
 	var db, _ = testDatabase(t)
 	var cases = []struct {
@@ -180,6 +186,8 @@ func TestDiscoveryFilters(t *testing.T) {
 	require.False(t, db.discoverableTable(sqlcapture.TableID{Schema: "DB2INST1", Table: "ORDERS"}))
 }
 
+// TestCaseSensitiveDiscovery guards that tables differing only in case stay separate, each with
+// its own columns, keys, key-order flag and SQL Replication registration settings.
 func TestCaseSensitiveDiscovery(t *testing.T) {
 	var db, mock = testDatabase(t)
 	var args = []driver.Value{"Mixed", "Orders", "Mixed", "ORDERS", "DB2INST1", "FLOW_WATERMARKS"}
@@ -207,6 +215,8 @@ func TestCaseSensitiveDiscovery(t *testing.T) {
 	require.True(t, upper.ExtraDetails.(*db2TableDiscoveryDetails).Registration.UpdateAsDeleteInsert)
 }
 
+// TestDataCaptureChanges guards that only DATACAPTURE 'N' counts as off and fails the
+// registration check, while 'Y' and 'L' both count as on and pass.
 func TestDataCaptureChanges(t *testing.T) {
 	for _, dataCapture := range []string{"N", "Y", "L"} {
 		t.Run(dataCapture, func(t *testing.T) {
@@ -233,6 +243,8 @@ func TestDataCaptureChanges(t *testing.T) {
 	}
 }
 
+// TestDistinctTypeValues guards that user-defined distinct types are read as their source type,
+// so schemas and values match the base type in both backfill and CDC (change capture) rows.
 func TestDistinctTypeValues(t *testing.T) {
 	var timestamp = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	for _, tc := range []struct {
@@ -319,6 +331,8 @@ func TestDistinctTypeValues(t *testing.T) {
 	}
 }
 
+// TestDiscoveryErrors guards that a denied control-table read names the GRANT to run, and that
+// a row error while listing tables fails discovery instead of returning a partial list.
 func TestDiscoveryErrors(t *testing.T) {
 	t.Run("ControlTablePermission", func(t *testing.T) {
 		var db, mock = testDatabase(t)

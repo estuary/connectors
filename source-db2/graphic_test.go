@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestGraphicStrings guards that all three GRAPHIC types, read through CLOB() projections,
+// keep empty, NUL, Unicode, padded and null values exact in backfill, CDC and non-null row keys.
 func TestGraphicStrings(t *testing.T) {
 	for _, name := range []string{"GRAPHIC", "VARGRAPHIC", "LONG VARGRAPHIC"} {
 		for _, tc := range []struct {

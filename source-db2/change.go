@@ -141,6 +141,10 @@ func (p *updatePairer) pairUpdates(row *db2ChangeRow) ([]*sqlcapture.OldChangeEv
 	return append(events, event), nil
 }
 
+// consecutiveIntent reports whether next is previous + 1, reading both as
+// big-endian unsigned numbers of the same length. pairUpdates pairs a delete
+// and an insert from the same table and transaction only when this holds,
+// so no other change's intent sequence can fall between them.
 func consecutiveIntent(previous, next []byte) bool {
 	if len(previous) == 0 || len(previous) != len(next) {
 		return false

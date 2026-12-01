@@ -208,7 +208,9 @@ type db2Database struct {
 	registrationChecksAfter time.Time
 	bindingKeys             map[sqlcapture.StreamID][]string
 	replication             *db2ReplicationStream
-	now                     func() time.Time
+	// time.Now outside tests. Tests set a fixed clock to step the watermark,
+	// frontier-idle and registration-check deadlines without waiting.
+	now func() time.Time
 }
 
 var _ sqlcapture.Database = (*db2Database)(nil)

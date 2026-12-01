@@ -168,6 +168,8 @@ SELECT T.TABSCHEMA, T.TABNAME, T.TYPE, T.DATACAPTURE,
 			return nil, fmt.Errorf("error scanning table details: %w", err)
 		}
 		var details = &db2TableDiscoveryDetails{DataCaptureChanges: dataCapture != "N"}
+		// Trim trailing blanks in case a release stores these IBMSNAP_REGISTER
+		// values blank-padded (CHAR); for VARCHAR values it changes nothing.
 		if cdSchema.Valid && cdTable.Valid {
 			details.Registration = &captureRegistration{
 				CDSchema:             strings.TrimRight(cdSchema.String, " "),

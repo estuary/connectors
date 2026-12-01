@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestNullableEffectiveKey guards that a nullable collection-key column is refused with a NOT NULL
+// fix, both at validation and at activation, where the table must not become active.
 func TestNullableEffectiveKey(t *testing.T) {
 	for _, path := range []string{"Validation", "Activation"} {
 		t.Run(path, func(t *testing.T) {
@@ -48,6 +50,8 @@ func TestNullableEffectiveKey(t *testing.T) {
 	}
 }
 
+// TestArchiveLoggingPrerequisite guards that LOGARCHMETH1 OFF (even space-padded) fails with the
+// UPDATE DB CFG and BACKUP DB fix, while disk or LOGRETAIN archiving passes.
 func TestArchiveLoggingPrerequisite(t *testing.T) {
 	for _, tc := range []struct {
 		method string
@@ -74,6 +78,8 @@ func TestArchiveLoggingPrerequisite(t *testing.T) {
 	}
 }
 
+// TestTableRegistrationPrerequisite guards that each missing setup step (DATA CAPTURE CHANGES,
+// a registration, an active state) is reported with its own fix, and an active one passes.
 func TestTableRegistrationPrerequisite(t *testing.T) {
 	var cases = []struct {
 		name         string
@@ -102,6 +108,8 @@ func TestTableRegistrationPrerequisite(t *testing.T) {
 	}
 }
 
+// TestOldKeySafety guards that key changes are only accepted when updates arrive as delete/insert
+// pairs or every key column has an exact-case before-image column under the registered prefix.
 func TestOldKeySafety(t *testing.T) {
 	var cases = []struct {
 		name    string
@@ -135,6 +143,8 @@ func TestOldKeySafety(t *testing.T) {
 	}
 }
 
+// TestWatermarksPrerequisite guards that the watermarks table must exist and be writable, and
+// that a missing table points to the CREATE TABLE fix and a read-only one to the GRANT fix.
 func TestWatermarksPrerequisite(t *testing.T) {
 	t.Run("Writable", func(t *testing.T) {
 		var db, mock = testDatabase(t)
@@ -162,6 +172,8 @@ func TestWatermarksPrerequisite(t *testing.T) {
 	})
 }
 
+// TestCDColumnComparison guards that CD column drift is judged by name only, so reordering is not
+// a change while added and removed columns are reported separately.
 func TestCDColumnComparison(t *testing.T) {
 	for _, tc := range []struct {
 		name                    string
@@ -180,6 +192,8 @@ func TestCDColumnComparison(t *testing.T) {
 	}
 }
 
+// TestInspectionBlocksUnusableKeys guards that a key column or its before-image that is missing
+// from the CD table, or holds only a LOB change flag, fails table inspection naming that column.
 func TestInspectionBlocksUnusableKeys(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -207,6 +221,8 @@ func TestInspectionBlocksUnusableKeys(t *testing.T) {
 	}
 }
 
+// TestWatermarksCDAccess guards that an unreadable watermarks CD table fails setup with a GRANT
+// SELECT fix for that CD table.
 func TestWatermarksCDAccess(t *testing.T) {
 	var db, mock = testDatabase(t)
 	mock.ExpectQuery(`FROM SYSCAT.TABLES T LEFT JOIN`).WithArgs("DB2INST1", "FLOW_WATERMARKS").
@@ -216,6 +232,8 @@ func TestWatermarksCDAccess(t *testing.T) {
 	require.ErrorContains(t, db.prerequisiteWatermarksTable(context.Background()), `GRANT SELECT ON TABLE "DB2INST1"."CDFLOW_WATERMARKS"`)
 }
 
+// TestAddedCDColumns guards that a column added to the CD table after activation is noted but
+// leaves the polling projection unchanged, so change reads keep working and the cursor advances.
 func TestAddedCDColumns(t *testing.T) {
 	for _, cast := range []bool{false, true} {
 		t.Run(fmt.Sprint(cast), func(t *testing.T) {
