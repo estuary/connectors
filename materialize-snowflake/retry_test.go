@@ -18,10 +18,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestClassifyStreamV2(t *testing.T) {
+func TestClassifyStream(t *testing.T) {
 	var apiErr = func(status int, contentType, body string) error {
 		var res = &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {contentType}}}
 		return &streamV2APIError{Status: status, outcome: streamV2Outcome(res, []byte(body))}
+	}
+	var v1Err = func(status int) error {
+		return &streamResponseError{StatusCode: status, err: errors.New("failed to POST")}
 	}
 
 	for _, tt := range []struct {
@@ -44,8 +47,11 @@ func TestClassifyStreamV2(t *testing.T) {
 		{"reset connection", &net.OpError{Op: "read", Err: syscall.ECONNRESET}, retry.Ambiguous},
 		{"failed response read", &streamV2ReadError{errors.New("http2: stream closed")}, retry.Ambiguous},
 		{"cancelled", context.Canceled, retry.Fatal},
+		{"v1 429", v1Err(http.StatusTooManyRequests), retry.Retryable},
+		{"v1 503", v1Err(http.StatusServiceUnavailable), retry.Ambiguous},
+		{"v1 400", v1Err(http.StatusBadRequest), retry.Fatal},
 	} {
-		require.Equal(t, tt.want, classifyStreamV2(tt.err), tt.name)
+		require.Equal(t, tt.want, classifyStream(tt.err), tt.name)
 	}
 }
 
@@ -99,7 +105,7 @@ func TestStreamV2SendBoundsEachAttempt(t *testing.T) {
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.ErrorContains(t, err, "after 6 attempts")
 		require.Equal(t, 6, calls)
-		require.GreaterOrEqual(t, time.Since(start), 6*streamV2Retry.AttemptTimeout)
+		require.GreaterOrEqual(t, time.Since(start), 6*streamRetry.AttemptTimeout)
 	})
 }
 

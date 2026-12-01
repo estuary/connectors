@@ -301,7 +301,7 @@ func TestStreamClientRetries(t *testing.T) {
 				return unavailable(), nil
 			})
 			_, err := c.openChannel(t.Context(), "TEST_SCHEMA", "TEST_TABLE", "TEST_CHANNEL")
-			require.ErrorContains(t, err, "after 6 attempts: error opening channel with a non-error status code: failed to POST https://account/v1/streaming/channels/open: 503 Service Unavailable")
+			require.ErrorContains(t, err, "error opening channel with a non-error status code: after 6 attempts: failed to POST https://account/v1/streaming/channels/open: 503 Service Unavailable")
 			require.Equal(t, 6, calls[openPath])
 		})
 	})

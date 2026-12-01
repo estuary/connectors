@@ -197,7 +197,7 @@ func (s *streamClient) configure(ctx context.Context) (*streamConfig, error) {
 
 	res, err := post[streamConfig](ctx, s, "/client/configure", req{
 		Role: s.role,
-	})
+	}, true)
 	if err != nil {
 		return nil, err
 	} else if err := getErrorByCode(res.StatusCode); err != nil {
@@ -226,7 +226,7 @@ func (s *streamClient) openChannel(ctx context.Context, schema, table, channelNa
 		Table:       table,
 		ChannelName: channelName,
 		WriteMode:   "CLOUD_STORAGE",
-	})
+	}, true)
 	if err != nil && res == nil {
 		return nil, err
 	} else if codeErr := getErrorByCode(res.StatusCode); codeErr != nil {
@@ -261,7 +261,7 @@ func (s *streamClient) dropChannel(ctx context.Context, schema, table, channelNa
 		Schema:      schema,
 		Table:       table,
 		ChannelName: channelName,
-	})
+	}, true)
 	if apiErr, ok := errors.AsType[*streamingApiError](err); ok && (apiErr.Code == 19 || apiErr.Code == 25) {
 		return nil
 	} else if err != nil {
@@ -282,12 +282,14 @@ func (s *streamClient) write(ctx context.Context, blob *blobMetadata) error {
 		Blobs []*blobMetadata `json:"blobs"`
 	}
 
+	// A repeat of a registration that Snowflake acted on would register the
+	// blob twice.
 	res, err := post[writeResponse](ctx, s, "/channels/write/blobs", req{
 		Role: s.role,
 		Blobs: []*blobMetadata{
 			blob,
 		},
-	})
+	}, false)
 	if err != nil {
 		return err
 	} else if err := getErrorByCode(res.StatusCode); err != nil {
@@ -343,7 +345,7 @@ func (s *streamClient) channelStatus(ctx context.Context, clientSeq int, schema,
 				ClientSequencer: clientSeq,
 			},
 		},
-	})
+	}, true)
 	if err != nil {
 		return nil, err
 	} else if err := getErrorByCode(res.StatusCode); err != nil {
@@ -384,7 +386,9 @@ func (s *streamClient) waitForTokenPersisted(ctx context.Context, token string, 
 	return nil
 }
 
-func post[T any](ctx context.Context, c *streamClient, path string, body any) (*T, error) {
+// post sends a request under streamRetry. A request that is not idempotent is
+// retried only when Snowflake did not receive it or refused it.
+func post[T any](ctx context.Context, c *streamClient, path string, body any, idempotent bool) (*T, error) {
 	c.mu.Lock()
 	var token string
 	if err := func() error {
@@ -404,25 +408,48 @@ func post[T any](ctx context.Context, c *streamClient, path string, body any) (*
 		return nil, err
 	}
 
-	req := c.r.
-		NewRequest().
-		WithContext(ctx).
-		SetHeader("Accept", "application/json").
-		SetHeader("User-Agent", "EstuaryTechnologiesFlow/4.0.0 Estuary"). // A semver >= 2.0.0 seems to be necessary for GCS to return Oauth client credentials rather than pre-signed URLs
-		SetAuthToken(token).
-		SetError(&streamingApiError{})
+	var policy = streamRetry
+	policy.RetryAmbiguous = idempotent
 
 	var res T
-	got, err := req.SetResult(&res).SetBody(body).Post(path)
-	if err != nil {
-		return nil, fmt.Errorf("failed to POST %s: %w", path, err)
-	}
-	if !got.IsSuccess() {
-		return &res, fmt.Errorf("failed to POST %s: %s: %w", got.Request.URL, got.Status(), got.Error().(error))
+	err := policy.Do(ctx, "POST "+path, func(ctx context.Context) error {
+		req := c.r.
+			NewRequest().
+			WithContext(ctx).
+			SetHeader("Accept", "application/json").
+			SetHeader("User-Agent", "EstuaryTechnologiesFlow/4.0.0 Estuary"). // A semver >= 2.0.0 seems to be necessary for GCS to return Oauth client credentials rather than pre-signed URLs
+			SetAuthToken(token).
+			SetError(&streamingApiError{})
+
+		got, err := req.SetResult(&res).SetBody(body).Post(path)
+		if err != nil {
+			return fmt.Errorf("failed to POST %s: %w", path, err)
+		}
+		if !got.IsSuccess() {
+			return &streamResponseError{
+				StatusCode: got.StatusCode(),
+				err:        fmt.Errorf("failed to POST %s: %s: %w", got.Request.URL, got.Status(), got.Error().(error)),
+			}
+		}
+		return nil
+	})
+	if _, ok := errors.AsType[*streamResponseError](err); ok {
+		return &res, err
+	} else if err != nil {
+		return nil, err
 	}
 
 	return &res, nil
 }
+
+// streamResponseError is a response whose HTTP status is not 2xx.
+type streamResponseError struct {
+	StatusCode int
+	err        error
+}
+
+func (e *streamResponseError) Error() string { return e.err.Error() }
+func (e *streamResponseError) Unwrap() error { return e.err }
 
 // Ref: https://github.com/snowflakedb/snowflake-ingest-java/blob/3cbaebfe26f59dc3a8b8e973649e3f1a1014438c/src/main/java/net/snowflake/ingest/streaming/internal/StreamingIngestResponseCode.java
 var streamingIngestResponseCodes = map[int]string{
