@@ -1,7 +1,9 @@
 package connector
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -27,6 +29,41 @@ func boundsLiterals(bounds []sql.MergeBound) []mergeBoundLiterals {
 		}
 	}
 	return out
+}
+
+// stage records a staged-file entry of this shard's transaction in patch. The
+// primary also holds it as pending.
+func (d *transactor) stage(patch *connectorState, stateKey string, e *stateStagedFile) {
+	patch.StagedFile.put(stateKey, d.rangeKey, e)
+	if d.primary {
+		d.state.StagedFile.put(stateKey, d.rangeKey, e)
+	}
+}
+
+// mergePeerStatePatches adds the staged-file entries that the other shards
+// recorded in their StartedCommit state patches to the primary's pending
+// entries.
+func (d *transactor) mergePeerStatePatches(patches []json.RawMessage) error {
+	if !d.primary {
+		return nil
+	}
+	for _, patch := range patches {
+		if bytes.Equal(bytes.TrimSpace(patch), []byte("null")) {
+			return fmt.Errorf("unexpected state reset patch in aggregated shard state")
+		}
+		var entries, err = decodePatchStagedFile(patch)
+		if err != nil {
+			return fmt.Errorf("parsing aggregated state patch: %w", err)
+		}
+		for stateKey, byRange := range entries {
+			for rangeKey, e := range byRange {
+				if e != nil && rangeKey != d.rangeKey {
+					d.state.StagedFile.put(stateKey, rangeKey, e)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // commitStaged applies the staged entries of binding idx in range-key order
