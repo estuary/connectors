@@ -100,6 +100,8 @@ type stateStagedFile struct {
 	CopyQuery      string     `json:",omitempty"`
 	CopyStagedDir  string     `json:",omitempty"`
 	TruncateBefore *time.Time `json:",omitempty"`
+	// Version is the spec version of the binding that staged the entry.
+	Version string `json:",omitempty"`
 	// Round and Rows are the transaction round and number of rows staged,
 	// for reporting the commit's row stats when it is applied.
 	Round int   `json:",omitempty"`
@@ -140,6 +142,7 @@ type legacyStateItem struct {
 	PipeName       string
 	PipeFiles      []fileRecord
 	EncryptionKey  string
+	Version        string
 	CopyQuery      string
 	CopyStagedDir  string
 	Round          int
@@ -258,6 +261,7 @@ func (s *connectorState) splitLegacy(stateKey, rangeKey string, item *legacyStat
 			CopyQuery:      item.CopyQuery,
 			CopyStagedDir:  item.CopyStagedDir,
 			TruncateBefore: item.TruncateBefore,
+			Version:        item.Version,
 			Round:          item.Round,
 			Rows:           item.Rows,
 		})
@@ -277,7 +281,7 @@ func (item *legacyStateItem) pending() bool {
 // pending work.
 var legacyPendingFields = []string{
 	"Query", "StagedDir", "CopyQuery", "CopyStagedDir", "TruncateBefore",
-	"PipeName", "PipeFiles", "StreamBlobs", "EncryptionKey", "Round", "Rows",
+	"PipeName", "PipeFiles", "StreamBlobs", "EncryptionKey", "Version", "Round", "Rows",
 }
 
 // migrateLegacy adds to patch the move of a shard's part of the flat-layout

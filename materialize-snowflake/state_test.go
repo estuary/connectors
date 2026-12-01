@@ -146,7 +146,7 @@ func TestDecodeStateSplitsTheFlatLayout(t *testing.T) {
 	var boundary = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	require.Equal(t, shardedEntries[stateStagedFile]{
 		"staged.v1": {fullRangeKey: {Table: "STAGED", Query: "MERGE", StagedDir: "@m", CopyQuery: "COPY",
-			CopyStagedDir: "@c", Round: 2, Rows: 10}},
+			CopyStagedDir: "@c", Version: "old", Round: 2, Rows: 10}},
 		"truncated.v1": {fullRangeKey: {Table: "TRUNC", TruncateBefore: &boundary}},
 		"left.v1":      {fullRangeKey: {Table: "LEFT", Query: "COPY"}},
 	}, state.StagedFile)

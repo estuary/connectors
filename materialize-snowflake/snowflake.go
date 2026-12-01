@@ -923,6 +923,7 @@ func (d *transactor) buildState(ctx context.Context, runtimeCheckpoint *protocol
 				Table:     b.target.Identifier,
 				Query:     mergeIntoQuery,
 				StagedDir: dir,
+				Version:   d.version,
 				Round:     round,
 				Rows:      rows,
 			}
@@ -995,6 +996,7 @@ func (d *transactor) buildState(ctx context.Context, runtimeCheckpoint *protocol
 				Table:     b.target.Identifier,
 				Query:     copyIntoQuery,
 				StagedDir: dir,
+				Version:   d.version,
 				Round:     round,
 				Rows:      rows,
 			}
