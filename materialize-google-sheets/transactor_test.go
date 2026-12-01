@@ -30,7 +30,7 @@ func TestFlushTruncations(t *testing.T) {
 		want     map[int]time.Time
 	}{
 		{name: "default", flags: "", opColumn: 3, want: map[int]time.Time{0: boundary}},
-		{name: "flag disabled", flags: "no_truncate_after_backfill", opColumn: 3, want: map[int]time.Time{}},
+		{name: "flag disabled", flags: "no_inferred_deletes", opColumn: 3, want: map[int]time.Time{}},
 		{name: "op excluded", flags: "", opColumn: -1, want: map[int]time.Time{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -39,7 +39,7 @@ func TestFlushTruncations(t *testing.T) {
 			require.NoError(t, err)
 			var d = &transactor{
 				bindings:              []transactorBinding{{UserSheetName: "sheet", opColumn: tc.opColumn}},
-				truncateAfterBackfill: flags["truncate_after_backfill"],
+				truncateAfterBackfill: flags["inferred_deletes"],
 			}
 			require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: boundary}))
 			require.Equal(t, tc.want, d.truncations)

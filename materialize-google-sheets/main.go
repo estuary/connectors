@@ -27,7 +27,7 @@ import (
 var scopes = []string{sheets.SpreadsheetsScope}
 
 var featureFlagDefaults = map[string]common.FlagDefault{
-	"truncate_after_backfill": common.FlagEnabled,
+	"inferred_deletes": common.FlagEnabled,
 }
 
 // driver implements the pm.DriverServer interface.
@@ -314,7 +314,7 @@ func (driver) NewTransactor(ctx context.Context, open pm.Request_Open, be *m.Bin
 		round:                 checkpoint.Round,
 		spreadsheetId:         cfg.spreadsheetID(),
 		be:                    be,
-		truncateAfterBackfill: flags["truncate_after_backfill"],
+		truncateAfterBackfill: flags["inferred_deletes"],
 	}
 	return transactor, &pm.Response_Opened{}, nil, nil
 }
