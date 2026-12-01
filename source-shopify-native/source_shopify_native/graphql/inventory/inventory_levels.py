@@ -4,37 +4,32 @@ import json
 from typing import Any, AsyncGenerator
 
 from ...models import ShopifyGraphQLResource, StoreCapabilities
+from ...utils import dt_to_str
 
 
 class InventoryLevels(ShopifyGraphQLResource):
     NAME = "inventory_levels"
-    QUERY_ROOT = "inventoryItems"
+    QUERY_ROOT = "locations"
     QUALIFYING_SCOPES = {"read_inventory"}
     QUERY = """
-    inventoryLevels {
-        edges {
-            node {
-                id
-                createdAt
-                updatedAt
-                canDeactivate
-                deactivationAlert
-                item {
-                    id
-                    legacyResourceId
-                }
-                location {
-                    id
-                    legacyResourceId
-                }
-                quantities(names: ["available", "incoming", "committed", "damaged", "on_hand", "quality_control", "reserved", "safety_stock"]) {
-                    id
-                    name
-                    quantity
-                    updatedAt
-                }
-            }
-        }
+    id
+    createdAt
+    updatedAt
+    canDeactivate
+    deactivationAlert
+    item {
+        id
+        legacyResourceId
+    }
+    location {
+        id
+        legacyResourceId
+    }
+    quantities(names: ["available", "incoming", "committed", "damaged", "on_hand", "quality_control", "reserved", "safety_stock"]) {
+        id
+        name
+        quantity
+        updatedAt
     }
     """
 
@@ -46,13 +41,30 @@ class InventoryLevels(ShopifyGraphQLResource):
         after: str | None = None,
         capabilities: StoreCapabilities | None = None,
     ) -> str:
-        return InventoryLevels.build_query_with_fragment(
-            start,
-            end,
-            first=first,
-            after=after,
-            capabilities=capabilities,
-        )
+        # An inventory item's updatedAt doesn't move when its levels' quantities change, so
+        # the window filters each location's levels by their own updatedAt. Without
+        # `includeInactive` and `includeLegacy`, `locations` leaves out deactivated locations
+        # and fulfillment services' locations.
+        return f"""
+        {{
+            {InventoryLevels.QUERY_ROOT}(includeInactive: true, includeLegacy: true) {{
+                edges {{
+                    node {{
+                        id
+                        inventoryLevels(
+                            query: "updated_at:>='{dt_to_str(start)}' AND updated_at:<='{dt_to_str(end)}'"
+                        ) {{
+                            edges {{
+                                node {{
+                                    {InventoryLevels.QUERY}
+                                }}
+                            }}
+                        }}
+                    }}
+                }}
+            }}
+        }}
+        """
 
     @staticmethod
     async def process_result(
@@ -64,6 +76,6 @@ class InventoryLevels(ShopifyGraphQLResource):
 
             if "gid://shopify/InventoryLevel/" in id:
                 yield record
-            elif "gid://shopify/InventoryItem/" not in id:
+            elif "gid://shopify/Location/" not in id:
                 log.error("Unidentified line in JSONL response.", record)
                 raise RuntimeError()
