@@ -31,10 +31,18 @@ func testConfig() config {
 	}
 }
 
-func TestIntegration(t *testing.T) {
+func startDatabase(t *testing.T) {
+	t.Helper()
 	if testing.Short() {
-		t.Skip()
+		t.Skip("skipping test in short mode")
 	}
+	require.NoError(t, exec.Command("docker", "compose", "-f", "docker-compose.yaml", "up", "--wait").Run())
+	t.Cleanup(func() {
+		exec.Command("docker", "compose", "-f", "docker-compose.yaml", "down", "-v").Run()
+	})
+}
+
+func TestIntegration(t *testing.T) {
 
 	makeResourceFn := func(table string, delta bool) tableConfig {
 		return tableConfig{
@@ -61,10 +69,7 @@ func TestIntegration(t *testing.T) {
 		},
 	}
 
-	require.NoError(t, exec.Command("docker", "compose", "-f", "docker-compose.yaml", "up", "--wait").Run())
-	t.Cleanup(func() {
-		exec.Command("docker", "compose", "-f", "docker-compose.yaml", "down", "-v").Run()
-	})
+	startDatabase(t)
 
 	t.Run("materialize", func(t *testing.T) {
 		sql.RunMaterializationTest(t, NewDriver(), "testdata/materialize.flow.yaml", makeResourceFn, actionDescSanitizers,
