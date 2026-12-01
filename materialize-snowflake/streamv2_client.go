@@ -362,7 +362,7 @@ type streamV2ReadError struct{ err error }
 func (e *streamV2ReadError) Error() string { return "reading the response: " + e.err.Error() }
 func (e *streamV2ReadError) Unwrap() error { return e.err }
 
-// send performs one HTTP request under streamRetry and returns the response body.
+// send performs one HTTP request under streamV2Retry and returns the response body.
 func (c *streamV2Client) send(ctx context.Context, method, u string, body streamV2Body, headers http.Header) ([]byte, error) {
 	var req, err = http.NewRequest(method, u, nil)
 	if err != nil {
@@ -383,7 +383,7 @@ func (c *streamV2Client) send(ctx context.Context, method, u string, body stream
 	req.Header.Set("User-Agent", "EstuaryFlow/1.0")
 
 	var out []byte
-	err = streamRetry.Do(ctx, "snowpipe streaming "+method+" "+req.URL.Path, func(ctx context.Context) error {
+	err = streamV2Retry.Do(ctx, "snowpipe streaming "+method+" "+req.URL.Path, func(ctx context.Context) error {
 		var attempt = req.Clone(ctx)
 		if attempt.GetBody != nil {
 			attempt.Body, _ = attempt.GetBody()
