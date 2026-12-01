@@ -3,6 +3,9 @@
 ## 2026-12-01
 
 ### Changed
+- Two tasks may now stream into one table on the `snowpipe_streaming_v2` path.
+  A binding no longer fails when the table holds another task's channels, or
+  the channels of a deleted or renamed task.
 - Logging in to Snowflake now gives up after a minute instead of 5, so an
   unreachable account is reported sooner.
 

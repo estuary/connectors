@@ -375,44 +375,12 @@ func (m *streamV2Manager) addBinding(database, schema, table string, target sql.
 	}
 }
 
-// rejectForeignChannels fails when another task streams into the binding's table
-// through channels of this write path's shape. Two tasks may not stream into one
-// table. A channel of no v2 shape is left alone.
-func (m *streamV2Manager) rejectForeignChannels(ctx context.Context, b *streamV2Binding) error {
-	channelNames, err := m.listChannels(ctx, b.database, b.schema, unquotedIdentifier(b.table))
-	if err != nil {
-		return err
-	}
-
-	var own = sanitizeAndAppendHash(m.materialization)
-	var foreignChannelNames []string
-	for _, channelName := range channelNames {
-		if parts, ok := streamV2SplitChannelName(channelName); !ok {
-			log.WithFields(log.Fields{"table": b.table, "channel": channelName}).Info("a channel of no snowpipe streaming v2 shape stands on the table")
-			continue
-		} else if parts.materialization != own {
-			foreignChannelNames = append(foreignChannelNames, channelName)
-		}
-	}
-	if len(foreignChannelNames) > 0 {
-		return fmt.Errorf(
-			"table %s already receives snowpipe streaming v2 rows from another Flow task through channel(s) %s. Two tasks may not stream into one table. If that task still exists, materialize this binding into a table of its own, or remove this table from that task. If that task was deleted or renamed, its channels have outlived it: backfill this binding with the always_drop_tables_on_backfill feature flag set, which drops the table and every channel standing on it",
-			b.table, strings.Join(foreignChannelNames, ", "),
-		)
-	}
-	return nil
-}
-
 // ensureOpened opens the binding's channels on its first document. It builds the
 // active layout from the checkpoint, reconciles each channel against Snowflake, and
 // captures each committed offset before anything is appended.
 func (m *streamV2Manager) ensureOpened(ctx context.Context, b *streamV2Binding) error {
 	if b.opened {
 		return nil
-	}
-
-	if err := m.rejectForeignChannels(ctx, b); err != nil {
-		return err
 	}
 
 	// The pipe info refuses a pipe that reads values in a format other than the one
