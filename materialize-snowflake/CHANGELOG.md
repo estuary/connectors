@@ -1,5 +1,16 @@
 # materialize-snowflake
 
+## 2026-12-02
+
+### Added
+- Tasks can run on more than one shard with bindings that stage files. The
+  shard whose key range begins at zero applies every shard's staged files,
+  and combines the shards' MERGE INTO statements into one per table.
+
+### Fixed
+- Tasks that run on more than one shard now fail at startup only if a
+  delta-updates binding writes through `snowpipe_streaming` or Snowpipe.
+
 ## 2026-12-01
 
 ### Changed
