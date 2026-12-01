@@ -1,0 +1,34 @@
+# Oracle Database 21c Express Edition, for running the integration tests
+# against 21c, the release between 19c and 23ai. It's amd64 only. Its XEPDB1
+# also serves FREEPDB1, and the setup script adds the test user flow/flowpassword,
+# as in the 23ai image, so testConfig() works unchanged:
+#
+#   docker compose -p oracle21c -f docker-compose.21c.yaml up -d --wait
+#   ORACLE_TEST_EXTERNAL_DB=1 go test -run TestIntegration ./...
+services:
+  oracle21c:
+    image: 'gvenzl/oracle-xe:21-faststart'
+    platform: linux/amd64
+    environment:
+      ORACLE_PASSWORD: 'adminpassword'
+    volumes:
+      - oracle21c_data:/opt/oracle/oradata
+      - ./testdata/oracle21c-setup:/container-entrypoint-initdb.d:ro
+    networks:
+      - flow-test
+    healthcheck:
+      # sqlplus -L exits non-zero when it can't log in.
+      test: ["CMD-SHELL", "echo 'SELECT 1 FROM dual;' | sqlplus -s -L flow/flowpassword@//localhost/FREEPDB1"]
+      interval: 10s
+      timeout: 10s
+      retries: 120
+    ports:
+      - "1522:1521"
+
+networks:
+  flow-test:
+    name: flow-test
+    external: true
+
+volumes:
+  oracle21c_data: {}
