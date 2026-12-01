@@ -139,8 +139,7 @@ func (c config) toURI(includeSchema bool, materializationName string) (string, e
 	// bumps that up quite a bit, to continue attempting retryable errors for
 	// about 10 minutes before crashing.
 	queryParams.Add("maxRetryCount", "35")
-	// A login gives up after loginTimeout seconds rather than retry through an
-	// outage. The driver's default is 5 minutes.
+	// A login gives up after loginTimeout seconds. The driver's default is 5 minutes.
 	queryParams.Add("loginTimeout", "60")
 	// jwtClientTimeout controls the HTTP client timeout in seconds for each
 	// attempt to authenticate when using the JWT authentication.  The default
