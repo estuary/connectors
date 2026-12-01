@@ -52,7 +52,10 @@ The connector requires some amount of database setup in order to run:
   the PostgreSQL write-ahead log from which change events can be read.
 
   - Unless overridden in the capture config this will be named `"flow_slot"`.
-  - This will be created automatically by the connector if it doesn’t already exist.
+  - If it doesn't exist the connector creates it. Whenever the capture starts
+    without a resume cursor (first run, or after a full backfill) the connector
+    drops and recreates it, unless the `no_create_replication_slot` feature flag
+    is set.
 
 * There must be a watermarks table. The watermarks table is a small "scratch space"
   to which the connector occasionally writes a small amount of data (a UUID,
