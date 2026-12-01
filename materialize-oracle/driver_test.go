@@ -35,8 +35,8 @@ func testConfig() config {
 
 func startDatabase(t *testing.T) {
 	// ORACLE_TEST_EXTERNAL_DB uses a database that is already running on
-	// localhost:1522, such as the 19c one of docker-compose.19c.yaml, which
-	// takes too long to create for every run.
+	// localhost:1522 with the FREEPDB1 service and flow user, such as a 19c
+	// one, which takes too long to create for every run.
 	if os.Getenv("ORACLE_TEST_EXTERNAL_DB") != "" {
 		return
 	}
