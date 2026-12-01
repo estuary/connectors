@@ -24,7 +24,7 @@ import (
 
 // minimumMajorVersion is Oracle Database 23ai, the first release with the
 // BOOLEAN type and CREATE TABLE IF NOT EXISTS.
-const minimumMajorVersion = 23
+const minimumMajorVersion = 19
 
 type client struct {
 	db        *stdsql.DB

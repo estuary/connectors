@@ -34,6 +34,12 @@ func testConfig() config {
 }
 
 func startDatabase(t *testing.T) {
+	// ORACLE_TEST_EXTERNAL_DB uses a database that is already running on
+	// localhost:1522, such as the 19c one of docker-compose.19c.yaml, which
+	// takes too long to create for every run.
+	if os.Getenv("ORACLE_TEST_EXTERNAL_DB") != "" {
+		return
+	}
 	require.NoError(t, exec.Command("docker", "compose", "-f", "docker-compose.yaml", "up", "--wait").Run())
 	t.Cleanup(func() {
 		exec.Command("docker", "compose", "-f", "docker-compose.yaml", "down", "-v").Run()
