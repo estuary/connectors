@@ -2,7 +2,7 @@ use crate::{
     configuration::{EndpointConfig, FlowConsumerContext, Resource, SchemaRegistryConfig},
     document::MergeSerializer,
     schema_registry::{RegisteredSchema, SchemaRegistryClient},
-    write_captured,
+    write_captured, KAFKA_METADATA_TIMEOUT,
 };
 use anyhow::{anyhow, Context, Result};
 use apache_avro::{types::Value as AvroValue, Schema as AvroSchema};
@@ -344,7 +344,9 @@ async fn setup_consumer(
     bindings: &[Binding],
     range: &Option<RangeSpec>,
 ) -> Result<HashMap<String, BindingInfo>> {
-    let meta = consumer.fetch_metadata(None, None)?;
+    let meta = consumer
+        .fetch_metadata(None, KAFKA_METADATA_TIMEOUT)
+        .context("Could not connect to bootstrap server with the provided configuration. This may be due to an incorrect configuration for authentication or bootstrap servers. Double check your configuration and try again.")?;
 
     let extant_partitions: HashMap<String, &[MetadataPartition]> = meta
         .topics()
