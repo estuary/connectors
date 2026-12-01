@@ -95,6 +95,10 @@ type config struct {
 	NetworkTunnel *networkTunnel.TunnelConfig `json:"networkTunnel,omitempty" jsonschema:"title=Network Tunnel,description=Connect to your system through an SSH server that acts as a bastion host for your network."`
 
 	Advanced advancedConfig `json:"advanced,omitempty" jsonschema:"title=Advanced Options,description=Options for advanced users. You should not typically need to modify these." jsonschema_extras:"advanced=true"`
+
+	// majorVersion is the database's major version, which NewEndpoint
+	// queries. The SQL of the endpoint's dialect and templates depends on it.
+	majorVersion int
 }
 
 func (c config) Validate() error {
@@ -288,6 +292,12 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				return nil, cerrors.NewUserError(err, "unable to connect to database: "+connectError(err, cfg).Error())
 			}
 
+			_, major, err := queryMajorVersion(ctx, db)
+			if err != nil {
+				return nil, err
+			}
+			cfg.majorVersion = major
+
 			var schema = cfg.Schema
 			if schema == "" {
 				if err := db.QueryRowContext(ctx, "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM SYS.DUAL").Scan(&schema); err != nil {
@@ -302,8 +312,8 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				metaBase = append(metaBase, cfg.Schema)
 			}
 
-			var dialect = newOracleDialect(schema, maxStringBytes)
-			var templates = renderTemplates(dialect, defaultTempTablePrefix)
+			var dialect = newOracleDialect(schema, maxStringBytes, cfg.majorVersion)
+			var templates = renderTemplates(dialect, defaultTempTablePrefix, cfg.majorVersion)
 
 			return &sql.Endpoint[config]{
 				Config:              cfg,
@@ -423,7 +433,7 @@ func newTransactor(
 		return nil, fmt.Errorf("querying PRIVATE_TEMP_TABLE_PREFIX: %w", err)
 	}
 
-	var templates = renderTemplates(ep.Dialect, t.tempTablePrefix)
+	var templates = renderTemplates(ep.Dialect, t.tempTablePrefix, ep.Config.majorVersion)
 	var fenceUpdate strings.Builder
 	if err := templates.updateFence.Execute(&fenceUpdate, fence); err != nil {
 		return nil, fmt.Errorf("evaluating fence template: %w", err)

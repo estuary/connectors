@@ -26,7 +26,8 @@ services:
     networks:
       - flow-test
     healthcheck:
-      test: ["CMD-SHELL", "echo 'SELECT 1 FROM dual;' | sqlplus -s -L flow/flowpassword@//localhost/FREEPDB1 | grep -q '^ *1$'"]
+      # sqlplus -L exits non-zero when it can't log in.
+      test: ["CMD-SHELL", "echo 'SELECT 1 FROM dual;' | sqlplus -s -L flow/flowpassword@//localhost/FREEPDB1"]
       interval: 15s
       timeout: 10s
       retries: 160

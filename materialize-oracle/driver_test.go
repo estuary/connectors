@@ -284,11 +284,19 @@ func TestIntegration(t *testing.T) {
 		require.NoError(t, err)
 		defer conn.Close()
 
+		// Before 23ai, a boolean is a NUMBER(1,0) of 1 or 0.
+		_, major, err := queryMajorVersion(ctx, db)
+		require.NoError(t, err)
+		var flagDDL, flagValue, flagBinds = "BOOLEAN", "TO_BOOLEAN(MOD(level, 2))", []any{true, false, true}
+		if !hasNativeFeatures(major) {
+			flagDDL, flagValue, flagBinds = boolNumberDDL, "MOD(level, 2)", []any{"1", "0", "1"}
+		}
+
 		var name = fmt.Sprintf("load_plan_%d", time.Now().UnixNano())
-		_, err = conn.ExecContext(ctx, "CREATE TABLE "+name+" (id NUMBER(38,0) NOT NULL, flag BOOLEAN NOT NULL, bin RAW(2000) NOT NULL, name VARCHAR2(1000 CHAR) NOT NULL, flow_document CLOB, PRIMARY KEY (id, flag, bin, name))")
+		_, err = conn.ExecContext(ctx, "CREATE TABLE "+name+" (id NUMBER(38,0) NOT NULL, flag "+flagDDL+" NOT NULL, bin RAW(2000) NOT NULL, name VARCHAR2(1000 CHAR) NOT NULL, flow_document CLOB, PRIMARY KEY (id, flag, bin, name))")
 		require.NoError(t, err)
 		defer conn.ExecContext(ctx, "DROP TABLE "+name+" PURGE")
-		_, err = conn.ExecContext(ctx, "INSERT INTO "+name+` SELECT level, TO_BOOLEAN(MOD(level, 2)), HEXTORAW(TO_CHAR(level, 'FM0000000X')), 'name-' || level, '{"id":' || level || '}' FROM dual CONNECT BY level <= 100000`)
+		_, err = conn.ExecContext(ctx, "INSERT INTO "+name+` SELECT level, `+flagValue+`, HEXTORAW(TO_CHAR(level, 'FM0000000X')), 'name-' || level, '{"id":' || level || '}' FROM dual CONNECT BY level <= 100000`)
 		require.NoError(t, err)
 		_, err = conn.ExecContext(ctx, "BEGIN DBMS_STATS.GATHER_TABLE_STATS(USER, :1); END;", strings.ToUpper(name))
 		require.NoError(t, err)
@@ -297,7 +305,7 @@ func TestIntegration(t *testing.T) {
 			Identifier: name,
 			Keys: []sql.Column{
 				{Identifier: "id", MappedType: sql.MappedType{BareDDL: "NUMBER(38,0)"}},
-				{Identifier: "flag", MappedType: sql.MappedType{BareDDL: "BOOLEAN"}},
+				{Identifier: "flag", MappedType: sql.MappedType{BareDDL: flagDDL}},
 				{Identifier: "bin", MappedType: sql.MappedType{BareDDL: "RAW(2000)"}},
 				{Identifier: "name", MappedType: sql.MappedType{BareDDL: "VARCHAR2(1000 CHAR)"}},
 			},
@@ -315,7 +323,7 @@ func TestIntegration(t *testing.T) {
 		require.NoError(t, err)
 		_, err = conn.ExecContext(ctx, loadInsert,
 			[]any{"7", "254", "100001"},
-			[]any{true, false, true},
+			flagBinds,
 			[]any{[]byte{0, 0, 0, 7}, []byte{0, 0, 0, 254}, []byte{0, 1, 0x86, 0xA1}},
 			[]any{"name-7", "name-254", "name-100001"},
 		)
@@ -396,6 +404,13 @@ func TestIntegration(t *testing.T) {
 	})
 
 	t.Run("fence", func(t *testing.T) {
+		// The CREATE TABLE of the database's version.
+		var db = testConfig().openDB()
+		_, major, err := queryMajorVersion(context.Background(), db)
+		db.Close()
+		require.NoError(t, err)
+		var testTemplates = renderTemplates(testDialect, defaultTempTablePrefix, major)
+
 		sql.RunFencingTest(
 			t,
 			NewDriver(),

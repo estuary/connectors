@@ -22,9 +22,33 @@ import (
 	"github.com/sijms/go-ora/v2/network"
 )
 
-// minimumMajorVersion is Oracle Database 23ai, the first release with the
-// BOOLEAN type and CREATE TABLE IF NOT EXISTS.
+// minimumMajorVersion is Oracle Database 19c.
 const minimumMajorVersion = 19
+
+// nativeMajorVersion is Oracle Database 23ai, the first release with the
+// BOOLEAN type, CREATE TABLE IF NOT EXISTS, and JSON_SCALAR (21c). Before it,
+// booleans are a NUMBER(1,0) of 1 or 0, and an existing table is detected by
+// ORA-00955. See hasNativeFeatures.
+const nativeMajorVersion = 23
+
+// hasNativeFeatures is whether a database of major version uses the BOOLEAN
+// type, CREATE TABLE IF NOT EXISTS and JSON_SCALAR.
+func hasNativeFeatures(major int) bool { return major >= nativeMajorVersion }
+
+// queryMajorVersion returns the database's full version, and its major version.
+func queryMajorVersion(ctx context.Context, db *stdsql.DB) (string, int, error) {
+	var version string
+	if err := db.QueryRowContext(ctx,
+		"SELECT version_full FROM SYS.PRODUCT_COMPONENT_VERSION",
+	).Scan(&version); err != nil {
+		return "", 0, fmt.Errorf("querying the database version: %w", err)
+	}
+	major, err := strconv.Atoi(strings.Split(version, ".")[0])
+	if err != nil {
+		return version, 0, fmt.Errorf("parsing the database version %q: %w", version, err)
+	}
+	return version, major, nil
+}
 
 type client struct {
 	db        *stdsql.DB
@@ -35,7 +59,7 @@ type client struct {
 var _ sql.Client = (*client)(nil)
 
 func newClient(ctx context.Context, materializationName string, ep *sql.Endpoint[config]) (sql.Client, error) {
-	return &client{db: ep.Config.openDB(), ep: ep, templates: renderTemplates(ep.Dialect, defaultTempTablePrefix)}, nil
+	return &client{db: ep.Config.openDB(), ep: ep, templates: renderTemplates(ep.Dialect, defaultTempTablePrefix, ep.Config.majorVersion)}, nil
 }
 
 func preReqs(ctx context.Context, cfg config, _ map[string]bool) *cerrors.PrereqErr {
@@ -53,15 +77,10 @@ func preReqs(ctx context.Context, cfg config, _ map[string]bool) *cerrors.Prereq
 		return errs
 	}
 
-	var version string
-	if err := db.QueryRowContext(ctx,
-		"SELECT version_full FROM SYS.PRODUCT_COMPONENT_VERSION",
-	).Scan(&version); err != nil {
-		errs.Err(fmt.Errorf("querying the database version: %w", err))
-	} else if major, err := strconv.Atoi(strings.Split(version, ".")[0]); err != nil {
-		errs.Err(fmt.Errorf("parsing the database version %q: %w", version, err))
+	if version, major, err := queryMajorVersion(ctx, db); err != nil {
+		errs.Err(err)
 	} else if major < minimumMajorVersion {
-		errs.Err(fmt.Errorf("database version %s is not supported: Oracle Database 23ai or later is required", version))
+		errs.Err(fmt.Errorf("database version %s is not supported: Oracle Database 19c or later is required", version))
 	}
 
 	var charset string
@@ -208,6 +227,19 @@ func existingType(dataType string, precision, scale stdsql.NullInt64) string {
 
 func (c *client) CreateTable(ctx context.Context, tc sql.TableCreate) error {
 	_, err := c.db.ExecContext(ctx, tc.TableCreateSql)
+	if oracleErrorCode(err) == 955 && !hasNativeFeatures(c.ep.Config.majorVersion) {
+		// Without CREATE TABLE IF NOT EXISTS, a table that already exists is
+		// ORA-00955, which is also raised by any other object of the name.
+		var exists int
+		if qerr := c.db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM SYS.ALL_TABLES WHERE owner = :1 AND table_name = :2",
+			tc.InfoLocation.TableSchema, tc.InfoLocation.TableName,
+		).Scan(&exists); qerr != nil {
+			return fmt.Errorf("%w (and checking whether the table exists: %w)", err, qerr)
+		} else if exists != 0 {
+			return nil
+		}
+	}
 	return err
 }
 

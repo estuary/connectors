@@ -13,10 +13,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var testDialect = newOracleDialect("FLOW", 4000)
-var testTemplates = renderTemplates(testDialect, defaultTempTablePrefix)
+var testDialect = newOracleDialect("FLOW", 4000, nativeMajorVersion)
+var testTemplates = renderTemplates(testDialect, defaultTempTablePrefix, nativeMajorVersion)
 
 func TestSQLGeneration(t *testing.T) {
+	cupaloy.SnapshotT(t, sqlGeneration(t, testDialect, testTemplates))
+}
+
+// TestSQLGeneration19c is TestSQLGeneration for a database without the BOOLEAN
+// type and CREATE TABLE IF NOT EXISTS.
+func TestSQLGeneration19c(t *testing.T) {
+	var dialect = newOracleDialect("FLOW", 4000, 19)
+	cupaloy.SnapshotT(t, sqlGeneration(t, dialect, renderTemplates(dialect, defaultTempTablePrefix, 19)))
+}
+
+func sqlGeneration(t *testing.T, testDialect sql.Dialect, testTemplates templates) string {
 	snap, _ := sql.RunSqlGenTests(
 		t,
 		testDialect,
@@ -37,8 +48,7 @@ func TestSQLGeneration(t *testing.T) {
 			TplUpdateFence:   testTemplates.updateFence,
 		},
 	)
-
-	cupaloy.SnapshotT(t, snap.String())
+	return snap.String()
 }
 
 func TestIdentifiers(t *testing.T) {
