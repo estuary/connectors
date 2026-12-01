@@ -44,7 +44,7 @@ func TestFlushDeltaUpdatesExempt(t *testing.T) {
 	require.Equal(t, map[int]time.Time{}, d.inferredDeletes)
 }
 
-func TestCheckpointCarriesInferredDeletes(t *testing.T) {
+func TestStateCarriesInferredDeletes(t *testing.T) {
 	var boundary = time.Date(2026, 9, 29, 0, 0, 0, 100, time.UTC)
 	var newBinding = func(stateKey string) *binding {
 		var b = &binding{target: sql.Table{StateKey: stateKey, Identifier: stateKey}}
@@ -54,11 +54,11 @@ func TestCheckpointCarriesInferredDeletes(t *testing.T) {
 	}
 	var d = &transactor{
 		bindings:        []*binding{newBinding("deleted"), newBinding("untouched")},
-		cp:              make(checkpoint),
+		state:           make(stateItems),
 		inferredDeletes: map[int]time.Time{0: boundary},
 	}
 
-	cpJSON, err := d.buildDriverCheckpoint(t.Context(), nil, 7)
+	cpJSON, err := d.buildState(t.Context(), nil, 7)
 	require.NoError(t, err)
 	require.Nil(t, d.inferredDeletes)
 
@@ -88,7 +88,7 @@ func TestMergeBoundsCoverOnlyTheirRound(t *testing.T) {
 	b.store.mergeBounds = sql.NewMergeBoundsBuilder(b.target.Keys, testDialect.Literal)
 	var d = &transactor{
 		bindings:  []*binding{b},
-		cp:        make(checkpoint),
+		state:     make(stateItems),
 		templates: testTemplates,
 		profiler:  newQueryProfiler(nil, []*binding{b}),
 	}
@@ -96,14 +96,14 @@ func TestMergeBoundsCoverOnlyTheirRound(t *testing.T) {
 	var staged = func(started bool) *stagedFile {
 		return &stagedFile{started: started, finished: started, group: &errgroup.Group{}}
 	}
-	var round = func(copied bool, merged ...string) *checkpointItem {
+	var round = func(copied bool, merged ...string) *stateItem {
 		b.store.mergeStage, b.store.copyStage = staged(len(merged) > 0), staged(copied)
 		for _, k := range merged {
 			b.store.mergeBounds.NextKey([]any{k})
 		}
-		_, err := d.buildDriverCheckpoint(t.Context(), nil, 0)
+		_, err := d.buildState(t.Context(), nil, 0)
 		require.NoError(t, err)
-		return d.cp["t"]
+		return d.state["t"]
 	}
 
 	require.Contains(t, round(true, "a", "z").CopyQuery, "COPY INTO")

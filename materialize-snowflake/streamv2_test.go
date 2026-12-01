@@ -89,10 +89,10 @@ func TestStreamV2Manager(t *testing.T) {
 	sm, err := newStreamManager(&cfg, testMaterialization, accountName, 0)
 	require.NoError(t, err)
 
-	// priorOf wraps a single-channel item as the checkpoint of a binding on an
-	// unsplit task, keyed the way the driver checkpoint keys it.
-	var priorOf = func(sv2ChannelCheckpointItem *streamV2ChannelCheckpointItem) streamV2Checkpoint {
-		return streamV2Checkpoint{fullKeyRange: sv2ChannelCheckpointItem}
+	// priorOf wraps a single-channel item as the state of a binding on an
+	// unsplit task, keyed the way the connector state keys it.
+	var priorOf = func(sv2ChannelState *streamV2ChannelState) streamV2State {
+		return streamV2State{fullKeyRange: sv2ChannelState}
 	}
 
 	// These subtests follow a single channel's counter, committed offset, and token
@@ -200,7 +200,7 @@ func TestStreamV2Manager(t *testing.T) {
 
 	// commitOutstanding waits until Snowflake commits every appended batch, the
 	// way an interruption after the appends and before flush leaves a channel:
-	// documents committed beyond what any checkpoint records.
+	// documents committed beyond what any state records.
 	var commitOutstanding = func(t *testing.T, m *streamV2Manager) {
 		for _, c := range m.bindings[0].activeChannels {
 			require.NoError(t, c.wait())
@@ -213,7 +213,7 @@ func TestStreamV2Manager(t *testing.T) {
 
 	// Carried from the join subtest into the split-back subtest, which
 	// re-derives the very channel names the join's convergence dropped.
-	var joinConverged streamV2Checkpoint
+	var joinConverged streamV2State
 	var joinRows int
 
 	// rejectingTable creates a table Snowflake will reject a row of, and returns a
@@ -257,7 +257,7 @@ func TestStreamV2Manager(t *testing.T) {
 		entries, err := m.flush(ctx)
 		require.NoError(t, err)
 		require.Len(t, entries, 1)
-		require.Equal(t, int64(100), soleCheckpointItem(t, entries, 0).Routed)
+		require.Equal(t, int64(100), soleStateItem(t, entries, 0).Routed)
 		require.Equal(t, 100, countRows())
 
 		// VARIANT columns must round-trip as real JSON objects, not strings.
@@ -266,7 +266,7 @@ func TestStreamV2Manager(t *testing.T) {
 		require.Equal(t, "OBJECT", docType)
 
 		// A transaction which stores nothing for the binding reports no item, so
-		// the routed offset already in the checkpoint stands.
+		// the routed offset already in the state stands.
 		entries, err = m.flush(ctx)
 		require.NoError(t, err)
 		require.Empty(t, entries)
@@ -275,7 +275,7 @@ func TestStreamV2Manager(t *testing.T) {
 		writeRows(m, 100, 150)
 		entries, err = m.flush(ctx)
 		require.NoError(t, err)
-		require.Equal(t, int64(150), soleCheckpointItem(t, entries, 0).Routed)
+		require.Equal(t, int64(150), soleStateItem(t, entries, 0).Routed)
 		require.Equal(t, 150, countRows())
 	})
 
@@ -285,7 +285,7 @@ func TestStreamV2Manager(t *testing.T) {
 		var tgt = target("recovery.v1")
 
 		// An interrupted transaction: two batches reach Snowflake and commit,
-		// then the connector dies before flush, so no checkpoint is ever written
+		// then the connector dies before flush, so no state is ever written
 		// for this channel.
 		var m1 = newManager(fullRange)
 		m1.addBinding(cfg.Database, cfg.Schema, tableName, tgt, nil)
@@ -307,12 +307,12 @@ func TestStreamV2Manager(t *testing.T) {
 		require.Equal(t, int64(4), c2.progress.committed)
 		entries, err := m2.flush(ctx)
 		require.NoError(t, err)
-		require.Equal(t, int64(5), soleCheckpointItem(t, entries, 0).Routed)
+		require.Equal(t, int64(5), soleStateItem(t, entries, 0).Routed)
 		require.Equal(t, 5, countRows())
 
 		// A second interruption, now with a checkpointed routed offset to reconcile the
 		// committed token against.
-		var checkpointed = soleCheckpointItem(t, entries, 0)
+		var checkpointed = soleStateItem(t, entries, 0)
 		writeRows(m2, 5, 8)
 		require.NoError(t, c2.wait())
 		_, err = m2.client.WaitCommit(ctx, map[string]string{c2.channelName: c2.offsetToken(7)})
@@ -326,7 +326,7 @@ func TestStreamV2Manager(t *testing.T) {
 		require.Equal(t, int64(7), m3.bindings[0].activeChannels[0].progress.committed)
 		entries, err = m3.flush(ctx)
 		require.NoError(t, err)
-		require.Equal(t, int64(8), soleCheckpointItem(t, entries, 0).Routed)
+		require.Equal(t, int64(8), soleStateItem(t, entries, 0).Routed)
 		require.Equal(t, 8, countRows())
 	})
 
@@ -357,8 +357,8 @@ func TestStreamV2Manager(t *testing.T) {
 		parentEntries, err := parent.flush(ctx)
 		require.NoError(t, err)
 		require.Len(t, parentEntries[0], 4, "one item per channel of the target layout")
-		for _, sv2ChannelCheckpointItem := range parentEntries[0] {
-			require.Equal(t, int64(5), sv2ChannelCheckpointItem.Routed)
+		for _, sv2ChannelState := range parentEntries[0] {
+			require.Equal(t, int64(5), sv2ChannelState.Routed)
 		}
 		require.Equal(t, 20, countRows())
 
@@ -377,12 +377,12 @@ func TestStreamV2Manager(t *testing.T) {
 		lowEntries, err := low.flush(ctx)
 		require.NoError(t, err)
 		require.Len(t, lowEntries[0], 6, "two inherited channels deleted and four targets recorded")
-		for keyRange, sv2ChannelCheckpointItem := range lowEntries[0] {
+		for keyRange, sv2ChannelState := range lowEntries[0] {
 			if slices.Contains(lowTargets, keyRange) {
-				require.NotNil(t, sv2ChannelCheckpointItem)
-				require.Zero(t, sv2ChannelCheckpointItem.Routed, "the switch is durable before anything routes to its channel")
+				require.NotNil(t, sv2ChannelState)
+				require.Zero(t, sv2ChannelState.Routed, "the switch is durable before anything routes to its channel")
 			} else {
-				require.Nil(t, sv2ChannelCheckpointItem, "the drop of %s must ride the switch checkpoint", keyRange)
+				require.Nil(t, sv2ChannelState, "the drop of %s must ride the switch's state", keyRange)
 			}
 		}
 		require.Equal(t, 26, countRows())
@@ -398,8 +398,8 @@ func TestStreamV2Manager(t *testing.T) {
 		post, err := low.flush(ctx)
 		require.NoError(t, err)
 		require.Len(t, post[0], 4)
-		for _, sv2ChannelCheckpointItem := range post[0] {
-			require.NotNil(t, sv2ChannelCheckpointItem)
+		for _, sv2ChannelState := range post[0] {
+			require.NotNil(t, sv2ChannelState)
 		}
 		require.Equal(t, 30, countRows())
 
@@ -422,7 +422,7 @@ func TestStreamV2Manager(t *testing.T) {
 
 	t.Run("a split interrupted before the children commit", func(t *testing.T) {
 		// The state #4983 wedged on: documents Snowflake committed that no
-		// checkpoint accounts for, redistributed by a split. Each child now
+		// state accounts for, redistributed by a split. Each child now
 		// inherits the whole channels those documents were appended under, so
 		// each skips them by offset and the replay duplicates nothing.
 		truncate(t)
@@ -446,14 +446,14 @@ func TestStreamV2Manager(t *testing.T) {
 		require.NoError(t, err)
 
 		// The interrupted transaction: two more documents per channel reach
-		// Snowflake and commit, and no checkpoint ever records them.
+		// Snowflake and commit, and no state ever records them.
 		storeKeys(t, parent, interleave(second))
 		commitOutstanding(t, parent)
 		require.Equal(t, 16, countRows())
 
 		// Each child replays its half of the interrupted transaction. Every
 		// inherited channel's token stands at four documents against a
-		// checkpoint of two, and the token names the channel's own key range,
+		// state of two, and the token names the channel's own key range,
 		// so the replay skips instead of re-appending.
 		var replay = interleave(second)
 		for _, child := range []struct {
@@ -470,11 +470,11 @@ func TestStreamV2Manager(t *testing.T) {
 			entries, err := m.flush(ctx)
 			require.NoError(t, err)
 			var deleted, recorded int
-			for _, sv2ChannelCheckpointItem := range entries[0] {
-				if sv2ChannelCheckpointItem == nil {
+			for _, sv2ChannelState := range entries[0] {
+				if sv2ChannelState == nil {
 					deleted++
 				} else {
-					require.Zero(t, sv2ChannelCheckpointItem.Routed, "channel %s is a target, and nothing has routed to it", sv2ChannelCheckpointItem.ChannelName)
+					require.Zero(t, sv2ChannelState.Routed, "channel %s is a target, and nothing has routed to it", sv2ChannelState.ChannelName)
 					recorded++
 				}
 			}
@@ -498,10 +498,10 @@ func TestStreamV2Manager(t *testing.T) {
 		highTargets, err := streamV2TargetLayout(math.MaxUint32/2+1, math.MaxUint32, streamV2ChannelsPerShard)
 		require.NoError(t, err)
 
-		var prior = make(streamV2Checkpoint)
+		var prior = make(streamV2State)
 
 		// The low child commits eight documents, then leaves two more
-		// committed on its first channel with no checkpoint to account for
+		// committed on its first channel with no state to account for
 		// them, as an interruption does.
 		var low = newManager(lowHalf)
 		low.addBinding(cfg.Database, cfg.Schema, tableName, tgt, nil)
@@ -558,7 +558,7 @@ func TestStreamV2Manager(t *testing.T) {
 		require.Len(t, parentEntries[0], 12, "eight inherited channels deleted and four quarters recorded")
 		for _, key := range inheritedKeys {
 			del, ok := parentEntries[0][key]
-			require.True(t, ok, "the drop of %s must ride the switch checkpoint", key)
+			require.True(t, ok, "the drop of %s must ride the switch's state", key)
 			require.Nil(t, del)
 		}
 		require.Equal(t, 22, countRows())
@@ -627,7 +627,7 @@ func TestStreamV2Manager(t *testing.T) {
 		var channel = dropped.channelName
 		entries, err := m.flush(ctx)
 		require.NoError(t, err)
-		require.Equal(t, int64(3), soleCheckpointItem(t, entries, 0).Routed)
+		require.Equal(t, int64(3), soleStateItem(t, entries, 0).Routed)
 
 		var client = m.client
 		var reopen = func() *streamV2ChannelStatusResult {
@@ -658,7 +658,7 @@ func TestStreamV2Manager(t *testing.T) {
 
 		t.Run("a later shard may reuse the dropped name", func(t *testing.T) {
 			// A shard given the dropped channel's key-begin — a scale-down followed by a
-			// scale-up — derives this same channel name, with no checkpoint item of
+			// scale-up — derives this same channel name, with no state item of
 			// its own to reconcile against. Nothing of the dropped channel is
 			// adopted as its committed offset, so its documents are appended in full
 			// rather than silently dropped as replays.
@@ -670,7 +670,7 @@ func TestStreamV2Manager(t *testing.T) {
 			require.Zero(t, reused.bindings[0].activeChannels[0].progress.committed)
 			entries, err := reused.flush(ctx)
 			require.NoError(t, err)
-			require.Equal(t, int64(4), soleCheckpointItem(t, entries, 0).Routed)
+			require.Equal(t, int64(4), soleStateItem(t, entries, 0).Routed)
 			require.Equal(t, 7, countRows())
 		})
 
@@ -725,7 +725,7 @@ func TestStreamV2Manager(t *testing.T) {
 		var c = m.bindings[0].activeChannels[0]
 		entries, err := m.flush(ctx)
 		require.NoError(t, err)
-		require.Equal(t, int64(3), soleCheckpointItem(t, entries, 0).Routed)
+		require.Equal(t, int64(3), soleStateItem(t, entries, 0).Routed)
 		require.Equal(t, 3, countRowsIn(backfillTable))
 
 		// The backfill's effect on this table: a truncate, not a drop.
@@ -743,7 +743,7 @@ func TestStreamV2Manager(t *testing.T) {
 		writeRows(m, 3, 5)
 		entries, err = m.flush(ctx)
 		require.NoError(t, err)
-		require.Equal(t, int64(5), soleCheckpointItem(t, entries, 0).Routed)
+		require.Equal(t, int64(5), soleStateItem(t, entries, 0).Routed)
 		require.Equal(t, 2, countRowsIn(backfillTable))
 	})
 
@@ -807,7 +807,7 @@ func TestStreamV2Manager(t *testing.T) {
 		writeRows(m, 0, 2)
 		entries, err := m.flush(ctx)
 		require.NoError(t, err)
-		var checkpointed = *soleCheckpointItem(t, entries, 0)
+		var checkpointed = *soleStateItem(t, entries, 0)
 
 		writeRows(m, 2, 4)
 		var c = m.bindings[0].activeChannels[0]
@@ -880,7 +880,7 @@ func TestStreamV2Manager(t *testing.T) {
 
 		// The failure outlives the session that saw it. Snowflake's count is
 		// cumulative for the life of the channel, and the transaction failed
-		// before it could checkpoint, so a restart reconciles against a checkpoint
+		// before it could checkpoint, so a restart reconciles against a state
 		// accounting for none of it: it is rejected as the channel opens rather than
 		// replaying the transaction and acknowledging it with the row still
 		// missing.
@@ -913,7 +913,7 @@ func TestStreamV2Manager(t *testing.T) {
 		// background informer afterwards. So an incompatible table cannot be
 		// detected before Store (there is no silent fall-through for one), and
 		// what the connector sees is the commit wait which produces the
-		// checkpoint failing promptly with a classified error rather than
+		// state failing promptly with a classified error rather than
 		// hanging.
 		var viewName = "STREAMV2_TEST_VIEW_" + testRunNonce
 		_, err = db.ExecContext(ctx, fmt.Sprintf("CREATE OR REPLACE VIEW %s AS SELECT * FROM %s;", viewName, tableName))
@@ -1119,7 +1119,7 @@ func TestStreamV2Datatypes(t *testing.T) {
 			entries, err := m.flush(ctx)
 			require.NoError(t, err)
 			require.Len(t, entries, 1, "only the binding stored to this transaction reports an item")
-			require.Equal(t, int64(len(tt.vals)), soleCheckpointItem(t, entries, binding).Routed)
+			require.Equal(t, int64(len(tt.vals)), soleStateItem(t, entries, binding).Routed)
 
 			dump, err := sql.StdDumpTable(ctx, db, tbl)
 			require.NoError(t, err)
@@ -1300,7 +1300,7 @@ func TestStreamingQuotedSchema(t *testing.T) {
 			ep:                &sql.Endpoint[config]{Dialect: testDialect},
 			snowpipeStreaming: sm,
 		}
-		require.NoError(t, d.addBinding(ctx, target, checkpointItem{}, nil))
+		require.NoError(t, d.addBinding(ctx, target, stateItem{}, nil))
 		require.True(t, d.bindings[0].streaming, "the binding fell back from streaming")
 	})
 
