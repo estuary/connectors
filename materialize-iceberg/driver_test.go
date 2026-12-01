@@ -175,12 +175,12 @@ func TestIntegration(t *testing.T) {
 	materializeSpec := "testdata/materialize-rest-local.flow.yaml"
 	applySpec := "testdata/apply-rest-local.flow.yaml"
 	migrateSpec := "testdata/migrate-rest-local.flow.yaml"
-	truncateSpec := "testdata/truncate-rest-local.flow.yaml"
+	inferredDeletesSpec := "testdata/deletes-rest-local.flow.yaml"
 	if all {
 		materializeSpec = "testdata/materialize.flow.yaml"
 		applySpec = "testdata/apply.flow.yaml"
 		migrateSpec = "testdata/migrate.flow.yaml"
-		truncateSpec = "testdata/truncate.flow.yaml"
+		inferredDeletesSpec = "testdata/deletes.flow.yaml"
 	}
 
 	t.Run("materialize", func(t *testing.T) {
@@ -188,10 +188,10 @@ func TestIntegration(t *testing.T) {
 			boilerplate.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal})
 	})
 
-	t.Run("truncate", func(t *testing.T) {
+	t.Run("deletes", func(t *testing.T) {
 		boilerplate.SkipRuntimeV1(t)
 
-		boilerplate.RunTestAllTasks(t, truncateSpec, func(t *testing.T, _ []byte, taskName string, cfg config) {
+		boilerplate.RunTestAllTasks(t, inferredDeletesSpec, func(t *testing.T, _ []byte, taskName string, cfg config) {
 			ctx := context.Background()
 
 			flags := common.ResolveFlags(cfg.Advanced.FeatureFlags, featureFlagDefaults, common.CreatedAt{})
@@ -200,8 +200,8 @@ func TestIntegration(t *testing.T) {
 
 			boilerplate.RunFlowctl(t, "raw", "preview-next",
 				"--name", taskName,
-				"--source", truncateSpec,
-				"--fixture", "testdata/truncate.fixture.json",
+				"--source", inferredDeletesSpec,
+				"--fixture", "testdata/deletes.fixture.json",
 				"--shards", "1",
 				"--timeout", "5m",
 				"--network", "flow-test",
@@ -210,15 +210,15 @@ func TestIntegration(t *testing.T) {
 			if cfg.Compute.ComputeType != computeTypeSparkStandalone {
 				// Row verification runs eager queries through the local spark
 				// daemon, which the cloud compute variants don't expose.
-				t.Skipf("truncate row verification only runs against the local spark stack, not %q", cfg.Compute.ComputeType)
+				t.Skipf("inferred deletes row verification only runs against the local spark stack, not %q", cfg.Compute.ComputeType)
 			}
 
 			// The fixture stores ids 1-3, then re-stores only id 1 during a
 			// backfill. Only the table with a flow_published_at column loses
 			// the rows published before the backfill.
 			for table, want := range map[string][]int64{
-				"truncate_standard":        {1},
-				"truncate_no_published_at": {1, 2, 3},
+				"deletes_standard":        {1},
+				"deletes_no_published_at": {1, 2, 3},
 			} {
 				res := resource{Table: table}.WithDefaults(cfg)
 				path, _, err := res.Parameters()

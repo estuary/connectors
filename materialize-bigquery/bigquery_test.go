@@ -103,11 +103,11 @@ func TestIntegration(t *testing.T) {
 				ConfigOverrides: map[string]any{"advanced.no_flow_document": true}})
 	})
 
-	t.Run("truncate", func(t *testing.T) {
+	t.Run("deletes", func(t *testing.T) {
 		if testutil.RuntimeV1() {
 			t.Skip("backfill signals require runtime-next")
 		}
-		testutil.RunTestAllTasks(t, "testdata/truncate.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
+		testutil.RunTestAllTasks(t, "testdata/deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			var ctx = context.Background()
 			// Unlike makeResourceFn, keeps delta updates, which the delta binding's
 			// assertion depends on.
@@ -116,12 +116,12 @@ func TestIntegration(t *testing.T) {
 			})
 			var bq = bqTestClient(t, cfg)
 
-			// Two shards, so that the primary truncates after applying a peer's
-			// staged stores.
+			// Two shards, so that the primary applies the inferred deletes after
+			// applying a peer's staged stores.
 			testutil.RunFlowctl(t, "raw", "preview-next",
 				"--name", task.Name,
 				"--source", task.SourcePath,
-				"--fixture", "testdata/truncate.fixture.json",
+				"--fixture", "testdata/deletes.fixture.json",
 				"--shards", "2",
 				"--timeout", "10m",
 				"--network", "flow-test",
@@ -132,9 +132,9 @@ func TestIntegration(t *testing.T) {
 			// backfill. Only the standard table with a flow_published_at column
 			// loses the rows published before the backfill.
 			for table, want := range map[string][]int64{
-				"truncate_standard":        {1},
-				"truncate_delta":           {1, 1, 2, 3},
-				"truncate_no_published_at": {1, 2, 3},
+				"deletes_standard":        {1},
+				"deletes_delta":           {1, 1, 2, 3},
+				"deletes_no_published_at": {1, 2, 3},
 			} {
 				var query = bq.Query(fmt.Sprintf("SELECT id FROM `%s.%s.%s` ORDER BY id;", cfg.ProjectID, cfg.Dataset, task.Resource(t, table)))
 				query.Location = cfg.Region

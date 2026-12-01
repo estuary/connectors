@@ -69,12 +69,12 @@ type transactor struct {
 	hardDelete bool
 	be         *m.BindingEvents
 
-	// truncateAfterBackfill permits deleting the rows published before a
+	// inferredDeletesEnabled permits deleting the rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a completed
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a completed
 	// backfill, for deletion after this transaction's stores.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 }
 
 func (t *transactor) RecoverCheckpoint(ctx context.Context, spec pf.MaterializationSpec, rangeSpec pf.RangeSpec) (m.RuntimeCheckpoint, error) {
@@ -90,10 +90,10 @@ func (t *transactor) UnmarshalState(raw json.RawMessage) error {
 }
 
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.truncations = make(map[int]time.Time, len(completes))
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
 	for binding, boundary := range completes {
 		b := t.bindings[binding]
-		if !t.truncateAfterBackfill {
+		if !t.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"table":    b.path,
 				"boundary": boundary,
@@ -103,7 +103,7 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			t.be.Warn(b.tableName, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.tableName, b.publishedAtErr))
 			continue
 		}
-		t.truncations[binding] = boundary
+		t.inferredDeletes[binding] = boundary
 	}
 	return nil
 }
@@ -345,12 +345,12 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		}
 	}
 
-	// Truncations run after the stores, so the scan sees each row's
+	// Inferred deletes run after the stores, so the scan sees each row's
 	// post-store publication time and doesn't delete rows this transaction
 	// just refreshed.
-	for binding, boundary := range t.truncations {
+	for binding, boundary := range t.inferredDeletes {
 		b := &t.bindings[binding]
-		deleted, err := truncateStaleRows(ctx, b, boundary)
+		deleted, err := applyInferredDeletes(ctx, b, boundary)
 		if err != nil {
 			return nil, fmt.Errorf("applying inferred deletes to table %q: %w", b.tableName, err)
 		}
@@ -361,7 +361,7 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		}).Info("applied inferred deletes")
 		t.be.ReportRowStats(round, b.path, m.TotalRowStats(0).WithTruncated(deleted))
 	}
-	clear(t.truncations)
+	clear(t.inferredDeletes)
 
 	return func(_ context.Context, _ *pc.Checkpoint) (*pf.ConnectorState, m.OpFuture) {
 		return &pf.ConnectorState{UpdatedJson: newState}, nil
@@ -395,11 +395,11 @@ func (t *transactor) storeWorker(ctx context.Context, batches <-chan storeBatch,
 
 func (t *transactor) Destroy() {}
 
-// truncateStaleRows deletes the rows of b's table whose latest
+// applyInferredDeletes deletes the rows of b's table whose latest
 // publishedAtField value predates boundary, returning how many it deleted. A
 // row with no value for that field is left alone. It scans the whole table
 // because Bigtable has no secondary index on the publication time.
-func truncateStaleRows(ctx context.Context, b *binding, boundary time.Time) (int64, error) {
+func applyInferredDeletes(ctx context.Context, b *binding, boundary time.Time) (int64, error) {
 	// The runtime always formats publication times as UTC with nine
 	// fractional digits, matching publishedAtLayout, so they sort
 	// lexicographically in temporal order and the value range selects

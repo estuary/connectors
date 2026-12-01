@@ -50,12 +50,12 @@ type transactor struct {
 	spreadsheetId string
 	be            *m.BindingEvents
 
-	// truncateAfterBackfill permits marking the rows published before a
-	// completed backfill deleted.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a completed
+	// inferredDeletesEnabled permits inferred deletes: marking the rows
+	// published before a completed backfill deleted.
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a completed
 	// backfill, for marking within this transaction's stores.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 }
 
 type transactorRow struct {
@@ -88,10 +88,10 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 }
 
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.truncations = make(map[int]time.Time, len(completes))
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
 	for binding, boundary := range completes {
 		var b = &t.bindings[binding]
-		if !t.truncateAfterBackfill {
+		if !t.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"sheet":    b.UserSheetName,
 				"boundary": boundary,
@@ -101,7 +101,7 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			t.be.Warn(b.UserSheetName, fmt.Sprintf("Inferred deletes were not applied to sheet %q because the binding excludes the _meta/op field, which must be included to apply inferred deletes.", b.UserSheetName))
 			continue
 		}
-		t.truncations[binding] = boundary
+		t.inferredDeletes[binding] = boundary
 	}
 	return nil
 }
@@ -180,9 +180,9 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 
 	for bindInd := range d.bindings {
 		var stores = stores[bindInd]
-		var boundary, truncating = d.truncations[bindInd]
+		var boundary, hasInferredDeletes = d.inferredDeletes[bindInd]
 
-		if len(stores) == 0 && !truncating {
+		if len(stores) == 0 && !hasInferredDeletes {
 			continue
 		}
 
@@ -309,11 +309,11 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 
 		// Marks follow the inserts and updates, so their row indexes address
 		// the sheet as `next` lays it out.
-		if truncating {
+		if hasInferredDeletes {
 			var b = &d.bindings[bindInd]
 			marks, marked, err := markStaleRowsDeleted(next, d.round, boundary, b.UserSheetId, b.opColumn)
 			if err != nil {
-				return nil, fmt.Errorf("applying inferred deletes to sheet %q: %w",b.UserSheetName, err)
+				return nil, fmt.Errorf("applying inferred deletes to sheet %q: %w", b.UserSheetName, err)
 			}
 			batchRequests = append(batchRequests, marks...)
 			stats = stats.WithTruncated(marked)
@@ -340,13 +340,13 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		if stats.Truncated != nil {
 			log.WithFields(log.Fields{
 				"sheet":    b.UserSheetName,
-				"boundary": d.truncations[bindInd],
+				"boundary": d.inferredDeletes[bindInd],
 				"marked":   *stats.Truncated,
 			}).Info("applied inferred deletes")
 		}
 		d.be.ReportRowStats(it.Round, []string{b.UserSheetName}, stats)
 	}
-	clear(d.truncations)
+	clear(d.inferredDeletes)
 
 	// Ensure transactions are spread out enough to not exceed google sheets rate limits.
 	<-time.After(transactionDelay - time.Since(started))

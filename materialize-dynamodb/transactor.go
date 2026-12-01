@@ -40,12 +40,12 @@ type transactor struct {
 	// table since load requests are received randomly by binding.
 	tablesToBindings map[string]int
 
-	// truncateAfterBackfill permits deleting the items published before a
+	// inferredDeletesEnabled permits deleting the items published before a
 	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a completed
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a completed
 	// backfill, for deletion after this transaction's stores.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 }
 
 type binding struct {
@@ -56,7 +56,7 @@ type binding struct {
 	deltaUpdates bool
 	// keyFields holds the DynamoDB key schema's attribute names, in schema
 	// order (partition key, then an optional sort key), used to build
-	// DeleteRequest keys when truncating stale items.
+	// DeleteRequest keys when applying inferred deletes.
 	keyFields []string
 	// publishedAtField is the attribute name of the selected field that
 	// projects /_meta/uuid as a date-time, used to find items published
@@ -114,12 +114,12 @@ func (t *transactor) RecoverCheckpoint(ctx context.Context, spec pf.Materializat
 func (t *transactor) UnmarshalState(state json.RawMessage) error { return nil }
 
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.truncations = make(map[int]time.Time, len(completes))
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
 	for binding, boundary := range completes {
 		b := t.bindings[binding]
 		if b.deltaUpdates {
 			continue
-		} else if !t.truncateAfterBackfill {
+		} else if !t.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"table":    b.path,
 				"boundary": boundary,
@@ -129,7 +129,7 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			t.be.Warn(b.tableName, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.tableName, b.publishedAtErr))
 			continue
 		}
-		t.truncations[binding] = boundary
+		t.inferredDeletes[binding] = boundary
 	}
 	return nil
 }
@@ -270,12 +270,12 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		}
 	}
 
-	// Truncations run after the stores, so the scan sees each item's
+	// Inferred deletes run after the stores, so the scan sees each item's
 	// post-store timestamp and doesn't need to delete rows this transaction
 	// just refreshed.
-	for binding, boundary := range t.truncations {
+	for binding, boundary := range t.inferredDeletes {
 		b := t.bindings[binding]
-		deleted, err := truncateStaleItems(ctx, t.client, b, boundary)
+		deleted, err := applyInferredDeletes(ctx, t.client, b, boundary)
 		if isAccessDenied(err) {
 			t.be.Warn(b.tableName, fmt.Sprintf("Inferred deletes were not applied to table %s because the credentials lack the permissions to do so: %s.", b.tableName, err))
 			continue
@@ -289,7 +289,7 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		}).Info("applied inferred deletes")
 		t.be.ReportRowStats(round, b.path, m.TotalRowStats(0).WithTruncated(deleted))
 	}
-	clear(t.truncations)
+	clear(t.inferredDeletes)
 
 	return nil, nil
 }
@@ -409,14 +409,14 @@ func (t *transactor) storeWorker(ctx context.Context, batches <-chan map[string]
 	}
 }
 
-// truncateStaleItems deletes items from the table whose selected
+// applyInferredDeletes deletes items from the table whose selected
 // publishedAtField predates boundary. An item with no value for that field at
 // all is left alone. It typically scans the whole table because DynamoDB has
 // no secondary index on the publication time.
 //
 // Performance could potentially be improved by parallelizing the Scan
 // operation using its Segment and TotalSegments options.
-func truncateStaleItems(ctx context.Context, client *client, b binding, boundary time.Time) (int64, error) {
+func applyInferredDeletes(ctx context.Context, client *client, b binding, boundary time.Time) (int64, error) {
 	exprNames := make(map[string]string, len(b.keyFields)+1)
 	projExpr := make([]string, len(b.keyFields), len(b.keyFields)+1)
 	for i, f := range b.keyFields {

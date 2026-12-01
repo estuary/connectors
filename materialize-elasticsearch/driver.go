@@ -752,12 +752,12 @@ func (d *materialization) NewTransactor(
 		// Retaining existing data on backfill forbids deleting the documents
 		// published before a completed backfill, since those documents are
 		// exactly the data being retained.
-		truncateAfterBackfill: d.featureFlags["inferred_deletes"] && !d.featureFlags["retain_existing_data_on_backfill"],
+		inferredDeletesEnabled: d.featureFlags["inferred_deletes"] && !d.featureFlags["retain_existing_data_on_backfill"],
 	}
 
 	// Serverless clusters don't support listing or cancelling tasks.
-	if transactor.truncateAfterBackfill && !isServerless {
-		err = transactor.cancelTruncations(ctx)
+	if transactor.inferredDeletesEnabled && !isServerless {
+		err = transactor.cancelInferredDeletes(ctx)
 		if err != nil {
 			log.WithError(err).Warn("unable to cancel pre-existing inferred deletes")
 		}

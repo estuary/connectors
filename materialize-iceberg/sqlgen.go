@@ -9,10 +9,10 @@ import (
 )
 
 type templates struct {
-	loadQuery     *template.Template
-	mergeQuery    *template.Template
-	truncateQuery *template.Template
-	migrateQuery  *template.Template
+	loadQuery            *template.Template
+	mergeQuery           *template.Template
+	inferredDeletesQuery *template.Template
+	migrateQuery         *template.Template
 }
 
 type templateInput struct {
@@ -20,9 +20,9 @@ type templateInput struct {
 	Bounds []mergeBound
 }
 
-// truncateInput renders the DELETE that removes a binding's rows published
-// before a completed backfill's boundary.
-type truncateInput struct {
+// inferredDeletesInput renders the DELETE that removes a binding's rows
+// published before a completed backfill's boundary.
+type inferredDeletesInput struct {
 	binding
 	PublishedAtColumn string
 	Boundary          string
@@ -146,7 +146,7 @@ WHEN NOT MATCHED AND {{ DocumentAsJSON "r" $.Mapped.Document.Mapped }} != '"dele
 )
 {{ end }}
 
-{{ define "truncateQuery" -}}
+{{ define "inferredDeletesQuery" -}}
 DELETE FROM {{ TableFQN $.Mapped.ResourcePath }}
 WHERE {{ QuoteIdentifier $.PublishedAtColumn }} < {{ $.Boundary }}
 {{ end }}
@@ -162,9 +162,9 @@ SET
 `))
 
 	return templates{
-		loadQuery:     parsed.Lookup("loadQuery"),
-		mergeQuery:    parsed.Lookup("mergeQuery"),
-		truncateQuery: parsed.Lookup("truncateQuery"),
-		migrateQuery:  parsed.Lookup("migrateQuery"),
+		loadQuery:            parsed.Lookup("loadQuery"),
+		mergeQuery:           parsed.Lookup("mergeQuery"),
+		inferredDeletesQuery: parsed.Lookup("inferredDeletesQuery"),
+		migrateQuery:         parsed.Lookup("migrateQuery"),
 	}
 }

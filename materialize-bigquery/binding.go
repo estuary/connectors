@@ -11,10 +11,10 @@ import (
 )
 
 type binding struct {
-	target            sql.Table
-	nullFieldsToStrip []string
-	storeInsertSQL    string
-	truncateSQL       string
+	target             sql.Table
+	nullFieldsToStrip  []string
+	storeInsertSQL     string
+	inferredDeletesSQL string
 
 	loadSchema       bigquery.Schema
 	storeSchema      bigquery.Schema

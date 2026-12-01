@@ -31,10 +31,10 @@ func TestFlushFeatureFlags(t *testing.T) {
 					{path: []string{"standard"}, publishedAtField: "flow_published_at"},
 					{path: []string{"delta"}, deltaUpdates: true},
 				},
-				truncateAfterBackfill: flags["inferred_deletes"],
+				inferredDeletesEnabled: flags["inferred_deletes"],
 			}
 			require.NoError(t, tr.Flush(t.Context(), map[int]time.Time{0: boundary, 1: boundary}))
-			require.Equal(t, tc.want, tr.truncations)
+			require.Equal(t, tc.want, tr.inferredDeletes)
 		})
 	}
 
@@ -46,10 +46,10 @@ func TestFlushFeatureFlags(t *testing.T) {
 				path:           []string{"no_published_at"},
 				publishedAtErr: errors.New("the binding excludes the flow_published_at field, which must be included to apply inferred deletes"),
 			}},
-			truncateAfterBackfill: flags["inferred_deletes"],
+			inferredDeletesEnabled: flags["inferred_deletes"],
 		}
 		require.NoError(t, tr.Flush(t.Context(), map[int]time.Time{0: boundary}))
-		require.Equal(t, map[int]time.Time{}, tr.truncations)
+		require.Equal(t, map[int]time.Time{}, tr.inferredDeletes)
 	})
 }
 

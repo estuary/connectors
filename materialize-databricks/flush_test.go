@@ -23,42 +23,42 @@ func TestFlushFeatureFlags(t *testing.T) {
 		t.Run(tc.flags, func(t *testing.T) {
 			var flags = common.ResolveFlags(tc.flags, featureFlagDefaults, common.CreatedAt{})
 			var d = &transactor{
-				bindings:              []*binding{{target: sql.Table{}, truncateSQL: "DELETE"}},
-				primary:               true,
-				truncateAfterBackfill: sql.TruncateAfterBackfill(flags),
+				bindings:               []*binding{{target: sql.Table{}, inferredDeletesSQL: "DELETE"}},
+				primary:                true,
+				inferredDeletesEnabled: sql.InferredDeletesEnabled(flags),
 			}
 			require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: boundary}))
-			require.Equal(t, tc.want, d.truncations)
+			require.Equal(t, tc.want, d.inferredDeletes)
 		})
 	}
 }
 
 func TestFlushNonPrimary(t *testing.T) {
 	var d = &transactor{
-		bindings:              []*binding{{target: sql.Table{}, truncateSQL: "DELETE"}},
-		primary:               false,
-		truncateAfterBackfill: true,
+		bindings:               []*binding{{target: sql.Table{}, inferredDeletesSQL: "DELETE"}},
+		primary:                false,
+		inferredDeletesEnabled: true,
 	}
 	require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: time.Now()}))
-	require.Nil(t, d.truncations)
+	require.Nil(t, d.inferredDeletes)
 }
 
 func TestFlushDeltaUpdatesExempt(t *testing.T) {
 	var d = &transactor{
-		bindings:              []*binding{{target: sql.Table{TableShape: sql.TableShape{DeltaUpdates: true}}, truncateSQL: "DELETE"}},
-		primary:               true,
-		truncateAfterBackfill: true,
+		bindings:               []*binding{{target: sql.Table{TableShape: sql.TableShape{DeltaUpdates: true}}, inferredDeletesSQL: "DELETE"}},
+		primary:                true,
+		inferredDeletesEnabled: true,
 	}
 	require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: time.Now()}))
-	require.Equal(t, map[int]time.Time{}, d.truncations)
+	require.Equal(t, map[int]time.Time{}, d.inferredDeletes)
 }
 
 func TestFlushNoPublishedAtColumn(t *testing.T) {
 	var d = &transactor{
-		bindings:              []*binding{{target: sql.Table{}, truncateSQL: ""}},
-		primary:               true,
-		truncateAfterBackfill: true,
+		bindings:               []*binding{{target: sql.Table{}, inferredDeletesSQL: ""}},
+		primary:                true,
+		inferredDeletesEnabled: true,
 	}
 	require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: time.Now()}))
-	require.Equal(t, map[int]time.Time{}, d.truncations)
+	require.Equal(t, map[int]time.Time{}, d.inferredDeletes)
 }

@@ -309,12 +309,12 @@ func (driver) NewTransactor(ctx context.Context, open pm.Request_Open, be *m.Bin
 	}
 
 	var transactor = &transactor{
-		bindings:              bindings,
-		client:                svc,
-		round:                 checkpoint.Round,
-		spreadsheetId:         cfg.spreadsheetID(),
-		be:                    be,
-		truncateAfterBackfill: flags["inferred_deletes"],
+		bindings:               bindings,
+		client:                 svc,
+		round:                  checkpoint.Round,
+		spreadsheetId:          cfg.spreadsheetID(),
+		be:                     be,
+		inferredDeletesEnabled: flags["inferred_deletes"],
 	}
 	return transactor, &pm.Response_Opened{}, nil, nil
 }

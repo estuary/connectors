@@ -1,0 +1,10 @@
+{"commit": true}
+["tests/deletes",{"id":1,"_meta":{"op":"c"}}]
+["tests/deletes",{"id":2,"_meta":{"op":"c"}}]
+["tests/deletes",{"id":3,"_meta":{"op":"c"}}]
+{"commit": true}
+{"backfillBegin": "tests/deletes"}
+["tests/deletes",{"id":1,"_meta":{"op":"u"}}]
+{"commit": true}
+{"backfillComplete": "tests/deletes"}
+{"commit": true}

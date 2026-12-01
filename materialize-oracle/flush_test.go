@@ -25,16 +25,16 @@ func TestFlushFeatureFlags(t *testing.T) {
 		t.Run(tc.flags, func(t *testing.T) {
 			var flags = common.ResolveFlags(tc.flags, featureFlagDefaults, common.CreatedAt{})
 			var d = &transactor{
-				bindings:              []*binding{{target: sql.Table{}, truncateSQL: "DELETE"}},
-				truncateAfterBackfill: sql.TruncateAfterBackfill(flags),
+				bindings:               []*binding{{target: sql.Table{}, inferredDeletesSQL: "DELETE"}},
+				inferredDeletesEnabled: sql.InferredDeletesEnabled(flags),
 			}
 			require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: boundary}))
-			require.Equal(t, tc.want, d.truncations)
+			require.Equal(t, tc.want, d.inferredDeletes)
 		})
 	}
 }
 
-func TestAddTruncation(t *testing.T) {
+func TestAddInferredDeletes(t *testing.T) {
 	var column = func(fc sql.FieldConfig) *sql.Column {
 		var p = sql.Projection{Projection: pf.Projection{Inference: pf.Inference{
 			Types:   []string{"string"},
@@ -48,21 +48,21 @@ func TestAddTruncation(t *testing.T) {
 	var withOp = sql.Table{Identifier: "the_table", Values: []sql.Column{op}}
 
 	var b = &binding{target: withOp}
-	require.NoError(t, addTruncation(b, column(sql.FieldConfig{}), true))
-	require.Equal(t, `DELETE FROM the_table WHERE flow_published_at < TO_TIMESTAMP_TZ(:1, 'YYYY-MM-DD"T"HH24:MI:SS.FF9TZH:TZM')`, b.truncateSQL)
+	require.NoError(t, addInferredDeletes(b, column(sql.FieldConfig{}), true))
+	require.Equal(t, `DELETE FROM the_table WHERE flow_published_at < TO_TIMESTAMP_TZ(:1, 'YYYY-MM-DD"T"HH24:MI:SS.FF9TZH:TZM')`, b.inferredDeletesSQL)
 
 	// Soft deletes mark the rows deleted instead.
 	b = &binding{target: withOp}
-	require.NoError(t, addTruncation(b, column(sql.FieldConfig{}), false))
-	require.Equal(t, `UPDATE the_table SET "_meta/op" = 'd' WHERE flow_published_at < TO_TIMESTAMP_TZ(:1, 'YYYY-MM-DD"T"HH24:MI:SS.FF9TZH:TZM')`, b.truncateSQL)
+	require.NoError(t, addInferredDeletes(b, column(sql.FieldConfig{}), false))
+	require.Equal(t, `UPDATE the_table SET "_meta/op" = 'd' WHERE flow_published_at < TO_TIMESTAMP_TZ(:1, 'YYYY-MM-DD"T"HH24:MI:SS.FF9TZH:TZM')`, b.inferredDeletesSQL)
 
 	b = &binding{target: sql.Table{Identifier: "the_table"}}
-	require.EqualError(t, addTruncation(b, column(sql.FieldConfig{}), false), "the binding excludes the _meta/op field, which soft deletes need to mark them deleted")
-	require.Empty(t, b.truncateSQL)
+	require.EqualError(t, addInferredDeletes(b, column(sql.FieldConfig{}), false), "the binding excludes the _meta/op field, which soft deletes need to mark them deleted")
+	require.Empty(t, b.inferredDeletesSQL)
 
 	b = &binding{target: withOp}
-	require.EqualError(t, addTruncation(b, column(sql.FieldConfig{CastToString_: true}), true), "column flow_published_at is not a TIMESTAMP")
-	require.Empty(t, b.truncateSQL)
+	require.EqualError(t, addInferredDeletes(b, column(sql.FieldConfig{CastToString_: true}), true), "column flow_published_at is not a TIMESTAMP")
+	require.Empty(t, b.inferredDeletesSQL)
 }
 
 func TestLongColumns(t *testing.T) {

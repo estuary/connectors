@@ -154,7 +154,7 @@ type queryParams struct {
 	Bounds            []sql.MergeBound
 }
 
-type truncateParams struct {
+type inferredDeletesParams struct {
 	sql.Table
 	PublishedAtColumn string
 	Boundary          string
@@ -184,7 +184,7 @@ type templates struct {
 	storeInsertQuery         *template.Template
 	dropStoreTable           *template.Template
 	storeCopyIntoDirectQuery *template.Template
-	truncateQuery            *template.Template
+	inferredDeletesQuery     *template.Template
 	updateFence              *template.Template
 }
 
@@ -203,7 +203,7 @@ func renderTemplates(dialect sql.Dialect) *templates {
 		storeInsertQuery:         tplAll.Lookup("storeInsertQuery"),
 		dropStoreTable:           tplAll.Lookup("dropStoreTable"),
 		storeCopyIntoDirectQuery: tplAll.Lookup("storeCopyIntoDirectQuery"),
-		truncateQuery:            tplAll.Lookup("truncateQuery"),
+		inferredDeletesQuery:     tplAll.Lookup("inferredDeletesQuery"),
 		updateFence:              tplAll.Lookup("updateFence"),
 	}
 }
@@ -386,7 +386,7 @@ WITH (
 );
 {{ end }}
 
-{{ define "truncateQuery" }}
+{{ define "inferredDeletesQuery" }}
 DELETE FROM {{ $.Identifier }} WHERE {{ $.PublishedAtColumn }} < {{ Literal $.Boundary }};
 {{ end }}
 

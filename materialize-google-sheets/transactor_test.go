@@ -20,7 +20,7 @@ import (
 	"google.golang.org/api/sheets/v4"
 )
 
-func TestFlushTruncations(t *testing.T) {
+func TestFlushInferredDeletes(t *testing.T) {
 	var boundary = time.Date(2026, 9, 29, 0, 0, 0, 0, time.UTC)
 
 	for _, tc := range []struct {
@@ -38,11 +38,11 @@ func TestFlushTruncations(t *testing.T) {
 			flags, err := boilerplate.ResolveFlags(cfg, &pf.MaterializationSpec{})
 			require.NoError(t, err)
 			var d = &transactor{
-				bindings:              []transactorBinding{{UserSheetName: "sheet", opColumn: tc.opColumn}},
-				truncateAfterBackfill: flags["inferred_deletes"],
+				bindings:               []transactorBinding{{UserSheetName: "sheet", opColumn: tc.opColumn}},
+				inferredDeletesEnabled: flags["inferred_deletes"],
 			}
 			require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: boundary}))
-			require.Equal(t, tc.want, d.truncations)
+			require.Equal(t, tc.want, d.inferredDeletes)
 		})
 	}
 }
@@ -167,11 +167,11 @@ func TestStoreMarksAfterInserts(t *testing.T) {
 			UserSheetName: "sheet",
 			opColumn:      opCol,
 		}},
-		client:                client,
-		round:                 5,
-		spreadsheetId:         "spreadsheet",
-		be:                    m.NewBindingEvents(),
-		truncateAfterBackfill: true,
+		client:                 client,
+		round:                  5,
+		spreadsheetId:          "spreadsheet",
+		be:                     m.NewBindingEvents(),
+		inferredDeletesEnabled: true,
 	}
 	require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: boundary}))
 
@@ -219,7 +219,7 @@ func TestStoreMarksAfterInserts(t *testing.T) {
 		keys = append(keys, row.PackedKey)
 	}
 	require.Equal(t, []string{string(key("a")), string(key("b")), string(key("c")), string(key("e"))}, keys)
-	require.Empty(t, d.truncations)
+	require.Empty(t, d.inferredDeletes)
 }
 
 // storeStream replays reqs to a StoreIterator, then ends the stores.

@@ -54,16 +54,16 @@ func TestIntegration(t *testing.T) {
 			boilerplate.RuntimeConfig{ConfigOverrides: required.configOverrides()})
 	})
 
-	t.Run("truncate", func(t *testing.T) {
-		testTruncate(t, "testdata/truncate.flow.yaml", makeResourceFn, []*testUser{required, optional})
+	t.Run("deletes", func(t *testing.T) {
+		testInferredDeletes(t, "testdata/deletes.flow.yaml", makeResourceFn, []*testUser{required, optional})
 	})
 
-	t.Run("cancel truncations", func(t *testing.T) {
-		testCancelTruncations(t, "testdata/truncate.flow.yaml", []*testUser{required, optional})
+	t.Run("cancel inferred deletes", func(t *testing.T) {
+		testCancelInferredDeletes(t, "testdata/deletes.flow.yaml", []*testUser{required, optional})
 	})
 
 	t.Run("delete by query cancelled", func(t *testing.T) {
-		testDeleteByQueryCancelled(t, "testdata/truncate.flow.yaml")
+		testDeleteByQueryCancelled(t, "testdata/deletes.flow.yaml")
 	})
 
 	// OpenSearch is an API-compatible fork of Elasticsearch. The same connector
@@ -85,16 +85,16 @@ func TestIntegration(t *testing.T) {
 				boilerplate.RuntimeConfig{ConfigOverrides: required.configOverrides()})
 		})
 
-		t.Run("truncate", func(t *testing.T) {
-			testTruncate(t, "testdata/truncate.opensearch.flow.yaml", makeResourceFn, []*testUser{required, optional})
+		t.Run("deletes", func(t *testing.T) {
+			testInferredDeletes(t, "testdata/deletes.opensearch.flow.yaml", makeResourceFn, []*testUser{required, optional})
 		})
 
-		t.Run("cancel truncations", func(t *testing.T) {
-			testCancelTruncations(t, "testdata/truncate.opensearch.flow.yaml", []*testUser{required, optional})
+		t.Run("cancel inferred deletes", func(t *testing.T) {
+			testCancelInferredDeletes(t, "testdata/deletes.opensearch.flow.yaml", []*testUser{required, optional})
 		})
 
 		t.Run("delete by query cancelled", func(t *testing.T) {
-			testDeleteByQueryCancelled(t, "testdata/truncate.opensearch.flow.yaml")
+			testDeleteByQueryCancelled(t, "testdata/deletes.opensearch.flow.yaml")
 		})
 	})
 
@@ -363,14 +363,14 @@ func (u testUser) withBundleCredentials(bundled []byte) ([]byte, error) {
 	return bundled, nil
 }
 
-// testTruncate drives the truncate-after-backfill fixture through flowYAML
+// testInferredDeletes drives the inferred deletes fixture through flowYAML
 // once as each user. The fixture stores ids 1-3, then re-stores only id 1
 // during a backfill. With the optional privileges, the standard-updates index
 // loses the documents published before the backfill, except id 99, which has
 // no publication time. With only the required privileges, which don't allow
 // refreshing the index, nothing is deleted. The delta-updates index always
 // keeps everything.
-func testTruncate(t *testing.T, flowYAML string, makeResourceFn func(string, bool) resource, users []*testUser) {
+func testInferredDeletes(t *testing.T, flowYAML string, makeResourceFn func(string, bool) resource, users []*testUser) {
 	t.Helper()
 	if boilerplate.RuntimeV1() {
 		t.Skip("backfill signals require runtime-next")
@@ -383,11 +383,11 @@ func testTruncate(t *testing.T, flowYAML string, makeResourceFn func(string, boo
 			t.Run(user.name, func(t *testing.T) {
 				var ctx = t.Context()
 				var want = map[string][]int64{
-					"truncate_standard": {1, 2, 3, 99},
-					"truncate_delta":    {1, 1, 2, 3, 99},
+					"deletes_standard": {1, 2, 3, 99},
+					"deletes_delta":    {1, 1, 2, 3, 99},
 				}
 				if user.hasOptional {
-					want["truncate_standard"] = []int64{1, 99}
+					want["deletes_standard"] = []int64{1, 99}
 				}
 				userBundled, err := user.withBundleCredentials(bundled)
 				require.NoError(t, err)
@@ -399,7 +399,7 @@ func testTruncate(t *testing.T, flowYAML string, makeResourceFn func(string, boo
 				// default of one replica, which a single node can't
 				// allocate, and the connector's stores wait for every copy
 				// of a shard.
-				for _, name := range []string{"truncate_standard", "truncate_delta"} {
+				for _, name := range []string{"deletes_standard", "deletes_delta"} {
 					var index = task.Resource(t, name)
 					require.NoError(t, admin.createIndex(ctx, index, nil, cfg.Advanced.Replicas, map[string]property{}))
 
@@ -417,7 +417,7 @@ func testTruncate(t *testing.T, flowYAML string, makeResourceFn func(string, boo
 				boilerplate.RunFlowctl(t, "raw", "preview-next",
 					"--name", task.Name,
 					"--source", task.SourcePath,
-					"--fixture", "testdata/truncate.fixture.json",
+					"--fixture", "testdata/deletes.fixture.json",
 					"--shards", "1",
 					"--timeout", "5m",
 				)
@@ -533,12 +533,12 @@ func startThrottledDelete(ctx context.Context, c *client, index string, group in
 	return started.Task, nil
 }
 
-// testCancelTruncations starts throttled deletes of an index tagged as this
-// materialization's truncation, as another materialization's truncation, and
-// as a customer's own delete, and checks as each user that cancelTruncations
-// cancels only the first. Without the optional privilege to cancel tasks, it
-// warns and leaves the delete running.
-func testCancelTruncations(t *testing.T, flowYAML string, users []*testUser) {
+// testCancelInferredDeletes starts throttled deletes of an index tagged as
+// this materialization's inferred deletes, as another materialization's
+// inferred deletes, and as a customer's own delete, and checks as each user
+// that cancelInferredDeletes cancels only the first. Without the optional
+// privilege to cancel tasks, it warns and leaves the delete running.
+func testCancelInferredDeletes(t *testing.T, flowYAML string, users []*testUser) {
 	t.Helper()
 	boilerplate.RunTestAllTasks(t, flowYAML, func(t *testing.T, bundled []byte, taskName string, cfg config) {
 		admin, err := cfg.toClient()
@@ -547,9 +547,9 @@ func testCancelTruncations(t *testing.T, flowYAML string, users []*testUser) {
 		require.NoError(t, err)
 		var isOpenSearch = info.isOpenSearch()
 
-		const index = "truncate_cancel"
-		var oursPrefix = truncationTagPrefix(taskName, index)
-		var theirsPrefix = truncationTagPrefix(taskName+"-other", index)
+		const index = "inferred_deletes_cancel"
+		var oursPrefix = inferredDeletesTagPrefix(taskName, index)
+		var theirsPrefix = inferredDeletesTagPrefix(taskName+"-other", index)
 		var ours = oursPrefix + "earlier-run"
 		var theirs = theirsPrefix + "earlier-run"
 		const customer = "customer-delete"
@@ -591,10 +591,10 @@ func testCancelTruncations(t *testing.T, flowYAML string, users []*testUser) {
 				hook := logtest.NewGlobal()
 				defer hook.Reset()
 				tr :=&transactor{client: c, materializationName: taskName, bindings: []binding{{index: index}}}
-				require.NoError(t, tr.cancelTruncations(ctx))
+				require.NoError(t, tr.cancelInferredDeletes(ctx))
 
 				if user.hasOptional {
-					require.Empty(t, truncationWarnings(hook))
+					require.Empty(t, inferredDeletesWarnings(hook))
 					require.Equal(t, map[string]string{theirsTask: theirs, customerTask: customer}, running(t))
 				} else {
 					// Elasticsearch names the privileges that grant the
@@ -604,7 +604,7 @@ func testCancelTruncations(t *testing.T, flowYAML string, users []*testUser) {
 					if isOpenSearch {
 						missing = "cluster:admin/tasks/cancel"
 					}
-					warnings := truncationWarnings(hook)
+					warnings := inferredDeletesWarnings(hook)
 					require.Len(t, warnings, 1)
 					require.Contains(t, warnings[0], missing)
 					require.Contains(t, running(t), oursTask)
@@ -614,9 +614,9 @@ func testCancelTruncations(t *testing.T, flowYAML string, users []*testUser) {
 	})
 }
 
-// truncationWarnings returns the messages of warnings logged about
-// truncations.
-func truncationWarnings(hook *logtest.Hook) []string {
+// inferredDeletesWarnings returns the messages of warnings logged about
+// inferred deletes.
+func inferredDeletesWarnings(hook *logtest.Hook) []string {
 	var out []string
 	for _, e := range hook.AllEntries() {
 		if e.Level == log.WarnLevel && strings.Contains(e.Message, "Inferred deletes of index") {
@@ -635,7 +635,7 @@ func testDeleteByQueryCancelled(t *testing.T, flowYAML string) {
 		c, err := cfg.toClient()
 		require.NoError(t, err)
 
-		const index = "truncate_cancelled"
+		const index = "inferred_deletes_cancelled"
 		const docs = 10
 
 		c.deleteIndex(ctx, index)

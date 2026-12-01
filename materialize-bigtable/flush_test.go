@@ -27,10 +27,10 @@ func TestFlushFeatureFlags(t *testing.T) {
 				bindings: []binding{
 					{path: []string{"standard"}, publishedAtField: "flow_published_at"},
 				},
-				truncateAfterBackfill: truncateAfterBackfill(flags),
+				inferredDeletesEnabled: inferredDeletesEnabled(flags),
 			}
 			require.NoError(t, tr.Flush(t.Context(), map[int]time.Time{0: boundary}))
-			require.Equal(t, tc.want, tr.truncations)
+			require.Equal(t, tc.want, tr.inferredDeletes)
 		})
 	}
 
@@ -42,10 +42,10 @@ func TestFlushFeatureFlags(t *testing.T) {
 				path:           []string{"no_published_at"},
 				publishedAtErr: boilerplate.ErrPublishedAtExcluded,
 			}},
-			truncateAfterBackfill: truncateAfterBackfill(flags),
+			inferredDeletesEnabled: inferredDeletesEnabled(flags),
 		}
 		require.NoError(t, tr.Flush(t.Context(), map[int]time.Time{0: boundary}))
-		require.Equal(t, map[int]time.Time{}, tr.truncations)
+		require.Equal(t, map[int]time.Time{}, tr.inferredDeletes)
 	})
 }
 

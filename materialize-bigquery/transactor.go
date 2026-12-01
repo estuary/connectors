@@ -38,11 +38,11 @@ type checkpointItem struct {
 	Bounds     []mergeBoundLiterals `json:",omitempty"`
 	SourceURIs []string             `json:",omitempty"`
 	JobPrefix  string               `json:",omitempty"`
-	// TruncateBefore is the boundary of a backfill that completed in the
-	// transaction. The entry's apply deletes the target's rows published
+	// InferredDeletesBefore is the boundary of a backfill that completed in
+	// the transaction. The entry's apply deletes the target's rows published
 	// before it, after the entry's stores. It is omitted when unset, so
 	// that the entry stays readable by a connector build without it.
-	TruncateBefore *time.Time `json:",omitempty"`
+	InferredDeletesBefore *time.Time `json:"TruncateBefore,omitempty"`
 
 	// round is the transaction round this session staged the entry in, for
 	// attributing its commit's row stats. Recovered and peer entries are
@@ -151,12 +151,12 @@ type transactor struct {
 	cp           checkpoints
 	primaryShard bool
 	rangeKey     string
-	// truncateAfterBackfill permits deleting the rows published before a
+	// inferredDeletesEnabled permits deleting the rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a backfill that
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a backfill that
 	// completed in the current transaction, for staging by Store.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 
 	objAndArrayAsJson       bool
 	loggedStorageApiMessage bool
@@ -205,21 +205,21 @@ func prepareNewTransactor(
 		}
 
 		t := &transactor{
-			runtimeCheckpoint:     fence.Checkpoint,
-			materializationName:   materializationName,
-			cfg:                   cfg,
-			dialect:               ep.Dialect,
-			templates:             templates,
-			objAndArrayAsJson:     featureFlags["objects_and_arrays_as_json"],
-			skipCleanup:           featureFlags["skip_cleanup"],
-			client:                client,
-			be:                    be,
-			cp:                    make(checkpoints),
-			primaryShard:          primaryShard,
-			rangeKey:              fmt.Sprintf("%08x-%08x", keyBegin, keyEnd),
-			truncateAfterBackfill: sql.TruncateAfterBackfill(featureFlags),
-			loadFiles:             boilerplate.NewStagedFiles(stagedFileClient{}, bucket, writer.DefaultJsonFileSizeLimit, cfg.effectiveBucketPath(), false, false),
-			storeFiles:            boilerplate.NewStagedFiles(stagedFileClient{}, bucket, writer.DefaultJsonFileSizeLimit, cfg.effectiveBucketPath(), true, false),
+			runtimeCheckpoint:      fence.Checkpoint,
+			materializationName:    materializationName,
+			cfg:                    cfg,
+			dialect:                ep.Dialect,
+			templates:              templates,
+			objAndArrayAsJson:      featureFlags["objects_and_arrays_as_json"],
+			skipCleanup:            featureFlags["skip_cleanup"],
+			client:                 client,
+			be:                     be,
+			cp:                     make(checkpoints),
+			primaryShard:           primaryShard,
+			rangeKey:               fmt.Sprintf("%08x-%08x", keyBegin, keyEnd),
+			inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
+			loadFiles:              boilerplate.NewStagedFiles(stagedFileClient{}, bucket, writer.DefaultJsonFileSizeLimit, cfg.effectiveBucketPath(), false, false),
+			storeFiles:             boilerplate.NewStagedFiles(stagedFileClient{}, bucket, writer.DefaultJsonFileSizeLimit, cfg.effectiveBucketPath(), true, false),
 		}
 
 		for _, binding := range bindings {
@@ -280,7 +280,7 @@ func (t *transactor) addBinding(target sql.Table, fieldSchemas map[string]*bigqu
 	}
 
 	if col, err := target.PublishedAtColumn(); err == nil {
-		b.truncateSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < %%s;", target.Identifier, col.Identifier)
+		b.inferredDeletesSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < %%s;", target.Identifier, col.Identifier)
 	}
 
 	for _, m := range []struct {
@@ -598,14 +598,14 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		b.storeMergeBounds.Reset()
 	}
 
-	for binding, boundary := range t.truncations {
+	for binding, boundary := range t.inferredDeletes {
 		var b = t.bindings[binding]
 		if t.cp[b.target.StateKey][t.rangeKey] == nil {
 			t.cp.add(b.target.StateKey, t.rangeKey, &checkpointItem{JobPrefix: uuid.NewString(), round: it.Round})
 		}
-		t.cp[b.target.StateKey][t.rangeKey].TruncateBefore = &boundary
+		t.cp[b.target.StateKey][t.rangeKey].InferredDeletesBefore = &boundary
 	}
-	t.truncations = nil
+	t.inferredDeletes = nil
 
 	return func(ctx context.Context, runtimeCheckpoint *protocol.Checkpoint) (*pf.ConnectorState, m.OpFuture) {
 		// Record this shard's entries, which sit under its range key: range
@@ -661,7 +661,7 @@ func (t *transactor) mergePeerStatePatches(patches []json.RawMessage) error {
 // Flush records completed backfills on the primary only, since every shard
 // receives the same completions and only the primary applies staged work.
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.truncations = make(map[int]time.Time, len(completes))
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
 	if !t.primaryShard {
 		return nil
 	}
@@ -669,19 +669,19 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 		var b = t.bindings[binding]
 		if b.target.DeltaUpdates {
 			continue
-		} else if !t.truncateAfterBackfill {
+		} else if !t.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
 			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
-		if b.truncateSQL == "" {
+		if b.inferredDeletesSQL == "" {
 			var _, reason = b.target.PublishedAtColumn()
 			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
 			continue
 		}
-		t.truncations[binding] = boundary
+		t.inferredDeletes[binding] = boundary
 	}
 	return nil
 }
@@ -760,12 +760,12 @@ func (t *transactor) acknowledgeApply(ctx context.Context, shouldProcess func(st
 			var coalesce []*checkpointItem
 			var coalescedURIs []string
 			var sourceURIs []string
-			var truncateBefore *time.Time
-			var truncateJobPrefix string
+			var inferredDeletesBefore *time.Time
+			var inferredDeletesJobPrefix string
 			for _, e := range items {
 				sourceURIs = append(sourceURIs, e.item.SourceURIs...)
-				if e.item.TruncateBefore != nil && (truncateBefore == nil || e.item.TruncateBefore.After(*truncateBefore)) {
-					truncateBefore, truncateJobPrefix = e.item.TruncateBefore, e.item.JobPrefix
+				if e.item.InferredDeletesBefore != nil && (inferredDeletesBefore == nil || e.item.InferredDeletesBefore.After(*inferredDeletesBefore)) {
+					inferredDeletesBefore, inferredDeletesJobPrefix = e.item.InferredDeletesBefore, e.item.JobPrefix
 				}
 				if e.item.Query == "" {
 					coalesce = append(coalesce, e.item)
@@ -786,7 +786,7 @@ func (t *transactor) acknowledgeApply(ctx context.Context, shouldProcess func(st
 				}).Debug("acknowledge legacy query executed")
 			}
 
-			// A truncation-only entry stages no files.
+			// An entry with only inferred deletes stages no files.
 			var stats = m.TotalRowStats(0)
 			if len(coalescedURIs) > 0 {
 				query := b.storeInsertSQL
@@ -809,25 +809,26 @@ func (t *transactor) acknowledgeApply(ctx context.Context, shouldProcess func(st
 				}).Debug("acknowledge query executed")
 			}
 
-			// The truncation runs after the stores, so that it keeps the rows
-			// they just wrote, which were published after the boundary.
-			if truncateBefore == nil {
+			// The inferred deletes run after the stores, so that they keep the
+			// rows the stores just wrote, which were published after the
+			// boundary.
+			if inferredDeletesBefore == nil {
 				// Pass.
-			} else if b.truncateSQL == "" {
+			} else if b.inferredDeletesSQL == "" {
 				var _, reason = b.target.PublishedAtColumn()
 				log.WithFields(log.Fields{
 					"table":    b.target.Identifier,
-					"boundary": *truncateBefore,
+					"boundary": *inferredDeletesBefore,
 					"reason":   reason.Error(),
 				}).Warn("skipping staged inferred deletes because the binding no longer supports them")
-			} else if stat, err := t.client.queryIdempotent(groupCtx, nil, fmt.Sprintf(b.truncateSQL, timestampLiteral(*truncateBefore)), truncateJobPrefix+"-truncate", nil, ""); err != nil {
+			} else if stat, err := t.client.queryIdempotent(groupCtx, nil, fmt.Sprintf(b.inferredDeletesSQL, timestampLiteral(*inferredDeletesBefore)), inferredDeletesJobPrefix+"-truncate", nil, ""); err != nil {
 				return fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
 			} else {
 				var n = dmlRowStats(stat).Deleted
 				stats = stats.WithTruncated(n)
 				log.WithFields(log.Fields{
 					"table":    b.target.Identifier,
-					"boundary": *truncateBefore,
+					"boundary": *inferredDeletesBefore,
 					"deleted":  n,
 				}).Info("applied inferred deletes")
 			}

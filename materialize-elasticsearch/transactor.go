@@ -81,12 +81,12 @@ type transactor struct {
 	// Used to correlate the binding number for loaded documents from Elasticsearch.
 	indexToBinding map[string]int
 
-	// truncateAfterBackfill permits deleting the documents published before a
+	// inferredDeletesEnabled permits deleting the documents published before a
 	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a completed
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a completed
 	// backfill, for deletion after this transaction's stores.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 }
 
 func (t *transactor) RecoverCheckpoint(ctx context.Context, spec pf.MaterializationSpec, range_ pf.RangeSpec) (m.RuntimeCheckpoint, error) {
@@ -95,12 +95,12 @@ func (t *transactor) RecoverCheckpoint(ctx context.Context, spec pf.Materializat
 func (t *transactor) UnmarshalState(state json.RawMessage) error { return nil }
 
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.truncations = make(map[int]time.Time, len(completes))
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
 	for idx, boundary := range completes {
 		b := t.bindings[idx]
 		if b.deltaUpdates {
 			continue
-		} else if !t.truncateAfterBackfill {
+		} else if !t.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"index":    b.index,
 				"boundary": boundary,
@@ -110,7 +110,7 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			t.be.Warn(b.index, fmt.Sprintf("Inferred deletes were not applied to index %q because %s.", b.index, b.publishedAtFieldErr))
 			continue
 		}
-		t.truncations[idx] = boundary
+		t.inferredDeletes[idx] = boundary
 	}
 	return nil
 }
@@ -331,12 +331,12 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		return nil, err
 	}
 
-	// Truncations run after the stores, so deleteBefore's query sees each
+	// Inferred deletes run after the stores, so deleteBefore's query sees each
 	// document's post-store publication time and doesn't delete one this
 	// transaction just refreshed.
-	for idx, boundary := range t.truncations {
+	for idx, boundary := range t.inferredDeletes {
 		b := t.bindings[idx]
-		deleted, err := t.client.deleteBefore(ctx, b.index, b.publishedAtField, boundary, truncationTagPrefix(t.materializationName, b.index), t.isServerless)
+		deleted, err := t.client.deleteBefore(ctx, b.index, b.publishedAtField, boundary, inferredDeletesTagPrefix(t.materializationName, b.index), t.isServerless)
 		if isForbidden(err) {
 			t.be.Warn(b.index, fmt.Sprintf("Inferred deletes were not applied to index %q because the credentials lack the privileges to do so: %s.", b.index, err))
 			continue
@@ -350,30 +350,30 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		}).Info("applied inferred deletes")
 		t.be.ReportRowStats(it.Round, b.path, m.ExactRowStats(0, 0, 0).WithTruncated(deleted))
 	}
-	clear(t.truncations)
+	clear(t.inferredDeletes)
 
 	return nil, nil
 }
 
 func (t *transactor) Destroy() {}
 
-// truncationTagPrefix is the prefix of the X-Opaque-Id that tags the delete by
-// query tasks of materializationName truncating index. Elasticsearch copies
-// the header onto the task, where listing tasks reports it. Neither name can
-// contain a colon, so the prefix of one materialization and index is never a
-// prefix of another's.
-func truncationTagPrefix(materializationName string, index string) string {
+// inferredDeletesTagPrefix is the prefix of the X-Opaque-Id that tags the
+// delete by query tasks of materializationName applying inferred deletes to
+// index. Elasticsearch copies the header onto the task, where listing tasks
+// reports it. Neither name can contain a colon, so the prefix of one
+// materialization and index is never a prefix of another's.
+func inferredDeletesTagPrefix(materializationName string, index string) string {
 	return fmt.Sprintf("estuary-truncate:%s:%s:", materializationName, index)
 }
 
-// cancelTruncations cancels this materialization's deletes of documents
+// cancelInferredDeletes cancels this materialization's deletes of documents
 // published before a completed backfill that may still be running from an
 // earlier transaction attempt. It returns an error if they can't be listed.
 // Failing to cancel one is reported as a warning.
-func (t *transactor) cancelTruncations(ctx context.Context) error {
+func (t *transactor) cancelInferredDeletes(ctx context.Context) error {
 	prefixes := make([]string, 0, len(t.bindings))
 	for _, b := range t.bindings {
-		prefixes = append(prefixes, truncationTagPrefix(t.materializationName, b.index))
+		prefixes = append(prefixes, inferredDeletesTagPrefix(t.materializationName, b.index))
 	}
 
 	var running map[string]string
@@ -389,7 +389,7 @@ func (t *transactor) cancelTruncations(ctx context.Context) error {
 	for taskID, tag := range running {
 		var index string
 		for _, b := range t.bindings {
-			if strings.HasPrefix(tag, truncationTagPrefix(t.materializationName, b.index)) {
+			if strings.HasPrefix(tag, inferredDeletesTagPrefix(t.materializationName, b.index)) {
 				index = b.index
 				break
 			}

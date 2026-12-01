@@ -24,11 +24,11 @@ func TestFlushFeatureFlags(t *testing.T) {
 		t.Run(tc.flags, func(t *testing.T) {
 			var flags = common.ResolveFlags(tc.flags, featureFlagDefaults, common.CreatedAt{})
 			var d = &transactor{
-				bindings:              []*binding{{path: []string{"db", "standard"}}, {path: []string{"db", "delta"}, deltaUpdates: true}},
-				truncateAfterBackfill: flags["inferred_deletes"],
+				bindings:               []*binding{{path: []string{"db", "standard"}}, {path: []string{"db", "delta"}, deltaUpdates: true}},
+				inferredDeletesEnabled: flags["inferred_deletes"],
 			}
 			require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: boundary, 1: boundary}))
-			require.Equal(t, tc.want, d.truncations)
+			require.Equal(t, tc.want, d.inferredDeletes)
 		})
 	}
 }
