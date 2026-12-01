@@ -27,7 +27,7 @@ You'll need a Supabase PostgreSQL database setup with the following:
     * If you wish to run multiple captures from the same database, each must have its own slot.
     You can create these slots yourself, or by specifying a name other than the default in the advanced [configuration](./PostgreSQL.md#configuration).
 * A [publication](https://www.postgresql.org/docs/current/sql-createpublication.html). This represents the set of tables for which change events will be reported.
-    * In more restricted setups, this must be created manually, but can be created automatically if the connector has suitable permissions.
+    * This must be created manually; the connector doesn't create it. If the capture user owns both the publication and a captured table, the connector adds that table to the publication automatically.
 * A watermarks table. The watermarks table is a small “scratch space” to which the connector occasionally writes a small amount of data to ensure accuracy when backfilling preexisting table contents.
     * In more restricted setups, this must be created manually, but can be created automatically if the connector has suitable permissions.
 
