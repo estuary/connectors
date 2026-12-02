@@ -263,12 +263,10 @@ func TestValidatePartitionBy(t *testing.T) {
 }
 
 func TestApplyPartitionByBackfillRecreates(t *testing.T) {
-	if testing.Short() {
-		t.Skip()
-	}
-	ensureDockerUp(t)
+	forEachServer(t, testApplyPartitionByBackfillRecreates)
+}
 
-	var cfg = testConfig()
+func testApplyPartitionByBackfillRecreates(t *testing.T, cfg config) {
 	var ctx = t.Context()
 	var dialect = clickHouseDialect(cfg.Database)
 	var tableName = "test_apply_partition_by"
@@ -381,12 +379,10 @@ func TestPartitionByDataPath(t *testing.T) {
 // everything -- so recovery must discard them and re-create the store table
 // rather than crash-looping on the move.
 func TestRecoveryAfterPartitionChangingBackfill(t *testing.T) {
-	if testing.Short() {
-		t.Skip()
-	}
-	ensureDockerUp(t)
+	forEachServer(t, testRecoveryAfterPartitionChangingBackfill)
+}
 
-	var cfg = testConfig()
+func testRecoveryAfterPartitionChangingBackfill(t *testing.T, cfg config) {
 	var ctx = t.Context()
 	var dialect = clickHouseDialect(cfg.Database)
 	var tpls = renderTemplates(dialect, cfg.HardDelete)
@@ -538,12 +534,10 @@ func TestAlterTableRejectsPartitionKeyColumnMigration(t *testing.T) {
 // which happens when a backfill re-creates the target with a different
 // partition_by. Without re-creation every MOVE PARTITION would fail.
 func TestStoreTablePartitionDrift(t *testing.T) {
-	if testing.Short() {
-		t.Skip()
-	}
-	ensureDockerUp(t)
+	forEachServer(t, testStoreTablePartitionDrift)
+}
 
-	var cfg = testConfig()
+func testStoreTablePartitionDrift(t *testing.T, cfg config) {
 	var ctx = t.Context()
 	var dialect = clickHouseDialect(cfg.Database)
 	var tpls = renderTemplates(dialect, cfg.HardDelete)

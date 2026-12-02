@@ -1,5 +1,5 @@
 services:
-  db:
+  db: &clickhouse
     image: 'clickhouse/clickhouse-server:25.8'
     platform: linux/amd64
     environment:
@@ -19,6 +19,13 @@ services:
     ports:
       - "9900:9000"
       - "8123:8123"
+
+  # ClickHouse 26.5 changed how the server renders sorting and partition keys.
+  db-26:
+    <<: *clickhouse
+    image: 'clickhouse/clickhouse-server:26.6'
+    ports:
+      - "9901:9000"
 
 networks:
   flow-test:
