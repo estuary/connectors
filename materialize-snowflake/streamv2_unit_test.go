@@ -248,20 +248,18 @@ func TestStreamV2DropChannel(t *testing.T) {
 	require.Equal(t, int64(1), soleCheckpointItem(t, entries, 0).Routed)
 }
 
-// TestStreamV2RejectsForeignTask covers, without credentials, the rejection of a
-// table another task already streams into. A backfill truncates the table, so a
-// second task on it would silently wipe the first's rows while the first's channels
-// and tokens stand; the listing of the pipe's channels is what reveals the first task
-// before the second opens anything.
-func TestStreamV2RejectsForeignTask(t *testing.T) {
+// TestStreamV2TwoTasksShareATable covers, without credentials, two tasks streaming
+// into one table. Each task's channel names carry the task, so a session opens,
+// recovers from and sweeps only the channels its own task derived.
+func TestStreamV2TwoTasksShareATable(t *testing.T) {
 	var ctx = context.Background()
 	t.Setenv("FAKE_SNOWPIPE_STATE", filepath.Join(t.TempDir(), "channels.json"))
 
 	var fullRange = streamV2Range{keyEnd: math.MaxUint32}
-	var foreignChannel = streamV2FormatChannelName("other/task", 0, fullRange, "theirs.v1")
+	var deletedTaskChannel = streamV2FormatChannelName("deleted/task", 0, fullRange, "theirs.v1")
 	var unattributable = "someone_elses_channel"
 
-	var newSession = func(t *testing.T, task string) *streamV2Manager {
+	var newSession = func(t *testing.T, task string, prior streamV2Checkpoint) *streamV2Manager {
 		var m = singleChannelLayout(newFakeStreamV2Manager(t, ctx, &config{Credentials: &snowflake_auth.CredentialConfig{}}, task,
 			&pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32}))
 		m.addBinding("DB", "SCH", "TBL", sql.Table{
@@ -269,40 +267,54 @@ func TestStreamV2RejectsForeignTask(t *testing.T) {
 			Identifier: "TBL",
 			Keys:       []sql.Column{{Identifier: `KEY`}},
 			Values:     []sql.Column{{Identifier: `VAL`}},
-			StateKey:   "mine.v1",
-		}, nil)
+			StateKey:   "shared.v1",
+		}, prior)
 		return m
 	}
 
-	// A channel of no v2 shape is another high-performance client's. The connector
-	// cannot attribute it, so it is left alone and the table is accepted.
+	// The table already holds a committed channel of a task that no longer exists,
+	// and a channel of no v2 shape.
 	require.NoError(t, os.WriteFile(os.Getenv("FAKE_SNOWPIPE_STATE"),
-		fmt.Appendf(nil, `{"committed":{%q:"1"},"errors":{}}`, unattributable), 0o644))
-	var alone = newSession(t, "test/task")
-	require.NoError(t, testWriteRow(ctx, alone, 0, []any{"k", "v"}))
-	_, err := alone.flush(ctx)
-	require.NoError(t, err)
+		fmt.Appendf(nil, `{"committed":{%q:"1",%q:"3"},"errors":{}}`, unattributable, deletedTaskChannel), 0o644))
 
-	// The other task's committed channel joins the pipe. The next session of this
-	// task is rejected before it opens a channel, naming the other task and both
-	// remedies, and appending nothing.
-	require.NoError(t, os.WriteFile(os.Getenv("FAKE_SNOWPIPE_STATE"),
-		fmt.Appendf(nil, `{"committed":{%q:"1",%q:"3"},"errors":{}}`, unattributable, foreignChannel), 0o644))
-	var rejected = newSession(t, "test/task")
-	err = testWriteRow(ctx, rejected, 0, []any{"k", "v"})
-	require.ErrorContains(t, err, sanitizeAndAppendHash("other/task"))
-	require.ErrorContains(t, err, foreignChannel)
-	require.ErrorContains(t, err, "always_drop_tables_on_backfill")
-	require.NotContains(t, err.Error(), unattributable)
-	require.Empty(t, rejected.bindings[0].activeChannels)
+	// Each task commits a different count of documents through a channel of its own.
+	var checkpoints = make(map[string]streamV2Checkpoint)
+	var channels = make(map[string]string)
+	for task, rows := range map[string]int{"test/first": 2, "test/second": 5} {
+		var m = newSession(t, task, nil)
+		for i := range rows {
+			require.NoError(t, testWriteRow(ctx, m, 0, []any{"k", i}))
+		}
+		require.Zero(t, m.bindings[0].activeChannels[0].progress.committed)
+		entries, err := m.flush(ctx)
+		require.NoError(t, err)
+		var item = soleCheckpointItem(t, entries, 0)
+		require.Equal(t, int64(rows), item.Routed)
+		checkpoints[task], channels[task] = entries[0], item.ChannelName
+	}
+	require.NotEqual(t, channels["test/first"], channels["test/second"])
 
+	// Neither task dropped a channel that is not its own.
 	names, err := fakeSnowpipeChannels()
 	require.NoError(t, err)
-	require.ElementsMatch(t, []string{unattributable, foreignChannel}, names)
+	require.ElementsMatch(t, []string{unattributable, deletedTaskChannel, channels["test/first"], channels["test/second"]}, names)
 
-	// The other task itself is not rejected by its own channel.
-	var owner = newSession(t, "other/task")
-	require.NoError(t, testWriteRow(ctx, owner, 0, []any{"k", "v"}))
+	// Each task's next session reopens its own channel at its own committed offset.
+	for task, rows := range map[string]int{"test/first": 2, "test/second": 5} {
+		var m = newSession(t, task, checkpoints[task])
+		require.NoError(t, testWriteRow(ctx, m, 0, []any{"k", rows}))
+		require.Len(t, m.bindings[0].activeChannels, 1)
+		require.Equal(t, channels[task], m.bindings[0].activeChannels[0].channelName)
+		require.Equal(t, int64(rows), m.bindings[0].activeChannels[0].progress.committed)
+
+		entries, err := m.flush(ctx)
+		require.NoError(t, err)
+		require.Equal(t, int64(rows+1), soleCheckpointItem(t, entries, 0).Routed)
+	}
+
+	names, err = fakeSnowpipeChannels()
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{unattributable, deletedTaskChannel, channels["test/first"], channels["test/second"]}, names)
 }
 
 // TestStreamV2SweepsBackfilledChannels covers, without credentials, the sweep of the

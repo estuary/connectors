@@ -1,5 +1,13 @@
 # materialize-snowflake
 
+## 2026-12-02
+
+### Changed
+- Two tasks can now stream into the same table with high-performance Snowpipe
+  Streaming (`snowpipe_streaming_v2`). Before, the second task to write the
+  table failed with "Two tasks may not stream into one table". Channels left
+  on a table by a deleted or renamed task no longer cause that failure either.
+
 ## 2026-12-01
 
 ### Changed
