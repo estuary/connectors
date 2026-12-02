@@ -45,6 +45,7 @@ workflows:
         - 'actions/checkout@v5.1.0'
         - 'aquasecurity/setup-trivy@v0.3.1'
         - 'docker/login-action@v4.8.0'
+    '.github/workflows/lockfile-policy-test.yaml': []
     '.github/workflows/python.yaml':
         - 'actions/checkout@v4.4.0'
         - 'actions/download-artifact@v4.3.0'
