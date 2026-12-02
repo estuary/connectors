@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"strings"
 	"testing"
 
@@ -107,10 +108,7 @@ func TestQueryHistoryFetch(t *testing.T) {
 }
 
 func withoutKeys(fields log.Fields, keys ...string) log.Fields {
-	var out = make(log.Fields)
-	for k, v := range fields {
-		out[k] = v
-	}
+	var out = maps.Clone(fields)
 	for _, k := range keys {
 		delete(out, k)
 	}

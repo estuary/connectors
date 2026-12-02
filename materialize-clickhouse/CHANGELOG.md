@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-02
+
+### Added
+- Load, store and commit queries that run for at least five seconds are
+  logged as `query profile` lines with their `system.query_log` metrics, such
+  as rows and bytes read, memory, parts and marks read and CPU and IO wait,
+  and each table's engine, keys, size, parts and pending mutations on its
+  first slow query.
+
 ## 2026-11-30
 
 ### Changed

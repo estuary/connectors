@@ -66,6 +66,18 @@ func (t *transactor) execTraced(ctx context.Context, conn chdriver.Conn, b *bind
 	return err
 }
 
+// prepareBatchTraced prepares an insert of rows into a table of the binding.
+// The caller finishes the returned trace once it has sent the batch.
+func (t *transactor) prepareBatchTraced(ctx context.Context, conn chdriver.Conn, binding int, kind, query string, rows int) (chdriver.Batch, *boilerplate.QueryTrace, error) {
+	var queryCtx, trace = t.profiler.Trace(ctx, binding, kind)
+	trace.Set("rows", rows)
+	batch, err := conn.PrepareBatch(queryCtx, query)
+	if err != nil {
+		trace.Finish(err)
+	}
+	return batch, trace, err
+}
+
 func (h *queryHistory) Fetch(ctx context.Context, ids []string) (map[string]log.Fields, error) {
 	if h.cluster != "" {
 		var out, err = h.fetch(ctx, fmt.Sprintf("clusterAllReplicas('%s', system.query_log)", h.cluster), ids)
@@ -193,22 +205,9 @@ func isException(err error, codes ...chproto.Error) bool {
 // tables, the user may only have those of system.tables.
 func newTableContext(conn chdriver.Conn, tables []string) boilerplate.TableContext {
 	return func(ctx context.Context, binding int) (log.Fields, error) {
-		var out = make(log.Fields)
-		var errs []error
-
-		table, err := describeTable(ctx, conn, tables[binding])
-		if len(table) > 0 {
-			out["table"] = table
-		}
-		errs = append(errs, err)
-
-		warehouse, err := describeServer(ctx, conn)
-		if len(warehouse) > 0 {
-			out["warehouse"] = warehouse
-		}
-		errs = append(errs, err)
-
-		return out, errors.Join(errs...)
+		table, tableErr := describeTable(ctx, conn, tables[binding])
+		server, serverErr := describeServer(ctx, conn)
+		return boilerplate.TableContextFields(table, server), errors.Join(tableErr, serverErr)
 	}
 }
 

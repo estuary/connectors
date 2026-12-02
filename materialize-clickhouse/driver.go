@@ -663,12 +663,7 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 			var chBatch chdriver.Batch
 			var trace *boilerplate.QueryTrace
 			if err := idempotentRetry.Do(ctx, "preparing load batch", func(ctx context.Context) (err error) {
-				var queryCtx context.Context
-				queryCtx, trace = t.profiler.Trace(ctx, lastBinding, "loadKeys")
-				trace.Set("rows", len(items))
-				if chBatch, err = t.load.conn.PrepareBatch(queryCtx, t.bindings[lastBinding].load.insertSQL); err != nil {
-					trace.Finish(err)
-				}
+				chBatch, trace, err = t.prepareBatchTraced(ctx, t.load.conn, lastBinding, "loadKeys", t.bindings[lastBinding].load.insertSQL, len(items))
 				return err
 			}); err != nil {
 				return fmt.Errorf("preparing load batch for %s: %w", t.bindings[lastBinding].target.Identifier, err)
@@ -865,12 +860,7 @@ func (t *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 		var chBatch chdriver.Batch
 		var trace *boilerplate.QueryTrace
 		if err := idempotentRetry.Do(ctx, "preparing store batch", func(ctx context.Context) (err error) {
-			var queryCtx context.Context
-			queryCtx, trace = t.profiler.Trace(ctx, lastBinding, "insert")
-			trace.Set("rows", len(batch))
-			if chBatch, err = t.store.conn.PrepareBatch(queryCtx, t.bindings[lastBinding].store.insertSQL); err != nil {
-				trace.Finish(err)
-			}
+			chBatch, trace, err = t.prepareBatchTraced(ctx, t.store.conn, lastBinding, "insert", t.bindings[lastBinding].store.insertSQL, len(batch))
 			return err
 		}); err != nil {
 			return fmt.Errorf("preparing store batch for %s: %w", t.bindings[lastBinding].target.Identifier, err)
