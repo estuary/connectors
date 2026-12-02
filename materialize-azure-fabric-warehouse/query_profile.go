@@ -52,6 +52,29 @@ func labelQuery(trace *boilerplate.QueryTrace, query string) string {
 	return strings.TrimRight(query, "; \t\n") + "\nOPTION (LABEL = '" + label + "');"
 }
 
+// execTraced runs a query of the binding in the transaction, profiled as the
+// binding's. A DROP TABLE takes no label, so it's profiled without its query
+// insights.
+func execTraced(ctx context.Context, txn *stdsql.Tx, profile *boilerplate.QueryProfile, binding int, query string) (stdsql.Result, error) {
+	var kind = boilerplate.StatementKind(query)
+	var _, trace = profile.Trace(ctx, binding, kind)
+	if kind != "drop" {
+		query = labelQuery(trace, query)
+	}
+	res, err := txn.ExecContext(ctx, query)
+	trace.Finish(err)
+	return res, err
+}
+
+// commitTraced commits the transaction, profiled as a query of no binding.
+// A COMMIT takes no label either.
+func commitTraced(ctx context.Context, txn *stdsql.Tx, profiler *boilerplate.QueryProfiler) error {
+	var _, trace = profiler.Trace(ctx, -1, "commit")
+	var err = txn.Commit()
+	trace.Finish(err)
+	return err
+}
+
 func (h *queryHistory) Fetch(ctx context.Context, ids []string) (map[string]log.Fields, error) {
 	db, err := h.cfg.db()
 	if err != nil {
@@ -146,22 +169,9 @@ func newTableContext(cfg config, locations []sql.InfoTableLocation) boilerplate.
 		}
 		defer db.Close()
 
-		var out = make(log.Fields)
-		var errs []error
-
-		table, err := describeTable(ctx, db, locations[binding])
-		if len(table) > 0 {
-			out["table"] = table
-		}
-		errs = append(errs, err)
-
-		warehouse, err := describeWarehouse(ctx, db)
-		if len(warehouse) > 0 {
-			out["warehouse"] = warehouse
-		}
-		errs = append(errs, err)
-
-		return out, errors.Join(errs...)
+		table, tableErr := describeTable(ctx, db, locations[binding])
+		warehouse, warehouseErr := describeWarehouse(ctx, db)
+		return boilerplate.TableContextFields(table, warehouse), errors.Join(tableErr, warehouseErr)
 	}
 }
 

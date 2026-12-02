@@ -2,7 +2,6 @@ package connector
 
 import (
 	"context"
-	stdsql "database/sql"
 	"fmt"
 	"strings"
 	"text/template"
@@ -228,7 +227,7 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		var createQuery strings.Builder
 		if err := t.templates.createLoadTable.Execute(&createQuery, params); err != nil {
 			return fmt.Errorf("rendering create load table: %w", err)
-		} else if _, err := execTraced(ctx, txn, profile, idx, "copy", createQuery.String()); err != nil {
+		} else if _, err := execTraced(ctx, txn, profile, idx, createQuery.String()); err != nil {
 			log.WithField(
 				"query", redactedQuery(createQuery, t.cfg.StorageAccountKey),
 			).Error("create load table query failed")
@@ -407,12 +406,12 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 				// Statements run one per Exec: go-mssqldb sums the row counts of
 				// every statement in a batch, which would fold the staging load
 				// into the count of target rows affected.
-				exec := func(tpl *template.Template, name, kind string) (int64, error) {
+				exec := func(tpl *template.Template, name string) (int64, error) {
 					var query strings.Builder
 					if err := tpl.Execute(&query, params); err != nil {
 						return 0, err
 					}
-					res, err := execTraced(ctx, txn, profile, idx, kind, query.String())
+					res, err := execTraced(ctx, txn, profile, idx, query.String())
 					if err != nil {
 						log.WithField(
 							"query", redactedQuery(query, t.cfg.StorageAccountKey),
@@ -428,34 +427,28 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 				if !b.store.mustMerge && !b.hasBinaryColumns {
 					// All values are new and need no conversion, so the data can
 					// be loaded directly into the target table.
-					if n, err := exec(t.templates.storeCopyIntoDirectQuery, "copy into", "copy"); err != nil {
+					if n, err := exec(t.templates.storeCopyIntoDirectQuery, "copy into"); err != nil {
 						return err
 					} else {
 						bindingAffected += n
 					}
 				} else {
-					if _, err := exec(t.templates.createStoreTable, "create store table", "copy"); err != nil {
+					if _, err := exec(t.templates.createStoreTable, "create store table"); err != nil {
 						return err
 					}
 					if b.store.mustMerge {
-						if n, err := exec(t.templates.storeDeleteQuery, "delete", "delete"); err != nil {
+						if n, err := exec(t.templates.storeDeleteQuery, "delete"); err != nil {
 							return err
 						} else {
 							bindingAffected += n
 						}
 					}
-					if n, err := exec(t.templates.storeInsertQuery, "insert", "insert"); err != nil {
+					if n, err := exec(t.templates.storeInsertQuery, "insert"); err != nil {
+						return err
+					} else if _, err := exec(t.templates.dropStoreTable, "drop store table"); err != nil {
 						return err
 					} else {
 						bindingAffected += n
-					}
-
-					// A DROP TABLE can't be labelled, so it isn't profiled.
-					var dropQuery strings.Builder
-					if err := t.templates.dropStoreTable.Execute(&dropQuery, params); err != nil {
-						return err
-					} else if _, err := txn.ExecContext(ctx, dropQuery.String()); err != nil {
-						return fmt.Errorf("executing store drop store table query for binding[%d]: %w", idx, err)
 					}
 				}
 				t.be.FinishedResourceCommit(b.target.Path)
@@ -476,7 +469,7 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 				}); err != nil {
 					return fmt.Errorf("evaluating inferred deletes query for %s: %w", b.target.Identifier, err)
 				}
-				res, err := execTraced(ctx, txn, t.profiler.NewProfile(), binding, "delete", query.String())
+				res, err := execTraced(ctx, txn, t.profiler.NewProfile(), binding, query.String())
 				if err != nil {
 					log.WithField("query", redactedQuery(query, t.cfg.StorageAccountKey)).Error("inferred deletes query failed")
 					return fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
@@ -532,24 +525,6 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 
 func (t *transactor) Destroy() {
 	t.profiler.Stop()
-}
-
-// commitTraced commits the transaction, profiled as a query of no binding.
-// Query insights can't be asked for it: a COMMIT takes no label.
-func commitTraced(ctx context.Context, txn *stdsql.Tx, profiler *boilerplate.QueryProfiler) error {
-	var _, trace = profiler.Trace(ctx, -1, "commit")
-	var err = txn.Commit()
-	trace.Finish(err)
-	return err
-}
-
-// execTraced runs a query of the binding in the transaction, profiled as the
-// binding's.
-func execTraced(ctx context.Context, txn *stdsql.Tx, profile *boilerplate.QueryProfile, binding int, kind, query string) (stdsql.Result, error) {
-	var _, trace = profile.Trace(ctx, binding, kind)
-	res, err := txn.ExecContext(ctx, labelQuery(trace, query))
-	trace.Finish(err)
-	return res, err
 }
 
 func redactedQuery(query strings.Builder, storageAccountKey string) string {
