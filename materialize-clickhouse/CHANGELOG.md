@@ -9,6 +9,9 @@
   and each table's engine, keys, size, parts and pending mutations on its
   first slow query.
 
+### Fixed
+- Materializing into a table with a single key field no longer fails on ClickHouse 26.5 and later.
+
 ## 2026-11-30
 
 ### Changed
