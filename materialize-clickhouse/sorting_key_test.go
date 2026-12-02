@@ -72,6 +72,7 @@ func TestCheckSortingKey(t *testing.T) {
 		{name: "quoted name with a space", want: []string{"Contract Code"}, meta: tableKeyMeta{replacing, "`Contract Code`"}, exists: true},
 		{name: "parenthesized single key", want: []string{"id"}, meta: tableKeyMeta{"SharedReplacingMergeTree", "(id)"}, exists: true},
 		{name: "parenthesized expression key", want: []string{"DateTime"}, meta: tableKeyMeta{replacing, "(toYear(DateTime))"}, exists: true, wantErr: true},
+		{name: "parenthesized quoted arithmetic key", want: []string{"a"}, meta: tableKeyMeta{replacing, "(`a`) + (`b`)"}, exists: true, wantErr: true},
 		{name: "empty sorting key", want: []string{"id"}, meta: tableKeyMeta{replacing, ""}, exists: true, wantErr: true},
 		{name: "partial key", want: []string{"tenant", "id"}, meta: tableKeyMeta{replacing, "tenant"}, exists: true, wantErr: true},
 		{name: "superset key warns", want: []string{"id"}, meta: tableKeyMeta{replacing, "id, extra"}, exists: true, wantWarn: true},
