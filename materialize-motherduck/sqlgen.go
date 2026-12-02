@@ -25,7 +25,7 @@ func createDuckDialect(featureFlags map[string]bool, isDuckLake bool) sql.Dialec
 	primaryKeyTextType := sql.MapStatic("VARCHAR")
 	dateMapping := sql.MapStatic("DATE")
 	datetimeMapping := sql.MapStatic("TIMESTAMP WITH TIME ZONE", sql.UsingConverter(sql.NormalizeDatetimeString))
-	timeMapping := sql.MapStatic("TIME")
+	timeMapping := sql.MapStatic("TIME", sql.UsingConverter(normalizeTimeString))
 
 	// If feature flag is enabled, wrap with MapPrimaryKey to use string types for primary keys
 	if featureFlags["datetime_keys_as_string"] {
@@ -144,6 +144,15 @@ func renderTemplates(dialect sql.Dialect) *templates {
 		updateFence:             tplAll.Lookup("updateFence"),
 	}
 }
+
+// normalizeTimeString uppercases a trailing "z" of a time, which MotherDuck
+// rejects as a UTC designator where it accepts "Z".
+var normalizeTimeString sql.ElementConverter = sql.StringCastConverter(func(str string) (any, error) {
+	if strings.HasSuffix(str, "z") {
+		return strings.TrimSuffix(str, "z") + "Z", nil
+	}
+	return str, nil
+})
 
 func datetimeToStringCast(migration sql.ColumnTypeMigration) string {
 	return fmt.Sprintf(`strftime(timezone('UTC', %s), '%%Y-%%m-%%dT%%H:%%M:%%S.%%fZ')`, migration.Identifier)
