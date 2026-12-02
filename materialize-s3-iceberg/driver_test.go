@@ -388,6 +388,11 @@ func TestIntegrationGlue(t *testing.T) {
 			boilerplate.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal})
 	})
 
+	t.Run("materialize-indirect", func(t *testing.T) {
+		boilerplate.RunMaterializationTest(t, NewMaterializer, "testdata/materialize-indirect-glue.flow.yaml", makeResourceFn, materializeSanitizers(),
+			boilerplate.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal, IndirectSpecs: true})
+	})
+
 	t.Run("apply", func(t *testing.T) {
 		boilerplate.RunApplyTest(t, &driver{}, NewMaterializer, "testdata/apply-glue.flow.yaml", makeResourceFn, boilerplate.RuntimeConfig{})
 	})
@@ -438,7 +443,7 @@ func TestIntegrationGlue(t *testing.T) {
 // catalog code paths produced different results — the drift this coverage
 // exists to catch.
 func TestRestGlueSnapshotParity(t *testing.T) {
-	for _, name := range []string{"materialize", "materialize-ns", "materialize-variant"} {
+	for _, name := range []string{"materialize", "materialize-ns", "materialize-variant", "materialize-indirect"} {
 		rest, err := os.ReadFile(".snapshots/TestIntegration-" + name)
 		require.NoError(t, err)
 		glue, err := os.ReadFile(".snapshots/TestIntegrationGlue-" + name)
@@ -990,14 +995,14 @@ func runNanosecondCreateResourceTest(t *testing.T, cfg config) {
 		FieldSelection: pf.FieldSelection{Values: []string{"ts"}},
 	}
 
-	_, _, err = cat.CreateResource(ctx, binding, resource{
+	_, _, err = cat.CreateResource(ctx, binding, binding.Collection, resource{
 		AdditionalTableProperties: map[string]string{
 			icebergtable.PropertyFormatVersion: "2",
 		},
 	})
 	require.ErrorContains(t, err, "requires format version 3")
 
-	_, apply, err := cat.CreateResource(ctx, binding, resource{})
+	_, apply, err := cat.CreateResource(ctx, binding, binding.Collection, resource{})
 	require.NoError(t, err)
 	require.NoError(t, apply(ctx))
 	t.Cleanup(func() {
@@ -1251,7 +1256,7 @@ func runOmitTableLocationTest(t *testing.T, cfg config) {
 		FieldSelection: pf.FieldSelection{Values: []string{"id"}},
 	}
 
-	_, apply, err := cat.CreateResource(ctx, binding, resource{})
+	_, apply, err := cat.CreateResource(ctx, binding, binding.Collection, resource{})
 	require.NoError(t, err)
 	require.NoError(t, apply(ctx))
 	t.Cleanup(func() {
@@ -1300,7 +1305,7 @@ func runOmitTableLocationBucketMismatchTest(t *testing.T, cfg config) {
 		FieldSelection: pf.FieldSelection{Values: []string{"id"}},
 	}
 
-	_, apply, err := cat.CreateResource(ctx, binding, resource{})
+	_, apply, err := cat.CreateResource(ctx, binding, binding.Collection, resource{})
 	require.NoError(t, err)
 	err = apply(ctx)
 	t.Cleanup(func() { _ = cat.cat.DropTable(ctx, ident) })
@@ -1409,7 +1414,7 @@ func TestCreateResourceFormatVersionConflictNamesOptions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var adv = tt.adv
 			var cat = &catalog{cfg: &config{Advanced: &adv}, locationStyle: NestedLocationStyle}
-			_, _, err := cat.CreateResource(ctx, binding, resource{
+			_, _, err := cat.CreateResource(ctx, binding, binding.Collection, resource{
 				AdditionalTableProperties: map[string]string{
 					icebergtable.PropertyFormatVersion: "2",
 				},
@@ -1484,14 +1489,14 @@ func runVariantCreateResourceTest(t *testing.T, cfg config) {
 		},
 	}
 
-	_, _, err = cat.CreateResource(ctx, binding, resource{
+	_, _, err = cat.CreateResource(ctx, binding, binding.Collection, resource{
 		AdditionalTableProperties: map[string]string{
 			icebergtable.PropertyFormatVersion: "2",
 		},
 	})
 	require.ErrorContains(t, err, "requires format version 3")
 
-	_, apply, err := cat.CreateResource(ctx, binding, resource{})
+	_, apply, err := cat.CreateResource(ctx, binding, binding.Collection, resource{})
 	require.NoError(t, err)
 	require.NoError(t, apply(ctx))
 	t.Cleanup(func() {
@@ -1599,7 +1604,7 @@ func runVariantDuckDBRegression(t *testing.T, cfg config) {
 		},
 	}
 
-	_, apply, err := cat.CreateResource(ctx, binding, resource{})
+	_, apply, err := cat.CreateResource(ctx, binding, binding.Collection, resource{})
 	require.NoError(t, err)
 	require.NoError(t, apply(ctx))
 	t.Cleanup(func() {

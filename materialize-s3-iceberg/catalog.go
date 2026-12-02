@@ -397,8 +397,8 @@ func (c *catalog) createNamespace(ctx context.Context, namespace string) error {
 	return c.cat.CreateNamespace(ctx, icebergtable.Identifier{namespace}, nil)
 }
 
-func (c *catalog) CreateResource(ctx context.Context, b *pf.MaterializationSpec_Binding, res resource) (string, boilerplate.ActionApplyFn, error) {
-	parquetSchema, err := parquetSchema(b.FieldSelection.AllFields(), b.Collection, b.FieldSelection.FieldConfigJsonMap, *c.cfg)
+func (c *catalog) CreateResource(ctx context.Context, b *pf.MaterializationSpec_Binding, collection pf.CollectionSpec, res resource) (string, boilerplate.ActionApplyFn, error) {
+	parquetSchema, err := parquetSchema(b.FieldSelection.AllFields(), collection, b.FieldSelection.FieldConfigJsonMap, *c.cfg)
 	if err != nil {
 		return "", nil, err
 	}

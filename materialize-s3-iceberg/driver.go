@@ -540,7 +540,7 @@ func (d *materialization) CreateNamespace(ctx context.Context, ns string) (strin
 }
 
 func (d *materialization) CreateResource(ctx context.Context, res boilerplate.MappedBinding[config, resource, mappedType]) (string, boilerplate.ActionApplyFn, error) {
-	return d.catalog.CreateResource(ctx, &res.MaterializationSpec_Binding, res.Config)
+	return d.catalog.CreateResource(ctx, &res.MaterializationSpec_Binding, res.Collection, res.Config)
 }
 
 func (d *materialization) DeleteResource(ctx context.Context, resourcePath []string) (string, boilerplate.ActionApplyFn, error) {
