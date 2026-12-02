@@ -145,13 +145,10 @@ func renderTemplates(dialect sql.Dialect) *templates {
 	}
 }
 
-// normalizeTimeString uppercases a trailing "z" of a time, which MotherDuck
-// rejects as a UTC designator where it accepts "Z".
+// normalizeTimeString uppercases a time, because MotherDuck rejects a
+// lowercase "z" as the UTC designator where it accepts "Z".
 var normalizeTimeString sql.ElementConverter = sql.StringCastConverter(func(str string) (any, error) {
-	if strings.HasSuffix(str, "z") {
-		return strings.TrimSuffix(str, "z") + "Z", nil
-	}
-	return str, nil
+	return strings.ToUpper(str), nil
 })
 
 func datetimeToStringCast(migration sql.ColumnTypeMigration) string {
