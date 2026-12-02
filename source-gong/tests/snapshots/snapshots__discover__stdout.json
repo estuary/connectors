@@ -363,19 +363,19 @@
         }
       },
       "additionalProperties": true,
-      "description": "Gong Scorecard resource - incremental by reviewTime timestamp.",
+      "description": "Gong answered scorecard: one review of one call against a scorecard.\n\nIncremental by reviewTime. Keyed on `answeredScorecardId`, because\n`scorecardId` names the scorecard definition and is shared by every\nreview of it.",
       "properties": {
         "_meta": {
           "$ref": "#/$defs/Meta",
           "description": "Document metadata"
         },
-        "scorecardId": {
-          "title": "Scorecardid",
+        "answeredScorecardId": {
+          "title": "Answeredscorecardid",
           "type": "integer"
         }
       },
       "required": [
-        "scorecardId"
+        "answeredScorecardId"
       ],
       "title": "Scorecard",
       "type": "object",
@@ -405,7 +405,7 @@
       }
     },
     "key": [
-      "/scorecardId"
+      "/answeredScorecardId"
     ],
     "resourcePath": [
       "scorecards"

@@ -47,7 +47,7 @@ class TestExtractCursor:
         assert user.cursor_value == 1717200000
 
     def test_scorecard_custom_id_field(self):
-        data = {"scorecardId": 42, "reviewTime": "2024-03-20T15:00:00Z"}
+        data = {"answeredScorecardId": 42, "reviewTime": "2024-03-20T15:00:00Z"}
         sc = Scorecard.model_validate(data)
         assert sc.cursor_value > 0
 
@@ -128,7 +128,7 @@ class TestParseResponse:
     def test_parse_scorecards(self):
         # The endpoint lists answers under `answeredScorecards`; `scorecards`
         # is the key of the definitions endpoint.
-        raw = b'{"requestId": "r1", "records": {"totalRecords": 1}, "answeredScorecards": [{"scorecardId": 1, "reviewTime": "2024-03-20T15:00:00Z"}]}'
+        raw = b'{"requestId": "r1", "records": {"totalRecords": 1}, "answeredScorecards": [{"answeredScorecardId": 1, "scorecardId": 1, "reviewTime": "2024-03-20T15:00:00Z"}]}'
         items, cursor = _parse_response(Scorecard, Scorecard.ITEMS_KEY, raw)
         assert len(items) == 1
         assert isinstance(items[0], Scorecard)
@@ -218,6 +218,27 @@ class TestCallTranscript:
         assert CallTranscript.METHOD is HttpMethod.POST
         assert CallTranscript.FILTER_WRAPPER is True
         assert CallTranscript.BODY_EXTRA == {}
+
+
+class TestScorecard:
+    # The two reviews answered in the sandbox on 2026-09-02, recorded in
+    # bruno/Scorecards/answered.yml: two answers to one scorecard.
+    RAW = b"""{"answeredScorecards": [
+        {"answeredScorecardId": "7572903405772665558",
+         "scorecardId": "6617040866921841803",
+         "reviewTime": "2026-09-02T02:16:00+00:00"},
+        {"answeredScorecardId": "8436689824891728485",
+         "scorecardId": "6617040866921841803",
+         "reviewTime": "2026-09-02T02:50:00+00:00"}
+    ]}"""
+
+    def test_reviews_of_one_scorecard_keep_their_own_keys(self):
+        items, _ = _parse_response(Scorecard, Scorecard.ITEMS_KEY, self.RAW)
+        assert Scorecard.KEY == [Scorecard.get_key_json_path()]
+        assert [item.answeredScorecardId for item in items] == [
+            7572903405772665558,
+            8436689824891728485,
+        ]
 
 
 class TestRequiredClassVars:

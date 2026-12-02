@@ -336,12 +336,18 @@ class User(IncrementalGongResource):
 
 
 class Scorecard(IncrementalGongResource):
-    """Gong Scorecard resource - incremental by reviewTime timestamp."""
+    """
+    Gong answered scorecard: one review of one call against a scorecard.
+
+    Incremental by reviewTime. Keyed on `answeredScorecardId`, because
+    `scorecardId` names the scorecard definition and is shared by every
+    review of it.
+    """
 
     NAME = "scorecards"
-    KEY = ["/scorecardId"]
+    KEY = ["/answeredScorecardId"]
     CURSOR_FIELD = "reviewTime"
-    ID_FIELD = "scorecardId"
+    ID_FIELD = "answeredScorecardId"
     URL_PATH = "/v2/stats/activity/scorecards"
     METHOD = HttpMethod.POST
     ITEMS_KEY = "answeredScorecards"
@@ -350,7 +356,7 @@ class Scorecard(IncrementalGongResource):
     TO_PARAM = "reviewToDate"
     FILTER_WRAPPER = True
 
-    scorecardId: int
+    answeredScorecardId: int
 
 
 class ScorecardDefinition(GongResource):

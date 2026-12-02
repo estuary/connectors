@@ -18,7 +18,7 @@ collections:
   acmeCo/scorecards:
     schema: scorecards.schema.yaml
     key:
-    - /scorecardId
+    - /answeredScorecardId
   acmeCo/users:
     schema: users.schema.yaml
     key:

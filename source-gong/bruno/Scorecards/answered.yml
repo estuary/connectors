@@ -30,7 +30,7 @@ docs: |-
   **REFERENCE:** https://gong.app.gong.io/settings/api/documentation#post-/v2/stats/activity/scorecards
 
   **WHY:** the read side of the `scorecards` stream — scorecard answers, keyed
-  on `scorecardId` and cursored on `reviewTime`.
+  on `answeredScorecardId` and cursored on `reviewTime`.
 
   **VERIFIED (2026-08-31):** empty on this sandbox — `404` with
   `{"errors":["No answered scorecards found corresponding to the provided
@@ -60,11 +60,12 @@ docs: |-
   2. The cursor/filter granularity mismatch documented in
      `answered window probe` — today's reviews are invisible, then permanently
      skipped.
-  3. `Scorecard.KEY` is `["/scorecardId"]`, the *definition* id shared by every
+  3. `Scorecard.KEY` was `["/scorecardId"]`, the *definition* id shared by every
      review of that scorecard. Two reviews on 2026-09-02 confirmed it:
      `answeredScorecardId` 7572903405772665558 and 8436689824891728485, both
      carrying `scorecardId` 6617040866921841803. Keyed on the shared id they
-     reduce to a single document. The per-review id is `answeredScorecardId`.
+     reduce to a single document. Fixed by keying on the per-review
+     `answeredScorecardId`.
 
   **LIMITATION — UI-only to seed.** Answering a scorecard is a human action in
   the Gong UI: a reviewer opens a call, picks a scorecard, and fills it in.
