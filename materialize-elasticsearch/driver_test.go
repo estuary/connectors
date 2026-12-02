@@ -54,16 +54,16 @@ func TestIntegration(t *testing.T) {
 			boilerplate.RuntimeConfig{ConfigOverrides: required.configOverrides()})
 	})
 
-	t.Run("deletes", func(t *testing.T) {
-		testInferredDeletes(t, "testdata/deletes.flow.yaml", makeResourceFn, []*testUser{required, optional})
+	t.Run("inferred deletes", func(t *testing.T) {
+		testInferredDeletes(t, "testdata/inferred-deletes.flow.yaml", makeResourceFn, []*testUser{required, optional})
 	})
 
 	t.Run("cancel inferred deletes", func(t *testing.T) {
-		testCancelInferredDeletes(t, "testdata/deletes.flow.yaml", []*testUser{required, optional})
+		testCancelInferredDeletes(t, "testdata/inferred-deletes.flow.yaml", []*testUser{required, optional})
 	})
 
 	t.Run("delete by query cancelled", func(t *testing.T) {
-		testDeleteByQueryCancelled(t, "testdata/deletes.flow.yaml")
+		testDeleteByQueryCancelled(t, "testdata/inferred-deletes.flow.yaml")
 	})
 
 	// OpenSearch is an API-compatible fork of Elasticsearch. The same connector
@@ -85,16 +85,16 @@ func TestIntegration(t *testing.T) {
 				boilerplate.RuntimeConfig{ConfigOverrides: required.configOverrides()})
 		})
 
-		t.Run("deletes", func(t *testing.T) {
-			testInferredDeletes(t, "testdata/deletes.opensearch.flow.yaml", makeResourceFn, []*testUser{required, optional})
+		t.Run("inferred deletes", func(t *testing.T) {
+			testInferredDeletes(t, "testdata/inferred-deletes.opensearch.flow.yaml", makeResourceFn, []*testUser{required, optional})
 		})
 
 		t.Run("cancel inferred deletes", func(t *testing.T) {
-			testCancelInferredDeletes(t, "testdata/deletes.opensearch.flow.yaml", []*testUser{required, optional})
+			testCancelInferredDeletes(t, "testdata/inferred-deletes.opensearch.flow.yaml", []*testUser{required, optional})
 		})
 
 		t.Run("delete by query cancelled", func(t *testing.T) {
-			testDeleteByQueryCancelled(t, "testdata/deletes.opensearch.flow.yaml")
+			testDeleteByQueryCancelled(t, "testdata/inferred-deletes.opensearch.flow.yaml")
 		})
 	})
 
@@ -383,11 +383,11 @@ func testInferredDeletes(t *testing.T, flowYAML string, makeResourceFn func(stri
 			t.Run(user.name, func(t *testing.T) {
 				var ctx = t.Context()
 				var want = map[string][]int64{
-					"deletes_standard": {1, 2, 3, 99},
-					"deletes_delta":    {1, 1, 2, 3, 99},
+					"inferred_deletes_standard": {1, 2, 3, 99},
+					"inferred_deletes_delta":    {1, 1, 2, 3, 99},
 				}
 				if user.hasOptional {
-					want["deletes_standard"] = []int64{1, 99}
+					want["inferred_deletes_standard"] = []int64{1, 99}
 				}
 				userBundled, err := user.withBundleCredentials(bundled)
 				require.NoError(t, err)
@@ -399,7 +399,7 @@ func testInferredDeletes(t *testing.T, flowYAML string, makeResourceFn func(stri
 				// default of one replica, which a single node can't
 				// allocate, and the connector's stores wait for every copy
 				// of a shard.
-				for _, name := range []string{"deletes_standard", "deletes_delta"} {
+				for _, name := range []string{"inferred_deletes_standard", "inferred_deletes_delta"} {
 					var index = task.Resource(t, name)
 					require.NoError(t, admin.createIndex(ctx, index, nil, cfg.Advanced.Replicas, map[string]property{}))
 
@@ -417,7 +417,7 @@ func testInferredDeletes(t *testing.T, flowYAML string, makeResourceFn func(stri
 				boilerplate.RunFlowctl(t, "raw", "preview-next",
 					"--name", task.Name,
 					"--source", task.SourcePath,
-					"--fixture", "testdata/deletes.fixture.json",
+					"--fixture", "testdata/inferred-deletes.fixture.json",
 					"--shards", "1",
 					"--timeout", "5m",
 				)

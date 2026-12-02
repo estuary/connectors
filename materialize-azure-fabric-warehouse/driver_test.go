@@ -49,11 +49,11 @@ func TestIntegration(t *testing.T) {
 				ConfigOverrides: map[string]any{"advanced.no_flow_document": true}})
 	})
 
-	t.Run("deletes", func(t *testing.T) {
+	t.Run("inferred-deletes", func(t *testing.T) {
 		if testutil.RuntimeV1() {
 			t.Skip("backfill signals require runtime-next")
 		}
-		testutil.RunTestAllTasks(t, "testdata/deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
+		testutil.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			var ctx = context.Background()
 			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn)
 
@@ -64,7 +64,7 @@ func TestIntegration(t *testing.T) {
 			testutil.RunFlowctl(t, "raw", "preview-next",
 				"--name", task.Name,
 				"--source", task.SourcePath,
-				"--fixture", "testdata/deletes.fixture.json",
+				"--fixture", "testdata/inferred-deletes.fixture.json",
 				"--shards", "1",
 				"--timeout", "5m",
 				"--network", "flow-test",
@@ -76,9 +76,9 @@ func TestIntegration(t *testing.T) {
 			// delta-updates both skips inferred deletes and never upserts, so
 			// every store appends a row.
 			for table, want := range map[string][]int64{
-				"deletes_standard":        {1},
-				"deletes_delta":           {1, 1, 2, 3},
-				"deletes_no_published_at": {1, 2, 3},
+				"inferred_deletes_standard":        {1},
+				"inferred_deletes_delta":           {1, 1, 2, 3},
+				"inferred_deletes_no_published_at": {1, 2, 3},
 			} {
 				identifier := testDialect.Identifier(cfg.Warehouse, cfg.Schema, task.Resource(t, table))
 				rows, err := db.QueryContext(ctx, "SELECT id FROM "+identifier+" ORDER BY id;")

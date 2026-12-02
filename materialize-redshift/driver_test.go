@@ -68,11 +68,11 @@ func TestIntegration(t *testing.T) {
 			sql.RuntimeConfig{Shards: 2, Fidelity: m.FidelityTotal})
 	})
 
-	t.Run("deletes", func(t *testing.T) {
+	t.Run("inferred-deletes", func(t *testing.T) {
 		if testutil.RuntimeV1() {
 			t.Skip("backfill signals require runtime-next")
 		}
-		testutil.RunTestAllTasks(t, "testdata/deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
+		testutil.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			var ctx = context.Background()
 			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn)
 
@@ -85,7 +85,7 @@ func TestIntegration(t *testing.T) {
 			testutil.RunFlowctl(t, "raw", "preview-next",
 				"--name", task.Name,
 				"--source", task.SourcePath,
-				"--fixture", "testdata/deletes.fixture.json",
+				"--fixture", "testdata/inferred-deletes.fixture.json",
 				"--shards", "2",
 				"--timeout", "10m",
 			)
@@ -94,9 +94,9 @@ func TestIntegration(t *testing.T) {
 			// backfill. Only the standard table with a flow_published_at column
 			// loses the rows published before the backfill.
 			for table, want := range map[string][]int64{
-				"deletes_standard":        {1},
-				"deletes_delta":           {1, 1, 2, 3},
-				"deletes_no_published_at": {1, 2, 3},
+				"inferred_deletes_standard":        {1},
+				"inferred_deletes_delta":           {1, 1, 2, 3},
+				"inferred_deletes_no_published_at": {1, 2, 3},
 			} {
 				var rows, err = conn.Query(ctx, "SELECT id FROM "+pgx.Identifier(task.Path(t, table)).Sanitize()+" ORDER BY id;")
 				require.NoError(t, err)

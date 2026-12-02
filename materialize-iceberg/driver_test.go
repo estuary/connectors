@@ -175,12 +175,12 @@ func TestIntegration(t *testing.T) {
 	materializeSpec := "testdata/materialize-rest-local.flow.yaml"
 	applySpec := "testdata/apply-rest-local.flow.yaml"
 	migrateSpec := "testdata/migrate-rest-local.flow.yaml"
-	inferredDeletesSpec := "testdata/deletes-rest-local.flow.yaml"
+	inferredDeletesSpec := "testdata/inferred-deletes-rest-local.flow.yaml"
 	if all {
 		materializeSpec = "testdata/materialize.flow.yaml"
 		applySpec = "testdata/apply.flow.yaml"
 		migrateSpec = "testdata/migrate.flow.yaml"
-		inferredDeletesSpec = "testdata/deletes.flow.yaml"
+		inferredDeletesSpec = "testdata/inferred-deletes.flow.yaml"
 	}
 
 	t.Run("materialize", func(t *testing.T) {
@@ -188,7 +188,7 @@ func TestIntegration(t *testing.T) {
 			boilerplate.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal})
 	})
 
-	t.Run("deletes", func(t *testing.T) {
+	t.Run("inferred-deletes", func(t *testing.T) {
 		boilerplate.SkipRuntimeV1(t)
 
 		boilerplate.RunTestAllTasks(t, inferredDeletesSpec, func(t *testing.T, _ []byte, taskName string, cfg config) {
@@ -201,7 +201,7 @@ func TestIntegration(t *testing.T) {
 			boilerplate.RunFlowctl(t, "raw", "preview-next",
 				"--name", taskName,
 				"--source", inferredDeletesSpec,
-				"--fixture", "testdata/deletes.fixture.json",
+				"--fixture", "testdata/inferred-deletes.fixture.json",
 				"--shards", "1",
 				"--timeout", "5m",
 				"--network", "flow-test",
@@ -217,8 +217,8 @@ func TestIntegration(t *testing.T) {
 			// backfill. Only the table with a flow_published_at column loses
 			// the rows published before the backfill.
 			for table, want := range map[string][]int64{
-				"deletes_standard":        {1},
-				"deletes_no_published_at": {1, 2, 3},
+				"inferred_deletes_standard":        {1},
+				"inferred_deletes_no_published_at": {1, 2, 3},
 			} {
 				res := resource{Table: table}.WithDefaults(cfg)
 				path, _, err := res.Parameters()

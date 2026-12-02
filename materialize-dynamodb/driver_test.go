@@ -202,7 +202,7 @@ func TestIntegration(t *testing.T) {
 			boilerplate.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal, ConfigOverrides: keys.configOverrides()})
 	})
 
-	t.Run("deletes", func(t *testing.T) {
+	t.Run("inferred-deletes", func(t *testing.T) {
 		boilerplate.SkipRuntimeV1(t)
 
 		client, err := adminCfg.client(ctx)
@@ -212,7 +212,7 @@ func TestIntegration(t *testing.T) {
 		// The fixture stores ids 1-3, then re-stores only id 1 during a
 		// backfill. Inferred deletes need dynamodb:Scan, which
 		// requiredPolicyActions lacks, so with those permissions the
-		// connector skips them. Otherwise only deletes_standard has
+		// connector skips them. Otherwise only inferred_deletes_standard has
 		// flow_published_at selected, so only it loses the ids the backfill
 		// didn't re-send.
 		for _, tc := range []struct {
@@ -224,16 +224,16 @@ func TestIntegration(t *testing.T) {
 				name: "documented permissions",
 				keys: keys,
 				want: map[string][]int64{
-					"deletes_standard":        {1, 2, 3},
-					"deletes_no_published_at": {1, 2, 3},
+					"inferred_deletes_standard":        {1, 2, 3},
+					"inferred_deletes_no_published_at": {1, 2, 3},
 				},
 			},
 			{
 				name: "all permissions",
 				keys: adminKeys,
 				want: map[string][]int64{
-					"deletes_standard":        {1},
-					"deletes_no_published_at": {1, 2, 3},
+					"inferred_deletes_standard":        {1},
+					"inferred_deletes_no_published_at": {1, 2, 3},
 				},
 			},
 		} {
@@ -241,13 +241,13 @@ func TestIntegration(t *testing.T) {
 				cfg := adminCfg
 				cfg.AWSAccessKeyID = tc.keys.accessKeyID
 				cfg.AWSSecretAccessKey = tc.keys.secretAccessKey
-				task := boilerplate.PrepareTestTask(t, newMaterializer, withKeys(t, "testdata/deletes.flow.yaml", tc.keys),
-					"acmeCo/tests/materialize-dynamodb-deletes", cfg, makeResourceFn)
+				task := boilerplate.PrepareTestTask(t, newMaterializer, withKeys(t, "testdata/inferred-deletes.flow.yaml", tc.keys),
+					"acmeCo/tests/materialize-dynamodb-inferred-deletes", cfg, makeResourceFn)
 
 				boilerplate.RunFlowctl(t, "raw", "preview-next",
 					"--name", task.Name,
 					"--source", task.SourcePath,
-					"--fixture", "testdata/deletes.fixture.json",
+					"--fixture", "testdata/inferred-deletes.fixture.json",
 					"--shards", "1",
 					"--timeout", "5m",
 					"--network", "flow-test",

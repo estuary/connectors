@@ -63,7 +63,7 @@ func TestIntegration(t *testing.T) {
 			boilerplate.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal})
 	})
 
-	t.Run("deletes", func(t *testing.T) {
+	t.Run("inferred-deletes", func(t *testing.T) {
 		boilerplate.SkipRuntimeV1(t)
 
 		ctx := t.Context()
@@ -72,25 +72,25 @@ func TestIntegration(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { client.Close() })
 
-		bundled := boilerplate.RunFlowctl(t, "raw", "bundle", "--source", "testdata/deletes.flow.yaml")
+		bundled := boilerplate.RunFlowctl(t, "raw", "bundle", "--source", "testdata/inferred-deletes.flow.yaml")
 		task := boilerplate.PrepareTestTask(t, NewMaterializer, bundled,
-			"acmeCo/tests/materialize-bigtable-deletes", cfg, makeResourceFn)
+			"acmeCo/tests/materialize-bigtable-inferred-deletes", cfg, makeResourceFn)
 
 		boilerplate.RunFlowctl(t, "raw", "preview-next",
 			"--name", task.Name,
 			"--source", task.SourcePath,
-			"--fixture", "testdata/deletes.fixture.json",
+			"--fixture", "testdata/inferred-deletes.fixture.json",
 			"--shards", "1",
 			"--timeout", "5m",
 			"--network", "flow-test",
 		)
 
 		// The fixture stores ids 1-3, then re-stores only id 1 during a
-		// backfill. Only deletes_standard has flow_published_at selected, so
+		// backfill. Only inferred_deletes_standard has flow_published_at selected, so
 		// only it loses the ids the backfill didn't re-send.
 		for table, want := range map[string][]int64{
-			"deletes_standard":        {1},
-			"deletes_no_published_at": {1, 2, 3},
+			"inferred_deletes_standard":        {1},
+			"inferred_deletes_no_published_at": {1, 2, 3},
 		} {
 			ids, err := readIDs(ctx, client, task.Resource(t, table))
 			require.NoError(t, err)

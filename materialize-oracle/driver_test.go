@@ -55,11 +55,11 @@ func TestIntegration(t *testing.T) {
 			sql.RuntimeConfig{Shards: 1, Fidelity: m.FidelityExact})
 	})
 
-	t.Run("deletes", func(t *testing.T) {
+	t.Run("inferred-deletes", func(t *testing.T) {
 		if testutil.RuntimeV1() {
 			t.Skip("backfill signals require runtime-next")
 		}
-		testutil.RunTestAllTasks(t, "testdata/deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
+		testutil.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			var ctx = context.Background()
 			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn)
 			var db = cfg.openDB()
@@ -68,7 +68,7 @@ func TestIntegration(t *testing.T) {
 			testutil.RunFlowctl(t, "raw", "preview-next",
 				"--name", task.Name,
 				"--source", task.SourcePath,
-				"--fixture", "testdata/deletes.fixture.json",
+				"--fixture", "testdata/inferred-deletes.fixture.json",
 				"--shards", "1",
 				"--timeout", "5m",
 				"--network", "flow-test",
@@ -79,12 +79,12 @@ func TestIntegration(t *testing.T) {
 			// loses the rows published before the backfill, or with soft
 			// deletes has them marked deleted ("d").
 			var tables = map[string][]string{
-				"deletes_standard":        {"1"},
-				"deletes_delta":           {"1", "1", "2", "3"},
-				"deletes_no_published_at": {"1", "2", "3"},
+				"inferred_deletes_standard":        {"1"},
+				"inferred_deletes_delta":           {"1", "1", "2", "3"},
+				"inferred_deletes_no_published_at": {"1", "2", "3"},
 			}
 			if !cfg.HardDelete {
-				tables = map[string][]string{"deletes_soft": {"1", "2d", "3d"}}
+				tables = map[string][]string{"inferred_deletes_soft": {"1", "2d", "3d"}}
 			}
 			for table, want := range tables {
 				var rows, err = db.QueryContext(ctx, `SELECT id, "_meta/op" FROM `+task.Resource(t, table)+" ORDER BY id")
