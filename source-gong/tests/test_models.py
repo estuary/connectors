@@ -126,8 +126,10 @@ class TestParseResponse:
         assert isinstance(items[0], User)
 
     def test_parse_scorecards(self):
-        raw = b'{"records": {"cursor": null}, "scorecards": [{"scorecardId": 1, "reviewTime": "2024-03-20T15:00:00Z"}]}'
-        items, cursor = _parse_response(Scorecard, "scorecards", raw)
+        # The endpoint lists answers under `answeredScorecards`; `scorecards`
+        # is the key of the definitions endpoint.
+        raw = b'{"requestId": "r1", "records": {"totalRecords": 1}, "answeredScorecards": [{"scorecardId": 1, "reviewTime": "2024-03-20T15:00:00Z"}]}'
+        items, cursor = _parse_response(Scorecard, Scorecard.ITEMS_KEY, raw)
         assert len(items) == 1
         assert isinstance(items[0], Scorecard)
 

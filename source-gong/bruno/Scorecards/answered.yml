@@ -53,9 +53,10 @@ docs: |-
   **LIMITATION — the connector cannot read this stream at all today.** Three
   layered defects, each masking the ones beneath it:
 
-  1. `Scorecard.ITEMS_KEY` is `"scorecards"`, but the response array is under
-     **`answeredScorecards`** — so the envelope parser extracts nothing and the
-     stream is silently empty regardless of account contents.
+  1. `Scorecard.ITEMS_KEY` was `"scorecards"`, but the response array is under
+     **`answeredScorecards`** — so the envelope parser extracted nothing and the
+     stream was silently empty regardless of account contents. Fixed by
+     setting `ITEMS_KEY = "answeredScorecards"`.
   2. The cursor/filter granularity mismatch documented in
      `answered window probe` — today's reviews are invisible, then permanently
      skipped.

@@ -344,7 +344,7 @@ class Scorecard(IncrementalGongResource):
     ID_FIELD = "scorecardId"
     URL_PATH = "/v2/stats/activity/scorecards"
     METHOD = HttpMethod.POST
-    ITEMS_KEY = "scorecards"
+    ITEMS_KEY = "answeredScorecards"
     DATE_FORMAT = DateFormat.DATE
     FROM_PARAM = "reviewFromDate"
     TO_PARAM = "reviewToDate"
