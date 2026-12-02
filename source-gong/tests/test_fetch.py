@@ -1,16 +1,33 @@
 import logging
-from datetime import UTC, datetime
+from collections.abc import Callable
+from datetime import UTC, datetime, tzinfo
+from typing import cast
 
 import pytest
+from estuary_cdk.http import HTTPSession
 
 from source_gong import api
-from source_gong.models import EXTENSIVE_CONTENT_SELECTOR, ExtensiveCall, Scorecard
+from source_gong.models import (
+    EXTENSIVE_CONTENT_SELECTOR,
+    ExtensiveCall,
+    FilteredGongResource,
+    Scorecard,
+)
 
 LOG = logging.getLogger(__name__)
 
+# Where `_request_items` is replaced, the session and rate limiter handed to
+# it are never used.
+NO_HTTP = cast(HTTPSession, None)
+NO_LIMITER = cast(api.GongRateLimiter, None)
 
-def at(*args: int) -> datetime:
-    return datetime(*args, tzinfo=UTC)  # type: ignore[misc]
+type Freeze = Callable[[datetime], None]
+
+
+def at(
+    year: int, month: int, day: int, hour: int = 0, minute: int = 0, second: int = 0
+) -> datetime:
+    return datetime(year, month, day, hour, minute, second, tzinfo=UTC)
 
 
 def review(answered_id: int, review_time: str) -> Scorecard:
@@ -30,20 +47,28 @@ class FakeScorecards:
         self.requests: list[tuple[str, str, str | None]] = []
 
     async def __call__(
-        self, cls, http, rate_limiter, base_url, from_val, to_val, log, cursor
-    ):
+        self,
+        cls: type[FilteredGongResource],
+        http: HTTPSession,
+        rate_limiter: api.GongRateLimiter,
+        base_url: str,
+        from_val: str,
+        to_val: str,
+        log: logging.Logger,
+        cursor: str | None,
+    ) -> tuple[list[Scorecard], str | None]:
         self.requests.append((from_val, to_val, cursor))
         return self.pages.pop(0) if self.pages else ([], None)
 
 
 @pytest.fixture
-def frozen_now(monkeypatch):
+def frozen_now(monkeypatch: pytest.MonkeyPatch) -> Freeze:
     """Sets what `datetime.now` returns inside `api`."""
 
     def freeze(now: datetime) -> None:
         class Frozen(datetime):
             @classmethod
-            def now(cls, tz=None):
+            def now(cls, tz: tzinfo | None = None) -> datetime:
                 return now
 
         monkeypatch.setattr(api, "datetime", Frozen)
@@ -51,11 +76,11 @@ def frozen_now(monkeypatch):
     return freeze
 
 
-async def changes_by_day(log_cursor: int) -> list:
+async def changes_by_day(log_cursor: int) -> list[object]:
     return [
         item
         async for item in api.fetch_changes_by_day(
-            Scorecard, None, None, "https://gong", LOG, log_cursor
+            Scorecard, NO_HTTP, NO_LIMITER, "https://gong", LOG, log_cursor
         )
     ]
 
@@ -63,7 +88,7 @@ async def changes_by_day(log_cursor: int) -> list:
 class TestFetchChangesByDay:
     @pytest.mark.asyncio
     async def test_cursor_inside_a_day_refetches_the_whole_day(
-        self, monkeypatch, frozen_now
+        self, monkeypatch: pytest.MonkeyPatch, frozen_now: Freeze
     ):
         # A cursor committed partway through 2026-09-02 must not hide reviews
         # from earlier that day.
@@ -79,7 +104,7 @@ class TestFetchChangesByDay:
 
     @pytest.mark.asyncio
     async def test_waits_until_the_date_is_over_in_every_time_zone(
-        self, monkeypatch, frozen_now
+        self, monkeypatch: pytest.MonkeyPatch, frozen_now: Freeze
     ):
         fake = FakeScorecards()
         monkeypatch.setattr(api, "_request_items", fake)
@@ -96,7 +121,7 @@ class TestFetchChangesByDay:
 
     @pytest.mark.asyncio
     async def test_pages_through_the_date_before_checkpointing(
-        self, monkeypatch, frozen_now
+        self, monkeypatch: pytest.MonkeyPatch, frozen_now: Freeze
     ):
         first, second = (
             review(1, "2026-09-02T01:00:00Z"),
@@ -113,7 +138,7 @@ class TestFetchChangesByDay:
 
     @pytest.mark.asyncio
     async def test_backfill_ends_where_the_first_window_starts(
-        self, monkeypatch, frozen_now
+        self, monkeypatch: pytest.MonkeyPatch, frozen_now: Freeze
     ):
         fake = FakeScorecards()
         monkeypatch.setattr(api, "_request_items", fake)
@@ -122,7 +147,14 @@ class TestFetchChangesByDay:
         _ = [
             item
             async for item in api.fetch_page(
-                Scorecard, None, None, "https://gong", at(2026, 8, 1), LOG, None, cutoff
+                Scorecard,
+                NO_HTTP,
+                NO_LIMITER,
+                "https://gong",
+                at(2026, 8, 1),
+                LOG,
+                None,
+                cutoff,
             )
         ]
         # Frozen only now: fetch_page checks `isinstance(cutoff, datetime)`.
@@ -139,15 +171,31 @@ class RecordingHTTP:
     def __init__(self):
         self.bodies: list[object] = []
 
-    async def request(self, log, url, method="GET", params=None, json=None):
+    async def request(
+        self,
+        log: logging.Logger,
+        url: str,
+        method: str = "GET",
+        params: dict[str, str] | None = None,
+        json: object = None,
+    ) -> bytes:
         self.bodies.append(json)
         return b"{}"
 
 
-async def post_body(cls, from_val: str, to_val: str) -> object:
+async def post_body(
+    cls: type[FilteredGongResource], from_val: str, to_val: str
+) -> object:
     http = RecordingHTTP()
-    await api._make_request(
-        cls, http, api.GongRateLimiter(), "https://gong", from_val, to_val, LOG, None
+    await api._make_request(  # pyright: ignore[reportPrivateUsage]
+        cls,
+        cast(HTTPSession, http),
+        api.GongRateLimiter(),
+        "https://gong",
+        from_val,
+        to_val,
+        LOG,
+        None,
     )
     return http.bodies[0]
 
