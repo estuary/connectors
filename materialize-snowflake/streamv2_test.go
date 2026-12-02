@@ -747,10 +747,9 @@ func TestStreamV2Manager(t *testing.T) {
 		require.Equal(t, 2, countRowsIn(backfillTable))
 	})
 
-	t.Run("a second task on the table is rejected", func(t *testing.T) {
-		// Because a backfill truncates, a second task streaming into the table would
-		// wipe the first task's rows while the first task's channels and tokens stand.
-		// The first task's channels on the pipe are what betray it to the second.
+	t.Run("two tasks stream into one table", func(t *testing.T) {
+		// A channel name carries its task, so two tasks on one table hold separate
+		// channels and separate committed offset tokens.
 		var sharedTable = fmt.Sprintf("STREAMV2_TEST_TWO_TASKS_%d", time.Now().Unix())
 		t.Cleanup(func() {
 			db.ExecContext(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s;", sharedTable))
@@ -763,36 +762,52 @@ func TestStreamV2Manager(t *testing.T) {
 		tgt.Path = []string{cfg.Schema, sharedTable}
 		tgt.DeltaUpdates = true
 
-		var first = newManager(fullRange)
-		first.addBinding(cfg.Database, cfg.Schema, sharedTable, tgt, nil)
-		writeRows(first, 0, 3)
-		_, err = first.flush(ctx)
+		var secondMaterialization = testMaterialization + "-second"
+		secondSm, err := newStreamManager(&cfg, secondMaterialization, accountName, 0)
 		require.NoError(t, err)
-		require.Equal(t, 3, countRowsIn(sharedTable))
-		var firstChannel = first.bindings[0].activeChannels[0].channelName
+		var managers = map[string]func() *streamV2Manager{
+			"first": func() *streamV2Manager { return newManager(fullRange) },
+			"second": func() *streamV2Manager {
+				var m, err = newStreamV2Manager(&cfg, db, testDialect, secondSm, secondMaterialization, accountName, fullRange)
+				require.NoError(t, err)
+				return singleChannelLayout(m)
+			},
+		}
 
-		second, err := newStreamV2Manager(&cfg, db, testDialect, sm, testMaterialization+"-second", accountName, fullRange)
-		require.NoError(t, err)
-		singleChannelLayout(second)
-		second.addBinding(cfg.Database, cfg.Schema, sharedTable, tgt, nil)
-		var rejection = testWriteRow(ctx, second, 0, []any{"k", 1, json.RawMessage(`{}`)})
-		require.ErrorContains(t, rejection, sanitizeAndAppendHash(testMaterialization))
-		require.ErrorContains(t, rejection, firstChannel)
-		require.ErrorContains(t, rejection, "always_drop_tables_on_backfill")
-		t.Logf("the second task was rejected with: %s", rejection)
+		// session stores the documents of [lo, hi) as one transaction of a task, and
+		// returns the flushed checkpoint item and the committed offset the session
+		// recovered when it opened its channel.
+		var session = func(task string, prior streamV2Checkpoint, lo, hi int) (*streamV2ChannelCheckpointItem, int64) {
+			var m = managers[task]()
+			m.addBinding(cfg.Database, cfg.Schema, sharedTable, tgt, prior)
+			writeRows(m, lo, hi)
+			var recovered = m.bindings[0].activeChannels[0].progress.committed
+			entries, err := m.flush(ctx)
+			require.NoError(t, err)
+			return soleCheckpointItem(t, entries, 0), recovered
+		}
 
-		// The second task opened nothing: the first's channel is the only one on the
-		// pipe, and the table holds only the first's rows.
-		names, err := second.listChannels(ctx, cfg.Database, cfg.Schema, sharedTable)
-		require.NoError(t, err)
-		require.Equal(t, []string{firstChannel}, names)
-		require.Equal(t, 3, countRowsIn(sharedTable))
+		// The second task starts while the first task's channel stands on the table.
+		first, recovered := session("first", nil, 0, 3)
+		require.Zero(t, recovered)
+		second, recovered := session("second", nil, 100, 101)
+		require.Zero(t, recovered)
+		require.NotEqual(t, first.ChannelName, second.ChannelName)
+		require.Equal(t, 4, countRowsIn(sharedTable))
 
-		// The first task carries on unaffected.
-		writeRows(first, 3, 5)
-		_, err = first.flush(ctx)
+		// Each task's next session recovers the offset of its own channel.
+		first, recovered = session("first", priorOf(first), 3, 5)
+		require.Equal(t, int64(3), recovered)
+		require.Equal(t, int64(5), first.Routed)
+		second, recovered = session("second", priorOf(second), 101, 103)
+		require.Equal(t, int64(1), recovered)
+		require.Equal(t, int64(3), second.Routed)
+		require.Equal(t, 8, countRowsIn(sharedTable))
+
+		// Neither task's sweep dropped the other's channel.
+		names, err := managers["first"]().listChannels(ctx, cfg.Database, cfg.Schema, sharedTable)
 		require.NoError(t, err)
-		require.Equal(t, 5, countRowsIn(sharedTable))
+		require.ElementsMatch(t, []string{first.ChannelName, second.ChannelName}, names)
 	})
 
 	t.Run("rejections", func(t *testing.T) {
