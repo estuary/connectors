@@ -52,14 +52,21 @@ class TestExtractCursor:
         assert sc.cursor_value > 0
 
     def test_extra_fields_preserved(self):
-        data = {"id": 789, "started": "2024-01-15T10:30:00Z", "duration": 300, "language": "en"}
+        data = {
+            "id": 789,
+            "started": "2024-01-15T10:30:00Z",
+            "duration": 300,
+            "language": "en",
+        }
         call = Call.model_validate(data)
         assert call.model_extra is not None
 
 
 class TestGongResponseEnvelope:
     def test_parses_cursor(self):
-        envelope = GongResponseEnvelope.model_validate({"records": {"cursor": "abc123"}, "calls": []})
+        envelope = GongResponseEnvelope.model_validate(
+            {"records": {"cursor": "abc123"}, "calls": []}
+        )
         assert envelope.next_cursor == "abc123"
 
     def test_null_cursor(self):
@@ -79,7 +86,10 @@ class TestGongResponseEnvelope:
         assert envelope.records.currentPageSize == 10
 
     def test_extracts_items_with_response_context(self):
-        data = {"records": {"cursor": "c1"}, "calls": [{"id": 1, "started": "2024-01-15T10:30:00Z"}]}
+        data = {
+            "records": {"cursor": "c1"},
+            "calls": [{"id": 1, "started": "2024-01-15T10:30:00Z"}],
+        }
         ctx = ResponseContext(item_cls=Call, items_key="calls")
         envelope = GongResponseEnvelope.model_validate(data, context=ctx)
         assert len(envelope.items) == 1

@@ -32,7 +32,11 @@ INCREMENTAL_MODELS: list[type[IncrementalGongResource]] = [User, Scorecard]
 
 # Filtered by call date. Gong lists these only once the recording is analysed,
 # so they share the calls lookback window.
-LOOKBACK_MODELS: list[type[FilteredGongResource]] = [Call, ExtensiveCall, CallTranscript]
+LOOKBACK_MODELS: list[type[FilteredGongResource]] = [
+    Call,
+    ExtensiveCall,
+    CallTranscript,
+]
 
 
 async def validate_credentials(
@@ -59,7 +63,9 @@ async def validate_credentials(
                 ]
             )
         else:
-            raise ValidationError([f"Encountered error validating credentials.\n\n{err.message}"])
+            raise ValidationError(
+                [f"Encountered error validating credentials.\n\n{err.message}"]
+            )
 
 
 async def full_refresh_resources(
@@ -101,7 +107,9 @@ async def full_refresh_resources(
             key=cls.KEY,
             model=cls,
             open=functools.partial(open, cls),
-            initial_config=ResourceConfigWithSchedule(name=cls.NAME, interval=timedelta(hours=1)),
+            initial_config=ResourceConfigWithSchedule(
+                name=cls.NAME, interval=timedelta(hours=1)
+            ),
         )
         for cls in FULL_REFRESH_MODELS
     ]
@@ -213,8 +221,12 @@ async def incremental_resources(
                 model=cls,
                 open=functools.partial(open, cls),
                 initial_state=common.ResourceState(
-                    inc=common.ResourceState.Incremental(cursor=int(cutoff.timestamp())),
-                    backfill=common.ResourceState.Backfill(cutoff=cutoff, next_page=None),
+                    inc=common.ResourceState.Incremental(
+                        cursor=int(cutoff.timestamp())
+                    ),
+                    backfill=common.ResourceState.Backfill(
+                        cutoff=cutoff, next_page=None
+                    ),
                 ),
                 initial_config=ResourceConfigWithSchedule(**config_kwargs),
                 schema_inference=True,
