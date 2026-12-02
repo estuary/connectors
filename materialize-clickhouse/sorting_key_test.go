@@ -37,6 +37,16 @@ func TestParseSortingKey(t *testing.T) {
 		{name: "function among columns", key: "id, cityHash64(name)", wantCols: []string{"id"}, wantPlain: false},
 		{name: "nested tuple", key: "a, (b, c)", wantCols: []string{"a"}, wantPlain: false},
 		{name: "arithmetic", key: "id + 1", wantCols: []string{}, wantPlain: false},
+		{name: "parenthesized single", key: "(id)", wantCols: []string{"id"}, wantPlain: true},
+		{name: "parenthesized quoted", key: "(`Contract Code`)", wantCols: []string{"Contract Code"}, wantPlain: true},
+		{name: "parenthesized terms", key: "(a), (b)", wantCols: []string{"a", "b"}, wantPlain: true},
+		{name: "parenthesized twice", key: "((id))", wantCols: []string{"id"}, wantPlain: true},
+		{name: "parenthesized name with parentheses", key: "(`a)b`), `(c`", wantCols: []string{"a)b", "(c"}, wantPlain: true},
+		{name: "parenthesized name with an escaped backtick", key: "(`a\\`)b`)", wantCols: []string{"a`)b"}, wantPlain: true},
+		{name: "parenthesized function", key: "(cityHash64(id))", wantCols: []string{}, wantPlain: false},
+		{name: "parenthesized arithmetic", key: "(a) + (b)", wantCols: []string{}, wantPlain: false},
+		{name: "parenthesized nested tuple", key: "((b, c))", wantCols: []string{}, wantPlain: false},
+		{name: "unbalanced parenthesis", key: "(id", wantCols: []string{}, wantPlain: false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cols, allPlain := parseSortingKey(tt.key)
@@ -60,6 +70,8 @@ func TestCheckSortingKey(t *testing.T) {
 		{name: "exact match", want: []string{"id"}, meta: tableKeyMeta{replacing, "id"}, exists: true},
 		{name: "reordered", want: []string{"tenant", "id"}, meta: tableKeyMeta{replacing, "id, tenant"}, exists: true},
 		{name: "quoted name with a space", want: []string{"Contract Code"}, meta: tableKeyMeta{replacing, "`Contract Code`"}, exists: true},
+		{name: "parenthesized single key", want: []string{"id"}, meta: tableKeyMeta{"SharedReplacingMergeTree", "(id)"}, exists: true},
+		{name: "parenthesized expression key", want: []string{"DateTime"}, meta: tableKeyMeta{replacing, "(toYear(DateTime))"}, exists: true, wantErr: true},
 		{name: "empty sorting key", want: []string{"id"}, meta: tableKeyMeta{replacing, ""}, exists: true, wantErr: true},
 		{name: "partial key", want: []string{"tenant", "id"}, meta: tableKeyMeta{replacing, "tenant"}, exists: true, wantErr: true},
 		{name: "superset key warns", want: []string{"id"}, meta: tableKeyMeta{replacing, "id, extra"}, exists: true, wantWarn: true},
