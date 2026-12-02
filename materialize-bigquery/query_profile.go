@@ -31,15 +31,12 @@ func newQueryProfiler(c *client, bindings []*binding) *boilerplate.QueryProfiler
 }
 
 // traceJob adds a finished job's ID and statistics to its query's profile.
-func traceJob(trace *boilerplate.QueryTrace, id string, status *bigquery.JobStatus) {
-	if id != "" {
-		trace.SetID(id)
-	}
-	if status == nil || status.Statistics == nil {
-		return
-	}
-	for k, v := range jobFields(status.Statistics) {
-		trace.Set(k, v)
+func traceJob(trace *boilerplate.QueryTrace, job *bigquery.Job) {
+	trace.SetID(job.ID())
+	if status := job.LastStatus(); status != nil && status.Statistics != nil {
+		for k, v := range jobFields(status.Statistics) {
+			trace.Set(k, v)
+		}
 	}
 }
 

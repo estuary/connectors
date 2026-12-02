@@ -510,7 +510,7 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		ll.WithError(err).Error("client runQuery failed")
 		return fmt.Errorf("load query: %w", err)
 	}
-	traceJob(trace, job.ID(), job.LastStatus())
+	traceJob(trace, job)
 	trace.Executed()
 
 	bqit, err := job.Read(ctx)
@@ -901,13 +901,17 @@ func (t *transactor) acknowledgeApply(ctx context.Context, shouldProcess func(st
 }
 
 // commitQuery runs a commit query of the binding as queryIdempotent does,
-// profiled as the binding's.
-func (t *transactor) commitQuery(ctx context.Context, profile *boilerplate.QueryProfile, b *binding, schema bigquery.Schema, query, jobPrefix string, sourceURIs []string, tempTableName string) (*bigquery.JobStatus, error) {
+// profiled as the binding's, and returns its job's final status.
+func (t *transactor) commitQuery(ctx context.Context, profile *boilerplate.QueryProfile, b *binding, schema bigquery.Schema, query, jobPrefix string, sourceURIs []string, tempTableName string) (_ *bigquery.JobStatus, err error) {
 	var _, trace = profile.Trace(ctx, b.target.Binding, boilerplate.StatementKind(query))
-	id, stat, err := t.client.queryIdempotent(ctx, schema, query, jobPrefix, sourceURIs, tempTableName)
-	traceJob(trace, id, stat)
-	trace.Finish(err)
-	return stat, err
+	defer func() { trace.Finish(err) }()
+
+	job, err := t.client.queryIdempotent(ctx, schema, query, jobPrefix, sourceURIs, tempTableName)
+	if err != nil {
+		return nil, err
+	}
+	traceJob(trace, job)
+	return job.LastStatus(), nil
 }
 
 // timestampLiteral renders a TIMESTAMP literal floored to microseconds, the
