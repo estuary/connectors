@@ -1,6 +1,6 @@
 services:
   db:
-    image: 'clickhouse/clickhouse-server:25.8'
+    image: 'clickhouse/clickhouse-server:${CLICKHOUSE_VERSION:-25.8}'
     platform: linux/amd64
     environment:
       CLICKHOUSE_DB: flow

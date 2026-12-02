@@ -508,6 +508,17 @@ jobs:
           cd "$CONNECTOR"
           go test -v ./... -run '^TestIntegration' -timeout 20m
 
+      # ClickHouse 26.5 changed how the server renders a table's sorting and
+      # partition keys, so the tests also run on a release with that rendering.
+      # `-count=1` because Go's test cache doesn't see the image change.
+      - name: Materialization connector materialize-clickhouse tests (ClickHouse 26.6)
+        if: matrix.connector.name == 'materialize-clickhouse'
+        env:
+          CLICKHOUSE_VERSION: "26.6"
+        run: |
+          cd "$CONNECTOR"
+          go test -v -count=1 ./... -timeout 20m
+
       # On a snapshot mismatch the harness writes this run's value beside the
       # snapshot as `<name>.actual`. Hand it back: a cloud-credentialed
       # connector's snapshot can only be regenerated where its endpoint is
