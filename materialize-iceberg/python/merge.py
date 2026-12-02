@@ -119,7 +119,7 @@ def run(spark: SparkSession, input: dict[str, Any]) -> dict[str, Any]:
         if inferred_deletes_query:
             started = time.time()
             _run_with_retries(spark, bindingIdx, inferred_deletes_query, "inferred deletes")
-            binding_stats["truncate_ms"] = int((time.time() - started) * 1000)
+            binding_stats["inferred_deletes_ms"] = int((time.time() - started) * 1000)
 
     return {"stats": {"bindings": stats}}
 

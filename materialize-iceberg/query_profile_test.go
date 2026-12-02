@@ -38,17 +38,17 @@ func TestMergeProfiles(t *testing.T) {
 	}
 
 	t.Run("logs what the job measured of a binding", func(t *testing.T) {
-		var truncating = merge(1, 0)
-		truncating.Query, truncating.InferredDeletesQuery = "", "DELETE"
+		var deleting = merge(1, 0)
+		deleting.Query, deleting.InferredDeletesQuery = "", "DELETE"
 		var stats = map[int]python.BindingStats{
 			0: {Binding: 0, MergeMs: 9000, Retries: 1, Commit: map[string]string{"operation": "overwrite", "added-data-files": "2"}},
-			1: {Binding: 1, TruncateMs: 400},
+			1: {Binding: 1, InferredDeletesMs: 400},
 		}
 		require.Equal(t, log.Fields{
 			"rows": int64(7), "mergeMs": int64(9000), "retries": 1,
 			"commit": log.Fields{"operation": "overwrite", "added-data-files": int64(2)},
 		}, mergeFields(merge(0, 7), stats))
-		require.Equal(t, log.Fields{"truncateMs": int64(400)}, mergeFields(truncating, stats))
+		require.Equal(t, log.Fields{"inferredDeletesMs": int64(400)}, mergeFields(deleting, stats))
 		require.Equal(t, log.Fields{"rows": int64(7)}, mergeFields(merge(0, 7), nil))
 	})
 
@@ -59,7 +59,7 @@ func TestMergeProfiles(t *testing.T) {
 			merged = append(merged, merge(idx, 1))
 			stats[idx] = python.BindingStats{Binding: idx, MergeMs: int64(idx)}
 		}
-		stats[0] = python.BindingStats{Binding: 0, TruncateMs: 1000}
+		stats[0] = python.BindingStats{Binding: 0, InferredDeletesMs: 1000}
 
 		kept, omitted := slowestMerges(merged, stats)
 		require.Equal(t, 2, omitted)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,10 +46,7 @@ func newQueryProfiler(cat *catalog.Catalog, compute computeRunner, bindings []bo
 	for i, b := range bindings {
 		paths[i] = b.ResourcePath
 	}
-	var history boilerplate.QueryHistory
-	if h, ok := compute.(boilerplate.QueryHistory); ok {
-		history = h
-	}
+	history, _ := compute.(boilerplate.QueryHistory)
 	// The application is the same for every table, so only the first table
 	// to be profiled logs it.
 	var described bool
@@ -88,7 +86,8 @@ func traceJob(trace *boilerplate.QueryTrace, res jobResult) {
 	}
 }
 
-// mergedBinding is a binding whose pending merge a job ran.
+// mergedBinding is a binding whose pending merge a job ran. The job reports
+// its stats under Binding, the binding's index when the merge was staged.
 type mergedBinding struct {
 	idx  int
 	path []string
@@ -127,7 +126,7 @@ func slowestMerges(merged []mergedBinding, stats map[int]python.BindingStats) ([
 		return merged, 0
 	}
 	var took = func(m mergedBinding) int64 {
-		return stats[m.Binding].MergeMs + stats[m.Binding].TruncateMs
+		return stats[m.Binding].MergeMs + stats[m.Binding].InferredDeletesMs
 	}
 	merged = slices.SortedStableFunc(slices.Values(merged), func(a, b mergedBinding) int {
 		return cmp.Compare(took(b), took(a))
@@ -135,9 +134,9 @@ func slowestMerges(merged []mergedBinding, stats map[int]python.BindingStats) ([
 	return merged[:profileMaxBindings], len(merged) - profileMaxBindings
 }
 
-// mergeFields are the rows staged for a binding's merge, and how long the job
-// took to merge and truncate it and what the merge committed, if the job
-// reported them.
+// mergeFields are the rows staged for a binding's merge and, if the job
+// reported them, how long its merge and inferred deletes took and what the
+// merge committed.
 func mergeFields(m mergedBinding, stats map[int]python.BindingStats) log.Fields {
 	var out = make(log.Fields)
 	if m.Rows > 0 {
@@ -151,7 +150,7 @@ func mergeFields(m mergedBinding, stats map[int]python.BindingStats) log.Fields 
 		out["mergeMs"] = s.MergeMs
 	}
 	if m.InferredDeletesQuery != "" {
-		out["truncateMs"] = s.TruncateMs
+		out["inferredDeletesMs"] = s.InferredDeletesMs
 	}
 	if s.Retries > 0 {
 		out["retries"] = s.Retries
@@ -170,13 +169,17 @@ func summaryFields(summary map[string]string) log.Fields {
 	for k, v := range summary {
 		if k == "operation" {
 			out[k] = v
-		} else if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+		} else if !hasAnyPrefix(k, "added-", "deleted-", "removed-", "total-", "changed-partition-count") {
 			continue
-		} else if k == "changed-partition-count" || slices.ContainsFunc([]string{"added-", "deleted-", "removed-", "total-"}, func(p string) bool { return strings.HasPrefix(k, p) }) {
+		} else if n, err := strconv.ParseInt(v, 10, 64); err == nil {
 			out[k] = n
 		}
 	}
 	return out
+}
+
+func hasAnyPrefix(s string, prefixes ...string) bool {
+	return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(s, p) })
 }
 
 // loggedPropertyPrefixes are the namespaces of Iceberg's own table
@@ -222,7 +225,7 @@ func tableFields(md table.Metadata) log.Fields {
 
 	var properties = make(map[string]string)
 	for k, v := range md.Properties() {
-		if slices.ContainsFunc(loggedPropertyPrefixes, func(p string) bool { return strings.HasPrefix(k, p) }) {
+		if hasAnyPrefix(k, loggedPropertyPrefixes...) {
 			properties[k] = v
 		}
 	}
@@ -263,9 +266,7 @@ func applicationFields(app *emrTypes.Application) log.Fields {
 	for worker, capacity := range app.InitialCapacity {
 		var fields = log.Fields{"workers": aws.ToInt64(capacity.WorkerCount)}
 		if w := capacity.WorkerConfiguration; w != nil {
-			for k, v := range resourceFields(w.Cpu, w.Memory, w.Disk) {
-				fields[k] = v
-			}
+			maps.Copy(fields, resourceFields(w.Cpu, w.Memory, w.Disk))
 		}
 		initial[strings.ToLower(worker)] = fields
 	}

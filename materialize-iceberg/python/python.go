@@ -56,9 +56,9 @@ type JobStats struct {
 
 // BindingStats is what a merge job measured of one binding.
 type BindingStats struct {
-	Binding    int   `json:"binding"`
-	MergeMs    int64 `json:"merge_ms"`
-	TruncateMs int64 `json:"truncate_ms"`
+	Binding           int   `json:"binding"`
+	MergeMs           int64 `json:"merge_ms"`
+	InferredDeletesMs int64 `json:"inferred_deletes_ms"`
 	// Retries counts the merges that lost to a concurrent commit.
 	Retries int `json:"retries"`
 	// Commit is the operation and summary of the snapshot the merge
