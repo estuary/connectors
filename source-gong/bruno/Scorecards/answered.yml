@@ -50,16 +50,17 @@ docs: |-
   exactly this reason. Sending a full ISO timestamp here is a shape the
   connector never produces, so it is untested against live behavior.
 
-  **LIMITATION — the connector cannot read this stream at all today.** Three
-  layered defects, each masking the ones beneath it:
+  **Fixed (estuary/connectors#5169) — the connector could not read this
+  stream.** Three layered defects, each masking the ones beneath it:
 
   1. `Scorecard.ITEMS_KEY` was `"scorecards"`, but the response array is under
      **`answeredScorecards`** — so the envelope parser extracted nothing and the
      stream was silently empty regardless of account contents. Fixed by
      setting `ITEMS_KEY = "answeredScorecards"`.
   2. The cursor/filter granularity mismatch documented in
-     `answered window probe` — today's reviews are invisible, then permanently
-     skipped.
+     `answered window probe` — today's reviews were invisible, then
+     permanently skipped. Fixed by `fetch_changes_by_day`, which fetches one
+     whole date per checkpoint.
   3. `Scorecard.KEY` was `["/scorecardId"]`, the *definition* id shared by every
      review of that scorecard. Two reviews on 2026-09-02 confirmed it:
      `answeredScorecardId` 7572903405772665558 and 8436689824891728485, both

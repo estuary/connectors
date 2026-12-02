@@ -106,7 +106,8 @@ docs:
       which the pattern correctly does **not** match.
     - **Date formats differ by endpoint:** `/v2/calls` and
       `/v2/users/extensive` take ISO-8601 (`2026-08-28T15:00:00Z`);
-      `/v2/stats/activity/scorecards` takes bare `YYYY-MM-DD`.
+      `/v2/stats/activity/scorecards` takes bare `YYYY-MM-DD`, read as a
+      date in the company's Gong time zone (DOCUMENTED 2026-12-02), not UTC.
     - **Filter bounds:** `from*` parameters are inclusive, `to*` are exclusive.
     - **Pagination:** cursor-based on every endpoint. Responses carry
       `records.cursor`; the next request echoes it as a `cursor` query param

@@ -8,6 +8,7 @@ from estuary_cdk.flow import CaptureBinding, ValidationError
 from estuary_cdk.http import HTTPError, HTTPMixin, TokenSource
 
 from source_gong.models import (
+    DateFormat,
     EndpointConfig,
     FilteredGongResource,
     GongResource,
@@ -24,6 +25,7 @@ from source_gong.api import (
     snapshot_resource,
     fetch_page,
     fetch_changes,
+    fetch_changes_by_day,
     fetch_changes_with_lookback,
 )
 
@@ -145,7 +147,9 @@ async def incremental_resources(
                 config.start_date,
             ),
             fetch_changes=functools.partial(
-                fetch_changes,
+                fetch_changes_by_day
+                if cls.DATE_FORMAT == DateFormat.DATE
+                else fetch_changes,
                 cls,
                 http,
                 rate_limiter,
