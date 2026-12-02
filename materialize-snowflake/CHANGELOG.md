@@ -1,5 +1,11 @@
 # materialize-snowflake
 
+## 2026-12-02
+
+### Changed
+- High-performance Snowpipe Streaming no longer refuses to write to a table
+  that another task already streams into, so two tasks can share a table.
+
 ## 2026-12-01
 
 ### Changed

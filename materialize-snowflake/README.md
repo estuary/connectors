@@ -164,14 +164,6 @@ own. Either half of that convergence can be interrupted and repeats safely.
   channels the truncate left standing. Those channels are swept the first time a
   shard of the backfill opens the binding. `retain_existing_data_on_backfill`
   works on this path the same as any other.
-- Two tasks may not stream into one table. Every channel name carries the task it
-  was derived for, and a shard lists the channels on the table's pipe before it
-  opens any of its own, so a second task is rejected naming the first, and creates
-  nothing the first could see. Since a backfill truncates rather than drops, a
-  deleted or renamed task's channels stay on the table and reject the same way;
-  backfilling the binding with `always_drop_tables_on_backfill` set drops the
-  table and every channel on it. A channel of no Estuary shape, from some other
-  high-performance client, cannot be attributed and is left alone.
 - A binding can leave this path only for the `snowpipe_streaming` path, by naming
   `snowpipe_streaming` explicitly in `feature_flags` and removing
   `snowpipe_streaming_v2`, while keeping the task on the v2 materialization
