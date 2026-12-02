@@ -1,5 +1,11 @@
 # materialize-postgres
 
+## 2026-12-02
+
+### Changed
+- When using soft deletes, inferred deletes now set `_meta/op` to `d` on the
+  rows published before a completed backfill instead of deleting them.
+
 ## 2026-12-01
 
 ### Fixed
