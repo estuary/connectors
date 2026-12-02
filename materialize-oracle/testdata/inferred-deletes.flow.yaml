@@ -19,7 +19,7 @@ materializations:
         command: ["go", "run", "./cmd/connector"]
         protobuf: true
         config: config.local.yaml
-    bindings:
+    bindings: &bindings
     - resource:
         table: inferred_deletes_standard
       source: tests/inferred-deletes
@@ -37,6 +37,14 @@ materializations:
       fields:
         recommended: true
         exclude: [flow_published_at]
+
+  acmeCo/tests/materialize-oracle-inferred-deletes-21c:
+    endpoint:
+      local:
+        command: ["go", "run", "./cmd/connector"]
+        protobuf: true
+        config: config.21c.yaml
+    bindings: *bindings
 
   # With soft deletes, the rows published before the backfill are marked
   # deleted instead.

@@ -51,15 +51,21 @@ func queryMajorVersion(ctx context.Context, db *stdsql.DB) (string, int, error) 
 }
 
 type client struct {
-	db        *stdsql.DB
-	ep        *sql.Endpoint[config]
-	templates templates
+	db           *stdsql.DB
+	ep           *sql.Endpoint[config]
+	templates    templates
+	majorVersion int
 }
 
 var _ sql.Client = (*client)(nil)
 
-func newClient(ctx context.Context, materializationName string, ep *sql.Endpoint[config]) (sql.Client, error) {
-	return &client{db: ep.Config.openDB(), ep: ep, templates: renderTemplates(ep.Dialect, defaultTempTablePrefix, ep.Config.majorVersion)}, nil
+func newClient(ep *sql.Endpoint[config], majorVersion int) *client {
+	return &client{
+		db:           ep.Config.openDB(),
+		ep:           ep,
+		templates:    renderTemplates(ep.Dialect, defaultTempTablePrefix, majorVersion),
+		majorVersion: majorVersion,
+	}
 }
 
 func preReqs(ctx context.Context, cfg config, _ map[string]bool) *cerrors.PrereqErr {
@@ -227,7 +233,12 @@ func existingType(dataType string, precision, scale stdsql.NullInt64) string {
 
 func (c *client) CreateTable(ctx context.Context, tc sql.TableCreate) error {
 	_, err := c.db.ExecContext(ctx, tc.TableCreateSql)
-	if oracleErrorCode(err) == 955 && !hasNativeFeatures(c.ep.Config.majorVersion) {
+	if oracleErrorCode(err) == 1450 {
+		return cerrors.NewUserError(err, fmt.Sprintf(
+			"the key of table %s is longer than an index entry of this database holds: set the DDL field configuration of its string keys to a shorter type, such as VARCHAR2(200 CHAR)",
+			tc.Identifier))
+	}
+	if oracleErrorCode(err) == 955 && !hasNativeFeatures(c.majorVersion) {
 		// Without CREATE TABLE IF NOT EXISTS, a table that already exists is
 		// ORA-00955, which is also raised by any other object of the name.
 		var exists int

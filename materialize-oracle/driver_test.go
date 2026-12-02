@@ -33,13 +33,23 @@ func testConfig() config {
 	}
 }
 
-func startDatabase(t *testing.T) {
-	// ORACLE_TEST_EXTERNAL_DB uses a database that is already running on
-	// localhost:1522 with the FREEPDB1 service and flow user, such as a 19c
-	// one, which takes too long to create for every run.
-	if os.Getenv("ORACLE_TEST_EXTERNAL_DB") != "" {
-		return
+// testConfig21c is the 21c database of docker-compose.yaml, which is without
+// the features of 23ai (see hasNativeFeatures).
+func testConfig21c() config {
+	var cfg = testConfig()
+	cfg.Address, cfg.Database = "localhost:1523", "XEPDB1"
+	return cfg
+}
+
+// forEachDatabase is a test of fn against each database of docker-compose.yaml.
+func forEachDatabase(fn func(t *testing.T, cfg config)) func(*testing.T) {
+	return func(t *testing.T) {
+		t.Run("23ai", func(t *testing.T) { fn(t, testConfig()) })
+		t.Run("21c", func(t *testing.T) { fn(t, testConfig21c()) })
 	}
+}
+
+func startDatabase(t *testing.T) {
 	require.NoError(t, exec.Command("docker", "compose", "-f", "docker-compose.yaml", "up", "--wait").Run())
 	t.Cleanup(func() {
 		exec.Command("docker", "compose", "-f", "docker-compose.yaml", "down", "-v").Run()
@@ -52,22 +62,11 @@ func TestIntegration(t *testing.T) {
 	}
 	startDatabase(t)
 
-	// Servers before 23ai create other column types, so their snapshots are
-	// their own.
-	var db = testConfig().openDB()
-	_, major, err := queryMajorVersion(context.Background(), db)
-	db.Close()
-	require.NoError(t, err)
-	var snapshotSuffix string
-	if !hasNativeFeatures(major) {
-		snapshotSuffix = "-pre23"
-	}
-
 	makeResourceFn := func(table string, delta bool) tableConfig {
 		return tableConfig{Table: table, Delta: delta}
 	}
 
-	t.Run("materialize"+snapshotSuffix, func(t *testing.T) {
+	t.Run("materialize", func(t *testing.T) {
 		sql.RunMaterializationTest(t, NewDriver(), "testdata/materialize.flow.yaml", makeResourceFn, nil,
 			sql.RuntimeConfig{Shards: 1, Fidelity: m.FidelityExact})
 	})
@@ -212,9 +211,9 @@ func TestIntegration(t *testing.T) {
 
 	// Rows mixing LONG binds and others, NULLs and empty strings keep each
 	// value in its own column (see writeRows).
-	t.Run("lob-binds", func(t *testing.T) {
+	t.Run("lob-binds", forEachDatabase(func(t *testing.T, cfg config) {
 		var ctx = context.Background()
-		var db = testConfig().openDB()
+		var db = cfg.openDB()
 		defer db.Close()
 
 		var small, mid, long = "x", strings.Repeat("m", 5000), strings.Repeat("l", 3<<20)
@@ -282,13 +281,13 @@ func TestIntegration(t *testing.T) {
 			require.NoError(t, rows.Err())
 			require.NoError(t, rows.Close())
 		}
-	})
+	}))
 
 	// Loads find the rows of keys of every type, and look up each key in the
 	// primary key without scanning the table in full.
-	t.Run("load-plan", func(t *testing.T) {
+	t.Run("load-plan", forEachDatabase(func(t *testing.T, cfg config) {
 		var ctx = context.Background()
-		var db = testConfig().openDB()
+		var db = cfg.openDB()
 		defer db.Close()
 		// The load table and the plan are private to a session.
 		conn, err := db.Conn(ctx)
@@ -369,12 +368,12 @@ func TestIntegration(t *testing.T) {
 		require.Contains(t, plan, "NESTED LOOPS", plan)
 		require.Contains(t, plan, "INDEX UNIQUE SCAN", plan)
 		require.NotContains(t, plan, "TABLE ACCESS FULL "+strings.ToUpper(name), plan)
-	})
+	}))
 
 	// The boundary keeps its fraction.
-	t.Run("inferred-deletes-boundary", func(t *testing.T) {
+	t.Run("inferred-deletes-boundary", forEachDatabase(func(t *testing.T, cfg config) {
 		var ctx = context.Background()
-		var db = testConfig().openDB()
+		var db = cfg.openDB()
 		defer db.Close()
 
 		var boundary = time.Date(2026, 11, 13, 10, 0, 0, 123_456_789, time.UTC)
@@ -404,18 +403,19 @@ func TestIntegration(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Equal(t, []int{2, 3, 4}, kept)
-	})
+	}))
 
 	// Before 23ai, CreateTable of an existing table succeeds.
-	t.Run("create-existing", func(t *testing.T) {
-		if hasNativeFeatures(major) {
+	t.Run("create-existing", forEachDatabase(func(t *testing.T, cfg config) {
+		var ctx = context.Background()
+		var c = &client{db: cfg.openDB()}
+		defer c.Close()
+		var err error
+		_, c.majorVersion, err = queryMajorVersion(ctx, c.db)
+		require.NoError(t, err)
+		if hasNativeFeatures(c.majorVersion) {
 			t.Skip("CREATE TABLE IF NOT EXISTS")
 		}
-		var ctx = context.Background()
-		var cfg = testConfig()
-		cfg.majorVersion = major
-		var c = &client{db: cfg.openDB(), ep: &sql.Endpoint[config]{Config: cfg}}
-		defer c.Close()
 
 		var name = fmt.Sprintf("CREATE_EXISTING_%d", time.Now().UnixNano())
 		var schema string
@@ -429,20 +429,17 @@ func TestIntegration(t *testing.T) {
 		defer c.db.ExecContext(ctx, "DROP TABLE "+name+" PURGE")
 		require.NoError(t, create(name))
 		require.NoError(t, create(name))
-	})
+	}))
 
-	t.Run("apply"+snapshotSuffix, func(t *testing.T) {
+	t.Run("apply", func(t *testing.T) {
 		sql.RunApplyTest(t, NewDriver(), "testdata/apply.flow.yaml", makeResourceFn)
 	})
 
-	t.Run("migrate"+snapshotSuffix, func(t *testing.T) {
+	t.Run("migrate", func(t *testing.T) {
 		sql.RunMigrationTest(t, NewDriver(), "testdata/migrate.flow.yaml", makeResourceFn, nil)
 	})
 
 	t.Run("fence", func(t *testing.T) {
-		// The CREATE TABLE of the database's version.
-		var testTemplates = renderTemplates(testDialect, defaultTempTablePrefix, major)
-
 		sql.RunFencingTest(
 			t,
 			NewDriver(),
