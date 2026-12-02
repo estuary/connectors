@@ -125,9 +125,9 @@ type materialization struct {
 	// fields are materialized as Iceberg format v3 variant columns rather
 	// than JSON strings.
 	variantColumns bool
-	// truncateAfterBackfill permits deleting rows published before a
+	// inferredDeletesEnabled permits deleting rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
+	inferredDeletesEnabled bool
 }
 
 var _ boilerplate.Materializer[config, fieldConfig, resource, mapped] = &materialization{}
@@ -188,15 +188,15 @@ func NewMaterializer(ctx context.Context, materializationName string, cfg config
 	}
 
 	return &materialization{
-		cfg:                   cfg,
-		materializationName:   materializationName,
-		catalog:               catalog,
-		bucket:                bucket,
-		compute:               compute,
-		templates:             parseTemplates(),
-		locationStyle:         locationStyle,
-		variantColumns:        featureFlags["variant_columns"],
-		truncateAfterBackfill: sql.TruncateAfterBackfill(featureFlags),
+		cfg:                    cfg,
+		materializationName:    materializationName,
+		catalog:                catalog,
+		bucket:                 bucket,
+		compute:                compute,
+		templates:              parseTemplates(),
+		locationStyle:          locationStyle,
+		variantColumns:         featureFlags["variant_columns"],
+		inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
 	}, nil
 }
 
@@ -674,17 +674,17 @@ func (d *materialization) NewTransactor(
 	}
 
 	t := &transactor{
-		materializationName:   d.materializationName,
-		be:                    be,
-		cfg:                   d.cfg,
-		bucket:                d.bucket,
-		compute:               d.compute,
-		templates:             d.templates,
-		bindings:              make([]binding, 0, len(mappedBindings)),
-		loadFiles:             boilerplate.NewStagedFiles(stagedFileClient{}, d.bucket, fileSizeLimit, d.cfg.Compute.BucketPath, false, false),
-		storeFiles:            boilerplate.NewStagedFiles(stagedFileClient{}, d.bucket, fileSizeLimit, d.cfg.Compute.BucketPath, true, true),
-		pyFiles:               *pyFiles,
-		truncateAfterBackfill: d.truncateAfterBackfill,
+		materializationName:    d.materializationName,
+		be:                     be,
+		cfg:                    d.cfg,
+		bucket:                 d.bucket,
+		compute:                d.compute,
+		templates:              d.templates,
+		bindings:               make([]binding, 0, len(mappedBindings)),
+		loadFiles:              boilerplate.NewStagedFiles(stagedFileClient{}, d.bucket, fileSizeLimit, d.cfg.Compute.BucketPath, false, false),
+		storeFiles:             boilerplate.NewStagedFiles(stagedFileClient{}, d.bucket, fileSizeLimit, d.cfg.Compute.BucketPath, true, true),
+		pyFiles:                *pyFiles,
+		inferredDeletesEnabled: d.inferredDeletesEnabled,
 	}
 
 	for idx, mapped := range mappedBindings {

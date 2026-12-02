@@ -139,10 +139,11 @@ func (t *Table) PublishedAtColumn() (*Column, error) {
 	return nil, reason
 }
 
-// TruncateAfterBackfill reports whether resolved feature flags permit deleting
-// the rows published before a completed backfill. Retaining existing data on
-// backfill forbids it, because those rows are exactly the data being retained.
-func TruncateAfterBackfill(featureFlags map[string]bool) bool {
+// InferredDeletesEnabled reports whether resolved feature flags permit
+// inferred deletes: deleting the rows published before a completed backfill.
+// Retaining existing data on backfill forbids it, because those rows are
+// exactly the data being retained.
+func InferredDeletesEnabled(featureFlags map[string]bool) bool {
 	return featureFlags["inferred_deletes"] && !featureFlags["retain_existing_data_on_backfill"]
 }
 

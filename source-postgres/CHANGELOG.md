@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-01
+
+### Fixed
+- With AWS IAM authentication, the connector creates a new authentication
+  token for each database connection it opens.
+
 ## 2026-11-30
 
 ### Added

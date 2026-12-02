@@ -25,25 +25,25 @@ func TestFlushFeatureFlags(t *testing.T) {
 		t.Run(tc.flags, func(t *testing.T) {
 			var flags = common.ResolveFlags(tc.flags, featureFlagDefaults, common.CreatedAt{})
 			var d = &transactor{
-				bindings:              []*binding{{target: sql.Table{}, truncateSQL: "DELETE"}},
-				truncateAfterBackfill: sql.TruncateAfterBackfill(flags),
+				bindings:               []*binding{{target: sql.Table{}, inferredDeletesSQL: "DELETE"}},
+				inferredDeletesEnabled: sql.InferredDeletesEnabled(flags),
 			}
 			require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: boundary}))
-			require.Equal(t, tc.want, d.truncations)
+			require.Equal(t, tc.want, d.inferredDeletes)
 		})
 	}
 }
 
 func TestFlushDeltaUpdatesExempt(t *testing.T) {
 	var d = &transactor{
-		bindings:              []*binding{{target: sql.Table{TableShape: sql.TableShape{DeltaUpdates: true}}, truncateSQL: "DELETE"}},
-		truncateAfterBackfill: true,
+		bindings:               []*binding{{target: sql.Table{TableShape: sql.TableShape{DeltaUpdates: true}}, inferredDeletesSQL: "DELETE"}},
+		inferredDeletesEnabled: true,
 	}
 	require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: time.Now()}))
-	require.Equal(t, map[int]time.Time{}, d.truncations)
+	require.Equal(t, map[int]time.Time{}, d.inferredDeletes)
 }
 
-func TestStateCarriesTruncation(t *testing.T) {
+func TestStateCarriesInferredDeletes(t *testing.T) {
 	var boundary = time.Date(2026, 9, 29, 0, 0, 0, 100, time.UTC)
 	var newBinding = func(stateKey string) *binding {
 		var b = &binding{target: sql.Table{StateKey: stateKey, Identifier: stateKey}}
@@ -52,18 +52,18 @@ func TestStateCarriesTruncation(t *testing.T) {
 		return b
 	}
 	var d = &transactor{
-		bindings:    []*binding{newBinding("truncated"), newBinding("untouched")},
-		rangeKey:    fullRangeKey,
-		truncations: map[int]time.Time{0: boundary},
+		bindings:        []*binding{newBinding("deleted"), newBinding("untouched")},
+		rangeKey:        fullRangeKey,
+		inferredDeletes: map[int]time.Time{0: boundary},
 	}
 
 	stateJSON, err := d.buildState(t.Context(), nil, 7)
 	require.NoError(t, err)
-	require.Nil(t, d.truncations)
+	require.Nil(t, d.inferredDeletes)
 
 	// A binding that stored nothing still gets an entry carrying the boundary.
-	require.JSONEq(t, `{"$stagedFile":{"truncated":{"00000000-ffffffff":{
-		"Table":"truncated","Round":7,"TruncateBefore":"2026-09-29T00:00:00.0000001Z"}}}}`, string(stateJSON))
+	require.JSONEq(t, `{"$stagedFile":{"deleted":{"00000000-ffffffff":{
+		"Table":"deleted","Round":7,"TruncateBefore":"2026-09-29T00:00:00.0000001Z"}}}}`, string(stateJSON))
 }
 
 func TestMergeBoundsCoverOnlyTheirRound(t *testing.T) {

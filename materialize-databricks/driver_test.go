@@ -42,11 +42,11 @@ func TestIntegration(t *testing.T) {
 		sql.RunMaterializationTest(t, NewDriver(), "testdata/materialize.flow.yaml", makeResourceFn, sanitizers,
 			sql.RuntimeConfig{Shards: 2, Fidelity: m.FidelityExact})
 	})
-	t.Run("truncate", func(t *testing.T) {
+	t.Run("inferred-deletes", func(t *testing.T) {
 		if testutil.RuntimeV1() {
 			t.Skip("backfill signals require runtime-next")
 		}
-		testutil.RunTestAllTasks(t, "testdata/truncate.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
+		testutil.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			var ctx = context.Background()
 			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn)
 			uri, err := cfg.ToURI(taskName)
@@ -55,12 +55,12 @@ func TestIntegration(t *testing.T) {
 			require.NoError(t, err)
 			defer db.Close()
 
-			// Two shards, so that the primary truncates after applying a peer's
-			// staged stores.
+			// Two shards, so that the primary applies the inferred deletes after
+			// applying a peer's staged stores.
 			testutil.RunFlowctl(t, "raw", "preview-next",
 				"--name", task.Name,
 				"--source", task.SourcePath,
-				"--fixture", "testdata/truncate.fixture.json",
+				"--fixture", "testdata/inferred-deletes.fixture.json",
 				"--shards", "2",
 				"--timeout", "10m",
 			)
@@ -69,9 +69,9 @@ func TestIntegration(t *testing.T) {
 			// backfill. Only the standard table with a flow_published_at column
 			// loses the rows published before the backfill.
 			for table, want := range map[string][]int64{
-				"truncate_standard":        {1},
-				"truncate_delta":           {1, 1, 2, 3},
-				"truncate_no_published_at": {1, 2, 3},
+				"inferred_deletes_standard":        {1},
+				"inferred_deletes_delta":           {1, 1, 2, 3},
+				"inferred_deletes_no_published_at": {1, 2, 3},
 			} {
 				var identifier = fmt.Sprintf("`%s`.`%s`.`%s`", cfg.CatalogName, cfg.SchemaName, task.Resource(t, table))
 				rows, err := db.QueryContext(ctx, "SELECT id FROM "+identifier+" ORDER BY id;")

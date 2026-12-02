@@ -55,11 +55,11 @@ def run(spark: SparkSession, input: dict[str, Any]) -> None:
     for binding in input["bindings"]:
         bindingIdx: int = binding["binding"]
         query: str = binding.get("query", "")
-        truncate_query: str = binding.get("truncate_query", "")
+        inferred_deletes_query: str = binding.get("truncate_query", "")
 
         # A binding whose backfill just completed, but which has nothing
-        # staged this transaction, has no merge to run: only the truncation
-        # below applies.
+        # staged this transaction, has no merge to run: only the inferred
+        # deletes below apply.
         if query:
             columns: list[NestedField] = [
                 NestedField(**col) for col in binding["columns"]
@@ -74,11 +74,11 @@ def run(spark: SparkSession, input: dict[str, Any]) -> None:
             finally:
                 spark.catalog.dropTempView(f"merge_view_{bindingIdx}")
 
-        # Truncation runs after the merge, in the same job, because a store
-        # of an existing row is a MERGE that would match nothing if its old
-        # row were already deleted.
-        if truncate_query:
-            _run_with_retries(spark, bindingIdx, truncate_query, "truncate")
+        # Inferred deletes run after the merge, in the same job, because a
+        # store of an existing row is a MERGE that would match nothing if its
+        # old row were already deleted.
+        if inferred_deletes_query:
+            _run_with_retries(spark, bindingIdx, inferred_deletes_query, "inferred deletes")
 
 
 if __name__ == "__main__":

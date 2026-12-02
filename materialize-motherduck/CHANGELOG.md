@@ -1,5 +1,10 @@
 # materialize-motherduck
 
+## 2026-12-02
+
+### Fixed
+- Tasks no longer fail on a `format: time` value that ends in a lowercase `z`.
+
 ## 2026-11-30
 
 ### Changed

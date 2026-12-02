@@ -34,7 +34,7 @@ func TestStateEncoding(t *testing.T) {
 	var s connectorState
 	s.StagedFile.put("staged.v1", fullRangeKey, &stateStagedFile{
 		Table: "STAGED", Query: "MERGE", StagedDir: "@m", CopyQuery: "COPY", CopyStagedDir: "@c",
-		TruncateBefore: &boundary, Round: 2, Rows: 10,
+		InferredDeletesBefore: &boundary, Round: 2, Rows: 10,
 	})
 	s.SnowpipeClassic.put("pipe.v1", fullRangeKey, &stateSnowpipeClassic{
 		Table: "PIPED", PipeName: "P", StagedDir: "@p", PipeFiles: []fileRecord{{Path: "f", Size: 1}},
@@ -147,7 +147,7 @@ func TestDecodeStateSplitsTheFlatLayout(t *testing.T) {
 	require.Equal(t, shardedEntries[stateStagedFile]{
 		"staged.v1": {fullRangeKey: {Table: "STAGED", Query: "MERGE", StagedDir: "@m", CopyQuery: "COPY",
 			CopyStagedDir: "@c", Version: "old", Round: 2, Rows: 10}},
-		"truncated.v1": {fullRangeKey: {Table: "TRUNC", TruncateBefore: &boundary}},
+		"truncated.v1": {fullRangeKey: {Table: "TRUNC", InferredDeletesBefore: &boundary}},
 		"left.v1":      {fullRangeKey: {Table: "LEFT", Query: "COPY"}},
 	}, state.StagedFile)
 	require.Equal(t, shardedEntries[stateSnowpipeClassic]{
@@ -355,7 +355,7 @@ func TestBuildStateNamesOnlyTheTransaction(t *testing.T) {
 			StagedFile:  shardedEntries[stateStagedFile]{"removed.v1": {fullRangeKey: {Table: "REMOVED", Query: "MERGE"}}},
 			StreamingV2: map[string]streamV2State{"v2.v1": {fullKeyRange: {ChannelName: "chan", Routed: 7}}},
 		},
-		truncations: map[int]time.Time{0: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)},
+		inferredDeletes: map[int]time.Time{0: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)},
 	}
 
 	patch, err := d.buildState(t.Context(), nil, 4)

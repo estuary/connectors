@@ -90,16 +90,16 @@ type connectorState struct {
 
 // stateStagedFile is a staged-file transaction's pending work for one table.
 // Applying it runs Query, then CopyQuery, then deletes the rows published
-// before TruncateBefore. Query is a MERGE of the round's existing rows, or a
+// before InferredDeletesBefore. Query is a MERGE of the round's existing rows, or a
 // COPY of its new rows when there were none. CopyQuery is a COPY of the new
 // rows that accompanies a MERGE.
 type stateStagedFile struct {
-	Table          string
-	Query          string     `json:",omitempty"`
-	StagedDir      string     `json:",omitempty"`
-	CopyQuery      string     `json:",omitempty"`
-	CopyStagedDir  string     `json:",omitempty"`
-	TruncateBefore *time.Time `json:",omitempty"`
+	Table                 string
+	Query                 string     `json:",omitempty"`
+	StagedDir             string     `json:",omitempty"`
+	CopyQuery             string     `json:",omitempty"`
+	CopyStagedDir         string     `json:",omitempty"`
+	InferredDeletesBefore *time.Time `json:"TruncateBefore,omitempty"`
 	// Version is the spec version of the binding that staged the entry.
 	Version string `json:",omitempty"`
 	// Round and Rows are the transaction round and number of rows staged,
@@ -134,20 +134,20 @@ type stateStreamingV1 struct {
 // TODO(#5681): remove the flat layout's readers three months after the release
 // that stops writing it.
 type legacyStateItem struct {
-	Table          string
-	Query          string
-	StagedDir      string
-	StreamBlobs    []*blobMetadata
-	StreamV2       streamV2State
-	PipeName       string
-	PipeFiles      []fileRecord
-	EncryptionKey  string
-	Version        string
-	CopyQuery      string
-	CopyStagedDir  string
-	Round          int
-	Rows           int64
-	TruncateBefore *time.Time
+	Table                 string
+	Query                 string
+	StagedDir             string
+	StreamBlobs           []*blobMetadata
+	StreamV2              streamV2State
+	PipeName              string
+	PipeFiles             []fileRecord
+	EncryptionKey         string
+	Version               string
+	CopyQuery             string
+	CopyStagedDir         string
+	Round                 int
+	Rows                  int64
+	InferredDeletesBefore *time.Time `json:"TruncateBefore"`
 }
 
 // decodeState decodes a persisted state document for the shard of key range
@@ -253,17 +253,17 @@ func (s *connectorState) splitLegacy(stateKey, rangeKey string, item *legacyStat
 			Round:         item.Round,
 			Rows:          item.Rows,
 		})
-	case item.Query != "" || item.TruncateBefore != nil:
+	case item.Query != "" || item.InferredDeletesBefore != nil:
 		e.put(stateKey, rangeKey, &stateStagedFile{
-			Table:          item.Table,
-			Query:          item.Query,
-			StagedDir:      item.StagedDir,
-			CopyQuery:      item.CopyQuery,
-			CopyStagedDir:  item.CopyStagedDir,
-			TruncateBefore: item.TruncateBefore,
-			Version:        item.Version,
-			Round:          item.Round,
-			Rows:           item.Rows,
+			Table:                 item.Table,
+			Query:                 item.Query,
+			StagedDir:             item.StagedDir,
+			CopyQuery:             item.CopyQuery,
+			CopyStagedDir:         item.CopyStagedDir,
+			InferredDeletesBefore: item.InferredDeletesBefore,
+			Version:               item.Version,
+			Round:                 item.Round,
+			Rows:                  item.Rows,
 		})
 	}
 	s.StagedFile.fill(e, stateKey, rangeKey)
@@ -274,7 +274,7 @@ func (s *connectorState) splitLegacy(stateKey, rangeKey string, item *legacyStat
 // pending reports whether the item holds work of a write path that splitLegacy
 // moves into a section.
 func (item *legacyStateItem) pending() bool {
-	return item.PipeName != "" || len(item.StreamBlobs) > 0 || item.Query != "" || item.TruncateBefore != nil
+	return item.PipeName != "" || len(item.StreamBlobs) > 0 || item.Query != "" || item.InferredDeletesBefore != nil
 }
 
 // legacyPendingFields are the fields of a flat-layout item that hold its
