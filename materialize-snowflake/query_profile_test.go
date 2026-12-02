@@ -35,8 +35,6 @@ func TestQueryHistoryFetch(t *testing.T) {
 
 	_, err = conn.ExecContext(ctx, "CREATE TEMPORARY TABLE query_profile_scan AS SELECT SEQ4() AS id FROM TABLE(GENERATOR(ROWCOUNT => 1000000))")
 	require.NoError(t, err)
-	// The Merge operator can report the target's partitions as well as the
-	// scan of it does, which it has done from a table's second merge on.
 	const merge = `MERGE INTO query_profile_scan AS l
 USING (SELECT SEQ4() AS id FROM TABLE(GENERATOR(ROWCOUNT => 10))) AS r ON l.id = r.id
 WHEN MATCHED THEN UPDATE SET l.id = r.id
