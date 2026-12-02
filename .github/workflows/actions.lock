@@ -51,7 +51,7 @@ workflows:
         - 'actions/setup-go@v5.6.0'
         - 'actions/upload-artifact@v4.6.2'
         - 'aquasecurity/setup-trivy@v0.3.1'
-        - 'astral-sh/setup-uv@v5.4.2'
+        - 'astral-sh/setup-uv@v10.4.0'
         - 'docker/build-push-action@v6.19.2'
         - 'docker/setup-buildx-action@v4.4.1'
         - 'dorny/paths-filter@v2.11.1'
@@ -139,9 +139,9 @@ dependencies:
         uses:
             - 'actions/cache@9255dc7a253b0ccc959486e2bca901246202afeb'
             - 'actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8'
-    'astral-sh/setup-uv@v5.4.2':
-        ref: 'v5.4.2'
-        commit: 'sha1-d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86'
+    'astral-sh/setup-uv@v10.4.0':
+        ref: 'v10.4.0'
+        commit: 'sha1-1db35dd8eee11c5894872e0b383ae6c406cf738d'
         owner_id: 115962839
         repo_id: 846733598
     'docker/build-push-action@v6.19.2':
