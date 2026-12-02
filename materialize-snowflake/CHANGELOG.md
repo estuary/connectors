@@ -1,5 +1,12 @@
 # materialize-snowflake
 
+## 2026-12-02
+
+### Changed
+- Two tasks can now stream into one table with high-performance Snowpipe
+  Streaming, as they already can on every other write path. A table that
+  still holds a deleted or renamed task's channels no longer fails the task.
+
 ## 2026-12-01
 
 ### Changed

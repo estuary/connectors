@@ -368,11 +368,6 @@ new path, and because the binding uses delta updates, those duplicates remain in
 new runtime until that first transaction completes: removing the `enable-runtime-v2` shard flag at the same time is
 rejected.
 
-Two tasks cannot stream into the same table. A task that tries fails when it first writes to the table, with an
-error naming the channels of the task already streaming into it. If that other task was deleted or renamed, backfill the binding with the
-[`always_drop_tables_on_backfill`](/guides/advanced-usage/feature-flags#always_drop_tables_on_backfill) feature flag set, which drops the table
-together with the leftover streaming state.
-
 #### Delivery semantics
 
 Because rows are sent as they are materialized instead of being staged and applied at the end of a transaction,
