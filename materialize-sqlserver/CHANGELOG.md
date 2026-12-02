@@ -1,5 +1,20 @@
 # materialize-sqlserver
 
+## 2026-11-30
+
+### Changed
+- The `truncate_after_backfill` feature flag is now named `inferred_deletes`.
+
+## 2026-11-23
+
+### Added
+- New `knownHosts` network tunnel option makes the connector verify the SSH server's host key.
+
+### Fixed
+- Tables with an apostrophe in their name or schema can now be created.
+- With Exclude Flow Document enabled, binary fields with an apostrophe in
+  their name now load correctly.
+
 ## 2026-11-13
 
 ### Fixed

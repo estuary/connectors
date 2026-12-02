@@ -1,5 +1,29 @@
 # Changelog
 
+## 2026-11-30
+
+### Added
+- Discovery rules can include or exclude tables and map multiple tables
+  to a shared collection. Configure them with `discoveryFilters.rules`.
+
+## 2026-11-25
+
+### Changed
+- Backfills of tables without a primary key now read 64 MiB of table data at a time instead of 256 MiB.
+
+## 2026-11-23
+
+### Added
+- New `knownHosts` network tunnel option makes the connector verify the SSH server's host key.
+
+## 2026-11-21
+
+### Fixed
+- Captures and discovery no longer fail with `converting NULL to int is unsupported` when a schema contains a table that discovery skips, such as a partitioned table. The 2026-11-19 release introduced this error.
+
+### Changed
+- Replication closes its database sessions when it stops, instead of leaving them open until the connector exits.
+
 ## 2026-11-19
 
 ### Fixed

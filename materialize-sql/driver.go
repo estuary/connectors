@@ -138,6 +138,7 @@ func (s *sqlMaterialization[EC, RC]) Config() boilerplate.MaterializeCfg {
 		TranslateNamespace:       s.endpoint.SchemaLocator,
 		TranslateField:           s.endpoint.ColumnLocator,
 		MaxFieldLength:           s.endpoint.Dialect.MaxColumnCharLength,
+		FieldLengthInBytes:       s.endpoint.Dialect.ColumnLengthInBytes,
 		CaseInsensitiveFields:    s.endpoint.Dialect.CaseInsensitiveColumns,
 		CaseInsensitiveResources: s.endpoint.Dialect.CaseInsensitiveResources,
 		ConcurrentApply:          s.endpoint.ConcurrentApply,
@@ -270,16 +271,6 @@ func (s *sqlMaterialization[EC, RC]) PopulateInfoSchema(ctx context.Context, is 
 		paths = append(paths, s.endpoint.MetaCheckpoints.Path)
 	}
 
-	if schemaLister, ok := s.client.(SchemaManager); ok {
-		schemas, err := schemaLister.ListSchemas(ctx)
-		if err != nil {
-			return fmt.Errorf("listing schemas: %w", err)
-		}
-		for _, schema := range schemas {
-			is.PushNamespace(schema)
-		}
-	}
-
 	return s.client.PopulateInfoSchema(ctx, is, paths)
 }
 
@@ -404,7 +395,6 @@ func checkColumnLimit(dialect Dialect, table Table, existing, added int) error {
 func (s *sqlMaterialization[EC, RC]) NewTransactor(
 	ctx context.Context,
 	open pm.Request_Open,
-	is boilerplate.InfoSchema,
 	bindings []boilerplate.MappedBinding[EC, RC, MappedType],
 	be *m.BindingEvents,
 ) (m.Transactor, error) {
@@ -445,7 +435,17 @@ func (s *sqlMaterialization[EC, RC]) NewTransactor(
 		}
 	}
 
-	return s.endpoint.NewTransactor(ctx, s.materializationName, s.featureFlags, s.endpoint, fence, tables, open, &is, be)
+	paths := make([][]string, 0, len(bindings))
+	for _, binding := range bindings {
+		paths = append(paths, binding.ResourcePath)
+	}
+
+	is := boilerplate.InitInfoSchema(s.Config())
+	if err := s.PopulateInfoSchema(ctx, is, paths); err != nil {
+		return nil, err
+	}
+
+	return s.endpoint.NewTransactor(ctx, s.materializationName, s.featureFlags, s.endpoint, fence, tables, open, is, be)
 }
 
 func (s *sqlMaterialization[EC, RC]) FlushDDL(ctx context.Context) error {

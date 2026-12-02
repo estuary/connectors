@@ -64,7 +64,7 @@ func (db *mysqlDatabase) ReplicationStream(ctx context.Context, startCursorJSON 
 	var address = db.config.Address
 	// If SSH Tunnel is configured, we are going to create a tunnel from localhost:5432
 	// to address through the bastion server, so we use the tunnel's address
-	if db.config.NetworkTunnel != nil && db.config.NetworkTunnel.SSHForwarding != nil && db.config.NetworkTunnel.SSHForwarding.SSHEndpoint != "" {
+	if db.config.NetworkTunnel.InUse() {
 		address = "localhost:3306"
 	}
 	var host, port, err = splitHostPort(address)
@@ -294,11 +294,11 @@ type mysqlReplicationStream struct {
 	gtidTimestamp time.Time // The OriginalCommitTimestamp value of the last GTID Event
 	gtidString    string    // The GTID value of the last GTID event, formatted as a "<uuid>:<counter>" string.
 
-	// withinTransaction is true from a transaction's BEGIN query event or first
-	// table map event until its XID or COMMIT event. Implicit flushes are
-	// suppressed while it is set. A cursor inside a transaction is not a valid
-	// resume point, because the row events after it reference table map events
-	// which a new binlog connection never receives.
+	// withinTransaction is true from a transaction's BEGIN or XA START query
+	// event or first table map event until its XID, COMMIT, or XA prepare event.
+	// Implicit flushes are suppressed while it is set. A cursor inside a
+	// transaction is not a valid resume point, because the row events after it
+	// reference table map events which a new binlog connection never receives.
 	withinTransaction bool
 
 	// The active tables set and associated metadata, guarded by a
@@ -517,19 +517,28 @@ func (rs *mysqlReplicationStream) run(ctx context.Context, startCursor mysql.Pos
 			implicitFlush = true // Implicit FlushEvent conversion permitted
 			logrus.WithField("gtids", data.GTIDSets).Trace("PreviousGTIDs Event")
 		case *replication.QueryEvent:
-			switch query := string(data.Query); query {
-			case "BEGIN":
-				// A BEGIN query event opens a transaction. On MariaDB with GTIDs
-				// enabled there is no BEGIN event, and the transaction is opened by
-				// its first table map event.
+			switch query := string(data.Query); {
+			case query == "BEGIN", strings.HasPrefix(query, "XA START "):
+				// A BEGIN or XA START query event opens a transaction. On MariaDB
+				// with GTIDs enabled there is no BEGIN or XA START event, and the
+				// transaction is opened by its first table map event.
 				rs.withinTransaction = true
-			case "COMMIT", "ROLLBACK":
+			case query == "COMMIT", query == "ROLLBACK":
 				// A transaction on non-transactional tables such as MyISAM ends with a
 				// COMMIT query event in place of an XID event, or with a ROLLBACK query
 				// event when it is rolled back after writing to such a table. The
 				// implicit flush below reports the commit.
 				implicitFlush = true // Implicit FlushEvent conversion permitted
 				rs.withinTransaction = false
+			case strings.HasPrefix(query, "XA END "), strings.HasPrefix(query, "XA COMMIT "):
+				// To keep XA handling simple, we assume an XA transaction ends at its XA
+				// prepare event, so these carry nothing to capture. That's sufficient
+				// until we need to support XA ROLLBACK after a prepare, which will need a
+				// different approach.
+				implicitFlush = true // Implicit FlushEvent conversion permitted
+			case strings.HasPrefix(query, "XA ROLLBACK "):
+				implicitFlush = true // Implicit FlushEvent conversion permitted
+				logrus.WithField("query", query).Warn("XA ROLLBACK isn't supported, so any changes this transaction made to captured tables were captured even though it was rolled back")
 			default:
 				implicitFlush = true // Implicit FlushEvent conversion permitted
 				if err := rs.handleQuery(ctx, parser, string(data.Schema), query); err != nil {
@@ -561,6 +570,11 @@ func (rs *mysqlReplicationStream) run(ctx context.Context, startCursor mysql.Pos
 			implicitFlush = true // Implicit FlushEvent conversion permitted
 			if event.Header.EventType == replication.HEARTBEAT_EVENT {
 				logrus.Debug("received server heartbeat")
+			} else if event.Header.EventType == replication.XA_PREPARE_LOG_EVENT {
+				// MySQL writes an XA transaction's rows to the binlog when it's
+				// prepared, and this event ends that group. Its XA COMMIT or XA
+				// ROLLBACK comes later in a separate group.
+				rs.withinTransaction = false
 			} else {
 				logrus.WithField("event", event.Header.EventType.String()).Debug("Generic Event")
 			}

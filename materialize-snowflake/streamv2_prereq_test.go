@@ -12,12 +12,12 @@ import (
 
 	snowflake_auth "github.com/estuary/connectors/go/auth/snowflake"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
+	pb "github.com/estuary/flow/go/gazette/broker/protocol"
+	pc "github.com/estuary/flow/go/gazette/consumer/protocol"
 	"github.com/estuary/flow/go/labels"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/stretchr/testify/require"
-	pb "go.gazette.dev/core/broker/protocol"
-	pc "go.gazette.dev/core/consumer/protocol"
 )
 
 // testJWTPrivateKey is a throwaway key pair in the PKCS#8 PEM form credentials

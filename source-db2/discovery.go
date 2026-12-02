@@ -13,6 +13,12 @@ import (
 const discoveryChunkSize = 100
 
 // ListTables returns user tables with active SQL Replication registrations.
+// DiscoveryRules is empty: this connector has no discovery filter settings yet,
+// so every table gets its default collection name.
+func (db *db2Database) DiscoveryRules() sqlcapture.DiscoveryRules {
+	return nil
+}
+
 func (db *db2Database) ListTables(ctx context.Context) ([]sqlcapture.TableID, error) {
 	var register = quoteTableName(db.config.Advanced.CaptureSchema, "IBMSNAP_REGISTER")
 	var query = fmt.Sprintf(`

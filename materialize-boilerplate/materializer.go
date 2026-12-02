@@ -11,12 +11,13 @@ import (
 	"github.com/estuary/connectors/go/common"
 	cerrors "github.com/estuary/connectors/go/connector-errors"
 	m "github.com/estuary/connectors/go/materialize"
+	networkTunnel "github.com/estuary/connectors/go/network-tunnel"
+	pb "github.com/estuary/flow/go/gazette/broker/protocol"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	"github.com/estuary/flow/go/protocols/fdb/tuple"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	log "github.com/sirupsen/logrus"
-	pb "go.gazette.dev/core/broker/protocol"
-	"go.gazette.dev/core/consumer/protocol"
 )
 
 // MaterializeCfg represents common configuration options for how a
@@ -48,8 +49,12 @@ type MaterializeCfg struct {
 
 	// MaxFieldLength is used to produce "forbidden" constraints on field names
 	// that are too long. If maxFieldLength is 0, no constraints are enforced.
-	// The length of a field name is in terms of characters, not bytes.
+	// The length of a field name is in terms of characters, not bytes, unless
+	// FieldLengthInBytes is set.
 	MaxFieldLength int
+	// FieldLengthInBytes measures field names against MaxFieldLength in UTF-8
+	// bytes rather than characters.
+	FieldLengthInBytes bool
 
 	// CaseInsensitiveFields indicates if fields that differ only in
 	// capitalization will conflict in the materialized resource. This value
@@ -302,7 +307,7 @@ type Materializer[
 
 	// NewTransactor builds a new transactor for handling the
 	// transactions lifecycle of the materialization.
-	NewTransactor(context.Context, pm.Request_Open, InfoSchema, []MappedBinding[EC, RC, MT], *m.BindingEvents) (m.Transactor, error)
+	NewTransactor(context.Context, pm.Request_Open, []MappedBinding[EC, RC, MT], *m.BindingEvents) (m.Transactor, error)
 
 	// ListTestTasks produces a list of identifiers for test task metadata that
 	// might need to be cleaned up after an integration test. For example, the
@@ -404,6 +409,7 @@ func RunValidate[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT
 	}
 
 	validator := NewValidator(&constrainterAdapter[EC, FC, RC, MT]{m: materializer}, is, mCfg.MaxFieldLength, mCfg.CaseInsensitiveFields, parsedFlags)
+	validator.fieldLengthInBytes = mCfg.FieldLengthInBytes
 	var out []*pm.Response_Validated_Binding
 	for idx, b := range req.Bindings {
 		path := paths[idx]
@@ -575,6 +581,7 @@ func RunApply[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT Ma
 	}
 
 	validator := NewValidator(&constrainterAdapter[EC, FC, RC, MT]{m: materializer}, is, mCfg.MaxFieldLength, mCfg.CaseInsensitiveFields, parsedFlags)
+	validator.fieldLengthInBytes = mCfg.FieldLengthInBytes
 	for _, bindingIdx := range updates.backfillBindings {
 		mapped, err := buildMappedBinding(endpointCfg, materializer, *req.Materialization, bindingIdx)
 		if err != nil {
@@ -802,7 +809,7 @@ func RunApply[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT Ma
 		slices.Sort(commitKeys)
 
 		if len(commitKeys) > 0 {
-			if patch, err := drainPendingState(ctx, materializer, req, endpointCfg, is, commitKeys); err != nil {
+			if patch, err := drainPendingState(ctx, materializer, req, endpointCfg, commitKeys); err != nil {
 				return nil, fmt.Errorf("committing pending transaction before applying schema updates: %w", err)
 			} else if patch != nil {
 				return &pm.Response_Applied{
@@ -909,21 +916,15 @@ func RunNewTransactor[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC
 		return nil, nil, nil, err
 	}
 	featureFlags := resolveFlags(epCfg, createdAt)
+	// This runs before the materializer connects to the destination, so a task
+	// whose connection fails still gets `skipHostKeyVerification`. Any later
+	// configUpdate must start from sealedConfig, or it will drop that setting.
+	sealedConfig := networkTunnel.RecordSkipHostKeyVerification(req.Materialization.ConfigJson, req.SealedConfigJson)
 	materializer, err := newMaterializer(ctx, req.Materialization.Name.String(), epCfg, featureFlags)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	mCfg := materializer.Config()
-
-	paths := make([][]string, 0, len(req.Materialization.Bindings))
-	for _, b := range req.Materialization.Bindings {
-		paths = append(paths, b.ResourcePath)
-	}
-
-	is := InitInfoSchema(mCfg)
-	if err := materializer.PopulateInfoSchema(ctx, is, paths); err != nil {
-		return nil, nil, nil, err
-	}
 
 	mapped := make([]MappedBinding[EC, RC, MT], 0, len(req.Materialization.Bindings))
 	for bindingIdx := range req.Materialization.Bindings {
@@ -934,7 +935,7 @@ func RunNewTransactor[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC
 		}
 	}
 
-	transactor, err := materializer.NewTransactor(ctx, req, *is, mapped, be)
+	transactor, err := materializer.NewTransactor(ctx, req, mapped, be)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -953,7 +954,7 @@ func RunNewTransactor[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC
 	}
 
 	if openOpts.featureFlagsPath != nil {
-		pinFeatureFlags(epCfg, req.SealedConfigJson, createdAt, openOpts)
+		pinFeatureFlags(epCfg, sealedConfig, createdAt, openOpts)
 	}
 
 	return transactor, &pm.Response_Opened{

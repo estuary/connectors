@@ -81,8 +81,9 @@ func TestDiscoverCatalog(t *testing.T) {
 			AddRow("DB2INST1", "LINES", "LINE_NO", 2).
 			AddRow("DB2INST1", "ORDERS", "ID", 1))
 
-	var bindings, err = sqlcapture.DiscoverCatalog(context.Background(), db)
+	var discovered, err = sqlcapture.DiscoverCatalog(context.Background(), db)
 	require.NoError(t, err)
+	var bindings = discovered.Bindings
 	require.Len(t, bindings, 2)
 	var keys = make(map[string][]string)
 	for _, binding := range bindings {
@@ -130,7 +131,7 @@ func TestCaseSensitiveDiscoverCatalog(t *testing.T) {
 	var db, mock = testDatabase(t)
 	mock.ExpectQuery(`FROM SYSCAT.TABLES T JOIN`).WillReturnRows(sqlmock.NewRows([]string{"TABSCHEMA", "TABNAME"}).
 		AddRow("Mixed", "Orders").AddRow("Mixed", "ORDERS").AddRow("Mixed", "Lines"))
-	var args = []driver.Value{"Mixed", "Orders", "Mixed", "ORDERS", "Mixed", "Lines", "DB2INST1", "FLOW_WATERMARKS"}
+	var args = []driver.Value{"Mixed", "Lines", "Mixed", "ORDERS", "Mixed", "Orders", "DB2INST1", "FLOW_WATERMARKS"}
 	mock.ExpectQuery(`FROM SYSCAT.TABLES T LEFT JOIN`).WithArgs(args...).WillReturnRows(sqlmock.NewRows(tableDetailColumns).
 		AddRow("Mixed", "Orders", "T", "Y", "Mixed", "CDOrders", "A", "N", "X").
 		AddRow("Mixed", "ORDERS", "T", "Y", "Mixed", "CDORDERS", "A", "Y", nil).
@@ -141,8 +142,9 @@ func TestCaseSensitiveDiscoverCatalog(t *testing.T) {
 		AddRow("Mixed", "Lines", "Id", 0, "N", "INTEGER", 4, 0, 0, nil))
 	mock.ExpectQuery(`FROM SYSCAT.KEYCOLUSE`).WithArgs(args...).WillReturnRows(sqlmock.NewRows(primaryKeyColumns).
 		AddRow("Mixed", "Orders", "Id", 1).AddRow("Mixed", "ORDERS", "ID", 1).AddRow("Mixed", "Lines", "Id", 1))
-	var bindings, discoverErr = sqlcapture.DiscoverCatalog(context.Background(), db)
+	var discovered, discoverErr = sqlcapture.DiscoverCatalog(context.Background(), db)
 	require.NoError(t, discoverErr)
+	var bindings = discovered.Bindings
 	require.Len(t, bindings, 3)
 	var names = make(map[string]string)
 	for _, binding := range bindings {

@@ -11,11 +11,11 @@ import (
 	"time"
 
 	m "github.com/estuary/connectors/go/materialize"
+	"github.com/estuary/flow/go/gazette/message"
 	"github.com/estuary/flow/go/protocols/fdb/tuple"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
-	"go.gazette.dev/core/message"
 	"golang.org/x/sync/errgroup"
 
 	"go.mongodb.org/mongo-driver/bson"

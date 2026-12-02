@@ -56,6 +56,7 @@ hardDelete
 hard_delete
 delta_updates
 no_flow_document
+raw_messages
 disableFieldTruncation
 disable_key_distribution_optimization
 lowercase_column_names
@@ -108,6 +109,7 @@ lookback_window
 lookback_window_size
 lookback_window_minutes
 lookback_window_days
+lookback_hours
 calls_lookback_window
 catalog_stats_lookback_hours
 insights_lookback_window

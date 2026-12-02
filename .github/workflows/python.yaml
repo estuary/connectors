@@ -115,6 +115,9 @@ jobs:
     # the images ship, and keep it in step with estuary-cdk/*.Dockerfile.
     env:
       UV_PYTHON: "3.14"
+      # The connector's name reaches the scripts below through this variable.
+      # A `${{ }}` expression in a script is pasted in as script text.
+      CONNECTOR: ${{ matrix.connector.name }}
 
     steps:
       - uses: actions/checkout@v4
@@ -149,22 +152,22 @@ jobs:
       # version must match `required-version` in ruff.toml.
       - name: ${{ matrix.connector.name }} lint
         run: |
-          uvx ruff@0.16.9 check --exit-zero --output-format=github ${{ matrix.connector.name }}
+          uvx ruff@0.16.9 check --exit-zero --output-format=github "$CONNECTOR"
           # GitHub renders only the first handful of annotations per step, and
           # caps them per run as well, so with a matrix this wide the counts
           # also go to the job summary, where none are dropped.
           {
-            echo "### ruff: ${{ matrix.connector.name }}"
+            echo "### ruff: $CONNECTOR"
             echo
             echo '```'
-            uvx ruff@0.16.9 check --exit-zero --statistics ${{ matrix.connector.name }}
+            uvx ruff@0.16.9 check --exit-zero --statistics "$CONNECTOR"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: ${{ matrix.connector.name }} tests
         run: |
-          uv sync --locked --package ${{ matrix.connector.name }} --all-extras --group dev --group lint
-          uv run --no-sync pytest ${{ matrix.connector.name }}
+          uv sync --locked --package "$CONNECTOR" --all-extras --group dev --group lint
+          uv run --no-sync pytest "$CONNECTOR"
 
       # Report-only, like the lint step above. The connectors carry a large
       # pre-existing backlog, so this surfaces findings as annotations and a
@@ -173,15 +176,15 @@ jobs:
       # changed-connector matrix keeps each job's findings to one connector.
       - name: ${{ matrix.connector.name }} type-check
         run: |
-          uv run --no-sync pyright --outputjson ${{ matrix.connector.name }} \
-            | python3 .github/scripts/pyright_annotations.py ${{ matrix.connector.name }}
+          uv run --no-sync pyright --outputjson "$CONNECTOR" \
+            | python3 .github/scripts/pyright_annotations.py "$CONNECTOR"
 
       - name: Find Dockerfile for ${{ matrix.connector.name }}
         id: dockerfile
         run: |
           DOCKERFILE_PATH="${PWD}/estuary-cdk/common.Dockerfile"
-          if [ -e "${{ matrix.connector.name }}/Dockerfile" ]; then
-            DOCKERFILE_PATH="$(readlink -f "${{ matrix.connector.name }}/Dockerfile")"
+          if [ -e "$CONNECTOR/Dockerfile" ]; then
+            DOCKERFILE_PATH="$(readlink -f "$CONNECTOR/Dockerfile")"
           fi
           echo "path=${DOCKERFILE_PATH}" >> $GITHUB_OUTPUT
 
@@ -206,6 +209,22 @@ jobs:
           cache-from: type=registry,ref=ghcr.io/estuary/build-cache:${{ matrix.connector.name }}
           cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=registry,ref=ghcr.io/estuary/build-cache:{0},mode=max,ignore-error=true', matrix.connector.name) || '' }}
 
+      # A pull request scans the image it built for HIGH and CRITICAL findings.
+      # It doesn't fail the job here: "Require a clean image scan" does, just
+      # before Deployment pushes anything, so a finding doesn't hide the smoke
+      # test's result. See CONTRIBUTING.md for exceptions. Builds of main aren't
+      # scanned here: failing them would only leave the previous image, with
+      # the same finding, deployed. The Image Scan workflow scans what they
+      # publish.
+      - name: Scan ${{ matrix.connector.name }} image
+        id: scan
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: ./.github/actions/scan-images
+        with:
+          images: ${{ matrix.connector.name }} ghcr.io/estuary/${{ matrix.connector.name }}:local
+          image_src: docker
+
       # The tests run in the workspace venv, which also holds the dev group, so
       # an import that only a dev dependency satisfies still passes them.
       # Asking the built image for its spec imports the connector from what
@@ -217,11 +236,18 @@ jobs:
             acmeCo/smoke-test:
               endpoint:
                 connector:
-                  image: ghcr.io/estuary/${{ matrix.connector.name }}:local
+                  image: ghcr.io/estuary/${CONNECTOR}:local
                   config: {}
               bindings: []
           EOF
           flowctl raw spec --source "${RUNNER_TEMP}/smoke.flow.yaml" > /dev/null
+
+      # Fails closed: a scan that didn't succeed for any reason fails the job.
+      - name: Require a clean image scan
+        if: github.event_name == 'pull_request' && steps.scan.outcome != 'success'
+        run: |
+          echo "::error::ghcr.io/estuary/${{ matrix.connector.name }}:local has a HIGH or CRITICAL finding with a fixed release, or could not be scanned. See the 'Scan ${{ matrix.connector.name }} image' step, and CONTRIBUTING.md for exceptions."
+          exit 1
 
       - name: Deployment
         uses: ./.github/actions/deploy
@@ -320,8 +346,9 @@ jobs:
       - name: Install dependencies and run tests
         env:
           VIRTUAL_ENV: /tmp/cdk-venv
+          PYTHON_VERSION: ${{ matrix.python-version }}
         run: |
-          uv venv --python ${{ matrix.python-version }} "$VIRTUAL_ENV"
+          uv venv --python "$PYTHON_VERSION" "$VIRTUAL_ENV"
           # `--group pyproject.toml:dev` reads the root workspace's own dev
           # group, so this job declares no test dependencies of its own and
           # cannot drift from the versions every other job uses. The
@@ -347,9 +374,11 @@ jobs:
       # markers bite.
       - name: Imports without the vendored Airbyte fork
         if: matrix.python-version == '3.11'
+        env:
+          PYTHON_VERSION: ${{ matrix.python-version }}
         run: |
           uv build --package estuary_cdk --wheel --out-dir /tmp/cdk-pure-dist
-          uv venv --python ${{ matrix.python-version }} /tmp/cdk-pure-venv
+          uv venv --python "$PYTHON_VERSION" /tmp/cdk-pure-venv
           VIRTUAL_ENV=/tmp/cdk-pure-venv uv pip install /tmp/cdk-pure-dist/*.whl
           /tmp/cdk-pure-venv/bin/python - <<'PY'
           import importlib, importlib.util, pkgutil, sys

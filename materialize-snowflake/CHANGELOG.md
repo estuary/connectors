@@ -1,5 +1,22 @@
 # materialize-snowflake
 
+## 2026-12-01
+
+### Changed
+- Logging in to Snowflake now gives up after a minute instead of 5, so an
+  unreachable account is reported sooner.
+
+## 2026-11-30
+
+### Changed
+- The `truncate_after_backfill` feature flag is now named `inferred_deletes`.
+
+## 2026-11-23
+
+### Fixed
+- A private key that is not an RSA key is now rejected with a clear
+  configuration error instead of crashing the connector.
+
 ## 2026-11-17
 
 ### Changed

@@ -1,17 +1,19 @@
 from datetime import datetime, timedelta, UTC
 import functools
 from logging import Logger
-from typing import Any
+from typing import Any, AsyncGenerator, Callable
 
 from estuary_cdk.flow import CaptureBinding, ValidationError
 from estuary_cdk.capture import common, Task
-from estuary_cdk.http import HTTPMixin, TokenSource, HTTPError
+from estuary_cdk.http import HTTPMixin, HTTPSession, TokenSource, HTTPError
 
 from .models import (
     AccountSettings,
     AuditLog,
     ClientSideIncrementalOffsetPaginatedResponse,
     ClientSideIncrementalCursorPaginatedResponse,
+    ConnectorState,
+    CursorExportStatePatch,
     EndpointConfig,
     FilterParam,
     FullRefreshResponse,
@@ -33,18 +35,27 @@ from .models import (
     FULL_REFRESH_OFFSET_PAGINATED_RESOURCES,
     FULL_REFRESH_CURSOR_PAGINATED_RESOURCES,
     INCREMENTAL_TIME_EXPORT_RESOURCES,
+    INCREMENTAL_KEYSET_PAGINATED_RESOURCES,
+    IncrementalKeysetPaginatedResponse,
     INCREMENTAL_CURSOR_EXPORT_RESOURCES,
     INCREMENTAL_CURSOR_EXPORT_TYPES,
     INCREMENTAL_CURSOR_PAGINATED_RESOURCES,
     TALK_INCREMENTAL_EXPORT_RESOURCES,
     OAUTH2_SPEC,
     TICKET_CHILD_RESOURCES,
+    USE_LIST_ENDPOINTS,
+    TicketMetricEventsResponse,
     POST_CHILD_RESOURCES,
+    TicketsListResponse,
+    UsersListResponse,
     update_oauth_spec,
 )
 from .api import (
     backfill_audit_logs,
     backfill_incremental_time_export_resources,
+    backfill_incremental_keyset_paginated_resources,
+    backfill_incremental_keyset_paginated_ticket_children,
+    backfill_incremental_keyset_paginated_ticket_metrics,
     backfill_incremental_cursor_export_resources,
     backfill_incremental_cursor_paginated_resources,
     backfill_satisfaction_ratings,
@@ -52,16 +63,25 @@ from .api import (
     backfill_side_conversations,
     backfill_ticket_child_resources,
     backfill_ticket_metrics,
+    cursor_export_cursor_to_dt,
     fetch_audit_logs,
+    fetch_child_resources_of_tickets,
     fetch_client_side_incremental_offset_paginated_resources,
     fetch_client_side_incremental_cursor_paginated_resources,
+    fetch_deleted_tickets,
+    fetch_deleted_users,
     fetch_incremental_time_export_resources,
+    fetch_incremental_keyset_paginated_resources,
+    fetch_incremental_keyset_paginated_ticket_children,
+    fetch_incremental_keyset_paginated_ticket_metrics,
     fetch_incremental_cursor_export_resources,
     fetch_incremental_cursor_paginated_resources,
     fetch_post_child_resources,
     fetch_post_comment_votes,
+    fetch_metric_events_of_tickets,
     fetch_satisfaction_ratings,
     fetch_side_conversations,
+    fetch_side_conversations_of_tickets,
     fetch_talk_incremental_export_resources,
     fetch_ticket_child_resources,
     fetch_ticket_metrics,
@@ -102,6 +122,13 @@ TALK_STREAMS = [
 SIDE_CONVERSATION_STREAMS = [
     "side_conversations",
 ]
+
+
+# The ticket export orders tickets by generated_timestamp and the keyset sweep
+# orders them by updated_at, so switching from one to the other isn't exact.
+# Starting the sweep 30 minutes before the export's cursor is a hedge against
+# missing data.
+TICKET_EXPORT_MIGRATION_MARGIN = timedelta(minutes=30)
 
 
 async def _is_enterprise_account(
@@ -254,13 +281,28 @@ def ticket_metrics(
         log: Logger, http: HTTPMixin, config: EndpointConfig
 ) -> common.Resource:
 
-    def open(
+    async def open(
         binding: CaptureBinding[ResourceConfig],
         binding_index: int,
         state: ResourceState,
         task: Task,
         all_bindings,
     ):
+        migrated = _migrate_keyset_cursor_to_export(state)
+
+        if migrated is not None:
+            state.inc = migrated.inc
+            if migrated.backfill is not None:
+                state.backfill = migrated.backfill
+
+            task.log.info("Migrated state from the keyset sweep to the cursor-based export.", {
+                "resource": binding.resourceConfig.name,
+                "migrated_state": migrated.model_dump(mode="json", exclude_unset=True),
+            })
+            await task.checkpoint(
+                ConnectorState(bindingStateV1={binding.stateKey: migrated}),
+            )
+
         common.open_binding(
             binding,
             binding_index,
@@ -622,16 +664,14 @@ def incremental_cursor_paginated_resources(
     resources: list[common.Resource] = []
 
     for (name, path, filter_param, cursor_field, response_model) in INCREMENTAL_CURSOR_PAGINATED_RESOURCES:
-        lag = TICKET_METRIC_EVENTS_LAG if name == "ticket_metric_events" else INCREMENTAL_LAG
-
-        cutoff = datetime.now(tz=UTC) - max(lag, TIME_PARAMETER_DELAY)
+        cutoff = datetime.now(tz=UTC) - max(INCREMENTAL_LAG, TIME_PARAMETER_DELAY)
 
         resources.append(
             common.Resource(
                 name=name,
                 key=["/id"],
                 model=ZendeskResource,
-                open=functools.partial(open, path, filter_param, cursor_field, response_model, lag),
+                open=functools.partial(open, path, filter_param, cursor_field, response_model, INCREMENTAL_LAG),
                 initial_state=ResourceState(
                     inc=ResourceState.Incremental(cursor=cutoff),
                     backfill=ResourceState.Backfill(cutoff=cutoff, next_page=None)
@@ -644,6 +684,96 @@ def incremental_cursor_paginated_resources(
         )
 
     return resources
+
+
+def _restart_backfill_with_other_page_type(state: ResourceState, expected_page_type: type) -> ResourceState | None:
+    """
+    Returns a state that restarts an in-progress backfill from start_date when
+    its page isn't an `expected_page_type`, or None otherwise. The incremental
+    ticket metric events export pages with an opaque cursor that the keyset
+    sweep can't convert to or from.
+    """
+    backfill = state.backfill
+
+    if (
+        not isinstance(backfill, ResourceState.Backfill) or
+        backfill.next_page is None or
+        isinstance(backfill.next_page, expected_page_type)
+    ):
+        return None
+
+    return ResourceState(
+        backfill=ResourceState.Backfill(cutoff=backfill.cutoff, next_page=None),
+    )
+
+
+def ticket_metric_events(
+        log: Logger, http: HTTPMixin, config: EndpointConfig
+) -> common.Resource:
+
+    async def open(
+        binding: CaptureBinding[ResourceConfig],
+        binding_index: int,
+        state: ResourceState,
+        task: Task,
+        all_bindings,
+    ):
+        restarted = _restart_backfill_with_other_page_type(state, str)
+
+        if restarted is not None:
+            state.backfill = restarted.backfill
+
+            task.log.info("Restarted an in-progress backfill whose page came from the other code path.", {
+                "resource": binding.resourceConfig.name,
+                "migrated_state": restarted.model_dump(mode="json", exclude_unset=True),
+            })
+            await task.checkpoint(
+                ConnectorState(bindingStateV1={binding.stateKey: restarted}),
+            )
+
+        common.open_binding(
+            binding,
+            binding_index,
+            state,
+            task,
+            fetch_changes=functools.partial(
+                fetch_incremental_cursor_paginated_resources,
+                http,
+                config.subdomain,
+                "incremental/ticket_metric_events",
+                FilterParam.START_TIME,
+                "time",
+                TicketMetricEventsResponse,
+                TICKET_METRIC_EVENTS_LAG,
+            ),
+            fetch_page=functools.partial(
+                backfill_incremental_cursor_paginated_resources,
+                http,
+                config.subdomain,
+                "incremental/ticket_metric_events",
+                FilterParam.START_TIME,
+                "time",
+                TicketMetricEventsResponse,
+                config.start_date,
+            )
+        )
+
+    cutoff = datetime.now(tz=UTC) - max(TICKET_METRIC_EVENTS_LAG, TIME_PARAMETER_DELAY)
+
+    return common.Resource(
+        name="ticket_metric_events",
+        key=["/id"],
+        model=ZendeskResource,
+        open=open,
+        initial_state=ResourceState(
+            inc=ResourceState.Incremental(cursor=cutoff),
+            backfill=ResourceState.Backfill(cutoff=cutoff, next_page=None)
+        ),
+        initial_config=ResourceConfig(
+            name="ticket_metric_events", interval=timedelta(minutes=5)
+        ),
+        schema_inference=True,
+    )
 
 
 def incremental_time_export_resources(
@@ -707,6 +837,400 @@ def incremental_time_export_resources(
     return resources
 
 
+def incremental_keyset_paginated_resources(
+        log: Logger, http: HTTPMixin, config: EndpointConfig
+) -> list[common.Resource]:
+
+    def open(
+        response_model: type[IncrementalKeysetPaginatedResponse],
+        binding: CaptureBinding[ResourceConfig],
+        binding_index: int,
+        state: ResourceState,
+        task: Task,
+        all_bindings,
+    ):
+        common.open_binding(
+            binding,
+            binding_index,
+            state,
+            task,
+            fetch_changes=functools.partial(
+                fetch_incremental_keyset_paginated_resources,
+                http,
+                config.subdomain,
+                response_model,
+            ),
+            fetch_page=functools.partial(
+                backfill_incremental_keyset_paginated_resources,
+                http,
+                config.subdomain,
+                response_model,
+                config.start_date,
+            )
+        )
+
+    cutoff = (datetime.now(tz=UTC) - INCREMENTAL_LAG).replace(microsecond=0)
+
+    resources = [
+            common.Resource(
+            name=name,
+            key=["/id"],
+            model=TimestampedResource,
+            open=functools.partial(open, response_model),
+            initial_state=ResourceState(
+                inc=ResourceState.Incremental(cursor=cutoff),
+                backfill=ResourceState.Backfill(cutoff=cutoff, next_page=None)
+            ),
+            initial_config=ResourceConfig(
+                name=name, interval=timedelta(minutes=5)
+            ),
+            schema_inference=True,
+        )
+        for (name, response_model) in INCREMENTAL_KEYSET_PAGINATED_RESOURCES
+    ]
+
+    return resources
+
+
+def _migrate_export_cursor_to_keyset_subtasks(
+    state: ResourceState,
+    subtask_ids: tuple[str, ...],
+    margin: timedelta,
+) -> ResourceState | None:
+    """
+    Returns the state to checkpoint when `state` is the cursor-based export's,
+    or None when it's already the keyset sweep's. Each subtask and an
+    in-progress backfill start `margin` before the export's cursor.
+    """
+    if isinstance(state.inc, dict):
+        return None
+
+    assert isinstance(state.inc, ResourceState.Incremental) and isinstance(state.inc.cursor, tuple)
+    export_cursor = state.inc.cursor[0]
+    assert isinstance(export_cursor, str)
+
+    cursor = cursor_export_cursor_to_dt(export_cursor) - margin
+
+    inc: dict[str, ResourceState.Incremental | None] = {
+        # The runtime merge-patches checkpoints, so None removes the export's
+        # cursor from the saved state.
+        "cursor": None,
+    }
+    for subtask_id in subtask_ids:
+        inc[subtask_id] = ResourceState.Incremental(cursor=cursor)
+
+    migrated = ResourceState(inc=inc)
+
+    if isinstance(state.backfill, ResourceState.Backfill) and isinstance(state.backfill.next_page, str):
+        page_dt = cursor_export_cursor_to_dt(state.backfill.next_page) - margin
+        migrated.backfill = ResourceState.Backfill(
+            cutoff=state.backfill.cutoff,
+            next_page=dt_to_s(page_dt),
+        )
+
+    return migrated
+
+
+def incremental_keyset_paginated_resources_with_deletions(
+        log: Logger, http: HTTPMixin, config: EndpointConfig
+) -> list[common.Resource]:
+
+    async def open(
+        name: str,
+        response_model: type[IncrementalKeysetPaginatedResponse],
+        fetch_deletions: Callable[[HTTPSession, str, Logger, common.LogCursor], AsyncGenerator[ZendeskResource | common.LogCursor, None]],
+        margin: timedelta,
+        binding: CaptureBinding[ResourceConfig],
+        binding_index: int,
+        state: ResourceState,
+        task: Task,
+        all_bindings,
+    ):
+        migrated = _migrate_export_cursor_to_keyset_subtasks(
+            state, (name, f"deleted_{name}"), margin,
+        )
+
+        if migrated is not None:
+            state.inc = migrated.inc
+            if migrated.backfill is not None:
+                state.backfill = migrated.backfill
+
+            task.log.info(f"Migrated {name} state from the cursor-based export to the keyset sweep.", {
+                "resource": binding.resourceConfig.name,
+                "migrated_state": migrated.model_dump(mode="json", exclude_unset=True),
+            })
+            await task.checkpoint(
+                ConnectorState(bindingStateV1={binding.stateKey: migrated}),
+            )
+
+        common.open_binding(
+            binding,
+            binding_index,
+            state,
+            task,
+            fetch_changes={
+                name: functools.partial(
+                    fetch_incremental_keyset_paginated_resources,
+                    http,
+                    config.subdomain,
+                    response_model,
+                ),
+                f"deleted_{name}": functools.partial(
+                    fetch_deletions,
+                    http,
+                    config.subdomain,
+                ),
+            },
+            fetch_page=functools.partial(
+                backfill_incremental_keyset_paginated_resources,
+                http,
+                config.subdomain,
+                response_model,
+                config.start_date,
+            )
+        )
+
+    def resource(
+        name: str,
+        response_model: type[IncrementalKeysetPaginatedResponse],
+        fetch_deletions: Callable[[HTTPSession, str, Logger, common.LogCursor], AsyncGenerator[ZendeskResource | common.LogCursor, None]],
+        margin: timedelta,
+    ) -> common.Resource:
+        cutoff = (datetime.now(tz=UTC) - INCREMENTAL_LAG).replace(microsecond=0)
+
+        return common.Resource(
+            name=name,
+            key=["/id"],
+            model=ZendeskResource,
+            open=functools.partial(open, name, response_model, fetch_deletions, margin),
+            initial_state=ResourceState(
+                inc={
+                    name: ResourceState.Incremental(cursor=cutoff),
+                    f"deleted_{name}": ResourceState.Incremental(cursor=cutoff),
+                },
+                backfill=ResourceState.Backfill(cutoff=cutoff, next_page=None)
+            ),
+            initial_config=ResourceConfig(
+                name=name, interval=timedelta(minutes=5)
+            ),
+            schema_inference=True,
+        )
+
+    return [
+        # The export's cursor can stop partway through a second, so the sweep
+        # starts a second earlier and reads that whole second again.
+        resource("users", UsersListResponse, fetch_deleted_users, timedelta(seconds=1)),
+        resource("tickets", TicketsListResponse, fetch_deleted_tickets, TICKET_EXPORT_MIGRATION_MARGIN),
+    ]
+
+
+def _migrate_export_cursor_to_keyset(state: ResourceState, margin: timedelta) -> ResourceState | None:
+    """
+    Returns the state to checkpoint when `state` holds a cursor-based export
+    cursor, or None when it already holds the keyset sweep's datetime. The
+    cursor and an in-progress backfill start `margin` before the export's.
+    """
+    assert isinstance(state.inc, ResourceState.Incremental)
+
+    if isinstance(state.inc.cursor, datetime):
+        return None
+
+    assert isinstance(state.inc.cursor, tuple)
+    export_cursor = state.inc.cursor[0]
+    assert isinstance(export_cursor, str)
+
+    migrated = ResourceState(
+        inc=ResourceState.Incremental(cursor=cursor_export_cursor_to_dt(export_cursor) - margin),
+    )
+
+    if isinstance(state.backfill, ResourceState.Backfill) and isinstance(state.backfill.next_page, str):
+        page_dt = cursor_export_cursor_to_dt(state.backfill.next_page) - margin
+        migrated.backfill = ResourceState.Backfill(
+            cutoff=state.backfill.cutoff,
+            next_page=dt_to_s(page_dt),
+        )
+
+    return migrated
+
+
+def incremental_keyset_paginated_ticket_child_resources(
+        log: Logger, http: HTTPMixin, config: EndpointConfig
+) -> list[common.Resource]:
+
+    async def open(
+        fetch_changes: common.FetchChangesFn[ZendeskResource],
+        fetch_page: common.FetchPageFn[ZendeskResource],
+        binding: CaptureBinding[ResourceConfig],
+        binding_index: int,
+        state: ResourceState,
+        task: Task,
+        all_bindings,
+    ):
+        migrated = _migrate_export_cursor_to_keyset(state, TICKET_EXPORT_MIGRATION_MARGIN)
+
+        if migrated is not None:
+            state.inc = migrated.inc
+            if migrated.backfill is not None:
+                state.backfill = migrated.backfill
+
+            task.log.info("Migrated state from the cursor-based export to the keyset sweep.", {
+                "resource": binding.resourceConfig.name,
+                "migrated_state": migrated.model_dump(mode="json", exclude_unset=True),
+            })
+            await task.checkpoint(
+                ConnectorState(bindingStateV1={binding.stateKey: migrated}),
+            )
+
+        common.open_binding(
+            binding,
+            binding_index,
+            state,
+            task,
+            fetch_changes=fetch_changes,
+            fetch_page=fetch_page,
+        )
+
+    def resource(
+        name: str,
+        model: type[FullRefreshResource],
+        lag: timedelta,
+        fetch_changes: common.FetchChangesFn[ZendeskResource],
+        fetch_page: common.FetchPageFn[ZendeskResource],
+    ) -> common.Resource:
+        cutoff = (datetime.now(tz=UTC) - lag).replace(microsecond=0)
+
+        return common.Resource(
+            name=name,
+            key=["/id"],
+            model=model,
+            open=functools.partial(open, fetch_changes, fetch_page),
+            initial_state=ResourceState(
+                inc=ResourceState.Incremental(cursor=cutoff),
+                backfill=ResourceState.Backfill(cutoff=cutoff, next_page=None)
+            ),
+            initial_config=ResourceConfig(
+                name=name, interval=timedelta(minutes=5)
+            ),
+            schema_inference=True,
+        )
+
+    def child_resource(
+        name: str,
+        model: type[FullRefreshResource],
+        lag: timedelta,
+        fetch_children: Callable[[list[int], Logger], AsyncGenerator[Any, None]],
+    ) -> common.Resource:
+        return resource(
+            name,
+            model,
+            lag,
+            functools.partial(
+                fetch_incremental_keyset_paginated_ticket_children,
+                http,
+                config.subdomain,
+                fetch_children,
+                lag,
+            ),
+            functools.partial(
+                backfill_incremental_keyset_paginated_ticket_children,
+                http,
+                config.subdomain,
+                fetch_children,
+                config.start_date,
+            ),
+        )
+
+    return [
+        *(
+            child_resource(
+                name,
+                ZendeskResource,
+                TICKET_METRIC_EVENTS_LAG if name == "ticket_audits" else INCREMENTAL_LAG,
+                functools.partial(fetch_child_resources_of_tickets, http, config.subdomain, path, response_model),
+            )
+            for (name, path, response_model) in TICKET_CHILD_RESOURCES
+        ),
+        child_resource(
+            "side_conversations",
+            SideConversation,
+            INCREMENTAL_LAG,
+            functools.partial(fetch_side_conversations_of_tickets, http, config.subdomain),
+        ),
+        resource(
+            "ticket_metrics",
+            ZendeskResource,
+            INCREMENTAL_LAG,
+            functools.partial(fetch_incremental_keyset_paginated_ticket_metrics, http, config.subdomain),
+            functools.partial(backfill_incremental_keyset_paginated_ticket_metrics, http, config.subdomain, config.start_date),
+        ),
+    ]
+
+
+def incremental_keyset_paginated_ticket_metric_events(
+        log: Logger, http: HTTPMixin, config: EndpointConfig
+) -> common.Resource:
+
+    fetch_children = functools.partial(fetch_metric_events_of_tickets, http, config.subdomain)
+
+    async def open(
+        binding: CaptureBinding[ResourceConfig],
+        binding_index: int,
+        state: ResourceState,
+        task: Task,
+        all_bindings,
+    ):
+        restarted = _restart_backfill_with_other_page_type(state, int)
+
+        if restarted is not None:
+            state.backfill = restarted.backfill
+
+            task.log.info("Restarted an in-progress backfill whose page came from the other code path.", {
+                "resource": binding.resourceConfig.name,
+                "migrated_state": restarted.model_dump(mode="json", exclude_unset=True),
+            })
+            await task.checkpoint(
+                ConnectorState(bindingStateV1={binding.stateKey: restarted}),
+            )
+
+        common.open_binding(
+            binding,
+            binding_index,
+            state,
+            task,
+            fetch_changes=functools.partial(
+                fetch_incremental_keyset_paginated_ticket_children,
+                http,
+                config.subdomain,
+                fetch_children,
+                TICKET_METRIC_EVENTS_LAG,
+            ),
+            fetch_page=functools.partial(
+                backfill_incremental_keyset_paginated_ticket_children,
+                http,
+                config.subdomain,
+                fetch_children,
+                config.start_date,
+            )
+        )
+
+    cutoff = (datetime.now(tz=UTC) - TICKET_METRIC_EVENTS_LAG).replace(microsecond=0)
+
+    return common.Resource(
+        name="ticket_metric_events",
+        key=["/id"],
+        model=ZendeskResource,
+        open=open,
+        initial_state=ResourceState(
+            inc=ResourceState.Incremental(cursor=cutoff),
+            backfill=ResourceState.Backfill(cutoff=cutoff, next_page=None)
+        ),
+        initial_config=ResourceConfig(
+            name="ticket_metric_events", interval=timedelta(minutes=5)
+        ),
+        schema_inference=True,
+    )
+
+
 def talk_incremental_export_resources(
         log: Logger, http: HTTPMixin, config: EndpointConfig
 ) -> list[common.Resource]:
@@ -768,11 +1292,67 @@ def talk_incremental_export_resources(
     return resources
 
 
+def _migrate_keyset_subtasks_to_export(state: ResourceState) -> CursorExportStatePatch | None:
+    """
+    Returns the patch to checkpoint when `state` is the keyset sweep's, or None
+    when it's already the cursor-based export's.
+    """
+    if not isinstance(state.inc, dict):
+        return None
+
+    subtask_cursors: list[datetime] = []
+    for subtask in state.inc.values():
+        if subtask is not None:
+            assert isinstance(subtask.cursor, datetime)
+            subtask_cursors.append(subtask.cursor)
+
+    # A deletion subtask can trail the other subtask by over an hour, and list
+    # endpoints never return deleted records. Starting the export at the
+    # earliest subtask cursor reads the deletions in between again.
+    patch = CursorExportStatePatch(
+        inc={
+            **{subtask_id: None for subtask_id in state.inc},
+            "cursor": (str(dt_to_s(min(subtask_cursors))),),
+        },
+    )
+
+    if isinstance(state.backfill, ResourceState.Backfill) and isinstance(state.backfill.next_page, int):
+        patch.backfill = ResourceState.Backfill(
+            cutoff=state.backfill.cutoff,
+            next_page=str(state.backfill.next_page),
+        )
+
+    return patch
+
+
+def _migrate_keyset_cursor_to_export(state: ResourceState) -> ResourceState | None:
+    """
+    Returns the state to checkpoint when `state` holds the keyset sweep's
+    datetime cursor, or None when it already holds a cursor-based export cursor.
+    """
+    assert isinstance(state.inc, ResourceState.Incremental)
+
+    if not isinstance(state.inc.cursor, datetime):
+        return None
+
+    migrated = ResourceState(
+        inc=ResourceState.Incremental(cursor=(str(dt_to_s(state.inc.cursor)),)),
+    )
+
+    if isinstance(state.backfill, ResourceState.Backfill) and isinstance(state.backfill.next_page, int):
+        migrated.backfill = ResourceState.Backfill(
+            cutoff=state.backfill.cutoff,
+            next_page=str(state.backfill.next_page),
+        )
+
+    return migrated
+
+
 def incremental_cursor_export_resources(
         log: Logger, http: HTTPMixin, config: EndpointConfig
 ) -> list[common.Resource]:
 
-    def open(
+    async def open(
         name: INCREMENTAL_CURSOR_EXPORT_TYPES,
         binding: CaptureBinding[ResourceConfig],
         binding_index: int,
@@ -780,6 +1360,23 @@ def incremental_cursor_export_resources(
         task: Task,
         all_bindings,
     ):
+        patch = _migrate_keyset_subtasks_to_export(state)
+
+        if patch is not None:
+            cursor = patch.inc["cursor"]
+            assert cursor is not None
+            state.inc = ResourceState.Incremental(cursor=cursor)
+            if patch.backfill is not None:
+                state.backfill = patch.backfill
+
+            task.log.info(f"Migrated {name} state from the keyset sweep to the cursor-based export.", {
+                "resource": binding.resourceConfig.name,
+                "migrated_state": patch.model_dump(mode="json", exclude_unset=True),
+            })
+            await task.checkpoint(
+                common.ConnectorState[CursorExportStatePatch](bindingStateV1={binding.stateKey: patch}),
+            )
+
         common.open_binding(
             binding,
             binding_index,
@@ -809,7 +1406,7 @@ def incremental_cursor_export_resources(
             common.Resource(
             name=name,
             key=["/id"],
-            model=TimestampedResource,
+            model=ZendeskResource,
             open=functools.partial(open, name),
             initial_state=ResourceState(
                 inc=ResourceState.Incremental(cursor=initial_state),
@@ -830,7 +1427,7 @@ def ticket_child_resources(
     log: Logger, http: HTTPMixin, config: EndpointConfig
 ) -> list[common.Resource]:
 
-    def open(
+    async def open(
         path: str,
         response_model: type[IncrementalCursorPaginatedResponse],
         binding: CaptureBinding[ResourceConfig],
@@ -839,6 +1436,21 @@ def ticket_child_resources(
         task: Task,
         all_bindings,
     ):
+        migrated = _migrate_keyset_cursor_to_export(state)
+
+        if migrated is not None:
+            state.inc = migrated.inc
+            if migrated.backfill is not None:
+                state.backfill = migrated.backfill
+
+            task.log.info("Migrated state from the keyset sweep to the cursor-based export.", {
+                "resource": binding.resourceConfig.name,
+                "migrated_state": migrated.model_dump(mode="json", exclude_unset=True),
+            })
+            await task.checkpoint(
+                ConnectorState(bindingStateV1={binding.stateKey: migrated}),
+            )
+
         common.open_binding(
             binding,
             binding_index,
@@ -891,13 +1503,28 @@ def side_conversations(
         log: Logger, http: HTTPMixin, config: EndpointConfig
 ) -> common.Resource:
 
-    def open(
+    async def open(
         binding: CaptureBinding[ResourceConfig],
         binding_index: int,
         state: ResourceState,
         task: Task,
         all_bindings,
     ):
+        migrated = _migrate_keyset_cursor_to_export(state)
+
+        if migrated is not None:
+            state.inc = migrated.inc
+            if migrated.backfill is not None:
+                state.backfill = migrated.backfill
+
+            task.log.info("Migrated state from the keyset sweep to the cursor-based export.", {
+                "resource": binding.resourceConfig.name,
+                "migrated_state": migrated.model_dump(mode="json", exclude_unset=True),
+            })
+            await task.checkpoint(
+                ConnectorState(bindingStateV1={binding.stateKey: migrated}),
+            )
+
         common.open_binding(
             binding,
             binding_index,
@@ -1025,9 +1652,25 @@ def post_comment_votes(
 def _generate_resources(
     log: Logger, http: HTTPMixin, config: EndpointConfig,
 ) -> list[common.Resource]:
+    if config.advanced.flag(USE_LIST_ENDPOINTS):
+        affected_resources = [
+            *incremental_keyset_paginated_resources(log, http, config),
+            *incremental_keyset_paginated_resources_with_deletions(log, http, config),
+            *incremental_keyset_paginated_ticket_child_resources(log, http, config),
+            incremental_keyset_paginated_ticket_metric_events(log, http, config),
+        ]
+    else:
+        affected_resources = [
+            *incremental_time_export_resources(log, http, config),
+            *incremental_cursor_export_resources(log, http, config),
+            *ticket_child_resources(log, http, config),
+            side_conversations(log, http, config),
+            ticket_metrics(log, http, config),
+            ticket_metric_events(log, http, config),
+        ]
+
     return [
         audit_logs(log, http, config),
-        ticket_metrics(log, http, config),
         *full_refresh_resources(log, http, config),
         *full_refresh_offset_paginated_resources(log, http, config),
         *full_refresh_cursor_paginated_resources(log, http, config),
@@ -1035,13 +1678,10 @@ def _generate_resources(
         *client_side_filtered_cursor_paginated_resources(log, http, config),
         satisfaction_ratings(log, http, config),
         *incremental_cursor_paginated_resources(log, http, config),
-        *incremental_time_export_resources(log, http, config),
         *talk_incremental_export_resources(log, http, config),
-        *incremental_cursor_export_resources(log, http, config),
-        *ticket_child_resources(log, http, config),
-        side_conversations(log, http, config),
         *post_child_resources(log, http, config),
         post_comment_votes(log, http, config),
+        *affected_resources,
     ]
 
 

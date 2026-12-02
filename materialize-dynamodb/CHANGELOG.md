@@ -1,5 +1,15 @@
 # materialize-dynamodb
 
+## 2026-11-30
+
+### Changed
+- The `truncate_after_backfill` feature flag is now named `inferred_deletes`.
+
+## 2026-11-25
+
+### Changed
+- Starting a task no longer describes every bound table.
+
 ## 2026-11-16
 
 ### Added

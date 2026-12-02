@@ -1,5 +1,20 @@
 # materialize-mongodb
 
+## 2026-11-30
+
+### Changed
+- The `truncate_after_backfill` feature flag is now named `inferred_deletes`.
+
+## 2026-11-25
+
+### Changed
+- Starting a task no longer lists the database's collections.
+
+## 2026-11-23
+
+### Added
+- New `knownHosts` network tunnel option makes the connector verify the SSH server's host key.
+
 ## 2026-11-03
 
 ### Changed

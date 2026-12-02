@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-11-30
+
+### Changed
+- The `truncate_after_backfill` feature flag is now named `inferred_deletes`.
+
+## 2026-11-23
+
+### Fixed
+- Table and column names containing a backslash are now created with exactly
+  that name. Previously the backslash was read as the start of an escape
+  sequence, which changed the name or made the statement fail.
+
+### Changed
+- A field whose name contains a backslash or backtick is no longer
+  materialized, because its column cannot be written. Publishing leaves such
+  a field out, or fails when the field is a key that has no other projection.
+  To materialize it, add a projection with a name that has neither character.
+  A task that already has such a field selected fails when writing to it until
+  it is published again.
+
 ## 2026-11-03
 
 ### Changed

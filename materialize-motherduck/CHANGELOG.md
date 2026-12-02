@@ -1,5 +1,15 @@
 # materialize-motherduck
 
+## 2026-11-30
+
+### Changed
+- The `truncate_after_backfill` feature flag is now named `inferred_deletes`.
+
+## 2026-11-23
+
+### Changed
+- A Bucket Path with a `.` or `..` path segment is now rejected.
+
 ## 2026-11-04
 
 ### Fixed

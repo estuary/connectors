@@ -46,14 +46,16 @@ The connector requires some amount of database setup in order to run:
 * There must be a [publication](https://www.postgresql.org/docs/current/sql-createpublication.html) representing the set of tables for which change events should be reported.
 
   - Unless overridden in the capture config this should be named `"flow_publication"`.
-  - If this doesn't exist the connector will attempt to create one, but this will
-    typically fail unless it's running with superuser credentials.
+  - This must be created manually; the connector doesn't create it.
 
 * There must be a [replication slot](https://www.postgresql.org/docs/current/warm-standby.html#STREAMING-REPLICATION-SLOTS). The replication slot represents a "cursor" into
   the PostgreSQL write-ahead log from which change events can be read.
 
   - Unless overridden in the capture config this will be named `"flow_slot"`.
-  - This will be created automatically by the connector if it doesn’t already exist.
+  - If it doesn't exist the connector creates it. Whenever the capture starts
+    without a resume cursor (first run, or after a full backfill) the connector
+    drops and recreates it, unless the `no_create_replication_slot` feature flag
+    is set.
 
 * There must be a watermarks table. The watermarks table is a small "scratch space"
   to which the connector occasionally writes a small amount of data (a UUID,
@@ -63,11 +65,11 @@ The connector requires some amount of database setup in order to run:
   - This will be created automatically if the connector has suitable permissions,
     but must be created manually (see below) in more restricted setups.
 
-The connector will attempt to create the replication slot, publication,
-and watermarks table if necessary and they don't already exist, so one
-way of satisfying all these requirements (other than `wal_level=logical`,
-which must be done manually) is for the capture to connect as a database
-superuser. A more restricted setup can be achieved with something like
+The connector will attempt to create the replication slot and watermarks
+table if necessary and they don't already exist, so apart from
+`wal_level=logical` and the publication, which must be set up manually, one
+way of satisfying these requirements is for the capture to connect as a
+database superuser. A more restricted setup can be achieved with something like
 the following example:
 
 ```sql
