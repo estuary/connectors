@@ -101,18 +101,33 @@ func TestIntegration(t *testing.T) {
 			)
 
 			// The fixture stores ids 1-3, then re-stores only id 1 during a
-			// backfill. Only the standard table with a flow_published_at column
-			// loses the rows published before the backfill.
-			for table, want := range map[string][]int64{
-				"inferred_deletes_standard":        {1},
-				"inferred_deletes_delta":           {1, 1, 2, 3},
-				"inferred_deletes_no_published_at": {1, 2, 3},
-			} {
-				var rows, err = conn.Query(ctx, "SELECT id FROM "+pgx.Identifier(task.Path(t, table)).Sanitize()+" ORDER BY id;")
+			// backfill. Only a standard table with a flow_published_at column
+			// loses the rows published before the backfill, or with soft
+			// deletes has them marked deleted ("d").
+			var tables = map[string][]string{
+				"inferred_deletes_standard":        {"1"},
+				"inferred_deletes_delta":           {"1", "1", "2", "3"},
+				"inferred_deletes_no_published_at": {"1", "2", "3"},
+			}
+			if !cfg.HardDelete {
+				tables = map[string][]string{"inferred_deletes_soft": {"1", "2d", "3d"}}
+			}
+			for table, want := range tables {
+				var rows, err = conn.Query(ctx, `SELECT id, "_meta/op" FROM `+pgx.Identifier(task.Path(t, table)).Sanitize()+" ORDER BY id;")
 				require.NoError(t, err)
-				ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+				got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+					var id int64
+					var op *string
+					if err := row.Scan(&id, &op); err != nil {
+						return "", err
+					}
+					if op != nil && *op == "d" {
+						return fmt.Sprint(id) + "d", nil
+					}
+					return fmt.Sprint(id), nil
+				})
 				require.NoError(t, err)
-				require.Equal(t, want, ids, table)
+				require.Equal(t, want, got, table)
 			}
 		})
 	})

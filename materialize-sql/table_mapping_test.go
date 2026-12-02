@@ -75,3 +75,52 @@ func TestPublishedAtColumn(t *testing.T) {
 		})
 	}
 }
+
+func TestMetaOpColumn(t *testing.T) {
+	var column = func(field, ptr string, userDDL bool) Column {
+		return Column{
+			Projection: Projection{Projection: pf.Projection{Field: field, Ptr: ptr}},
+			MappedType: MappedType{UserDefinedDDL: userDDL},
+		}
+	}
+
+	for _, tc := range []struct {
+		name    string
+		values  []Column
+		field   string
+		wantErr string
+	}{
+		{
+			name:   "qualifying column",
+			values: []Column{column("other", "/other", false), column("_meta/op", "/_meta/op", false)},
+			field:  "_meta/op",
+		},
+		{
+			name:    "field excluded",
+			values:  []Column{column("other", "/other", false)},
+			wantErr: "the binding excludes the _meta/op field, which must be included to apply inferred deletes as soft deletes",
+		},
+		{
+			name:    "user-defined DDL",
+			values:  []Column{column("_meta/op", "/_meta/op", true)},
+			wantErr: `field "_meta/op" has a user-defined DDL type`,
+		},
+		{
+			name:   "later qualifying column wins over earlier mismatch",
+			values: []Column{column("custom", "/_meta/op", true), column("_meta/op", "/_meta/op", false)},
+			field:  "_meta/op",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var table = Table{Values: tc.values}
+			col, err := table.MetaOpColumn()
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				require.Nil(t, col)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.field, col.Field)
+		})
+	}
+}

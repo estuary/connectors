@@ -6,6 +6,7 @@ import (
 
 	"github.com/estuary/connectors/go/common"
 	sql "github.com/estuary/connectors/materialize-sql"
+	pf "github.com/estuary/flow/go/protocols/flow"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,6 +29,79 @@ func TestFlushFeatureFlags(t *testing.T) {
 			}
 			require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: boundary}))
 			require.Equal(t, tc.want, d.inferredDeletes)
+		})
+	}
+}
+
+func TestSetupInferredDeletes(t *testing.T) {
+	var published = func(fc sql.FieldConfig) sql.Column {
+		var p = sql.Projection{Projection: pf.Projection{
+			Field: "flow_published_at",
+			Ptr:   "/_meta/uuid",
+			Inference: pf.Inference{
+				Types:   []string{"string"},
+				String_: &pf.Inference_String{Format: "date-time", ContentEncoding: "uuid"},
+				Exists:  pf.Inference_MUST,
+			},
+		}}
+		return sql.Column{Projection: p, Identifier: "flow_published_at", MappedType: testDialect.MapType(&p, fc)}
+	}
+	var op = sql.Column{Identifier: `"_meta/op"`, Projection: sql.Projection{Projection: pf.Projection{Field: "_meta/op", Ptr: "/_meta/op"}}}
+	var table = func(values ...sql.Column) sql.Table {
+		return sql.Table{Identifier: "the_table", Values: values}
+	}
+
+	for _, tc := range []struct {
+		name       string
+		target     sql.Table
+		hardDelete bool
+		want       string
+		wantErr    string
+	}{
+		{
+			name:       "hard delete",
+			target:     table(published(sql.FieldConfig{}), op),
+			hardDelete: true,
+			want:       `DELETE FROM the_table WHERE flow_published_at < $1;`,
+		},
+		{
+			name:   "soft delete",
+			target: table(published(sql.FieldConfig{}), op),
+			want:   `UPDATE the_table SET "_meta/op" = 'd' WHERE flow_published_at < $1 AND "_meta/op" IS DISTINCT FROM 'd';`,
+		},
+		{
+			name:       "hard delete needs no _meta/op",
+			target:     table(published(sql.FieldConfig{})),
+			hardDelete: true,
+			want:       `DELETE FROM the_table WHERE flow_published_at < $1;`,
+		},
+		{
+			name:    "soft delete without _meta/op",
+			target:  table(published(sql.FieldConfig{})),
+			wantErr: "the binding excludes the _meta/op field, which must be included to apply inferred deletes as soft deletes",
+		},
+		{
+			name:       "published at excluded",
+			target:     table(op),
+			hardDelete: true,
+			wantErr:    "the binding excludes the flow_published_at field, which must be included to apply inferred deletes",
+		},
+		{
+			name:       "published at cast to string",
+			target:     table(published(sql.FieldConfig{CastToString_: true}), op),
+			hardDelete: true,
+			wantErr:    "column flow_published_at is not a TIMESTAMPTZ",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := setupInferredDeletes(tc.target, tc.hardDelete)
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				require.Empty(t, got)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
 		})
 	}
 }
