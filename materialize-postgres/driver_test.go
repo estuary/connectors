@@ -77,11 +77,11 @@ func TestIntegration(t *testing.T) {
 				ConfigOverrides: map[string]any{"advanced.no_flow_document": true}})
 	})
 
-	t.Run("truncate", func(t *testing.T) {
+	t.Run("inferred-deletes", func(t *testing.T) {
 		if testutil.RuntimeV1() {
 			t.Skip("backfill signals require runtime-next")
 		}
-		testutil.RunTestAllTasks(t, "testdata/truncate.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
+		testutil.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			var ctx = context.Background()
 			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn)
 			uri, err := cfg.ToURI(ctx)
@@ -94,7 +94,7 @@ func TestIntegration(t *testing.T) {
 			testutil.RunFlowctl(t, "raw", "preview-next",
 				"--name", task.Name,
 				"--source", task.SourcePath,
-				"--fixture", "testdata/truncate.fixture.json",
+				"--fixture", "testdata/inferred-deletes.fixture.json",
 				"--shards", "1",
 				"--timeout", "5m",
 				"--network", "flow-test",
@@ -104,9 +104,9 @@ func TestIntegration(t *testing.T) {
 			// backfill. Only the standard table with a flow_published_at column
 			// loses the rows published before the backfill.
 			for table, want := range map[string][]int64{
-				"truncate_standard":        {1},
-				"truncate_delta":           {1, 1, 2, 3},
-				"truncate_no_published_at": {1, 2, 3},
+				"inferred_deletes_standard":        {1},
+				"inferred_deletes_delta":           {1, 1, 2, 3},
+				"inferred_deletes_no_published_at": {1, 2, 3},
 			} {
 				var rows, err = conn.Query(ctx, "SELECT id FROM "+pgx.Identifier(task.Path(t, table)).Sanitize()+" ORDER BY id;")
 				require.NoError(t, err)
@@ -151,6 +151,45 @@ func TestIntegration(t *testing.T) {
 				return nil
 			},
 		)
+	})
+
+	t.Run("reconnect", func(t *testing.T) {
+		var ctx = context.Background()
+		var d = &transactor{cfg: testConfig()}
+		uri, err := d.cfg.ToURI(ctx)
+		require.NoError(t, err)
+		admin, err := pgx.Connect(ctx, uri)
+		require.NoError(t, err)
+		defer admin.Close(ctx)
+		d.store.conn, err = pgx.Connect(ctx, uri)
+		require.NoError(t, err)
+		defer func() { d.store.conn.Close(ctx) }()
+
+		var table = "CREATE TEMPORARY TABLE reconnect_test (id BIGINT) ON COMMIT DELETE ROWS;"
+		var live = d.store.conn
+		require.NoError(t, d.reconnect(ctx, &d.store.conn, table))
+		require.Same(t, live, d.store.conn)
+
+		// The transaction during which the server closed the connection fails.
+		var pid uint32
+		require.NoError(t, d.store.conn.QueryRow(ctx, "SELECT pg_backend_pid();").Scan(&pid))
+		txn, err := d.store.conn.Begin(ctx)
+		require.NoError(t, err)
+		_, err = admin.Exec(ctx, "SELECT pg_terminate_backend($1, 5000);", pid)
+		require.NoError(t, err)
+		require.Error(t, txn.Commit(ctx))
+
+		// The next one runs on a new connection that is set up again.
+		require.NoError(t, d.reconnect(ctx, &d.store.conn, table))
+		txn, err = d.store.conn.Begin(ctx)
+		require.NoError(t, err)
+		defer txn.Rollback(ctx)
+		_, err = txn.Exec(ctx, "INSERT INTO reconnect_test VALUES (1);")
+		require.NoError(t, err)
+		var timeout string
+		require.NoError(t, txn.QueryRow(ctx, "SHOW statement_timeout;").Scan(&timeout))
+		require.Equal(t, "0", timeout)
+		require.NoError(t, txn.Commit(ctx))
 	})
 }
 

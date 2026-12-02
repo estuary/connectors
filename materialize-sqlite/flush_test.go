@@ -23,13 +23,13 @@ func TestFlushFeatureFlags(t *testing.T) {
 		t.Run(tc.flags, func(t *testing.T) {
 			var flags = common.ResolveFlags(tc.flags, featureFlagDefaults, common.CreatedAt{})
 			var b = &binding{target: sql.Table{}}
-			b.store.truncateSQL = "DELETE"
+			b.store.inferredDeletesSQL = "DELETE"
 			var d = &transactor{
-				bindings:              []*binding{b},
-				truncateAfterBackfill: sql.TruncateAfterBackfill(flags),
+				bindings:               []*binding{b},
+				inferredDeletesEnabled: sql.InferredDeletesEnabled(flags),
 			}
 			require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: boundary}))
-			require.Equal(t, tc.want, d.truncations)
+			require.Equal(t, tc.want, d.inferredDeletes)
 		})
 	}
 }

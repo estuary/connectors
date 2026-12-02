@@ -87,12 +87,12 @@ type transactor struct {
 
 	pyFiles pyFileURIs
 
-	// truncateAfterBackfill permits deleting rows published before a
+	// inferredDeletesEnabled permits deleting rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a completed
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a completed
 	// backfill, for staging into this transaction's pendingMerge.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 }
 
 func (t *transactor) RecoverCheckpoint(ctx context.Context, spec pf.MaterializationSpec, rangeSpec pf.RangeSpec) (m.RuntimeCheckpoint, error) {
@@ -245,8 +245,8 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 	return func(ctx context.Context, runtimeCheckpoint *protocol.Checkpoint) (*pf.ConnectorState, m.OpFuture) {
 		pyBindings := make(map[string]*pendingMerge)
 		for idx, b := range t.bindings {
-			boundary, truncating := t.truncations[idx]
-			if !t.storeFiles.Started(idx) && !truncating {
+			boundary, hasInferredDeletes := t.inferredDeletes[idx]
+			if !t.storeFiles.Started(idx) && !hasInferredDeletes {
 				continue
 			}
 
@@ -276,16 +276,16 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 				mb.Files = files
 			}
 
-			if truncating {
-				var truncateQuery strings.Builder
-				if err := t.templates.truncateQuery.Execute(&truncateQuery, truncateInput{
+			if hasInferredDeletes {
+				var inferredDeletesQuery strings.Builder
+				if err := t.templates.inferredDeletesQuery.Execute(&inferredDeletesQuery, inferredDeletesInput{
 					binding:           b,
 					PublishedAtColumn: b.publishedAtColumn.Mapped.Name,
 					Boundary:          quoteLiteral(timestamptzLiteral(boundary)),
 				}); err != nil {
-					return nil, m.FinishedOperation(fmt.Errorf("rendering truncateQuery template: %w", err))
+					return nil, m.FinishedOperation(fmt.Errorf("rendering inferredDeletesQuery template: %w", err))
 				}
-				mb.TruncateQuery = truncateQuery.String()
+				mb.InferredDeletesQuery = inferredDeletesQuery.String()
 			}
 
 			pyBindings[b.Mapped.StateKey] = &pendingMerge{
@@ -310,22 +310,22 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 }
 
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.truncations = make(map[int]time.Time, len(completes))
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
 	for idx, boundary := range completes {
 		var b = t.bindings[idx]
-		if !t.truncateAfterBackfill {
+		if !t.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"table":    b.Mapped.ResourcePath,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
 		if b.publishedAtColumn == nil {
 			var _, reason = publishedAtColumn(b.Mapped)
-			t.be.Warn(strings.Join(b.Mapped.ResourcePath, "."), fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", strings.Join(b.Mapped.ResourcePath, "."), reason))
+			t.be.Warn(strings.Join(b.Mapped.ResourcePath, "."), fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", strings.Join(b.Mapped.ResourcePath, "."), reason))
 			continue
 		}
-		t.truncations[idx] = boundary
+		t.inferredDeletes[idx] = boundary
 	}
 	return nil
 }

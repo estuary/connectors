@@ -28,9 +28,10 @@ type MergeBinding struct {
 	Columns          []NestedField `json:"columns"`
 	Files            []string      `json:"files"`
 	IdempotencyToken string        `json:"idempotency_token"`
-	// TruncateQuery deletes rows published before a completed backfill's
-	// boundary. Empty if the binding has no backfill truncation pending.
-	TruncateQuery string `json:"truncate_query,omitempty"`
+	// InferredDeletesQuery deletes rows published before a completed
+	// backfill's boundary. Empty if the binding has no inferred deletes
+	// pending.
+	InferredDeletesQuery string `json:"truncate_query,omitempty"`
 	// Table identifies the table to the job, for reading back the snapshot
 	// its merge committed. It's set when the job is run, not checkpointed.
 	Table string `json:"table,omitempty"`

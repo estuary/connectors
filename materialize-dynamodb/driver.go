@@ -309,9 +309,9 @@ func (d driver) NewTransactor(ctx context.Context, req pm.Request_Open, be *m.Bi
 type materialization struct {
 	cfg    config
 	client *client
-	// truncateAfterBackfill permits deleting items published before a
+	// inferredDeletesEnabled permits deleting items published before a
 	// completed backfill.
-	truncateAfterBackfill bool
+	inferredDeletesEnabled bool
 }
 
 var _ boilerplate.Materializer[config, fieldConfig, resource, mappedType] = &materialization{}
@@ -328,7 +328,7 @@ func NewMaterializer(ctx context.Context, materializationName string, cfg config
 		// Retaining existing data on backfill forbids deleting the rows
 		// published before a completed backfill, since those rows are
 		// exactly the data being retained.
-		truncateAfterBackfill: featureFlags["inferred_deletes"] && !featureFlags["retain_existing_data_on_backfill"],
+		inferredDeletesEnabled: featureFlags["inferred_deletes"] && !featureFlags["retain_existing_data_on_backfill"],
 	}, nil
 }
 
@@ -483,11 +483,11 @@ func (d *materialization) NewTransactor(
 	}
 
 	return &transactor{
-		client:                d.client,
-		bindings:              bindings,
-		be:                    be,
-		tablesToBindings:      tablesToBindings,
-		truncateAfterBackfill: d.truncateAfterBackfill,
+		client:                 d.client,
+		bindings:               bindings,
+		be:                     be,
+		tablesToBindings:       tablesToBindings,
+		inferredDeletesEnabled: d.inferredDeletesEnabled,
 	}, nil
 }
 

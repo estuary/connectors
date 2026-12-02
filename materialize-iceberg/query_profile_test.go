@@ -39,7 +39,7 @@ func TestMergeProfiles(t *testing.T) {
 
 	t.Run("logs what the job measured of a binding", func(t *testing.T) {
 		var truncating = merge(1, 0)
-		truncating.Query, truncating.TruncateQuery = "", "DELETE"
+		truncating.Query, truncating.InferredDeletesQuery = "", "DELETE"
 		var stats = map[int]python.BindingStats{
 			0: {Binding: 0, MergeMs: 9000, Retries: 1, Commit: map[string]string{"operation": "overwrite", "added-data-files": "2"}},
 			1: {Binding: 1, TruncateMs: 400},

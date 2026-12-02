@@ -194,9 +194,9 @@ func newTransactor(
 	}
 
 	var d = &transactor{
-		dialect:               &sqliteDialect,
-		be:                    be,
-		truncateAfterBackfill: sql.TruncateAfterBackfill(featureFlags),
+		dialect:                &sqliteDialect,
+		be:                     be,
+		inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
 	}
 	d.store.fence = &fence
 
@@ -265,12 +265,12 @@ type transactor struct {
 	}
 	bindings []*binding
 	be       *m.BindingEvents
-	// truncateAfterBackfill permits deleting the rows published before a
+	// inferredDeletesEnabled permits deleting the rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a completed
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a completed
 	// backfill, for deletion in this transaction's commit.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 }
 
 type binding struct {
@@ -283,9 +283,9 @@ type binding struct {
 	}
 	// Variables accessed by Prepare, Store, and Commit.
 	store struct {
-		insertSQL   string
-		updateSQL   string
-		truncateSQL string
+		insertSQL          string
+		updateSQL          string
+		inferredDeletesSQL string
 	}
 }
 
@@ -318,7 +318,7 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table) error {
 	}
 
 	if col, err := target.PublishedAtColumn(); err == nil {
-		b.store.truncateSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < ?1;", target.Identifier, col.Identifier)
+		b.store.inferredDeletesSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < ?1;", target.Identifier, col.Identifier)
 	}
 
 	// Create a binding-scoped temporary table for staged keys to load.
@@ -340,24 +340,24 @@ func (t *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSp
 func (t *transactor) UnmarshalState(state json.RawMessage) error { return nil }
 
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.truncations = make(map[int]time.Time, len(completes))
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
 	for binding, boundary := range completes {
 		var b = t.bindings[binding]
 		if b.target.DeltaUpdates {
 			continue
-		} else if !t.truncateAfterBackfill {
+		} else if !t.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
-		if b.store.truncateSQL == "" {
+		if b.store.inferredDeletesSQL == "" {
 			var _, reason = b.target.PublishedAtColumn()
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, reason))
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
 			continue
 		}
-		t.truncations[binding] = boundary
+		t.inferredDeletes[binding] = boundary
 	}
 	return nil
 }
@@ -428,7 +428,7 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 	}
 
 	var round = it.Round
-	var truncations = d.truncations
+	var inferredDeletes = d.inferredDeletes
 	var rowsAffected = make([]int64, len(d.bindings))
 	var stored = make([]bool, len(d.bindings))
 
@@ -456,22 +456,23 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		}
 	}
 
-	// Truncations run after the stores, because a store of an existing row
-	// is an UPDATE that would match nothing if its row were already deleted.
-	var truncated = make(map[int]int64, len(truncations))
-	for binding, boundary := range truncations {
+	// Inferred deletes run after the stores, because a store of an existing
+	// row is an UPDATE that would match nothing if its row were already
+	// deleted.
+	var inferredDeleted = make(map[int]int64, len(inferredDeletes))
+	for binding, boundary := range inferredDeletes {
 		var b = d.bindings[binding]
-		var res, err = txn.ExecContext(it.Context(), b.store.truncateSQL, boundary.UTC().Format(publishedAtLayout))
+		var res, err = txn.ExecContext(it.Context(), b.store.inferredDeletesSQL, boundary.UTC().Format(publishedAtLayout))
 		if err != nil {
-			return nil, fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err)
+			return nil, fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
 		}
 		var n, _ = res.RowsAffected()
-		truncated[binding] = n
+		inferredDeleted[binding] = n
 		log.WithFields(log.Fields{
 			"table":    b.target.Identifier,
 			"boundary": boundary,
 			"deleted":  n,
-		}).Info("truncated rows published before the backfill")
+		}).Info("applied inferred deletes")
 	}
 
 	if err := txn.Commit(); err != nil {
@@ -481,7 +482,7 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 	return func(ctx context.Context, runtimeCheckpoint *protocol.Checkpoint) (*pf.ConnectorState, m.OpFuture) {
 		for i, b := range d.bindings {
 			var stats = m.TotalRowStats(rowsAffected[i])
-			if n, ok := truncated[i]; ok {
+			if n, ok := inferredDeleted[i]; ok {
 				stats = stats.WithTruncated(n)
 			} else if !stored[i] {
 				continue

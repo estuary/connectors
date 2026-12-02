@@ -1,5 +1,11 @@
 # materialize-snowflake
 
+## 2026-12-01
+
+### Changed
+- Logging in to Snowflake now gives up after a minute instead of 5, so an
+  unreachable account is reported sooner.
+
 ## 2026-11-30
 
 ### Changed

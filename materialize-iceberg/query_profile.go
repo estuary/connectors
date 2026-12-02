@@ -150,7 +150,7 @@ func mergeFields(m mergedBinding, stats map[int]python.BindingStats) log.Fields 
 	if m.Query != "" {
 		out["mergeMs"] = s.MergeMs
 	}
-	if m.TruncateQuery != "" {
+	if m.InferredDeletesQuery != "" {
 		out["truncateMs"] = s.TruncateMs
 	}
 	if s.Retries > 0 {

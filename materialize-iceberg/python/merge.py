@@ -83,14 +83,14 @@ def run(spark: SparkSession, input: dict[str, Any]) -> dict[str, Any]:
     for binding in input["bindings"]:
         bindingIdx: int = binding["binding"]
         query: str = binding.get("query", "")
-        truncate_query: str = binding.get("truncate_query", "")
+        inferred_deletes_query: str = binding.get("truncate_query", "")
         table: str = binding.get("table", "")
         binding_stats: dict[str, Any] = {"binding": bindingIdx}
         stats.append(binding_stats)
 
         # A binding whose backfill just completed, but which has nothing
-        # staged this transaction, has no merge to run: only the truncation
-        # below applies.
+        # staged this transaction, has no merge to run: only the inferred
+        # deletes below apply.
         if query:
             columns: list[NestedField] = [
                 NestedField(**col) for col in binding["columns"]
@@ -113,12 +113,12 @@ def run(spark: SparkSession, input: dict[str, Any]) -> dict[str, Any]:
                     spark, table, int(started * 1000)
                 )
 
-        # Truncation runs after the merge, in the same job, because a store
-        # of an existing row is a MERGE that would match nothing if its old
-        # row were already deleted.
-        if truncate_query:
+        # Inferred deletes run after the merge, in the same job, because a
+        # store of an existing row is a MERGE that would match nothing if its
+        # old row were already deleted.
+        if inferred_deletes_query:
             started = time.time()
-            _run_with_retries(spark, bindingIdx, truncate_query, "truncate")
+            _run_with_retries(spark, bindingIdx, inferred_deletes_query, "inferred deletes")
             binding_stats["truncate_ms"] = int((time.time() - started) * 1000)
 
     return {"stats": {"bindings": stats}}

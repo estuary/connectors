@@ -288,12 +288,12 @@ type transactor struct {
 	// handling may be needed for registering streaming files.
 	didRecovery bool
 
-	// truncateAfterBackfill permits deleting the rows published before a
+	// inferredDeletesEnabled permits deleting the rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a backfill that
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a backfill that
 	// completed in the current transaction, for staging into the checkpoint.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 }
 
 func (d *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSpec, _ pf.RangeSpec) (m.RuntimeCheckpoint, error) {
@@ -363,7 +363,7 @@ func newTransactor(
 		cp:                  make(checkpoint),
 		uploads:             newUploadLimiter(),
 
-		truncateAfterBackfill: sql.TruncateAfterBackfill(featureFlags),
+		inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
 	}
 
 	if len(open.StateJson) > 0 {
@@ -421,10 +421,10 @@ type binding struct {
 	// clusteringExpr is the parenthesized CLUSTER BY expression for this
 	// binding, or empty if clustering is not configured.
 	clusteringExpr string
-	// truncateSQL deletes rows published before a backfill's boundary, which
-	// it binds as an RFC3339 string. Empty if the binding has no usable
+	// inferredDeletesSQL deletes rows published before a backfill's boundary,
+	// which it binds as an RFC3339 string. Empty if the binding has no usable
 	// flow_published_at column.
-	truncateSQL string
+	inferredDeletesSQL string
 	// Variables exclusively used by Load.
 	load struct {
 		loadQuery   string
@@ -483,7 +483,7 @@ func (d *transactor) addBinding(ctx context.Context, target sql.Table, cp checkp
 	var b = new(binding)
 	b.target = target
 	if col, err := target.PublishedAtColumn(); err == nil {
-		b.truncateSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < ?;", target.Identifier, col.Identifier)
+		b.inferredDeletesSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < ?;", target.Identifier, col.Identifier)
 	}
 	b.nullFieldsToStrip = target.NullablePropertiesToStrip()
 	var boundsOpts = mergeBoundsOptions(target, is)
@@ -779,11 +779,11 @@ type checkpointItem struct {
 	// for reporting the commit's row stats when it runs in Acknowledge.
 	Round int
 	Rows  int64
-	// TruncateBefore is the boundary of a backfill that completed in the
-	// transaction. Applying the item deletes the table's rows published
+	// InferredDeletesBefore is the boundary of a backfill that completed in
+	// the transaction. Applying the item deletes the table's rows published
 	// before it, after the item's stores. It is omitted when unset, so that
 	// the item stays readable by a connector build without it.
-	TruncateBefore *time.Time `json:",omitempty"`
+	InferredDeletesBefore *time.Time `json:"TruncateBefore,omitempty"`
 }
 
 type checkpoint = map[string]*checkpointItem
@@ -1002,16 +1002,16 @@ func (d *transactor) buildDriverCheckpoint(ctx context.Context, runtimeCheckpoin
 		}
 	}
 
-	for idx, boundary := range d.truncations {
+	for idx, boundary := range d.inferredDeletes {
 		var b = d.bindings[idx]
 		var item = d.cp[b.target.StateKey]
 		if item == nil {
 			item = &checkpointItem{Table: b.target.Identifier, Round: round}
 			d.cp[b.target.StateKey] = item
 		}
-		item.TruncateBefore = &boundary
+		item.InferredDeletesBefore = &boundary
 	}
-	d.truncations = nil
+	d.inferredDeletes = nil
 
 	var checkpointJSON, err = json.Marshal(d.cp)
 	if err != nil {
@@ -1112,24 +1112,24 @@ func (d *transactor) copyHistory(ctx context.Context, tableName string, fileName
 }
 
 func (d *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	d.truncations = make(map[int]time.Time, len(completes))
+	d.inferredDeletes = make(map[int]time.Time, len(completes))
 
 	for idx, boundary := range completes {
 		var b = d.bindings[idx]
 		if b.target.DeltaUpdates {
 			continue
-		} else if !d.truncateAfterBackfill {
+		} else if !d.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
-		} else if b.truncateSQL == "" {
+		} else if b.inferredDeletesSQL == "" {
 			var _, reason = b.target.PublishedAtColumn()
-			d.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, reason))
+			d.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
 			continue
 		}
-		d.truncations[idx] = boundary
+		d.inferredDeletes[idx] = boundary
 	}
 	return nil
 }
@@ -1170,7 +1170,7 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 
 		drained = append(drained, stateKey)
 
-		if len(item.Query) > 0 || item.TruncateBefore != nil {
+		if len(item.Query) > 0 || item.InferredDeletesBefore != nil {
 			item := item
 			group.Go(func() error {
 				d.be.StartedResourceCommit(path)
@@ -1189,10 +1189,11 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 						return err
 					}
 				}
-				// The truncation runs after the stores, so that it keeps the
-				// rows they just wrote, which were published after the boundary.
-				if item.TruncateBefore != nil {
-					if err := d.runTruncation(ctx, item, idx, path); err != nil {
+				// The inferred deletes run after the stores, so that they keep
+				// the rows the stores just wrote, which were published after the
+				// boundary.
+				if item.InferredDeletesBefore != nil {
+					if err := d.applyInferredDeletes(ctx, item, idx, path); err != nil {
 						return err
 					}
 				}
@@ -1501,33 +1502,33 @@ func (d *transactor) runStoreQuery(ctx context.Context, item *checkpointItem, qu
 	return nil
 }
 
-// runTruncation deletes the rows of the item's table published before its
-// TruncateBefore boundary, and reports how many it deleted.
-func (d *transactor) runTruncation(ctx context.Context, item *checkpointItem, binding int, path []string) error {
+// applyInferredDeletes deletes the rows of the item's table published before
+// its InferredDeletesBefore boundary, and reports how many it deleted.
+func (d *transactor) applyInferredDeletes(ctx context.Context, item *checkpointItem, binding int, path []string) error {
 	var b = d.bindings[binding]
-	if b.truncateSQL == "" {
+	if b.inferredDeletesSQL == "" {
 		var _, reason = b.target.PublishedAtColumn()
-		return fmt.Errorf("unable to apply truncation boundary %s for table %s: %w",
-			item.TruncateBefore.Format(time.RFC3339Nano), b.target.Identifier, reason)
+		return fmt.Errorf("unable to apply inferred deletes before %s to table %s: %w",
+			item.InferredDeletesBefore.Format(time.RFC3339Nano), b.target.Identifier, reason)
 	}
 
-	var queryCtx, trace = d.profiler.Trace(ctx, binding, boilerplate.StatementKind(b.truncateSQL))
-	result, err := d.db.ExecContext(queryCtx, b.truncateSQL, item.TruncateBefore.UTC().Format(time.RFC3339Nano))
+	var queryCtx, trace = d.profiler.Trace(ctx, binding, boilerplate.StatementKind(b.inferredDeletesSQL))
+	result, err := d.db.ExecContext(queryCtx, b.inferredDeletesSQL, item.InferredDeletesBefore.UTC().Format(time.RFC3339Nano))
 	trace.Finish(err)
 	if err != nil {
-		return fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err)
+		return fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
 	}
 	deleted, err := result.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("reading rows deleted from %s after backfill: %w", b.target.Identifier, err)
+		return fmt.Errorf("reading rows deleted from %s by inferred deletes: %w", b.target.Identifier, err)
 	}
 
 	d.be.ReportRowStats(item.Round, path, m.ExactRowStats(0, 0, 0).WithTruncated(deleted))
 	log.WithFields(log.Fields{
 		"table":    b.target.Identifier,
-		"boundary": *item.TruncateBefore,
+		"boundary": *item.InferredDeletesBefore,
 		"deleted":  deleted,
-	}).Info("truncated rows published before the backfill")
+	}).Info("applied inferred deletes")
 	return nil
 }
 
