@@ -65,11 +65,11 @@ func TestIntegration(t *testing.T) {
 		boilerplate.RunMigrationTest(t, NewMaterializer, "testdata/migrate.flow.yaml", makeResourceFn, nil, boilerplate.RuntimeConfig{})
 	})
 
-	t.Run("truncate", func(t *testing.T) {
+	t.Run("inferred-deletes", func(t *testing.T) {
 		if boilerplate.RuntimeV1() {
 			t.Skip("backfill signals require runtime-next")
 		}
-		boilerplate.RunTestAllTasks(t, "testdata/truncate.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
+		boilerplate.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			var ctx = context.Background()
 			var task = boilerplate.PrepareTestTask(t, NewMaterializer, bundled, taskName, cfg, makeResourceFn)
 			client, err := connect(ctx, cfg)
@@ -79,7 +79,7 @@ func TestIntegration(t *testing.T) {
 
 			// Each collection starts with a document stored by a connector
 			// version that predates the publication time field.
-			for _, name := range []string{"truncate_standard", "truncate_delta"} {
+			for _, name := range []string{"inferred_deletes_standard", "inferred_deletes_delta"} {
 				_, err = db.Collection(task.Resource(t, name)).InsertOne(ctx, bson.D{{Key: "id", Value: int64(99)}, {Key: "_meta", Value: bson.D{}}})
 				require.NoError(t, err)
 			}
@@ -87,7 +87,7 @@ func TestIntegration(t *testing.T) {
 			boilerplate.RunFlowctl(t, "raw", "preview-next",
 				"--name", task.Name,
 				"--source", task.SourcePath,
-				"--fixture", "testdata/truncate.fixture.json",
+				"--fixture", "testdata/inferred-deletes.fixture.json",
 				"--shards", "1",
 				"--timeout", "5m",
 			)
@@ -97,8 +97,8 @@ func TestIntegration(t *testing.T) {
 			// documents published before the backfill, including the one
 			// without a publication time.
 			for name, want := range map[string][]int64{
-				"truncate_standard": {1},
-				"truncate_delta":    {1, 1, 2, 3, 99},
+				"inferred_deletes_standard": {1},
+				"inferred_deletes_delta":    {1, 1, 2, 3, 99},
 			} {
 				cur, err := db.Collection(task.Resource(t, name)).Find(ctx, bson.D{}, options.Find().SetSort(bson.D{{Key: "id", Value: 1}}))
 				require.NoError(t, err)

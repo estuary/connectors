@@ -23,7 +23,7 @@ func TestIntegration(t *testing.T) {
 		t.Skip()
 	}
 
-	t.Run("truncate", func(t *testing.T) {
+	t.Run("inferred-deletes", func(t *testing.T) {
 		if testutil.RuntimeV1() {
 			t.Skip("backfill signals require runtime-next")
 		}
@@ -37,9 +37,9 @@ func TestIntegration(t *testing.T) {
 		}
 
 		testutil.RunFlowctl(t, "raw", "preview-next",
-			"--name", "acmeCo/tests/materialize-sqlite-truncate",
-			"--source", "testdata/truncate.flow.yaml",
-			"--fixture", "testdata/truncate.fixture.json",
+			"--name", "acmeCo/tests/materialize-sqlite-inferred-deletes",
+			"--source", "testdata/inferred-deletes.flow.yaml",
+			"--fixture", "testdata/inferred-deletes.fixture.json",
 			"--shards", "1",
 			"--timeout", "5m",
 		)
@@ -52,8 +52,8 @@ func TestIntegration(t *testing.T) {
 		// backfill. Only the table with a flow_published_at column loses the
 		// rows published before the backfill.
 		for table, want := range map[string][]int64{
-			"truncate_standard":        {1},
-			"truncate_no_published_at": {1, 2, 3},
+			"inferred_deletes_standard":        {1},
+			"inferred_deletes_no_published_at": {1, 2, 3},
 		} {
 			var rows, err = db.QueryContext(ctx, "SELECT id FROM "+table+" ORDER BY id;")
 			require.NoError(t, err)
@@ -108,9 +108,9 @@ func TestStoreInsertThenUpdate(t *testing.T) {
 	require.JSONEq(t, `{"id":2}`, documentJSON(t, byID[2]["flow_document"]))
 }
 
-func TestTruncateBoundaryPrecision(t *testing.T) {
+func TestInferredDeletesBoundaryPrecision(t *testing.T) {
 	var ctx = t.Context()
-	var shape = testTableShape("truncate_precision")
+	var shape = testTableShape("inferred_deletes_precision")
 	shape.Values = append(shape.Values, sql.Projection{Projection: pf.Projection{
 		Field: "flow_published_at",
 		Ptr:   "/_meta/uuid",
@@ -136,8 +136,8 @@ func TestTruncateBoundaryPrecision(t *testing.T) {
 	_, err = d.load.conn.ExecContext(ctx, attachSQL)
 	require.NoError(t, err)
 	require.NoError(t, d.addBinding(ctx, table))
-	var truncateSQL = d.bindings[0].store.truncateSQL
-	require.NotEmpty(t, truncateSQL)
+	var inferredDeletesSQL = d.bindings[0].store.inferredDeletesSQL
+	require.NotEmpty(t, inferredDeletesSQL)
 
 	// Rows published one nanosecond on either side of the boundary, and at
 	// it, in the fixed-width form the runtime writes.
@@ -152,7 +152,7 @@ func TestTruncateBoundaryPrecision(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	res, err := db.ExecContext(ctx, truncateSQL, boundary.Format(publishedAtLayout))
+	res, err := db.ExecContext(ctx, inferredDeletesSQL, boundary.Format(publishedAtLayout))
 	require.NoError(t, err)
 	n, err := res.RowsAffected()
 	require.NoError(t, err)

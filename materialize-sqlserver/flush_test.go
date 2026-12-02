@@ -25,16 +25,16 @@ func TestFlushFeatureFlags(t *testing.T) {
 		t.Run(tc.flags, func(t *testing.T) {
 			var flags = common.ResolveFlags(tc.flags, featureFlagDefaults, common.CreatedAt{})
 			var d = &transactor{
-				bindings:              []*binding{{target: sql.Table{}, truncateSQL: "DELETE"}},
-				truncateAfterBackfill: sql.TruncateAfterBackfill(flags),
+				bindings:               []*binding{{target: sql.Table{}, inferredDeletesSQL: "DELETE"}},
+				inferredDeletesEnabled: sql.InferredDeletesEnabled(flags),
 			}
 			require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: boundary}))
-			require.Equal(t, tc.want, d.truncations)
+			require.Equal(t, tc.want, d.inferredDeletes)
 		})
 	}
 }
 
-func TestAddTruncation(t *testing.T) {
+func TestAddInferredDeletes(t *testing.T) {
 	var identity = func(s string) string { return s }
 	var col = &sql.Column{
 		Identifier: "flow_published_at",
@@ -93,14 +93,14 @@ func TestAddTruncation(t *testing.T) {
 			}
 			var b = &binding{target: sql.Table{Identifier: "the_table", TableShape: sql.TableShape{Path: []string{"the_table"}}}}
 
-			var reason = addTruncation(b, col, is)
+			var reason = addInferredDeletes(b, col, is)
 			if tc.wantReason != "" {
 				require.EqualError(t, reason, tc.wantReason)
-				require.Empty(t, b.truncateSQL)
+				require.Empty(t, b.inferredDeletesSQL)
 				return
 			}
 			require.NoError(t, reason)
-			require.Equal(t, tc.wantSQL, b.truncateSQL)
+			require.Equal(t, tc.wantSQL, b.inferredDeletesSQL)
 		})
 	}
 }

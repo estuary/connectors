@@ -36,10 +36,10 @@ var featureFlagDefaults = map[string]common.FlagDefault{
 	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
-// truncateAfterBackfill reports whether flags permit deleting the rows
+// inferredDeletesEnabled reports whether flags permit deleting the rows
 // published before a completed backfill. Retaining existing data on backfill
 // forbids it, since those rows are exactly the data being retained.
-func truncateAfterBackfill(flags map[string]bool) bool {
+func inferredDeletesEnabled(flags map[string]bool) bool {
 	return flags["inferred_deletes"] && !flags["retain_existing_data_on_backfill"]
 }
 
@@ -266,9 +266,9 @@ type materialization struct {
 	cfg         config
 	adminClient *bigtable.AdminClient
 	dataClient  *bigtable.Client
-	// truncateAfterBackfill permits deleting rows published before a
+	// inferredDeletesEnabled permits deleting rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
+	inferredDeletesEnabled bool
 }
 
 var _ boilerplate.Materializer[config, fieldConfig, resource, mappedType] = &materialization{}
@@ -286,10 +286,10 @@ func NewMaterializer(ctx context.Context, materializationName string, cfg config
 	}
 
 	return &materialization{
-		cfg:                   cfg,
-		adminClient:           admin,
-		dataClient:            data,
-		truncateAfterBackfill: truncateAfterBackfill(featureFlags),
+		cfg:                    cfg,
+		adminClient:            admin,
+		dataClient:             data,
+		inferredDeletesEnabled: inferredDeletesEnabled(featureFlags),
 	}, nil
 }
 
@@ -452,10 +452,10 @@ func (d *materialization) NewTransactor(
 	}
 
 	return &transactor{
-		bindings:              bindings,
-		hardDelete:            d.cfg.HardDelete,
-		be:                    be,
-		truncateAfterBackfill: d.truncateAfterBackfill,
+		bindings:               bindings,
+		hardDelete:             d.cfg.HardDelete,
+		be:                     be,
+		inferredDeletesEnabled: d.inferredDeletesEnabled,
 	}, nil
 }
 

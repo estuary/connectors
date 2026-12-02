@@ -77,17 +77,17 @@ func (noopBucket) List(context.Context, blob.Query) iter.Seq2[blob.ObjectInfo, e
 	return func(yield func(blob.ObjectInfo, error) bool) {}
 }
 
-// TestAcknowledgeRecoveryTruncateOnly covers a crash-recovery Acknowledge for
-// a binding whose only pending work is a backfill truncation staged with no
-// merge files: the files-must-exist recovery gate predates truncation and
-// must not drop (or endlessly retry) an entry that was never supposed to have
-// files.
-func TestAcknowledgeRecoveryTruncateOnly(t *testing.T) {
+// TestAcknowledgeRecoveryInferredDeletesOnly covers a crash-recovery
+// Acknowledge for a binding whose only pending work is inferred deletes staged
+// with no merge files: the files-must-exist recovery gate predates inferred
+// deletes and must not drop (or endlessly retry) an entry that was never
+// supposed to have files.
+func TestAcknowledgeRecoveryInferredDeletesOnly(t *testing.T) {
 	compute := &recordingComputeRunner{}
 
 	tr := &transactor{
 		cp: map[string]*pendingMerge{
-			"a_table.v1": {MergeBinding: python.MergeBinding{Binding: 0, TruncateQuery: "DELETE FROM a WHERE x < '2026-01-01'"}},
+			"a_table.v1": {MergeBinding: python.MergeBinding{Binding: 0, InferredDeletesQuery: "DELETE FROM a WHERE x < '2026-01-01'"}},
 		},
 		bindings: []binding{{Mapped: &boilerplate.MappedBinding[config, resource, mapped]{
 			MaterializationSpec_Binding: pf.MaterializationSpec_Binding{StateKey: "a_table.v1", ResourcePath: []string{"ns", "a_table"}},
@@ -100,33 +100,33 @@ func TestAcknowledgeRecoveryTruncateOnly(t *testing.T) {
 
 	state, err := tr.Acknowledge(context.Background(), nil, []string{"a_table.v1"})
 	require.NoError(t, err)
-	require.NotNil(t, state, "the checkpoint entry must be cleared once the truncation runs")
+	require.NotNil(t, state, "the checkpoint entry must be cleared once the inferred deletes run")
 	require.Nil(t, tr.cp["a_table.v1"])
 
 	mergeInput, ok := compute.lastInput.(python.MergeInput)
 	require.True(t, ok, "expected the job to run with a python.MergeInput, got %T", compute.lastInput)
 	require.Len(t, mergeInput.Bindings, 1)
-	require.Equal(t, "DELETE FROM a WHERE x < '2026-01-01'", mergeInput.Bindings[0].TruncateQuery)
+	require.Equal(t, "DELETE FROM a WHERE x < '2026-01-01'", mergeInput.Bindings[0].InferredDeletesQuery)
 }
 
-// TestAcknowledgeRecoveryMergeAndTruncateAlreadyCompleted covers a
+// TestAcknowledgeRecoveryMergeAndInferredDeletesAlreadyCompleted covers a
 // crash-recovery Acknowledge for a binding whose checkpoint carries both a
-// merge and a pending backfill truncation, submitted together as one job.
-// The staged files are gone, which means that job already ran to completion
-// (and cleaned them up) before the crash: neither the merge nor the bundled
-// truncate may be resubmitted, but the checkpoint entry must still be
+// merge and pending inferred deletes, submitted together as one job. The
+// staged files are gone, which means that job already ran to completion (and
+// cleaned them up) before the crash: neither the merge nor the bundled
+// inferred deletes may be resubmitted, but the checkpoint entry must still be
 // cleared so it isn't retried forever.
-func TestAcknowledgeRecoveryMergeAndTruncateAlreadyCompleted(t *testing.T) {
+func TestAcknowledgeRecoveryMergeAndInferredDeletesAlreadyCompleted(t *testing.T) {
 	compute := &recordingComputeRunner{}
 
 	tr := &transactor{
 		cp: map[string]*pendingMerge{
 			"a_table.v1": {MergeBinding: python.MergeBinding{
-				Binding:       0,
-				Query:         "MERGE INTO a",
-				Columns:       []python.NestedField{{Name: "id", Type: "long"}},
-				Files:         []string{"s3://bucket/staged/a_table/file1.csv"},
-				TruncateQuery: "DELETE FROM a WHERE x < '2026-01-01'",
+				Binding:              0,
+				Query:                "MERGE INTO a",
+				Columns:              []python.NestedField{{Name: "id", Type: "long"}},
+				Files:                []string{"s3://bucket/staged/a_table/file1.csv"},
+				InferredDeletesQuery: "DELETE FROM a WHERE x < '2026-01-01'",
 			}},
 		},
 		bindings: []binding{{Mapped: &boilerplate.MappedBinding[config, resource, mapped]{
