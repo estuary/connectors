@@ -1,5 +1,13 @@
 # materialize-snowflake
 
+## 2026-12-02
+
+### Changed
+- Two tasks can now both use high-performance Snowpipe Streaming on the same
+  table, where before the second task to write to the table failed.
+- A table that still holds the streaming channels of a deleted or renamed task
+  no longer has to be backfilled before another task streams into it.
+
 ## 2026-12-01
 
 ### Changed
