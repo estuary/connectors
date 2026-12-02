@@ -110,14 +110,16 @@ WHERE QUERY_ID IN (%s) AND EXECUTION_STATUS IN ('SUCCESS', 'FAILED_WITH_ERROR', 
 	return out, nil
 }
 
-// addOperatorStats adds the partitions the queries scanned of the tables they
-// read, and the bytes they spilled, summed over their operators.
+// addOperatorStats adds the partitions the queries' table scans read, and the
+// bytes all of their operators spilled. A Merge operator can report the
+// partitions of its target too, which its scan of the target already counts.
 func (h *queryHistory) addOperatorStats(ctx context.Context, ids []string, out map[string]log.Fields) error {
 	var selects = make([]string, len(ids))
 	var args = make([]any, 0, 2*len(ids))
 	for i, id := range ids {
 		selects[i] = `SELECT ?,
-	SUM(OPERATOR_STATISTICS:pruning:partitions_scanned::INT), SUM(OPERATOR_STATISTICS:pruning:partitions_total::INT),
+	SUM(IFF(OPERATOR_TYPE = 'TableScan', OPERATOR_STATISTICS:pruning:partitions_scanned::INT, NULL)),
+	SUM(IFF(OPERATOR_TYPE = 'TableScan', OPERATOR_STATISTICS:pruning:partitions_total::INT, NULL)),
 	SUM(OPERATOR_STATISTICS:spilling:bytes_spilled_local_storage::INT), SUM(OPERATOR_STATISTICS:spilling:bytes_spilled_remote_storage::INT)
 FROM TABLE(GET_QUERY_OPERATOR_STATS(?))`
 		args = append(args, id, id)
