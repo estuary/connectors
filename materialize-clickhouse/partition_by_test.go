@@ -283,7 +283,7 @@ func testApplyPartitionByBackfillRecreates(t *testing.T, cfg config) {
 		require.NoError(t, db.QueryRowContext(ctx, fmt.Sprintf(
 			"SELECT partition_key FROM system.tables WHERE database = currentDatabase() AND name = %s", dialect.Literal(tableName),
 		)).Scan(&pk))
-		return trimParens(pk)
+		return normalizePartitionKey(pk)
 	}
 
 	var specA = specWithPartitionBy(t, cfg, tableName, "toYYYYMM(flow_published_at)", 0)
@@ -452,7 +452,7 @@ func testRecoveryAfterPartitionChangingBackfill(t *testing.T, cfg config) {
 	require.NoError(t, db.QueryRowContext(ctx, fmt.Sprintf(
 		"SELECT partition_key FROM system.tables WHERE database = currentDatabase() AND name = %s", dialect.Literal(storeName),
 	)).Scan(&pk))
-	require.Equal(t, "toYYYYMM(flow_published_at)", trimParens(pk))
+	require.Equal(t, "toYYYYMM(flow_published_at)", normalizePartitionKey(pk))
 	stageTestRows(t, ctx, tr, b, []any{"k2", "v2", "c", testTime, `{"id":"k2"}`})
 	require.EqualValues(t, 1, countTable(t, ctx, tr, dialect.Identifier(storeName)))
 }
@@ -587,7 +587,7 @@ func testStoreTablePartitionDrift(t *testing.T, cfg config) {
 		require.NoError(t, db.QueryRowContext(ctx, fmt.Sprintf(
 			"SELECT partition_key FROM system.tables WHERE database = currentDatabase() AND name = %s", dialect.Literal(name),
 		)).Scan(&pk))
-		return trimParens(pk)
+		return normalizePartitionKey(pk)
 	}
 	require.Equal(t, "toYYYYMM(flow_published_at)", partitionKey(storeName), "drifted store table must be re-created with the target's partition key")
 
@@ -604,9 +604,9 @@ func testStoreTablePartitionDrift(t *testing.T, cfg config) {
 	require.EqualValues(t, 2, rowCount)
 }
 
-// trimParens drops the parentheses ClickHouse 26.5 and later keep when
-// rendering the key of PARTITION BY (expr).
-func trimParens(key string) string {
+// normalizePartitionKey drops the parentheses ClickHouse 26.5 and later keep
+// when rendering the key of PARTITION BY (expr).
+func normalizePartitionKey(key string) string {
 	if strings.HasPrefix(key, "(") && strings.HasSuffix(key, ")") {
 		return key[1 : len(key)-1]
 	}
