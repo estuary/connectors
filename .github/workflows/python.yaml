@@ -189,7 +189,7 @@ jobs:
           echo "path=${DOCKERFILE_PATH}" >> $GITHUB_OUTPUT
 
       - name: Build ${{ matrix.connector.name }} Docker Image
-        uses: docker/build-push-action@v6.19.2
+        uses: docker/build-push-action@v7.4.0
         with:
           context: .
           file: ${{ steps.dockerfile.outputs.path }}
