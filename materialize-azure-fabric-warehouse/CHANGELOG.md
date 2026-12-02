@@ -5,6 +5,18 @@
 ### Added
 - Support for materialization specs that list each source collection once and refer to it from each binding.
 
+## 2026-12-02
+
+### Added
+- Load and commit queries that run for at least five seconds are logged as
+  `query profile` lines with their query insights metrics, such as time to
+  start and run, CPU time, data scanned and SQL pool pressure, the keys and
+  key bounds of the tables they read, and each table's statistics and the
+  warehouse's settings on its first slow query.
+
+### Changed
+- Load and commit queries are labelled with `OPTION (LABEL = '<uuid>')`.
+
 ## 2026-11-30
 
 ### Changed
