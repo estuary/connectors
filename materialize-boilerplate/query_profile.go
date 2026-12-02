@@ -52,10 +52,23 @@ type QueryIDReporter func(ctx context.Context, setID func(string)) (context.Cont
 // TableContext reads what explains a binding's slow queries beyond their
 // history, such as its table's layout and maintenance. It's called once per
 // binding, in the background, and its fields are added to the binding's first
-// logged profile. Fields it returns with an error are still logged. In the
-// profile of a query over several bindings its "table" field is logged with
-// the binding, and its other fields, such as the warehouse's, with the query.
+// logged profile. Fields it returns with an error are still logged.
 type TableContext func(ctx context.Context, binding int) (log.Fields, error)
+
+// TableContextFields are the fields a TableContext returns of a binding's
+// table and of the warehouse its bindings share, without those it couldn't
+// read. A query over several bindings logs the table's with its binding and
+// the warehouse's once.
+func TableContextFields(table, warehouse log.Fields) log.Fields {
+	var out = make(log.Fields)
+	if len(table) > 0 {
+		out["table"] = table
+	}
+	if len(warehouse) > 0 {
+		out["warehouse"] = warehouse
+	}
+	return out
+}
 
 // ProfileBounds are the key bounds a binding's queries are restricted to.
 type ProfileBounds interface {
@@ -90,8 +103,9 @@ type profiledQuery struct {
 	finished time.Time
 }
 
-// profiledTable is the fields of a binding the query reads or writes, which
-// its table's context is added to.
+// profiledTable is a binding the query reads or writes, with the fields its
+// table's context is added to: the query's own, or the binding's among those
+// of a query over several bindings.
 type profiledTable struct {
 	binding int
 	fields  log.Fields
@@ -209,23 +223,30 @@ func (qp *QueryProfile) bindingFields(binding int) log.Fields {
 	return out
 }
 
-// tables are the fields of each binding the phase has learned of, for a query
-// over all of them, and how many bindings beyond the limit were left out.
-func (qp *QueryProfile) tables() (tables []profiledTable, omitted int) {
+// allFields are the fields a query over every binding the phase has learned
+// of is logged with: those of each binding, or of the bindings with the most
+// keys and how many more were left out.
+func (qp *QueryProfile) allFields() (log.Fields, []profiledTable) {
 	qp.mu.Lock()
 	defer qp.mu.Unlock()
 
 	var bindings = slices.SortedFunc(maps.Keys(qp.bindings), func(a, b int) int {
 		return cmp.Or(cmp.Compare(qp.bindings[b].keys, qp.bindings[a].keys), cmp.Compare(a, b))
 	})
-	if len(bindings) > queryProfileMaxBindings {
-		omitted = len(bindings) - queryProfileMaxBindings
+	var out = make(log.Fields)
+	if omitted := len(bindings) - queryProfileMaxBindings; omitted > 0 {
+		out["bindingsOmitted"] = omitted
 		bindings = bindings[:queryProfileMaxBindings]
 	}
-	for _, binding := range bindings {
-		tables = append(tables, profiledTable{binding: binding, fields: qp.bindingFields(binding)})
+
+	var logged = make([]log.Fields, len(bindings))
+	var tables = make([]profiledTable, len(bindings))
+	for i, binding := range bindings {
+		logged[i] = qp.bindingFields(binding)
+		tables[i] = profiledTable{binding: binding, fields: logged[i]}
 	}
-	return tables, omitted
+	out["bindings"] = logged
+	return out, tables
 }
 
 // QueryTrace measures one query run. Its methods other than SetID must be
@@ -257,9 +278,9 @@ func (qp *QueryProfile) Trace(ctx context.Context, binding int, kind string) (co
 // TraceAll starts measuring a query over every binding the phase has learned
 // of, such as a union of their loads. See Trace.
 func (qp *QueryProfile) TraceAll(ctx context.Context, kind string) (context.Context, *QueryTrace) {
-	var ctx2, t = qp.Trace(ctx, -1, kind)
+	ctx, t := qp.Trace(ctx, -1, kind)
 	t.all = true
-	return ctx2, t
+	return ctx, t
 }
 
 // SetID records the ID the warehouse gave the query.
@@ -313,15 +334,7 @@ func (t *QueryTrace) Finish(err error) {
 
 	var q = &profiledQuery{finished: time.Now()}
 	if t.all {
-		var tables, omitted = t.profile.tables()
-		var bindings = make([]log.Fields, len(tables))
-		for i, table := range tables {
-			bindings[i] = table.fields
-		}
-		q.fields, q.tables = log.Fields{"bindings": bindings}, tables
-		if omitted > 0 {
-			q.fields["bindingsOmitted"] = omitted
-		}
+		q.fields, q.tables = t.profile.allFields()
 	} else {
 		q.fields = t.profile.fields(t.binding)
 		q.tables = []profiledTable{{binding: t.binding, fields: q.fields}}
@@ -353,17 +366,13 @@ func (p *QueryProfiler) run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			for {
-				select {
-				case q := <-p.queue:
-					awaiting = append(awaiting, q)
-				default:
-					for _, q := range awaiting {
-						p.emit(q.fields)
-					}
-					return
-				}
+			for range len(p.queue) {
+				awaiting = append(awaiting, <-p.queue)
 			}
+			for _, q := range awaiting {
+				p.emit(q.fields)
+			}
+			return
 		case q := <-p.queue:
 			awaiting = append(awaiting, q)
 		case <-ticker.C:
@@ -406,8 +415,9 @@ func (p *QueryProfiler) fetch(ctx context.Context, awaiting []*profiledQuery, no
 
 	var rest = awaiting[:0]
 	for _, q := range awaiting {
-		var fields, ok = history[q.id]
-		if !ok && q.id != "" && p.history != nil && now.Sub(q.finished) < QueryProfileMaxWait {
+		var fields, final = history[q.id]
+		var expected = q.id != "" && p.history != nil && now.Sub(q.finished) < QueryProfileMaxWait
+		if !final && expected {
 			rest = append(rest, q)
 			continue
 		}
