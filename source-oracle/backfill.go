@@ -37,6 +37,10 @@ func (db *oracleDatabase) ScanTableChunk(ctx context.Context, info *sqlcapture.D
 		if err := db.fetchBackfillRowIDRange(ctx, schema, table); err != nil {
 			return false, nil, fmt.Errorf("error fetching backfill rowid range: %w", err)
 		}
+		// An empty table has no ROWID ranges and nothing to backfill.
+		if len(db.backfillRowIDRanges[streamID]) == 0 {
+			return true, nil, nil
+		}
 		lastTableRowID = db.backfillRowIDRanges[streamID][len(db.backfillRowIDRanges[streamID])-1]
 
 		var afterRowID = db.backfillRowIDRanges[streamID][0]
@@ -310,12 +314,17 @@ func (db *oracleDatabase) fetchBackfillRowIDRange(ctx context.Context, schemaNam
 	if err != nil {
 		return fmt.Errorf("querying max ROWID: %w", err)
 	}
-	var lastRowID string
+	var lastRowID sql.NullString
 	if err := row.Scan(&lastRowID); err != nil {
 		return fmt.Errorf("scanning max ROWID: %w", err)
 	}
+	// MAX(ROWID) is NULL when the table has no rows.
+	if !lastRowID.Valid {
+		db.backfillRowIDRanges[streamID] = nil
+		return nil
+	}
 
-	db.backfillRowIDRanges[streamID] = append(db.backfillRowIDRanges[streamID], lastRowID)
+	db.backfillRowIDRanges[streamID] = append(db.backfillRowIDRanges[streamID], lastRowID.String)
 
 	if len(db.backfillRowIDRanges[streamID]) < 2 {
 		return fmt.Errorf("expected at least one rowid range (2 items), instead got %v", db.backfillRowIDRanges[streamID])

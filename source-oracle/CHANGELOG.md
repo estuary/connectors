@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-02
+
+### Fixed
+- Backfills no longer fail with `converting NULL to string is unsupported` when a table without a primary key is empty.
+
 ## 2026-11-30
 
 ### Added
