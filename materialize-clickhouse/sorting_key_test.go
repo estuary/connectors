@@ -153,12 +153,10 @@ const (
 // 300,699 rows down to 9 in production on 2026-08-11. The connector cannot repair
 // it -- ClickHouse has no ALTER for a sorting key -- so it must refuse to write.
 func TestNewTransactorRejectsSortingKeyMismatch(t *testing.T) {
-	if testing.Short() {
-		t.Skip()
-	}
-	ensureDockerUp(t)
+	forEachServer(t, testNewTransactorRejectsSortingKeyMismatch)
+}
 
-	var cfg = testConfig()
+func testNewTransactorRejectsSortingKeyMismatch(t *testing.T, cfg config) {
 	var ctx = t.Context()
 	var dialect = clickHouseDialect(cfg.Database)
 	var tpls = renderTemplates(dialect, cfg.HardDelete)
@@ -287,12 +285,10 @@ func TestNewTransactorRejectsSortingKeyMismatch(t *testing.T) {
 // the problem surfaces when the materialization is published rather than after
 // it starts running.
 func TestValidateRejectsSortingKeyMismatch(t *testing.T) {
-	if testing.Short() {
-		t.Skip()
-	}
-	ensureDockerUp(t)
+	forEachServer(t, testValidateRejectsSortingKeyMismatch)
+}
 
-	var cfg = testConfig()
+func testValidateRejectsSortingKeyMismatch(t *testing.T, cfg config) {
 	var ctx = t.Context()
 	var tableName = "test_validate_sorting_key"
 

@@ -25,7 +25,7 @@ import (
 
 func testConfig() config {
 	return config{
-		Address: "localhost:9900",
+		Address: testServers[0].address,
 		Credentials: credentialConfig{
 			AuthType:         UserPass,
 			usernamePassword: usernamePassword{Username: "flow", Password: "flow"},
