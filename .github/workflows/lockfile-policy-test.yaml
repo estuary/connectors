@@ -1,0 +1,10 @@
+name: Lockfile policy test
+on:
+  push:
+    branches: [bair/lockfile-policy-test]
+permissions: {}
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "This ran, so the Require lockfile policy didn't block it."
