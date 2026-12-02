@@ -1,5 +1,13 @@
 # materialize-snowflake
 
+## 2026-12-02
+
+### Changed
+- High-performance Snowpipe Streaming (`snowpipe_streaming_v2`) no longer
+  rejects a table that another task already streams into, or one that still
+  holds the channels of a deleted task. Each task recovers from its own
+  channels only.
+
 ## 2026-12-01
 
 ### Changed
