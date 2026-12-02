@@ -31,7 +31,7 @@ from source_amazon_selling_partner.reports import (
 
 from .fake_amazon import FakeAmazon, FakeDocument, report, settlement_tsv
 from .test_financial_transactions import record_operations
-from .test_orders import NOW, make_config, FrozenDatetime, client_for, collect
+from .helpers import NOW, make_config, FrozenDatetime, client_for, collect
 from .test_resources import SteppingTime
 
 LOG = logging.getLogger("test")
@@ -76,6 +76,7 @@ async def backfill(fake: FakeAmazon, page: str | None = None, cutoff: datetime =
 # Report engine
 
 
+# Guards that later getReports pages send nextToken as their only parameter.
 @pytest.mark.asyncio
 async def test_list_reports_follows_next_token_as_the_only_parameter(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(Report, "PAGE_SIZE", 2)
@@ -109,6 +110,7 @@ async def test_listing_asks_for_done_settlement_reports_in_the_window():
     }
 
 
+# Guards that plain and gzip documents are downloaded once each, without the access token.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("compressed", [False, True])
 async def test_reads_plain_and_gzip_documents_without_the_access_token(compressed: bool):
@@ -128,6 +130,7 @@ async def test_reads_plain_and_gzip_documents_without_the_access_token(compresse
     ]
 
 
+# Guards that rows carry report metadata and every value exactly as written, quotes included.
 @pytest.mark.asyncio
 async def test_rows_carry_report_metadata_and_values_exactly_as_in_the_file():
     fake = fake_with()
@@ -167,6 +170,7 @@ async def test_rows_carry_report_metadata_and_values_exactly_as_in_the_file():
     assert [(r.model_extra or {})["amount"] for r in quoted] == ["1", "2", "3"]
 
 
+# Guards that identical rows are all kept, keyed apart by rowNumber.
 @pytest.mark.asyncio
 async def test_identical_rows_are_kept_with_distinct_keys():
     fake = fake_with()
@@ -181,6 +185,7 @@ async def test_identical_rows_are_kept_with_distinct_keys():
     assert len({r.model_dump_json(exclude={"rowNumber", "summaryRow"}) for r in out[1:]}) == 1
 
 
+# Guards that Shift_JIS and windows-31j documents decode as cp932, even split across chunks.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("content_type", ["text/plain;charset=Shift_JIS", "text/plain; charset=windows-31j"])
 async def test_japanese_documents_decode_as_cp932(content_type: str):
@@ -208,6 +213,7 @@ async def test_charset_from_content_type_is_used():
     assert (rows(await backfill(fake))[1].model_extra or {})["amount-description"] == "Frais d'expédition"
 
 
+# Guards that a UTF-8 byte order mark is not read into the first column name.
 @pytest.mark.asyncio
 async def test_utf8_byte_order_mark_is_dropped():
     fake = fake_with()
@@ -218,6 +224,7 @@ async def test_utf8_byte_order_mark_is_dropped():
     assert "settlement-id" in (rows(await backfill(fake))[0].model_extra or {})
 
 
+# Guards charset_encoding: none for no charset, superset codecs, unknown charsets fail.
 def test_charset_encoding_reads_supersets_and_rejects_unknown_charsets():
     assert charset_encoding(None) is None
     assert charset_encoding("text/plain") is None
@@ -231,6 +238,7 @@ def test_charset_encoding_reads_supersets_and_rejects_unknown_charsets():
         charset_encoding("text/plain;charset=no-such-charset")
 
 
+# Guards that Latin-1 documents read as Windows-1252, so 0x80 to 0x9F are characters.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("charset", ["ISO-8859-1", "latin1"])
 async def test_iso_8859_1_document_reads_as_windows_1252(charset: str):
@@ -249,6 +257,7 @@ async def test_iso_8859_1_document_reads_as_windows_1252(charset: str):
     assert extra["amount-description"] == "Frais € – l’envoi"
 
 
+# Guards that a document with no charset reads as UTF-8 and logs one warning.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("content_type", ["text/plain", None])
 async def test_document_without_charset_reads_as_utf8_and_warns(caplog: pytest.LogCaptureFixture, content_type: str | None):
@@ -266,6 +275,7 @@ async def test_document_without_charset_reads_as_utf8_and_warns(caplog: pytest.L
     assert [r.args["content_type"] for r in warnings] == [content_type]  # type: ignore[index,call-overload]
 
 
+# Guards that undecodable bytes fail naming the report, document, encoding and Content-Type.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "item, content_type, encoding",
@@ -289,6 +299,7 @@ async def test_document_that_is_not_text_in_its_encoding_fails_naming_the_report
     assert repr(content_type) in str(err.value)
 
 
+# Guards that an empty or header-only document logs one warning with its IDs.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("content", [b"", settlement_tsv("s-1", []).split("\n")[0].encode() + b"\n"])
 async def test_document_without_data_rows_warns_with_its_id(caplog: pytest.LogCaptureFixture, content: bytes):
@@ -310,6 +321,7 @@ async def test_document_without_data_rows_warns_with_its_id(caplog: pytest.LogCa
     }
 
 
+# Guards that a DONE report with no document ID fails naming the report.
 @pytest.mark.asyncio
 async def test_done_report_without_a_document_fails():
     fake = fake_with()
@@ -326,6 +338,7 @@ async def test_failed_document_fetch_fails_instead_of_reading_empty():
         await backfill(fake)
 
 
+# Guards that each download, restarts included, fetches a fresh document URL first.
 @pytest.mark.asyncio
 async def test_document_url_is_fetched_fresh_for_every_download():
     fake = fake_with(("r1", NOW - DAY, 1), ("r2", NOW - 2 * DAY, 1))
@@ -356,6 +369,7 @@ async def test_document_url_is_fetched_fresh_for_every_download():
     assert len(set(fake.downloads)) == 4
 
 
+# Guards the fake's URL expiry: a download six minutes later gets a 403.
 @pytest.mark.asyncio
 async def test_an_expired_url_fails():
     fake = fake_with(("r1", NOW - DAY, 1))
@@ -367,6 +381,7 @@ async def test_an_expired_url_fails():
     assert raised.value.code == 403
 
 
+# Guards that a failed download's error drops the signed query string but names the document.
 @pytest.mark.asyncio
 async def test_a_failed_download_does_not_reveal_the_signed_url():
     fake = fake_with(("r1", NOW - DAY, 1))
@@ -401,6 +416,7 @@ async def test_column_named_like_a_connector_field_fails():
         await backfill(fake)
 
 
+# Guards that rows stream out: the first rows need under a tenth of the downloaded chunks.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("compressed", [False, True])
 @pytest.mark.parametrize("content_type", ["text/plain;charset=UTF-8", None])
@@ -442,6 +458,7 @@ async def test_gzip_document_of_several_members_is_read_in_full():
     assert [r.rowNumber for r in out] == [1, 2, 3, 4, 5]
 
 
+# Guards that a gzip document cut short raises ReportDocumentTruncated.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cut", [8, 20])
 async def test_cut_short_gzip_document_fails(cut: int):
@@ -455,6 +472,7 @@ async def test_cut_short_gzip_document_fails(cut: int):
         await backfill(fake)
 
 
+# Guards that reading a report that is not DONE fails before any document request.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["IN_PROGRESS", "FATAL"])
 async def test_reading_a_report_that_is_not_done_fails(status: str):
@@ -469,6 +487,7 @@ async def test_reading_a_report_that_is_not_done_fails(status: str):
 # Backfill
 
 
+# Guards backfill order and checkpoints: oldest first, a cursor only between createdTimes.
 @pytest.mark.asyncio
 async def test_backfill_reads_oldest_first_and_checkpoints_between_created_times():
     t1, t2 = NOW - 20 * DAY, NOW - 10 * DAY
@@ -484,6 +503,7 @@ async def test_backfill_reads_oldest_first_and_checkpoints_between_created_times
     assert out.index(t2.isoformat()) == 7
 
 
+# Guards that a restart mid-report rereads that report from the saved cursor and skips nothing.
 @pytest.mark.asyncio
 async def test_backfill_restart_mid_report_rereads_it_and_skips_nothing():
     t1, t2, t3 = NOW - 20 * DAY, NOW - 10 * DAY, NOW - 5 * DAY
@@ -524,6 +544,7 @@ async def test_backfill_marks_a_report_read_only_after_its_last_row():
     assert "a" in recent.created
 
 
+# Guards that resuming at a fractional cursor still reads a later report in the same second.
 @pytest.mark.asyncio
 async def test_backfill_resume_keeps_reports_sharing_a_fractional_watermark_second():
     t1 = NOW - 20 * DAY + timedelta(milliseconds=500)
@@ -538,6 +559,7 @@ async def test_backfill_resume_keeps_reports_sharing_a_fractional_watermark_seco
     assert {k[0] for k in keys(out)} == {"b"}
 
 
+# Guards that backfill lists no earlier than REPORT_RETENTION, within RETENTION_MARGIN.
 @pytest.mark.asyncio
 async def test_backfill_starts_no_earlier_than_amazons_retention():
     fake = fake_with(("old", NOW - 89 * DAY, 1))
@@ -569,6 +591,7 @@ async def test_backfill_skips_reports_already_read_by_this_process():
 # Incremental
 
 
+# Guards the incremental window: the overlap back, up to NOW - TICK, at incremental priority.
 @pytest.mark.asyncio
 async def test_incremental_lists_the_overlap_and_advances_to_the_last_elapsed_second():
     cursor = NOW - timedelta(hours=1)
@@ -591,6 +614,7 @@ async def test_incremental_lists_the_overlap_and_advances_to_the_last_elapsed_se
     assert {p for _, p in operations} == {Priority.INCREMENTAL}
 
 
+# Guards one read per report per process, late listings caught, and the overlap reread on restart.
 @pytest.mark.asyncio
 async def test_incremental_reads_each_report_once_per_process_and_catches_late_listings(monkeypatch: pytest.MonkeyPatch):
     cursor = NOW - timedelta(hours=1)
@@ -638,6 +662,7 @@ async def test_incremental_marks_a_report_read_only_after_its_last_row():
     assert fake.document_requests == ["doc-a", "doc-a"]
 
 
+# Guards that a cursor at NOW - TICK sends no request.
 @pytest.mark.asyncio
 async def test_incremental_waits_when_caught_up():
     fake = fake_with()
@@ -645,6 +670,7 @@ async def test_incremental_waits_when_caught_up():
     assert fake.report_requests == []
 
 
+# Guards that incremental lists only within the 90-day retention and logs a warning.
 @pytest.mark.asyncio
 async def test_incremental_never_lists_past_amazons_retention(caplog: pytest.LogCaptureFixture):
     fake = fake_with(("kept", NOW - 80 * DAY, 1))
@@ -672,6 +698,7 @@ async def test_reports_amazon_returns_outside_the_window_are_not_read():
     assert sorted(fake.document_requests) == ["doc-first", "doc-last"]
 
 
+# Guards that a start_date inside the overlap becomes createdSince, floored to the second.
 @pytest.mark.asyncio
 async def test_incremental_lists_nothing_created_before_start_date():
     cursor = NOW - timedelta(hours=1)
@@ -705,6 +732,7 @@ async def test_a_later_start_date_never_skips_reports_created_after_the_cursor(s
     assert cursors(out) == [NOW - api.TICK]
 
 
+# Guards the known gap: a report done after the overlap is read only by a backfill.
 @pytest.mark.asyncio
 async def test_report_finished_after_the_overlap_is_missed_until_the_binding_is_backfilled(monkeypatch: pytest.MonkeyPatch):
     cursor = NOW - timedelta(hours=1)
@@ -738,6 +766,7 @@ async def test_report_finished_after_the_overlap_is_missed_until_the_binding_is_
 # Resource wiring and the seam
 
 
+# Guards the seam: backfill reads before the cutoff, incremental from it, no report twice.
 @pytest.mark.asyncio
 async def test_seam_between_backfill_and_incremental(monkeypatch: pytest.MonkeyPatch):
     cutoff = NOW - timedelta(hours=1)
@@ -767,6 +796,7 @@ async def test_seam_between_backfill_and_incremental(monkeypatch: pytest.MonkeyP
     assert fake.document_requests.count("doc-before") == 1
 
 
+# Guards that a start_date near or past the cutoff backfills nothing and loses no later report.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("start_after_cutoff", [timedelta(days=-1), timedelta(hours=2)])
 async def test_wired_backfill_honours_a_recent_or_future_start_date(monkeypatch: pytest.MonkeyPatch, start_after_cutoff: timedelta):
@@ -804,6 +834,7 @@ def test_report_operations_use_amazons_default_limits():
     assert DEFAULT_LIMITS[Operation.GET_REPORT_DOCUMENT] == OperationLimit(rate=0.0167, burst=15)
 
 
+# Guards that the initial backfill skips a report created under a second before start_date.
 @pytest.mark.asyncio
 async def test_backfill_from_the_initial_state_skips_reports_just_before_start_date(monkeypatch: pytest.MonkeyPatch):
     start = NOW - 10 * DAY
@@ -821,6 +852,7 @@ async def test_backfill_from_the_initial_state_skips_reports_just_before_start_d
     assert {k[0] for k in keys(out)} == {"at-start"}
 
 
+# Guards that reports at start_date are read once across a restart at the first checkpoint.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fraction", [0, 500000])
 async def test_initial_backfill_includes_start_once_across_resume(fraction: int):

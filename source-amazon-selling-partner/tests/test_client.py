@@ -11,11 +11,12 @@ from source_amazon_selling_partner.client import (
 )
 
 from .fake_amazon import FakeAmazon
-from .test_orders import NOW, FakeTime
+from .helpers import NOW, FakeTime
 
 LOG = logging.getLogger("test")
 
 
+# Guards that a new bucket lets one request through at once, then paces at the rate.
 @pytest.mark.asyncio
 async def test_bucket_starts_with_one_token_then_paces_at_rate():
     time = FakeTime()
@@ -29,6 +30,7 @@ async def test_bucket_starts_with_one_token_then_paces_at_rate():
     assert time.t == pytest.approx(4.0)
 
 
+# Guards that an idle bucket refills to its burst size and no further.
 @pytest.mark.asyncio
 async def test_bucket_refills_up_to_burst_only():
     time = FakeTime()
@@ -42,6 +44,7 @@ async def test_bucket_refills_up_to_burst_only():
     assert time.slept == [pytest.approx(1.0)]
 
 
+# Guards that backfill requests wait rather than spend the tokens kept for incremental ones.
 @pytest.mark.asyncio
 async def test_backfill_leaves_reserve_for_incremental():
     time = FakeTime()
@@ -62,6 +65,7 @@ async def test_backfill_leaves_reserve_for_incremental():
     assert len(time.slept) == 1
 
 
+# Guards that the client adopts the rate Amazon reports in x-amzn-RateLimit-Limit.
 @pytest.mark.asyncio
 async def test_client_adopts_reported_rate():
     fake = FakeAmazon(now=NOW, orders=[], rate_header="0.0167")
@@ -72,6 +76,7 @@ async def test_client_adopts_reported_rate():
     assert client.bucket(Operation.GET_MARKETPLACE_PARTICIPATIONS).rate == pytest.approx(0.0167)
 
 
+# Guards that an unparseable rate header keeps the default rate.
 @pytest.mark.asyncio
 async def test_client_ignores_garbled_rate_header():
     fake = FakeAmazon(now=NOW, orders=[], rate_header="fast")
@@ -82,6 +87,7 @@ async def test_client_ignores_garbled_rate_header():
     assert client.bucket(Operation.GET_MARKETPLACE_PARTICIPATIONS).rate == pytest.approx(0.016)
 
 
+# Guards the report download timeout: no total limit, but connect and read limits.
 @pytest.mark.asyncio
 async def test_download_has_no_total_timeout(monkeypatch: pytest.MonkeyPatch):
     from unittest.mock import AsyncMock

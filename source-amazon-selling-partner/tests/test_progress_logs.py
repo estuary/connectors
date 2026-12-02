@@ -9,9 +9,10 @@ from source_amazon_selling_partner import api
 from source_amazon_selling_partner.client import SPAPIClient
 
 from .fake_amazon import FakeAmazon, order, transaction
-from .test_orders import LOG, MARKETPLACES, NOW, FakeTime, collect
+from .helpers import LOG, MARKETPLACES, NOW, FakeTime, collect
 
 
+# Guards the info progress log for each finished backfill or sweep window, and its fields.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", ["orders", "finance", "sweep"])
 @pytest.mark.parametrize("count", [0, 3])
@@ -82,6 +83,7 @@ async def test_incremental_window_progress_stays_at_debug(monkeypatch: pytest.Mo
     assert not [r for r in caplog.records if r.levelno == logging.INFO]
 
 
+# Guards that elapsed time leaves out the wait for fresh data, and window_seconds is the real size.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", ["orders", "finance"])
 async def test_backfill_progress_excludes_freshness_wait_and_has_actual_window_size(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, stream: str):
@@ -116,6 +118,7 @@ async def test_backfill_progress_excludes_freshness_wait_and_has_actual_window_s
     assert cast(dict[str, float], records[0].args)["elapsed_seconds"] == pytest.approx(time.t - sum(waited))
 
 
+# Guards that a retried window's elapsed time counts only the attempt that finished.
 @pytest.mark.asyncio
 async def test_backfill_progress_times_only_the_attempt_that_finished(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture):
     start = NOW - timedelta(days=3)

@@ -1,3 +1,14 @@
+"""
+Fetch functions for each stream, in the order resources.all_resources lists
+them: orders, financial_transactions, settlement_reports, all_orders,
+sales_and_traffic_by_date and catalog_items. A stream's fetch_* functions are
+its incremental tasks (their LogCursor is a datetime); orders also has
+fetch_orders_sweep, which re-reads older updates. Its backfill_* reads history
+(its PageCursor is a string). catalog_items has no backfill. Report streams
+list, request and read reports through reports.py; client.py paces every
+SP-API request.
+"""
+
 import asyncio
 from datetime import UTC, datetime, timedelta
 from logging import Logger
@@ -36,9 +47,11 @@ from .reports import (
     ReportRoleMissing,
     reuse_matching_report,
     list_reports,
+    now,
     read_json_report,
     read_report,
     request_report,
+    to_iso,
 )
 
 # Amazon's order timestamps have whole-second resolution.
@@ -59,6 +72,11 @@ MIN_INCREMENTAL_WINDOW = timedelta(minutes=5)
 # half a page of orders, capped at 30 days; slower windows are halved.
 MAX_ORDERS_BACKFILL_WINDOW = timedelta(days=30)
 ORDERS_WINDOW_TIME_BUDGET = timedelta(hours=10)
+
+# A window at or under this fails on a rejected page token or an overrun
+# instead of shrinking; an orders window that starts this small gets twice
+# the time budget.
+MIN_SHRUNK_WINDOW = timedelta(hours=1)
 
 # How far behind the present the realtime pass over financial transactions
 # stays. Amazon says financial events may take up to 48 hours to appear; the
@@ -107,6 +125,9 @@ ALL_ORDERS_OVERLAP = timedelta(hours=1)
 # times.
 ALL_ORDERS_MIN_INTERVAL = timedelta(hours=1)
 
+# The origin catalog request buckets count from.
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
 CATALOG_MIN_INTERVAL = timedelta(hours=3)
 CATALOG_INTERVAL_ERROR = (
     f"catalog_items needs an interval of at least {CATALOG_MIN_INTERVAL}: a listings report "
@@ -130,10 +151,6 @@ SALES_AND_TRAFFIC_WINDOW = timedelta(days=30)
 SALES_AND_TRAFFIC_HISTORY_LIMIT = timedelta(days=730) - DAY
 
 
-def now() -> datetime:
-    return datetime.now(tz=UTC)
-
-
 def floor_to_tick(dt: datetime) -> datetime:
     return dt.replace(microsecond=0)
 
@@ -152,8 +169,9 @@ def floor_to_day(dt: datetime) -> datetime:
     return dt.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-def to_iso(dt: datetime) -> str:
-    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+def _shrunk_window_end(start: datetime, end: datetime, divisor: int = 2) -> datetime:
+    """The end of a window cut to 1/divisor of its length, but no shorter than MIN_SHRUNK_WINDOW."""
+    return floor_to_tick(max(start + (end - start) / divisor, start + MIN_SHRUNK_WINDOW))
 
 
 class PaginationTokenRejected(RuntimeError):
@@ -175,6 +193,26 @@ def _hour_too_dense(limit: timedelta) -> RuntimeError:
     return RuntimeError(
         f"One hour of orders could not be paged within {limit}; "
         "Amazon's searchOrders rate is too low for this order volume."
+    )
+
+
+def _too_slow_error(started_small: bool, limit: timedelta, at_floor: bool) -> RuntimeError:
+    """
+    The error for an updated-time orders window that ran out of time after
+    `limit`. A window that began at the floor already had the whole budget,
+    so its error blames the order volume; any other suggests starting there.
+    """
+    if started_small:
+        return _hour_too_dense(limit)
+    if at_floor:
+        return RuntimeError(
+            f"Orders window retries took over {limit} at one hour; "
+            "set Window Size to PT1H so a one-hour window gets "
+            f"{2 * ORDERS_WINDOW_TIME_BUDGET}."
+        )
+    return RuntimeError(
+        f"Orders window retries took over {limit}; "
+        "set Window Size to PT1H so a one-hour window gets all of it."
     )
 
 
@@ -300,7 +338,7 @@ async def _orders_updated_window(
     budget = ORDERS_WINDOW_TIME_BUDGET.total_seconds()
     deadline = client.clock() + 2 * budget
     # A window that starts at the one-hour floor can't shrink, so it gets all of it.
-    started_small = window_end - cursor <= timedelta(hours=1)
+    started_small = window_end - cursor <= MIN_SHRUNK_WINDOW
     if started_small:
         budget = 2 * budget
     while True:
@@ -317,11 +355,8 @@ async def _orders_updated_window(
                 log, client, marketplace_ids, request_params, priority
             ):
                 if _more_pages(item) and client.clock() > deadline:
-                    if started_small:
-                        raise _hour_too_dense(2 * ORDERS_WINDOW_TIME_BUDGET)
-                    raise RuntimeError(
-                        f"Orders window retries took over {2 * ORDERS_WINDOW_TIME_BUDGET}; "
-                        "set Window Size to PT1H so a one-hour window gets all of it."
+                    raise _too_slow_error(
+                        started_small, 2 * ORDERS_WINDOW_TIME_BUDGET, at_floor=False
                     )
                 if _more_pages(item) and client.clock() - started > budget:
                     raise OrdersWindowTimedOut
@@ -342,22 +377,16 @@ async def _orders_updated_window(
                     )
                     window_end = searched
         except (PaginationTokenRejected, OrdersWindowTimedOut) as err:
-            if window_end - cursor <= timedelta(hours=1):
+            if window_end - cursor <= MIN_SHRUNK_WINDOW:
                 if isinstance(err, OrdersWindowTimedOut):
-                    if started_small:
-                        raise _hour_too_dense(timedelta(seconds=budget)) from err
-                    raise RuntimeError(
-                        f"Orders window retries took over {timedelta(seconds=budget)} at one hour; "
-                        "set Window Size to PT1H so a one-hour window gets "
-                        f"{2 * ORDERS_WINDOW_TIME_BUDGET}."
+                    raise _too_slow_error(
+                        started_small, timedelta(seconds=budget), at_floor=True
                     ) from err
                 raise
             # Over budget, quarter the window as the budget halves, so an
             # evenly busy window gains slack on each retry.
             divisor = 4 if isinstance(err, OrdersWindowTimedOut) else 2
-            smaller_end = floor_to_tick(max(
-                cursor + (window_end - cursor) / divisor, cursor + timedelta(hours=1)
-            ))
+            smaller_end = _shrunk_window_end(cursor, window_end, divisor)
             log.warning(
                 (f"shrinking an orders window after exceeding the {timedelta(seconds=budget)} budget"
                  if isinstance(err, OrdersWindowTimedOut) else
@@ -368,12 +397,27 @@ async def _orders_updated_window(
             window_end = smaller_end
             if isinstance(err, OrdersWindowTimedOut):
                 budget /= 2
-            if window_end - cursor <= timedelta(hours=1):
+            if window_end - cursor <= MIN_SHRUNK_WINDOW:
                 # The one-hour floor gets what is left of the deadline.
                 budget = max(budget, deadline - client.clock())
             continue
         break
 
+    _log_orders_window(log, client, priority, cursor, window_end, overlap, count, started)
+    yield window_end
+
+
+def _log_orders_window(
+    log: Logger,
+    client: SPAPIClient,
+    priority: Priority,
+    cursor: datetime,
+    window_end: datetime,
+    overlap: timedelta,
+    count: int,
+    started: float,
+) -> None:
+    """Logs a finished window: briefly for fetch_orders, in full for the sweep."""
     if priority == Priority.INCREMENTAL:
         log.debug(
             "fetched orders window",
@@ -391,7 +435,6 @@ async def _orders_updated_window(
                 "elapsed_seconds": client.clock() - started,
             },
         )
-    yield window_end
 
 
 async def fetch_orders_sweep(
@@ -505,7 +548,8 @@ async def backfill_orders(
     shrunk = False
     # A window at the one-hour floor can't shrink, so it gets twice the budget.
     budget = ORDERS_WINDOW_TIME_BUDGET.total_seconds()
-    if window_end + TICK - window_start <= timedelta(hours=1):
+    # window_end is inclusive, so the window spans one tick more than end - start.
+    if window_end + TICK - window_start <= MIN_SHRUNK_WINDOW:
         budget = 2 * budget
 
     # A cutoff from the last few minutes is too recent for searchOrders' upper
@@ -546,13 +590,11 @@ async def backfill_orders(
                     )
                     window_end = searched
         except (PaginationTokenRejected, OrdersWindowTimedOut) as err:
-            if window_end - window_start <= timedelta(hours=1):
+            if window_end - window_start <= MIN_SHRUNK_WINDOW:
                 if isinstance(err, OrdersWindowTimedOut):
                     raise _hour_too_dense(timedelta(seconds=budget)) from err
                 raise
-            smaller_end = floor_to_tick(max(
-                window_start + (window_end - window_start) / 2, window_start + timedelta(hours=1)
-            ))
+            smaller_end = _shrunk_window_end(window_start, window_end)
             log.warning(
                 (f"shrinking an orders window after exceeding the {ORDERS_WINDOW_TIME_BUDGET} budget"
                  if isinstance(err, OrdersWindowTimedOut) else
@@ -722,11 +764,9 @@ async def fetch_financial_transactions(
             ):
                 yield transaction
         except PaginationTokenRejected:
-            if window_end - cursor <= timedelta(hours=1):
+            if window_end - cursor <= MIN_SHRUNK_WINDOW:
                 raise
-            smaller_end = floor_to_tick(max(
-                cursor + (window_end - cursor) / 2, cursor + timedelta(hours=1)
-            ))
+            smaller_end = _shrunk_window_end(cursor, window_end)
             log.warning(
                 "shrinking a financial transactions window after Amazon rejected its page token",
                 {"window_start": cursor, "window_end": window_end, "new_window_end": smaller_end},
@@ -775,7 +815,7 @@ async def backfill_financial_transactions(
     to the late and lookback subtasks, which start their passes their lag
     before the cutoff.
     """
-    # Window retry/checkpoint pattern: source_amazon_selling_partner/api.py:380.
+    # Unlike backfill_orders, no time budget and no carried window size.
     assert isinstance(cutoff, datetime)
 
     if page is None:
@@ -808,11 +848,9 @@ async def backfill_financial_transactions(
                 count += 1
                 yield transaction
         except PaginationTokenRejected:
-            if window_end - window_start <= timedelta(hours=1):
+            if window_end - window_start <= MIN_SHRUNK_WINDOW:
                 raise
-            smaller_end = floor_to_tick(max(
-                window_start + (window_end - window_start) / 2, window_start + timedelta(hours=1)
-            ))
+            smaller_end = _shrunk_window_end(window_start, window_end)
             log.warning(
                 "shrinking a financial transactions window after Amazon rejected its page token",
                 {"window_start": window_start, "window_end": window_end, "new_window_end": smaller_end},
@@ -1291,6 +1329,9 @@ async def _sales_and_traffic_rows(
     entry: ijson.ObjectBuilder | None = None
     has_dates = False
     rows: dict[str, SalesAndTrafficByDate] = {}
+    # Only three parts of the document are kept: each by-date entry, built
+    # one at a time; the reportSpecification; and the start of the by-date
+    # array, which shows the section exists. Every other event is dropped.
     async for prefix, event, value in ijson.parse_async(_ChunkReader(document), use_float=True):
         if prefix == SalesAndTrafficByDate.ITEMS_PREFIX and event == "start_map":
             entry = ijson.ObjectBuilder()
@@ -1528,6 +1569,167 @@ async def fetch_marketplace_participations(
     return MarketplaceParticipationsResponse.model_validate_json(b"".join(chunks))
 
 
+def _catalog_buckets(
+    started: datetime, log_cursor: datetime, interval: timedelta
+) -> tuple[datetime, datetime, datetime, datetime]:
+    """
+    The request bucket of a refresh started at `started`, the bucket before
+    it, the bucket of the last completed refresh, and the earliest createdTime
+    a reused listings report may have.
+    """
+    # Stable bucket times let restarts reuse reports already requested.
+    report_time = (EPOCH + ((started - EPOCH) // interval) * interval).replace(
+        microsecond=0
+    )
+    # A prior completed refresh must never supply the next refresh's snapshot.
+    previous_time = report_time - interval
+    completed_bucket = EPOCH + ((log_cursor - EPOCH) // interval) * interval
+    earliest_created = previous_time if previous_time > completed_bucket else report_time
+    # Allow clock skew in Amazon's createdTime before the retention clamp.
+    # Excluding the last completed refresh still relies on the dataStartTime
+    # match and the previous_time > completed_bucket guard in _catalog_report.
+    earliest_created -= RETENTION_MARGIN
+    return report_time, previous_time, completed_bucket, earliest_created
+
+
+async def _catalog_report(
+    log: Logger,
+    client: SPAPIClient,
+    marketplace_id: str,
+    report_time: datetime,
+    previous_time: datetime,
+    completed_bucket: datetime,
+    earliest_created: datetime,
+) -> Report | None:
+    """
+    One marketplace's listings report for a refresh: one already made for
+    this bucket, else one for the previous bucket if that is later than the
+    last completed refresh's, else a new one. None if request_report takes
+    the marketplace to have no listings.
+    """
+    # Reuse relies on Amazon echoing the sent dataStartTime/dataEndTime
+    # for this snapshot report, unverified until the first live run.
+    request = ReportRequest(
+        CatalogItem.REPORT_TYPE,
+        (marketplace_id,),
+        report_time,
+        report_time,
+        report_options={"preferredReportDocumentLocale": "en_US"},
+        earliest_created=earliest_created,
+    )
+    report = await reuse_matching_report(log, client, request, Priority.INCREMENTAL)
+    if report is None and previous_time > completed_bucket:
+        previous_request = ReportRequest(
+            CatalogItem.REPORT_TYPE, (marketplace_id,), previous_time, previous_time,
+            earliest_created=earliest_created,
+        )
+        report = await reuse_matching_report(log, client, previous_request, Priority.INCREMENTAL)
+    if report is None or report.processingStatus == ProcessingStatus.CANCELLED:
+        report = await request_report(log, client, request, Priority.INCREMENTAL)
+    return report
+
+
+async def _read_listings(
+    log: Logger,
+    client: SPAPIClient,
+    report: Report | None,
+) -> dict[str, tuple[set[str], str | None]]:
+    """Each listed ASIN's seller SKUs and listing status, from a listings report."""
+    listings: dict[str, tuple[set[str], str | None]] = {}
+    # Amazon cancels reports with no data. Treat two cancellations as no listings
+    # so empty marketplaces can finish without spending quota on every invocation.
+    if report is not None:
+        async for _, row in read_report(
+            log,
+            client,
+            report,
+            Priority.INCREMENTAL,
+            required_columns=("asin1", "seller-sku", "status"),
+        ):
+            asin = row["asin1"].strip()
+            if not asin:
+                continue
+            # SKUs may have different statuses. Prefer Active, otherwise
+            # keep the first nonblank status in report order.
+            skus, status = listings.setdefault(asin, (set(), None))
+            if sku := row["seller-sku"].strip():
+                skus.add(sku)
+            row_status = row["status"].strip() or None
+            listings[asin] = (
+                skus,
+                row_status if row_status == "Active" or status is None else status,
+            )
+    return listings
+
+
+async def _catalog_summaries(
+    log: Logger,
+    client: SPAPIClient,
+    marketplace_id: str,
+    asins: list[str],
+    listings: dict[str, tuple[set[str], str | None]],
+    started: datetime,
+    returned: set[str],
+) -> AsyncGenerator[CatalogItem, None]:
+    """
+    Pages searchCatalogItems over `asins`, CatalogItem.PAGE_SIZE at a time,
+    and yields each ASIN's summary for `marketplace_id`. Each yielded ASIN is
+    added to `returned`, so one Amazon returns twice is yielded once.
+    """
+    for offset in range(0, len(asins), CatalogItem.PAGE_SIZE):
+        batch = asins[offset:offset + CatalogItem.PAGE_SIZE]
+        params: dict[str, Any] = {
+            "identifiers": ",".join(batch),
+            "identifiersType": "ASIN",
+            "marketplaceIds": marketplace_id,
+            "includedData": "summaries",
+            "pageSize": CatalogItem.PAGE_SIZE,
+        }
+        while True:
+            try:
+                _, body = await client.get(
+                    log,
+                    Operation.SEARCH_CATALOG_ITEMS,
+                    CatalogItem.PATH,
+                    params,
+                    Priority.INCREMENTAL,
+                )
+            except HTTPError as err:
+                if err.code != 403:
+                    raise
+                raise ReportRoleMissing(
+                    "Amazon refused searchCatalogItems (HTTP 403): the likely cause is "
+                    "that the application or selling account lacks the Product Listing role. "
+                    "Grant the role, or disable the catalog_items binding.\n\n"
+                    f"{err.message}"
+                ) from err
+            catalog_page = SearchCatalogItemsResponse.model_validate_json(
+                b"".join([chunk async for chunk in body()])
+            )
+            for item in catalog_page.items:
+                if item.asin not in batch or item.asin in returned:
+                    continue
+                summary = next(
+                    (s for s in item.summaries if s.marketplaceId == marketplace_id),
+                    None,
+                )
+                if summary is None:
+                    continue
+                returned.add(item.asin)
+                skus, status = listings[item.asin]
+                yield CatalogItem.model_validate({
+                    **summary.model_dump(),
+                    "asin": item.asin,
+                    "marketplaceId": marketplace_id,
+                    "listingStatus": status,
+                    "sellerSkus": sorted(skus),
+                    "refreshedAt": started,
+                })
+            if not catalog_page.pagination or not catalog_page.pagination.nextToken:
+                break
+            params["pageToken"] = catalog_page.pagination.nextToken
+
+
 async def fetch_catalog_items(
     client: SPAPIClient,
     marketplace_ids: list[str],
@@ -1551,117 +1753,21 @@ async def fetch_catalog_items(
     started = now()
     if started - log_cursor < interval:
         return
-    # Stable bucket times let restarts reuse reports already requested.
-    epoch = datetime(1970, 1, 1, tzinfo=UTC)
-    report_time = (epoch + ((started - epoch) // interval) * interval).replace(
-        microsecond=0
+    report_time, previous_time, completed_bucket, earliest_created = _catalog_buckets(
+        started, log_cursor, interval
     )
-    # A prior completed refresh must never supply the next refresh's snapshot.
-    previous_time = report_time - interval
-    completed_bucket = epoch + ((log_cursor - epoch) // interval) * interval
-    earliest_created = previous_time if previous_time > completed_bucket else report_time
-    # Allow clock skew in Amazon's createdTime before the retention clamp.
-    # Excluding the last completed refresh still relies on the dataStartTime
-    # match and the previous_time > completed_bucket guard below.
-    earliest_created -= RETENTION_MARGIN
     for marketplace_id in marketplace_ids:
-        # Reuse relies on Amazon echoing the sent dataStartTime/dataEndTime
-        # for this snapshot report, unverified until the first live run.
-        request = ReportRequest(
-            CatalogItem.REPORT_TYPE,
-            (marketplace_id,),
-            report_time,
-            report_time,
-            report_options={"preferredReportDocumentLocale": "en_US"},
-            earliest_created=earliest_created,
+        report = await _catalog_report(
+            log, client, marketplace_id,
+            report_time, previous_time, completed_bucket, earliest_created,
         )
-        report = await reuse_matching_report(log, client, request, Priority.INCREMENTAL)
-        if report is None and previous_time > completed_bucket:
-            previous_request = ReportRequest(
-                CatalogItem.REPORT_TYPE, (marketplace_id,), previous_time, previous_time,
-                earliest_created=earliest_created,
-            )
-            report = await reuse_matching_report(log, client, previous_request, Priority.INCREMENTAL)
-        if report is None or report.processingStatus == ProcessingStatus.CANCELLED:
-            report = await request_report(log, client, request, Priority.INCREMENTAL)
-        listings: dict[str, tuple[set[str], str | None]] = {}
-        # Amazon cancels reports with no data. Treat two cancellations as no listings
-        # so empty marketplaces can finish without spending quota on every invocation.
-        if report is not None:
-            async for _, row in read_report(
-                log,
-                client,
-                report,
-                Priority.INCREMENTAL,
-                required_columns=("asin1", "seller-sku", "status"),
-            ):
-                asin = row["asin1"].strip()
-                if not asin:
-                    continue
-                # SKUs may have different statuses. Prefer Active, otherwise
-                # keep the first nonblank status in report order.
-                skus, status = listings.setdefault(asin, (set(), None))
-                if sku := row["seller-sku"].strip():
-                    skus.add(sku)
-                row_status = row["status"].strip() or None
-                listings[asin] = (
-                    skus,
-                    row_status if row_status == "Active" or status is None else status,
-                )
+        listings = await _read_listings(log, client, report)
         asins = sorted(listings)
         returned: set[str] = set()
-        for offset in range(0, len(asins), CatalogItem.PAGE_SIZE):
-            batch = asins[offset:offset + CatalogItem.PAGE_SIZE]
-            params: dict[str, Any] = {
-                "identifiers": ",".join(batch),
-                "identifiersType": "ASIN",
-                "marketplaceIds": marketplace_id,
-                "includedData": "summaries",
-                "pageSize": CatalogItem.PAGE_SIZE,
-            }
-            while True:
-                try:
-                    _, body = await client.get(
-                        log,
-                        Operation.SEARCH_CATALOG_ITEMS,
-                        CatalogItem.PATH,
-                        params,
-                        Priority.INCREMENTAL,
-                    )
-                except HTTPError as err:
-                    if err.code != 403:
-                        raise
-                    raise ReportRoleMissing(
-                        "Amazon refused searchCatalogItems (HTTP 403): the likely cause is "
-                        "that the application or selling account lacks the Product Listing role. "
-                        "Grant the role, or disable the catalog_items binding.\n\n"
-                        f"{err.message}"
-                    ) from err
-                page = SearchCatalogItemsResponse.model_validate_json(
-                    b"".join([chunk async for chunk in body()])
-                )
-                for item in page.items:
-                    if item.asin not in batch or item.asin in returned:
-                        continue
-                    summary = next(
-                        (s for s in item.summaries if s.marketplaceId == marketplace_id),
-                        None,
-                    )
-                    if summary is None:
-                        continue
-                    returned.add(item.asin)
-                    skus, status = listings[item.asin]
-                    yield CatalogItem.model_validate({
-                        **summary.model_dump(),
-                        "asin": item.asin,
-                        "marketplaceId": marketplace_id,
-                        "listingStatus": status,
-                        "sellerSkus": sorted(skus),
-                        "refreshedAt": started,
-                    })
-                if not page.pagination or not page.pagination.nextToken:
-                    break
-                params["pageToken"] = page.pagination.nextToken
+        async for item in _catalog_summaries(
+            log, client, marketplace_id, asins, listings, started, returned
+        ):
+            yield item
         missing = set(asins) - returned
         for asin in sorted(missing):
             log.debug(

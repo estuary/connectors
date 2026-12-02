@@ -26,7 +26,7 @@ from source_amazon_selling_partner.models import (
 )
 
 from .fake_amazon import FakeAmazon, transaction
-from .test_orders import NOW, make_config, FrozenDatetime, client_for, collect
+from .helpers import NOW, make_config, FrozenDatetime, client_for, collect
 
 LOG = logging.getLogger("test")
 MS = timedelta(milliseconds=1)
@@ -73,6 +73,7 @@ def reject_transaction_pages(fake: FakeAmazon, monkeypatch: pytest.MonkeyPatch, 
     monkeypatch.setattr(fake, "_list_transactions", rejecting)
 
 
+# Guards that a rejected page token reruns the window halved (not under an hour), with one warning.
 @pytest.mark.parametrize("span", [timedelta(days=2), timedelta(minutes=90)])
 @pytest.mark.parametrize("backfill", [True, False])
 @pytest.mark.asyncio
@@ -116,6 +117,7 @@ async def test_rejected_token_retries_halved_transactions_window(backfill: bool,
     assert fake.requests[4]["postedAfter"] == api.to_iso(smaller_end)
 
 
+# Guards that repeated token rejections halve the window down to one hour, then fail.
 @pytest.mark.parametrize("backfill", [True, False])
 @pytest.mark.parametrize("span", [timedelta(hours=8, seconds=7), timedelta(minutes=90), timedelta(hours=1), timedelta(minutes=30)])
 @pytest.mark.asyncio
@@ -150,6 +152,7 @@ async def test_rejected_tokens_shrink_transactions_window_until_floor(backfill: 
     assert len(caplog.records) == len(expected_ends) - 1
 
 
+# Guards that a first-page 400, a token refresh 400 and a 403 are raised as they came, no retry.
 @pytest.mark.parametrize("backfill", [True, False])
 @pytest.mark.parametrize("page,code,message", [
     (1, 400, "400 Bad Request: InvalidInput"),
@@ -183,6 +186,7 @@ async def test_other_transactions_errors_are_unchanged(backfill: bool, page: int
     assert not caplog.records
 
 
+# Guards that backfill waits for fresh data once, not again when a rejected window is retried.
 @pytest.mark.asyncio
 async def test_backfill_waits_only_before_first_transactions_attempt(monkeypatch: pytest.MonkeyPatch):
     cutoff = NOW - timedelta(seconds=30)
@@ -207,6 +211,7 @@ async def test_backfill_waits_only_before_first_transactions_attempt(monkeypatch
     assert out[-1] == api.to_iso(start + timedelta(hours=2))
 
 
+# Guards realtime paging: empty pages, the half-open window, all marketplaces and its own bucket.
 @pytest.mark.asyncio
 async def test_realtime_pages_through_empty_pages_with_half_open_window():
     cursor = NOW - timedelta(hours=1)
@@ -248,6 +253,7 @@ async def test_realtime_pages_through_empty_pages_with_half_open_window():
         assert {k: v for k, v in req.items() if k != "nextToken"} == first
 
 
+# Guards that a page with no transactions array counts as empty and paging goes on.
 @pytest.mark.asyncio
 async def test_pages_without_a_transactions_array_keep_paging():
     cursor = NOW - timedelta(hours=1)
@@ -265,6 +271,7 @@ async def test_pages_without_a_transactions_array_keep_paging():
     assert cursors(out) == [NOW - api.TRANSACTIONS_REALTIME_LAG]
 
 
+# Guards that a page whose transactions array is null counts as empty and paging goes on.
 @pytest.mark.asyncio
 async def test_pages_with_a_null_transactions_array_keep_paging():
     cursor = NOW - timedelta(hours=1)
@@ -283,6 +290,7 @@ async def test_pages_with_a_null_transactions_array_keep_paging():
     assert cursors(out) == [NOW - api.TRANSACTIONS_REALTIME_LAG]
 
 
+# Guards that a window of only empty pages still pages to the end and moves the cursor.
 @pytest.mark.asyncio
 async def test_keeps_paging_when_every_page_is_empty():
     cursor = NOW - timedelta(hours=1)
@@ -295,6 +303,7 @@ async def test_keeps_paging_when_every_page_is_empty():
     assert cursors(out) == [NOW - api.TRANSACTIONS_REALTIME_LAG]
 
 
+# Guards that a cursor under MIN_INCREMENTAL_WINDOW behind the horizon sends no request.
 @pytest.mark.asyncio
 async def test_realtime_waits_when_caught_up():
     fake = FakeAmazon(now=NOW, orders=[])
@@ -306,6 +315,7 @@ async def test_realtime_waits_when_caught_up():
     assert fake.requests == []
 
 
+# Guards that a realtime window ends at most window_size past the cursor.
 @pytest.mark.asyncio
 async def test_window_is_capped_by_window_size():
     cursor = NOW - timedelta(days=40)
@@ -316,6 +326,7 @@ async def test_window_is_capped_by_window_size():
     assert out == [cursor + timedelta(days=30)]
 
 
+# Guards that the lookback pass catches late postings and released deferrals realtime missed.
 @pytest.mark.asyncio
 async def test_lookback_rereads_late_postings_and_released_deferrals(monkeypatch: pytest.MonkeyPatch):
     lookback = timedelta(days=30)
@@ -357,6 +368,7 @@ async def test_lookback_rereads_late_postings_and_released_deferrals(monkeypatch
     assert cursors(rereads) == [start + window]
 
 
+# Guards that the lookback pass never reads closer to now than its lookback.
 @pytest.mark.asyncio
 async def test_lookback_stops_a_lookback_behind_the_present():
     lookback = timedelta(days=30)
@@ -366,6 +378,7 @@ async def test_lookback_stops_a_lookback_behind_the_present():
     assert out == [NOW - lookback]
 
 
+# Guards backfill windows: half-open posted bounds, saved pages, the cutoff and backfill priority.
 @pytest.mark.asyncio
 async def test_backfill_walks_half_open_windows_up_to_cutoff():
     start = datetime(2026, 1, 1, tzinfo=UTC)
@@ -411,6 +424,7 @@ async def test_backfill_walks_half_open_windows_up_to_cutoff():
     assert operations == [(Operation.LIST_TRANSACTIONS, Priority.BACKFILL)] * 3
 
 
+# Guards that a start with a fraction rounds down, keeping a transaction in that second.
 @pytest.mark.asyncio
 async def test_backfill_keeps_a_transaction_in_a_fractional_start_seconds_second():
     start = datetime(2026, 1, 1, 0, 0, 0, 500_000, tzinfo=UTC)
@@ -421,6 +435,7 @@ async def test_backfill_keeps_a_transaction_in_a_fractional_start_seconds_second
     assert fake.requests[0]["postedAfter"] == "2026-01-01T00:00:00Z"
 
 
+# Guards that a backfill window never exceeds MAX_TRANSACTIONS_WINDOW, whatever window_size is.
 @pytest.mark.asyncio
 async def test_backfill_never_requests_more_than_180_days():
     start = datetime(2025, 1, 1, tzinfo=UTC)
@@ -460,6 +475,7 @@ async def test_open_wires_a_backfill_that_ends_when_start_date_is_after_cutoff(m
     assert fake.requests == []
 
 
+# Guards that backfill waits, before any request, until the cutoff is a realtime lag old.
 @pytest.mark.asyncio
 async def test_backfill_waits_out_a_recent_cutoff(monkeypatch: pytest.MonkeyPatch):
     cutoff = NOW - timedelta(seconds=30)
@@ -493,6 +509,7 @@ async def test_backfill_waits_out_a_recent_cutoff(monkeypatch: pytest.MonkeyPatc
     assert fake.requests[0]["postedBefore"] == api.to_iso(cutoff)
 
 
+# Guards the three passes' first cursors, and that backfill and realtime meet at the cutoff.
 @pytest.mark.asyncio
 async def test_seam_between_backfill_and_both_incremental_passes(monkeypatch: pytest.MonkeyPatch):
     cutoff = NOW - timedelta(hours=1)
@@ -699,6 +716,7 @@ async def test_raising_the_lookback_rereads_the_newly_covered_time(monkeypatch: 
     assert cursor == later - timedelta(days=180)
 
 
+# Guards that open rewinds the lookback cursor only to the horizon or start_date, and saves it.
 @pytest.mark.parametrize(
     "stored,start_date,expected",
     [
@@ -747,6 +765,7 @@ async def test_lookback_rewind_survives_a_restart_before_the_first_window(monkey
     )
 
 
+# Guards that a response with no payload fails validation instead of moving the cursor.
 @pytest.mark.asyncio
 async def test_response_without_payload_fails_instead_of_advancing():
     cursor = NOW - timedelta(hours=1)
@@ -757,6 +776,7 @@ async def test_response_without_payload_fails_instead_of_advancing():
         )
 
 
+# Guards that transactions under a renamed key fail validation before anything is emitted.
 @pytest.mark.asyncio
 async def test_response_with_moved_transactions_fails_instead_of_advancing():
     cursor = NOW - timedelta(hours=1)
@@ -775,6 +795,7 @@ async def test_response_with_moved_transactions_fails_instead_of_advancing():
     assert out == []
 
 
+# Guards that the items prefix and bound param names are read from FinancialTransaction.
 @pytest.mark.asyncio
 async def test_items_prefix_and_bound_params_come_from_the_model(monkeypatch: pytest.MonkeyPatch):
     cursor = NOW - timedelta(hours=1)
@@ -800,6 +821,7 @@ async def test_transaction_without_posted_date_is_captured():
     assert "postedDate" not in out[0].model_extra
 
 
+# Guards that a transaction with no transactionId, the collection key, fails validation.
 @pytest.mark.asyncio
 async def test_transaction_without_id_fails():
     cursor = NOW - timedelta(hours=1)
@@ -816,10 +838,12 @@ def test_list_transactions_uses_its_own_default_limit():
     assert DEFAULT_LIMITS[Operation.LIST_TRANSACTIONS] == OperationLimit(rate=0.5, burst=10)
 
 
+# Guards that the lookback defaults to 90 days.
 def test_lookback_defaults_past_invoiced_order_deferrals():
     assert make_config(["ATVPDKIKX0DER"]).advanced.financial_transactions_lookback == timedelta(days=90)
 
 
+# Guards that TRANSACTIONS_LATE_LAG stays above 48 hours.
 def test_late_pass_waits_out_amazons_48_hour_posting_delay():
     assert api.TRANSACTIONS_LATE_LAG > timedelta(hours=48)
 
@@ -830,6 +854,7 @@ def test_lookback_reads_after_the_late_pass():
         make_config(["ATVPDKIKX0DER"], advanced={"financial_transactions_lookback": api.TRANSACTIONS_LATE_LAG})
 
 
+# Guards the lookback setting's bounds: 4 to 180 days.
 @pytest.mark.parametrize(
     "lookback,ok", [("P30D", True), ("P4D", True), ("P3D", False), ("P2D", False), ("P181D", False)]
 )

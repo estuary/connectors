@@ -1,7 +1,7 @@
 import json
 import logging
-from datetime import UTC, datetime, timedelta, tzinfo
-from typing import Any, AsyncIterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from estuary_cdk.flow import ValidationError
@@ -18,23 +18,7 @@ from source_amazon_selling_partner.client import SPAPIClient
 from source_amazon_selling_partner.models import EndpointConfig, Order, SearchOrdersResponse
 
 from .fake_amazon import FakeAmazon, order
-
-LOG = logging.getLogger("test")
-NOW = datetime(2026, 3, 1, 12, 0, 0, tzinfo=UTC)
-MARKETPLACES = ["ATVPDKIKX0DER"]
-
-
-class FakeTime:
-    def __init__(self) -> None:
-        self.t = 0.0
-        self.slept: list[float] = []
-
-    def clock(self) -> float:
-        return self.t
-
-    async def sleep(self, seconds: float) -> None:
-        self.slept.append(seconds)
-        self.t += max(seconds, 1e-3)
+from .helpers import LOG, MARKETPLACES, NOW, FakeTime, FrozenDatetime, client_for, collect, make_config
 
 
 @pytest.fixture(autouse=True)
@@ -42,15 +26,7 @@ def frozen_now(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(api, "now", lambda: NOW)
 
 
-def client_for(fake: FakeAmazon) -> SPAPIClient:
-    time = FakeTime()
-    return SPAPIClient(http=fake, base_url="https://fake", clock=time.clock, sleep=time.sleep)  # type: ignore[arg-type]
-
-
-async def collect(gen: AsyncIterator[Any]):
-    return [item async for item in gen]
-
-
+# Guards the realtime read: overlap re-read, paging, request params and the cursor at the horizon.
 @pytest.mark.asyncio
 async def test_fetch_orders_pages_through_window_and_advances_cursor():
     cursor = NOW - timedelta(hours=1)
@@ -86,6 +62,7 @@ async def test_fetch_orders_pages_through_window_and_advances_cursor():
     assert fake.requests[1]["paginationToken"].startswith("token-")
 
 
+# Guards that a realtime window ends at most window_size past the cursor.
 @pytest.mark.asyncio
 async def test_fetch_orders_window_is_capped_by_window_size():
     cursor = NOW - timedelta(days=3)
@@ -96,6 +73,7 @@ async def test_fetch_orders_window_is_capped_by_window_size():
     assert out == [cursor + timedelta(days=1)]
 
 
+# Guards that a cursor under MIN_INCREMENTAL_WINDOW behind the horizon sends no request.
 @pytest.mark.asyncio
 async def test_fetch_orders_waits_when_caught_up():
     fake = FakeAmazon(now=NOW, orders=[])
@@ -157,27 +135,7 @@ async def test_backfill_resumes_from_the_saved_start_when_a_blank_start_date_has
     assert fake.requests[0]["createdAfter"] == "2026-01-01T00:00:00Z"
 
 
-class FrozenDatetime:
-    """Stands in for the `datetime` class in resources, freezing now()."""
-
-    def __init__(self, at: datetime) -> None:
-        self.at = at
-
-    def now(self, tz: tzinfo | None = None):
-        return self.at
-
-
-def make_config(marketplaces: list[str], **extra: Any) -> EndpointConfig:
-    return EndpointConfig.model_validate(
-        {
-            "credentials": {"credentials_title": "Login with Amazon", "client_id": "x", "client_secret": "y", "refresh_token": "z"},
-            "region": "North America",
-            "marketplace_ids": marketplaces,
-            **extra,
-        }
-    )
-
-
+# Guards backfill windows: inclusive created bounds, the saved page format and the stop at cutoff.
 @pytest.mark.asyncio
 async def test_backfill_walks_windows_with_inclusive_bounds():
     start = datetime(2026, 1, 1, tzinfo=UTC)
@@ -213,6 +171,7 @@ async def test_backfill_walks_windows_with_inclusive_bounds():
     assert fake.requests[-1]["createdBefore"] == "2026-01-03T11:59:59Z"
 
 
+# Guards that backfill sleeps until its last window's end is SEARCH_LAG old before reading it.
 @pytest.mark.asyncio
 async def test_backfill_waits_out_a_recent_cutoff(monkeypatch: pytest.MonkeyPatch):
     cutoff = NOW - timedelta(seconds=30)
@@ -229,6 +188,7 @@ async def test_backfill_waits_out_a_recent_cutoff(monkeypatch: pytest.MonkeyPatc
     assert slept and slept[0] == pytest.approx((cutoff - timedelta(seconds=1) + api.SEARCH_LAG - NOW).total_seconds())
 
 
+# Guards that a rejected page token reruns the window halved (not under an hour), with one warning.
 @pytest.mark.parametrize("span", [timedelta(days=2), timedelta(minutes=90)])
 @pytest.mark.parametrize("backfill", [True, False])
 @pytest.mark.asyncio
@@ -267,6 +227,7 @@ async def test_rejected_token_retries_halved_orders_window(backfill: bool, span:
     assert caplog.records[0].args == {"window_start": start, "window_end": end, "new_window_end": smaller_end}
 
 
+# Guards that repeated token rejections halve the window down to one hour, then fail.
 @pytest.mark.parametrize("backfill", [True, False])
 @pytest.mark.parametrize("span", [timedelta(hours=8, seconds=7), timedelta(minutes=90), timedelta(hours=1), timedelta(minutes=30)])
 @pytest.mark.asyncio
@@ -300,6 +261,7 @@ async def test_rejected_tokens_shrink_orders_window_until_floor(backfill: bool, 
     assert len(caplog.records) == len(expected_ends) - 1
 
 
+# Guards that a shrunk last backfill window saves its end, and the next call reads on to cutoff.
 @pytest.mark.asyncio
 async def test_backfill_rejected_token_in_final_window_resumes_to_cutoff():
     cutoff = NOW - timedelta(hours=1)
@@ -340,6 +302,7 @@ async def test_backfill_rejected_token_in_final_window_resumes_to_cutoff():
     assert fake.requests[4]["createdBefore"] == api.to_iso(cutoff - api.TICK)
 
 
+# Guards that the token rejection error points at the Window Size setting.
 @pytest.mark.asyncio
 async def test_expired_pagination_token_raises_clear_error():
     cursor = NOW - timedelta(hours=1)
@@ -352,6 +315,7 @@ async def test_expired_pagination_token_raises_clear_error():
         await collect(fetch_orders(client_for(fake), MARKETPLACES, timedelta(days=1), timedelta(), LOG, cursor))
 
 
+# Guards that an access token failure mid-paging is not reported as a rejected page token.
 @pytest.mark.asyncio
 async def test_token_refresh_failure_mid_pagination_is_not_blamed_on_page_token():
     cursor = NOW - timedelta(hours=1)
@@ -365,6 +329,7 @@ async def test_token_refresh_failure_mid_pagination_is_not_blamed_on_page_token(
     assert not isinstance(exc.value, PaginationTokenRejected)
 
 
+# Guards that a response with no orders array fails validation instead of moving the cursor.
 @pytest.mark.asyncio
 async def test_response_without_orders_array_fails_instead_of_advancing():
     cursor = NOW - timedelta(hours=1)
@@ -373,6 +338,7 @@ async def test_response_without_orders_array_fails_instead_of_advancing():
         await collect(fetch_orders(client_for(fake), MARKETPLACES, timedelta(days=1), timedelta(), LOG, cursor))
 
 
+# Guards that when Amazon echoes an earlier end than asked, both reads resume from that end.
 @pytest.mark.asyncio
 async def test_a_search_amazon_cut_short_ends_the_window_where_amazon_stopped():
     updated = NOW - timedelta(minutes=30)
@@ -398,6 +364,7 @@ async def test_a_search_amazon_cut_short_ends_the_window_where_amazon_stopped():
     assert items[-1].split("|")[0] == api.to_iso(requested - timedelta(minutes=5) + api.TICK)
 
 
+# Guards that an echoed end before the window start fails both reads instead of advancing.
 @pytest.mark.asyncio
 async def test_a_search_amazon_ends_before_the_window_start_fails_instead_of_advancing():
     fake = FakeAmazon(now=NOW, orders=[], echoed_bound_shortfall=timedelta(days=3))
@@ -436,6 +403,7 @@ async def test_an_echo_at_the_window_edge_raises_or_advances_one_tick():
     assert items[-1].split("|")[0] == api.to_iso(start + api.TICK)
 
 
+# Guards that a short end echoed on an early page still caps the window when the last page omits it.
 @pytest.mark.asyncio
 async def test_a_short_echo_on_an_early_page_ends_the_window():
     updated = NOW - timedelta(minutes=30)
@@ -474,6 +442,7 @@ async def test_a_fixed_echo_shortfall_stops_the_backfill_at_its_last_window():
     assert page.split("|")[0] == api.to_iso(cutoff - api.TICK - timedelta(minutes=5) + api.TICK)
 
 
+# Guards that an echoed end with a fraction rounds down to a whole second.
 @pytest.mark.asyncio
 async def test_a_fractional_echo_rounds_down_so_the_next_window_reads_again():
     cursor = NOW - timedelta(hours=1)
@@ -483,6 +452,7 @@ async def test_a_fractional_echo_rounds_down_so_the_next_window_reads_again():
     assert items[-1] == horizon - timedelta(minutes=5, seconds=1)
 
 
+# Guards that a start with a fraction rounds up a second, so no earlier order is read.
 @pytest.mark.asyncio
 async def test_backfill_rounds_fractional_start_up():
     start = datetime(2026, 1, 1, 12, 0, 0, 500_000, tzinfo=UTC)
@@ -494,6 +464,7 @@ async def test_backfill_rounds_fractional_start_up():
     assert fake.requests[0]["createdAfter"] == "2026-01-01T12:00:01Z"
 
 
+# Guards that validation names a configured marketplace the seller does not take part in.
 @pytest.mark.asyncio
 async def test_validate_credentials_checks_marketplaces():
     class Http:
@@ -533,6 +504,7 @@ async def test_validate_credentials_only_reports_auth_failures_as_config_errors(
         await resources.validate_credentials(LOG, Http(), make_config(["ATVPDKIKX0DER"]))  # type: ignore[arg-type]
 
 
+# Guards the Login with Amazon token request and the x-amz-access-token header it feeds.
 @pytest.mark.asyncio
 async def test_lwa_refresh_sends_refresh_grant_and_raw_token_header():
     calls = []
@@ -599,6 +571,7 @@ def test_orders_collection_keeps_the_latest_copy_whatever_the_commit_order(older
     assert emitted_last_updated_time("2026-03-01T11:00:00.5+01:00") == "2026-03-01T10:00:00.500000Z"
 
 
+# Guards that single-page backfill windows double up to 30 days; a larger configured size stays.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("configured,expected_days", [(1, [1, 2, 4, 8, 16, 30, 30]), (40, [40, 40])])
 async def test_backfill_grows_single_page_windows_and_caps(configured: int, expected_days: list[int]):
@@ -617,6 +590,7 @@ async def test_backfill_grows_single_page_windows_and_caps(configured: int, expe
         page = out[-1]
 
 
+# Guards that a saved page holding only a start, the old format, uses the configured size.
 @pytest.mark.asyncio
 async def test_backfill_legacy_cursor_uses_configured_size():
     start = NOW - timedelta(days=20)
@@ -627,6 +601,7 @@ async def test_backfill_legacy_cursor_uses_configured_size():
     assert out == [f"{api.to_iso(start + timedelta(days=3))}|518400.0|259200.0"]
 
 
+# Guards that a multi-page window keeps its size and the next single-page window doubles it.
 @pytest.mark.asyncio
 async def test_backfill_dense_window_holds_size_then_sparse_window_grows():
     start = NOW - timedelta(days=20)
@@ -640,6 +615,7 @@ async def test_backfill_dense_window_holds_size_then_sparse_window_grows():
     assert out[-1] == f"{api.to_iso(start + timedelta(days=8))}|691200.0|86400.0"
 
 
+# Guards that after a token rejection, the next window keeps the shrunk size before growing.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("successful_pages", [1, 2])
 async def test_backfill_carries_shrunk_size_before_growing_again(successful_pages: int):
@@ -661,6 +637,7 @@ async def test_backfill_carries_shrunk_size_before_growing_again(successful_page
     assert out[-1] == f"{api.to_iso(start + timedelta(days=4))}|345600.0|345600.0"
 
 
+# Guards that a rejection in a grown window carries the shrunk size, not the grown one.
 @pytest.mark.asyncio
 async def test_backfill_rejection_after_growth_shrinks_carried_size():
     start = NOW - timedelta(days=20)
@@ -679,6 +656,7 @@ async def test_backfill_rejection_after_growth_shrinks_carried_size():
     assert datetime.fromisoformat(request["createdBefore"]) + api.TICK - datetime.fromisoformat(request["createdAfter"]) == timedelta(days=1)
 
 
+# Guards that changing Window Size drops the carried size and uses the new setting.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("changed_size", [timedelta(hours=1), timedelta(days=3)])
 async def test_backfill_changed_window_size_resets_carried_size(changed_size: timedelta):
@@ -695,6 +673,7 @@ async def test_backfill_changed_window_size_resets_carried_size(changed_size: ti
     assert out[-1].split("|")[2] == str(changed_size.total_seconds())
 
 
+# Guards that one page grows the window only when it is at most half full.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("count, next_days", [(Order.PAGE_SIZE // 2, 2), (Order.PAGE_SIZE // 2 + 1, 1)])
 async def test_backfill_single_page_growth_requires_at_most_half_a_page(count: int, next_days: int):
@@ -705,6 +684,7 @@ async def test_backfill_single_page_growth_requires_at_most_half_a_page(count: i
     assert out[-1].split("|")[1] == str(timedelta(days=next_days).total_seconds())
 
 
+# Guards the window time budget: backfill saves a halved size, realtime quarters, one hour fails.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backfill", [True, False])
 @pytest.mark.parametrize("span", [timedelta(days=2), timedelta(minutes=90), timedelta(hours=1), timedelta(minutes=30)])
@@ -840,6 +820,7 @@ async def test_realtime_dense_first_hour_asks_for_pt1h(monkeypatch: pytest.Monke
     assert out[-1] == attempts[0]
 
 
+# Guards that a one-hour window may page past the budget, up to twice it, without a retry.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backfill", [True, False])
 async def test_one_hour_window_gets_twice_the_budget(monkeypatch: pytest.MonkeyPatch, backfill: bool):

@@ -42,7 +42,7 @@ from source_amazon_selling_partner.client import SPAPIClient
 from source_amazon_selling_partner.models import FinancialTransaction, Order
 
 from .fake_amazon import FakeAmazon, order, parse, transaction
-from .test_orders import FakeTime, FrozenDatetime, MARKETPLACES, make_config
+from .helpers import FakeTime, FrozenDatetime, MARKETPLACES, make_config
 
 LOG = logging.getLogger("test.simulation")
 START = datetime(2026, 1, 1, tzinfo=UTC)
@@ -215,6 +215,7 @@ class Runtime:
             await gen.aclose()
 
 
+# Guards a full backfill then realtime run, with restarts and expired tokens, losing no record.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind,expected_count", [("orders", 1950), ("finance", 1500)])
 async def test_fake_clock_backfill_then_incremental(kind: str, expected_count: int, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, record_property: Callable[[str, object], None]):
@@ -243,6 +244,7 @@ async def test_fake_clock_backfill_then_incremental(kind: str, expected_count: i
             assert runtime.committed == committed_before, "restart retained uncheckpointed documents"
             assert result == (saved, False)
         return result
+    # Backfill: run windows to the cutoff, each starting where the saved page left off.
     backfill_starts = []
     with caplog.at_level(logging.WARNING, logger=LOG.name):
         while True:
@@ -269,6 +271,7 @@ async def test_fake_clock_backfill_then_incremental(kind: str, expected_count: i
         for lo, hi in amazon.expired_windows:
             assert any(parse(r[lower]) == lo and parse(r[upper]) < hi
                        for r in amazon.requests if lower in r), "expired backfill window never shrank"
+        # Incremental: poll each pass daily, starting from the cursors in the initial state.
         if kind == "orders":
             cursors = {"orders": cast(datetime, state.inc[resources.REALTIME].cursor)}
             lags = {"orders": api.SEARCH_LAG}
@@ -307,6 +310,7 @@ async def test_fake_clock_backfill_then_incremental(kind: str, expected_count: i
                 break
             clock.advance(min(DAY, finish - clock.now()))
 
+    # The last committed copy of each key must match Amazon's final version.
     assert len(amazon.history) == expected_count
     key_field = "orderId" if kind == "orders" else "transactionId"
     model = Order if kind == "orders" else FinancialTransaction
@@ -353,6 +357,7 @@ async def test_fake_clock_backfill_then_incremental(kind: str, expected_count: i
     assert elapsed < 5
 
 
+# Guards that a sparse 600-day backfill finishes in at most 24 windows by growing them.
 @pytest.mark.asyncio
 async def test_sparse_600_day_orders_backfill(monkeypatch: pytest.MonkeyPatch):
     cutoff = START + 600 * DAY

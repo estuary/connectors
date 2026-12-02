@@ -14,6 +14,7 @@ from .api import (
     ALL_ORDERS_OVERLAP,
     CATALOG_INTERVAL_ERROR,
     CATALOG_MIN_INTERVAL,
+    EPOCH,
     TICK,
     TRANSACTIONS_LATE_LAG,
     TRANSACTIONS_REALTIME_LAG,
@@ -53,7 +54,8 @@ from .models import (
 )
 from .reports import REPORT_MARKETPLACE_LIMIT, RecentReports
 
-CATALOG_INITIAL_CURSOR = datetime(1970, 1, 1, tzinfo=UTC)
+# Far more than an interval in the past, so the first poll refreshes at once.
+CATALOG_INITIAL_CURSOR = EPOCH
 
 ACCESS_TOKEN_HEADER = "x-amz-access-token"
 
@@ -204,35 +206,7 @@ def financial_transactions(
         task: Task,
         all_bindings: list[tuple[CaptureBinding[OrdersResourceConfig], Resource]],
     ):
-        # A lookback raised on a running capture leaves the stored cursor
-        # ahead of the new horizon. Move it back so the newly covered time is
-        # read again at the new lookback, rather than skipped while the
-        # horizon catches up. Never before start_date. The rewound cursor is
-        # checkpointed before any pass runs: the first poll after a rewind
-        # finds no full window and saves nothing, so a restart before the
-        # next one would otherwise rewind again from a later now.
-        assert isinstance(state.inc, dict)
-        lookback_state = state.inc[LOOKBACK]
-        assert lookback_state is not None
-        cursor = cast(datetime, lookback_state.cursor)
-        earliest = max(
-            floor_to_tick(datetime.now(tz=UTC) - lookback),
-            floor_to_tick(config.start_date),
-        )
-        if earliest < cursor:
-            log.info(
-                "financial transactions lookback raised, re-reading from earlier",
-                {"cursor": cursor, "rewound_to": earliest},
-            )
-            lookback_state.cursor = earliest
-            await task.checkpoint(
-                ConnectorState(
-                    bindingStateV1={
-                        binding.stateKey: ResourceState(inc={LOOKBACK: lookback_state})
-                    }
-                )
-            )
-
+        await _rewind_lookback(log, task, binding, state, lookback, config.start_date)
         open_binding(
             binding,
             binding_index,
@@ -299,6 +273,44 @@ def financial_transactions(
         ),
         schema_inference=True,
     )
+
+
+async def _rewind_lookback(
+    log: Logger,
+    task: Task,
+    binding: CaptureBinding[OrdersResourceConfig],
+    state: ResourceState,
+    lookback: timedelta,
+    start_date: datetime,
+) -> None:
+    # A lookback raised on a running capture leaves the stored cursor
+    # ahead of the new horizon. Move it back so the newly covered time is
+    # read again at the new lookback, rather than skipped while the
+    # horizon catches up. Never before start_date. The rewound cursor is
+    # checkpointed before any pass runs: the first poll after a rewind
+    # finds no full window and saves nothing, so a restart before the
+    # next one would otherwise rewind again from a later now.
+    assert isinstance(state.inc, dict)
+    lookback_state = state.inc[LOOKBACK]
+    assert lookback_state is not None
+    cursor = cast(datetime, lookback_state.cursor)
+    earliest = max(
+        floor_to_tick(datetime.now(tz=UTC) - lookback),
+        floor_to_tick(start_date),
+    )
+    if earliest < cursor:
+        log.info(
+            "financial transactions lookback raised, re-reading from earlier",
+            {"cursor": cursor, "rewound_to": earliest},
+        )
+        lookback_state.cursor = earliest
+        await task.checkpoint(
+            ConnectorState(
+                bindingStateV1={
+                    binding.stateKey: ResourceState(inc={LOOKBACK: lookback_state})
+                }
+            )
+        )
 
 
 def settlement_reports(

@@ -24,11 +24,13 @@ from pydantic import ValidationError
 
 from .client import Operation, Priority, SPAPIClient
 from .models import (
+    CatalogItem,
     CreateReportResponse,
     GetReportsResponse,
     ProcessingStatus,
     Report,
     ReportDocument,
+    SalesAndTrafficByDate,
 )
 
 # Amazon keeps reports for at most 90 days, order reports for 30.
@@ -39,6 +41,7 @@ REPORT_RETENTION = timedelta(days=90)
 # checks it. Whether Amazon rejects an older createdSince is unverified.
 RETENTION_MARGIN = timedelta(minutes=10)
 
+# zlib's wbits for a gzip header and trailer around a full-size window.
 GZIP_WBITS = 16 + zlib.MAX_WBITS
 
 # Charsets read as a superset that Amazon's documents use: Shift_JIS as
@@ -62,6 +65,9 @@ DEFAULT_ENCODING = "utf-8-sig"
 # rows, is malformed.
 MAX_SKIPPED_LISTING_ROWS = 10
 MAX_SKIPPED_LISTING_SHARE = 0.01
+
+# How many bytes of a buffered All Listings document each chunk replays.
+LISTING_CHUNK_SIZE = 64 * 1024
 
 # How long a requested report is waited on before the capture fails. The
 # restart that follows waits on the same report again if it asks for a
@@ -105,8 +111,8 @@ DIAGNOSTIC_LIMIT = 2000
 # createReport for such a type, with a 403, to an application or selling
 # account without the role.
 REPORT_TYPE_ROLES = {
-    "GET_SALES_AND_TRAFFIC_REPORT": "Brand Analytics",
-    "GET_MERCHANT_LISTINGS_ALL_DATA": "Product Listing",
+    SalesAndTrafficByDate.REPORT_TYPE: "Brand Analytics",
+    CatalogItem.REPORT_TYPE: "Product Listing",
 }
 
 
@@ -114,7 +120,7 @@ def now() -> datetime:
     return datetime.now(tz=UTC)
 
 
-def _iso(dt: datetime) -> str:
+def to_iso(dt: datetime) -> str:
     return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -169,8 +175,8 @@ class ReportRequest:
         body: dict[str, Any] = {
             "reportType": self.report_type,
             "marketplaceIds": list(self.marketplace_ids),
-            "dataStartTime": _iso(self.data_start),
-            "dataEndTime": _iso(self.data_end),
+            "dataStartTime": to_iso(self.data_start),
+            "dataEndTime": to_iso(self.data_end),
         }
         if self.report_options:
             body["reportOptions"] = dict(self.report_options)
@@ -200,8 +206,8 @@ class ReportRequest:
 
     def __str__(self) -> str:
         return (
-            f"{self.report_type} from {_iso(self.data_start)} "
-            f"to {_iso(self.data_end)}"
+            f"{self.report_type} from {to_iso(self.data_start)} "
+            f"to {to_iso(self.data_end)}"
         )
 
 
@@ -323,7 +329,7 @@ async def _reusable_report(
     request_params = {
         "reportTypes": request.report_type,
         "processingStatuses": ",".join(REUSABLE_STATUSES),
-        Report.SINCE_PARAM: _iso(earliest),
+        Report.SINCE_PARAM: to_iso(earliest),
     }
     reports = await list_reports(log, client, request_params, priority)
     return max(
@@ -357,13 +363,7 @@ async def _wait_for(
         report = await get_report(log, client, report_id, priority)
         matches = request.made(report, allow_missing=created)
         if created and not matches:
-            covers = (
-                report.reportType == request.report_type
-                and (report.marketplaceIds is None or sorted(report.marketplaceIds) == sorted(request.marketplace_ids))
-                and (report.dataStartTime is None or report.dataStartTime <= request.data_start)
-                and (report.dataEndTime is None or report.dataEndTime >= request.data_end)
-            )
-            if covers:
+            if _covers_request(report, request):
                 matches = True
                 if not warned_range:
                     log.warning(
@@ -397,21 +397,7 @@ async def _wait_for(
                 warned_missing = True
         if report.processingStatus in TERMINAL_STATUSES:
             if created:
-                report = report.model_copy(update={
-                    name: value
-                    for name, value in (
-                        ("marketplaceIds", list(request.marketplace_ids)),
-                        ("dataStartTime", request.data_start),
-                        ("dataEndTime", request.data_end),
-                    )
-                    if getattr(report, name) is None
-                })
-                if warned_range:
-                    # Keep cursors at the requested end, not a wider echo.
-                    report = report.model_copy(update={
-                        "dataStartTime": request.data_start,
-                        "dataEndTime": request.data_end,
-                    })
+                report = _fill_from_request(report, request, widened=warned_range)
             return report
         if client.clock() - started >= REPORT_TIMEOUT.total_seconds():
             raise ReportTimedOut(
@@ -419,6 +405,42 @@ async def _wait_for(
                 f"{REPORT_TIMEOUT}; it is {report.processingStatus}. A restart "
                 "whose request this report made waits on it again."
             )
+
+
+def _covers_request(report: Report, request: ReportRequest) -> bool:
+    """
+    Whether a report we just created spans at least the requested range for
+    the requested type and marketplaces. A field it leaves out counts as a match.
+    """
+    return (
+        report.reportType == request.report_type
+        and (report.marketplaceIds is None or sorted(report.marketplaceIds) == sorted(request.marketplace_ids))
+        and (report.dataStartTime is None or report.dataStartTime <= request.data_start)
+        and (report.dataEndTime is None or report.dataEndTime >= request.data_end)
+    )
+
+
+def _fill_from_request(report: Report, request: ReportRequest, widened: bool) -> Report:
+    """
+    A report we just created, with the request's values in the fields it
+    leaves out, and with the requested range when it echoed a wider one.
+    """
+    report = report.model_copy(update={
+        name: value
+        for name, value in (
+            ("marketplaceIds", list(request.marketplace_ids)),
+            ("dataStartTime", request.data_start),
+            ("dataEndTime", request.data_end),
+        )
+        if getattr(report, name) is None
+    })
+    if widened:
+        # Keep cursors at the requested end, not a wider echo.
+        report = report.model_copy(update={
+            "dataStartTime": request.data_start,
+            "dataEndTime": request.data_end,
+        })
+    return report
 
 
 async def _fatal_error(
@@ -633,11 +655,13 @@ async def _listing_document(
                 decoder.decode(b"", final=True)
             except UnicodeDecodeError:
                 del decoders[name]
+        # latin-1 decodes any byte, so it is the last resort when neither
+        # UTF-8 nor cp1252 fits.
         encoding = next(iter(decoders), "latin-1")
         buffered.seek(0)
 
         async def chunks() -> AsyncGenerator[bytes, None]:
-            while chunk := buffered.read(64 * 1024):
+            while chunk := buffered.read(LISTING_CHUNK_SIZE):
                 yield chunk
 
         yield encoding, chunks()
@@ -676,7 +700,7 @@ async def read_report(
     }
     async with AsyncExitStack() as stack:
         encoding = charset_encoding(headers.get("Content-Type"))
-        is_listing = report.reportType == "GET_MERCHANT_LISTINGS_ALL_DATA"
+        is_listing = report.reportType == CatalogItem.REPORT_TYPE
         fallback = is_listing and encoding is None
         if fallback:
             encoding, stream = await stack.enter_async_context(_listing_document(stream))
@@ -722,25 +746,12 @@ async def read_report(
                 count += 1
                 yield document, row
         except UnicodeDecodeError as err:
-            raise ReportEncodingError(
-                f"report document {document.reportDocumentId} of report {report.reportId} "
-                f"({report.reportType}) isn't {encoding} text. Its Content-Type is "
-                f"{headers.get('Content-Type')!r}. {err}"
+            raise _encoding_error(
+                report, document.reportDocumentId, encoding, headers.get("Content-Type"), err
             ) from err
 
-        if is_listing and skipped and count == 0:
-            raise RuntimeError(
-                f"Report {report.reportId} ({report.reportType}) has no row matching "
-                f"its header's width; {skipped} row(s) skipped."
-            )
-        if is_listing and skipped > max(
-            MAX_SKIPPED_LISTING_ROWS, MAX_SKIPPED_LISTING_SHARE * (count + skipped)
-        ):
-            raise RuntimeError(
-                f"Report {report.reportId} ({report.reportType}) has {skipped} of "
-                f"{count + skipped} row(s) not matching its header's width, over the "
-                f"limit of {MAX_SKIPPED_LISTING_ROWS} or {MAX_SKIPPED_LISTING_SHARE:.0%}."
-            )
+        if is_listing:
+            _check_listing_skips(report, skipped, count)
         if is_listing and ((fallback and encoding != DEFAULT_ENCODING) or skipped):
             log.warning(
                 "read All Listings report with fallback or skipped rows",
@@ -752,6 +763,37 @@ async def read_report(
             log.warning("report document has no data rows", log_fields)
         else:
             log.info("read report document", {**log_fields, "rows": count, "encoding": encoding})
+
+
+def _check_listing_skips(report: Report, skipped: int, count: int) -> None:
+    """Fails an All Listings read that skipped every row, or more than the limit."""
+    if skipped and count == 0:
+        raise RuntimeError(
+            f"Report {report.reportId} ({report.reportType}) has no row matching "
+            f"its header's width; {skipped} row(s) skipped."
+        )
+    if skipped > max(
+        MAX_SKIPPED_LISTING_ROWS, MAX_SKIPPED_LISTING_SHARE * (count + skipped)
+    ):
+        raise RuntimeError(
+            f"Report {report.reportId} ({report.reportType}) has {skipped} of "
+            f"{count + skipped} row(s) not matching its header's width, over the "
+            f"limit of {MAX_SKIPPED_LISTING_ROWS} or {MAX_SKIPPED_LISTING_SHARE:.0%}."
+        )
+
+
+def _encoding_error(
+    report: Report,
+    document_id: str,
+    encoding: str,
+    content_type: str | None,
+    err: UnicodeDecodeError,
+) -> ReportEncodingError:
+    return ReportEncodingError(
+        f"report document {document_id} of report {report.reportId} "
+        f"({report.reportType}) isn't {encoding} text. Its Content-Type is "
+        f"{content_type!r}. {err}"
+    )
 
 
 async def _as_utf8(
@@ -768,11 +810,7 @@ async def _as_utf8(
             yield decoder.decode(chunk).encode()
         yield decoder.decode(b"", final=True).encode()
     except UnicodeDecodeError as err:
-        raise ReportEncodingError(
-            f"report document {document_id} of report {report.reportId} "
-            f"({report.reportType}) isn't {encoding} text. Its Content-Type is "
-            f"{content_type!r}. {err}"
-        ) from err
+        raise _encoding_error(report, document_id, encoding, content_type, err) from err
 
 
 async def read_json_report(

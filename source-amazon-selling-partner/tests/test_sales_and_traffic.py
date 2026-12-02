@@ -34,7 +34,7 @@ from .fake_amazon import (
 )
 from .test_all_orders import client_with as _client_with
 from .test_all_orders import move_clock, requested
-from .test_orders import NOW, FakeTime, collect
+from .helpers import NOW, FakeTime, collect
 from .test_resources import SteppingTime
 
 LOG = logging.getLogger("test")
@@ -86,6 +86,7 @@ def ranges(fake: FakeAmazon) -> list[tuple[list[str], str, str]]:
     return [(r["marketplaceIds"], r["dataStartTime"], r["dataEndTime"]) for r in fake.create_requests]
 
 
+# Guards the realtime read: a report per marketplace for the last 30 whole days, cursor at today.
 @pytest.mark.asyncio
 async def test_incremental_reads_the_last_30_complete_days_per_marketplace():
     cursor = TODAY - DAY
@@ -114,6 +115,7 @@ async def test_incremental_reads_the_last_30_complete_days_per_marketplace():
     assert (rows(out)[-1].model_extra or {})["salesByDate"]["orderedProductSales"]["amount"] == 101.0
 
 
+# Guards that a cursor at today requests nothing until the day is over.
 @pytest.mark.asyncio
 async def test_incremental_waits_for_a_new_complete_day():
     fake = fake_with_days(TODAY - 60 * DAY, TODAY)
@@ -126,6 +128,7 @@ async def test_incremental_waits_for_a_new_complete_day():
     assert fake.report_requests == []
 
 
+# Guards that a paused stream catches up one 30-day window per call, then re-reads the last 30.
 @pytest.mark.asyncio
 async def test_paused_incremental_catches_up_a_window_per_call():
     cursor = TODAY - 70 * DAY
@@ -152,6 +155,7 @@ async def test_paused_incremental_catches_up_a_window_per_call():
     assert sorted(set(seen)) == [(MARKETPLACES[0], d) for d in days(TODAY - 70 * DAY, TODAY - DAY)]
 
 
+# Guards the start clamp to Amazon's two years and start_date's day, and skipping older windows.
 @pytest.mark.asyncio
 async def test_incremental_clamps_its_start_to_two_years_and_start_date():
     fake = fake_with_days(TODAY - 800 * DAY, TODAY, marketplaces=MARKETPLACES[:1])
@@ -181,6 +185,7 @@ async def test_incremental_clamps_its_start_to_two_years_and_start_date():
     assert len(fake.create_requests) == requested_before
 
 
+# Guards that a start_date later than the cursor never skips days the cursor hasn't read.
 @pytest.mark.asyncio
 async def test_a_later_start_date_never_skips_days_from_the_cursor_on():
     fake = fake_with_days(TODAY - 60 * DAY, TODAY, marketplaces=MARKETPLACES[:1])
@@ -201,6 +206,7 @@ async def test_a_later_start_date_never_skips_days_from_the_cursor_on():
     assert [r.date for r in rows(out)] == days(TODAY - DAY, TODAY - DAY)
 
 
+# Guards that a window clamped before midnight is not cancelled when a request goes out after it.
 @pytest.mark.asyncio
 async def test_a_range_computed_before_midnight_is_not_cancelled_after_it(monkeypatch: pytest.MonkeyPatch):
     fake = fake_with_days(TODAY - 800 * DAY, TODAY)
@@ -238,6 +244,7 @@ async def test_incremental_restart_the_same_day_reuses_its_reports():
     assert [r.reportId for r in rows(again)] == [r.reportId for r in rows(first)]
 
 
+# Guards backfill's 30-day windows up to the cutoff, and that realtime starts on the cutoff's day.
 @pytest.mark.asyncio
 async def test_backfill_walks_30_day_windows_up_to_the_cutoff_and_meets_incremental(monkeypatch: pytest.MonkeyPatch):
     start_date = datetime(2025, 12, 1, 8, tzinfo=UTC)
@@ -281,6 +288,7 @@ async def test_backfill_walks_30_day_windows_up_to_the_cutoff_and_meets_incremen
     )
 
 
+# Guards that backfill starts inside Amazon's two years, with a warning, from no page or an old one.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("page", [None, api.to_iso(TODAY - 740 * DAY)])
 async def test_backfill_starts_inside_two_years(caplog: pytest.LogCaptureFixture, page: str | None):
@@ -306,6 +314,7 @@ async def test_backfill_with_start_date_on_the_cutoffs_day_requests_nothing():
     assert fake.create_requests == []
 
 
+# Guards that a report Amazon cancels twice is logged and skipped, and the cursor moves on.
 @pytest.mark.asyncio
 async def test_a_range_cancelled_twice_is_skipped_and_the_cursor_moves_on(caplog: pytest.LogCaptureFixture):
     fetches = [
@@ -325,6 +334,7 @@ async def test_a_range_cancelled_twice_is_skipped_and_the_cursor_moves_on(caplog
         assert "cancelled the report twice" in caplog.text
 
 
+# Guards that Sales and Traffic createReport calls stay at three per five minutes.
 @pytest.mark.asyncio
 async def test_create_report_paces_sales_and_traffic_to_three_per_five_minutes():
     marketplaces = [f"MARKETPLACE{i}" for i in range(5)]
@@ -387,6 +397,7 @@ class ConcurrentTime(FakeTime):
         return [t.result() for t in tasks]
 
 
+# Guards that concurrent backfill and realtime share the three per five minutes pacing.
 @pytest.mark.asyncio
 async def test_concurrent_backfill_and_incremental_keep_to_three_per_five_minutes():
     marketplaces = [f"MARKETPLACE{i}" for i in range(5)]
@@ -421,6 +432,7 @@ async def test_concurrent_backfill_and_incremental_keep_to_three_per_five_minute
         assert len([s for s in sent if t <= s < t + 300]) <= 3
 
 
+# Guards that other report types get no reportOptions and no per-type pacing.
 @pytest.mark.asyncio
 async def test_other_report_types_are_not_paced_and_send_no_options():
     fake = FakeAmazon(now=NOW, orders=[])
@@ -438,6 +450,7 @@ async def test_other_report_types_are_not_paced_and_send_no_options():
     assert time.t < 300
 
 
+# Guards that a 403 on a report type with no required role stays a plain HTTPError.
 @pytest.mark.asyncio
 async def test_a_403_for_a_report_type_without_a_role_stays_an_http_error():
     fake = FakeAmazon(now=NOW, orders=[])
@@ -456,6 +469,7 @@ def st_request(start: datetime, end: datetime, marketplaces: list[str] = MARKETP
     return ReportRequest(SALES_AND_TRAFFIC_REPORT_TYPE, tuple(marketplaces), start, end, report_options=options)
 
 
+# Guards that a Sales and Traffic request waits on both its type's bucket and createReport's.
 @pytest.mark.asyncio
 async def test_a_sales_and_traffic_create_also_spends_a_create_report_token():
     fake = FakeAmazon(now=NOW, orders=[])
@@ -469,6 +483,7 @@ async def test_a_sales_and_traffic_create_also_spends_a_create_report_token():
     assert 59 < time.t < 61
 
 
+# Guards the fake's Sales and Traffic checks: options, one marketplace, starts past two years.
 @pytest.mark.asyncio
 async def test_fake_create_report_checks_sales_and_traffic_arguments():
     fake = FakeAmazon(now=NOW, orders=[])
@@ -487,6 +502,7 @@ async def test_fake_create_report_checks_sales_and_traffic_arguments():
     assert len(fake.create_requests) == 4
 
 
+# Guards that a missing Brand Analytics role fails with advice to disable the binding.
 @pytest.mark.asyncio
 async def test_create_report_without_brand_analytics_says_so():
     fake = fake_with_days(TODAY - 40 * DAY, TODAY)
@@ -517,6 +533,7 @@ def spec(**changes: Any) -> dict:
     }
 
 
+# Guards that a reused report whose specification differs from the request fails.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "changes",
@@ -540,6 +557,7 @@ async def test_a_report_specified_otherwise_than_requested_fails(changes: dict[s
     assert fake.create_requests == []
 
 
+# Guards that a report with no salesAndTrafficByDate section fails.
 @pytest.mark.asyncio
 async def test_a_report_without_by_date_entries_fails():
     fake = fake_with_days(TODAY - 40 * DAY, TODAY)
@@ -552,6 +570,7 @@ async def test_a_report_without_by_date_entries_fails():
     assert fake.create_requests == []
 
 
+# Guards that the by-ASIN section is streamed past: peak memory stays under a quarter of it all.
 @pytest.mark.asyncio
 async def test_by_asin_entries_are_not_kept_in_memory():
     fake = FakeAmazon(now=NOW, orders=[])
@@ -586,6 +605,7 @@ async def test_a_report_with_a_day_twice_fails():
         await collect(fetch_sales_and_traffic_by_date(client, MARKETPLACES[:1], FAR_BACK, LOG, TODAY - DAY))
 
 
+# Guards decoding by the Content-Type charset, UTF-8 split across chunks, and bad bytes failing.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "content_type, encoding, trailing, readable",

@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 
 
+# Guards discovered bindings and schemas against the saved snapshot; runs flowctl.
 def test_discover(request: pytest.FixtureRequest, snapshot: Any):
     result = subprocess.run(
         [
@@ -29,6 +30,7 @@ def test_discover(request: pytest.FixtureRequest, snapshot: Any):
     assert snapshot("capture.stdout.json") == sorted_lines
 
 
+# Guards the spec output against the saved snapshot; runs flowctl.
 def test_spec(request: pytest.FixtureRequest, snapshot: Any):
     result = subprocess.run(
         [

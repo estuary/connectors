@@ -10,23 +10,26 @@ from source_amazon_selling_partner.client import Operation, Priority
 from source_amazon_selling_partner.models import EndpointConfig, Order, ResourceState
 
 from .fake_amazon import FakeAmazon, order
-from .test_orders import LOG, MARKETPLACES, NOW, FrozenDatetime, client_for, collect, make_config
+from .helpers import LOG, MARKETPLACES, NOW, FrozenDatetime, client_for, collect, make_config
 
 LOOKBACK = timedelta(hours=48)
 
 
+# Guards that orders_lookback takes ISO 8601 durations of an hour or more and defaults to 48 hours.
 @pytest.mark.parametrize("value", ["PT1H", "PT48H", "P7D"])
 def test_orders_lookback_accepts_iso_duration(value: str):
     assert EndpointConfig.Advanced.model_validate({"orders_lookback": value}).orders_lookback >= timedelta(hours=1)
     assert EndpointConfig.Advanced.model_validate({}).orders_lookback == LOOKBACK
 
 
+# Guards that orders_lookback rejects durations under an hour, negative or unparseable.
 @pytest.mark.parametrize("value", ["PT59M", "PT0S", "-P1D", "invalid"])
 def test_orders_lookback_rejects_invalid_duration(value: str):
     with pytest.raises(ValidationError):
         EndpointConfig.Advanced.model_validate({"orders_lookback": value})
 
 
+# Guards that late and slow sweep runs still request back-to-back ranges, no gap or overlap.
 @pytest.mark.asyncio
 async def test_sweep_ranges_chain_when_runs_are_late_and_slow(monkeypatch: pytest.MonkeyPatch):
     fake = FakeAmazon(now=NOW, orders=[])
@@ -61,6 +64,7 @@ async def test_sweep_ranges_chain_when_runs_are_late_and_slow(monkeypatch: pytes
     assert ranges[-1][1] == covered
 
 
+# Guards that the sweep finds an order that became searchable up to orders_lookback late.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("delay", [timedelta(hours=2), LOOKBACK])
 async def test_sweep_emits_orders_indexed_up_to_lookback_late(monkeypatch: pytest.MonkeyPatch, delay: timedelta):
@@ -76,6 +80,7 @@ async def test_sweep_emits_orders_indexed_up_to_lookback_late(monkeypatch: pytes
     assert out[-1] == updated
 
 
+# Guards that sweep windows meet with no gap: orders at a seam, a tick after it, and at the end.
 @pytest.mark.asyncio
 async def test_sweep_includes_window_seams_and_range_end(monkeypatch: pytest.MonkeyPatch):
     end = NOW - LOOKBACK
@@ -96,6 +101,7 @@ async def test_sweep_includes_window_seams_and_range_end(monkeypatch: pytest.Mon
     assert fake.requests[-1]["lastUpdatedBefore"] == api.to_iso(end)
 
 
+# Guards that a restart resumes the sweep one tick after the last checkpointed window.
 @pytest.mark.asyncio
 async def test_restart_resumes_after_last_complete_window(monkeypatch: pytest.MonkeyPatch):
     start = NOW - LOOKBACK - timedelta(days=3)
@@ -125,6 +131,7 @@ async def test_restart_resumes_after_last_complete_window(monkeypatch: pytest.Mo
     assert resumed[-1] == fake.now - LOOKBACK
 
 
+# Guards that the sweep sends nothing until a whole window, here one day, is due.
 @pytest.mark.asyncio
 async def test_no_request_before_a_full_day_is_due(monkeypatch: pytest.MonkeyPatch):
     fake = FakeAmazon(now=NOW, orders=[])
@@ -143,6 +150,7 @@ async def test_no_request_before_a_full_day_is_due(monkeypatch: pytest.MonkeyPat
     )) == [covered + timedelta(days=1)]
 
 
+# Guards that the sweep halves on a rejected token and uses backfill rate-limit priority.
 @pytest.mark.asyncio
 async def test_sweep_reuses_token_halving_and_backfill_priority(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(api, "now", lambda: NOW)
@@ -168,6 +176,7 @@ async def test_sweep_reuses_token_halving_and_backfill_priority(monkeypatch: pyt
     assert out[-1] == NOW - LOOKBACK
 
 
+# Guards that the sweep's first cursor is one tick before the backfill cutoff.
 def test_initial_sweep_cursor_starts_at_cutoff(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(resources, "datetime", FrozenDatetime(NOW))
     state = resources.orders(LOG, client_for(FakeAmazon(now=NOW, orders=[])), make_config(MARKETPLACES)).initial_state

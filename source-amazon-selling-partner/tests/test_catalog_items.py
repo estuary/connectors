@@ -15,7 +15,7 @@ from source_amazon_selling_partner.models import CatalogItem, Report, Settlement
 from source_amazon_selling_partner.reports import ReportEncodingError, ReportFailed, ReportRoleMissing
 
 from .fake_amazon import FakeAmazon, FakeDocument, report
-from .test_orders import NOW, client_for, collect
+from .helpers import NOW, client_for, collect
 
 LOG = logging.getLogger("test")
 DAY = timedelta(days=1)
@@ -45,6 +45,7 @@ async def refresh(fake: FakeAmazon, markets: list[str] = MARKETS[:1], cursor: da
     return await collect(fetch_catalog_items(client_for(fake), markets, interval, LOG, cursor))
 
 
+# Guards a catalog row: the marketplace's summary, extra fields, sorted SKUs, status, refreshedAt.
 @pytest.mark.asyncio
 async def test_refresh_summary_skus_status_and_cursor():
     asin = EXAMPLE["asin"]
@@ -64,6 +65,7 @@ async def test_refresh_summary_skus_status_and_cursor():
     assert fake.create_requests[0]["reportOptions"] == {"preferredReportDocumentLocale": "en_US"}
 
 
+# Guards that ASINs are deduped and looked up 20 at a time, paging each batch.
 @pytest.mark.asyncio
 async def test_batches_dedupes_and_pages():
     asins = [f"B{i:09}" for i in range(45)]
@@ -76,6 +78,7 @@ async def test_batches_dedupes_and_pages():
     assert out[-1] == NOW
 
 
+# Guards that blank ASINs are never sent and ASINs Amazon doesn't return are logged and skipped.
 @pytest.mark.asyncio
 async def test_blank_and_missing_asins_are_skipped(caplog: pytest.LogCaptureFixture):
     fake = fixture(["present", "missing"])
@@ -93,6 +96,7 @@ async def test_blank_and_missing_asins_are_skipped(caplog: pytest.LogCaptureFixt
     assert sum(r.message == "refreshed catalog items" for r in caplog.records) == 1
 
 
+# Guards that each marketplace gets its own listings report and catalog lookups.
 @pytest.mark.asyncio
 async def test_marketplaces_have_separate_reports_and_lookups():
     fake = fixture([EXAMPLE["asin"]], MARKETS)
@@ -102,6 +106,7 @@ async def test_marketplaces_have_separate_reports_and_lookups():
     assert [r["marketplaceIds"] for r in fake.catalog_requests] == MARKETS
 
 
+# Guards that nothing is requested until a full interval has passed since the cursor.
 @pytest.mark.asyncio
 async def test_interval_gates_all_work():
     fake = fixture(["a"])
@@ -110,6 +115,7 @@ async def test_interval_gates_all_work():
     assert await refresh(fake, cursor=NOW - timedelta(hours=2), interval=timedelta(hours=1))
 
 
+# Guards that a listings report with no asin1 column fails naming the report and its columns.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("text", ["artikel\tstatus\na\tActive\n", "artikel\tstatus\n", ""])
 async def test_missing_asin_column_names_report_and_columns(text: str):
@@ -119,6 +125,7 @@ async def test_missing_asin_column_names_report_and_columns(text: str):
         await refresh(fake)
 
 
+# Guards that a 403 on the report or the catalog names the Product Listing role.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("report_forbidden", [False, True])
 async def test_403_names_product_listing_role(report_forbidden: bool):
@@ -134,6 +141,7 @@ async def test_403_names_product_listing_role(report_forbidden: bool):
         assert "403: Access denied" in str(exc.value)
 
 
+# Guards that an item whose only summary is for another marketplace is not emitted.
 @pytest.mark.asyncio
 async def test_wrong_marketplace_summary_is_skipped():
     fake = fixture(["a"])
@@ -141,6 +149,7 @@ async def test_wrong_marketplace_summary_is_skipped():
     assert await refresh(fake) == [NOW]
 
 
+# Guards that a restart in the same bucket reuses the report it requested.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("interval", [DAY, timedelta(hours=7)])
 async def test_restart_reuses_requested_report(monkeypatch: pytest.MonkeyPatch, interval: timedelta):
@@ -169,6 +178,7 @@ async def test_restart_reuses_requested_report(monkeypatch: pytest.MonkeyPatch, 
     assert [r["marketplaceIds"] for r in fake.create_requests] == [[MARKETS[0]]]
 
 
+# Guards that a listings report missing seller-sku or status fails, mentioning localized headers.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("column", ["seller-sku", "status"])
 async def test_missing_listing_column_fails(column: str):
@@ -182,6 +192,7 @@ async def test_missing_listing_column_fails(column: str):
         await refresh(fake)
 
 
+# Guards that listingStatus is Active if any row is, else the first nonblank status.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "statuses, expected",
@@ -205,6 +216,7 @@ async def test_blank_seller_sku_is_not_emitted():
     assert doc.sellerSkus == ["SKU-a"]
 
 
+# Guards that rows of the wrong width are skipped with one warning that shows none of their data.
 @pytest.mark.asyncio
 async def test_listing_ragged_rows_are_skipped_once_per_report(caplog: pytest.LogCaptureFixture):
     fake = fixture(["a", "b"])
@@ -236,6 +248,7 @@ async def read_document(body: bytes, content_type: str | None, report_type: str 
     ))
 
 
+# Guards the fallback for listings with no charset: UTF-8, then cp1252, then latin-1.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("content_type", [None, "text/plain"])
 @pytest.mark.parametrize(
@@ -265,12 +278,14 @@ async def test_listing_without_charset_selects_encoding(suffix: bytes, expected:
         }
 
 
+# Guards that a listings report with no row of the header's width fails.
 @pytest.mark.asyncio
 async def test_listing_with_every_row_ragged_fails():
     with pytest.raises(RuntimeError, match="no row matching its header's width; 2 row"):
         await read_document(b"asin1\tseller-sku\tstatus\nshort\nlong\trow\twith\textra\n", None)
 
 
+# Guards that a listings read fails only when skipped rows pass both 10 and 1% of all rows.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("good, ragged, fails", [
     (990, 10, False), (989, 11, True), (1989, 11, False), (89, 11, True),
@@ -285,6 +300,7 @@ async def test_listing_ragged_row_limit(good: int, ragged: int, fails: bool):
         assert len(await read_document(body, None)) == good
 
 
+# Guards that a fallback encoding and skipped rows log one warning together.
 @pytest.mark.asyncio
 async def test_listing_encoding_and_ragged_rows_share_one_warning(caplog: pytest.LogCaptureFixture):
     body = b"asin1\tseller-sku\tstatus\na\tSKU-\x80\tActive\nshort\nlong\trow\twith\textra\n"
@@ -299,6 +315,7 @@ async def test_listing_encoding_and_ragged_rows_share_one_warning(caplog: pytest
     }
 
 
+# Guards that a declared charset gets no fallback: a bad byte fails the read.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "content_type, value",
@@ -309,6 +326,7 @@ async def test_listing_declared_charset_stays_strict(content_type: str | None, v
         await read_document(b"asin1\tseller-sku\tstatus\na\t" + value + b"\tActive\n", content_type)
 
 
+# Guards that a declared UTF-16 or Shift JIS charset is used, with no warning.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("encoding", ["utf-16", "shift_jis"])
 async def test_listing_declared_charset_is_honored_without_warning(caplog: pytest.LogCaptureFixture, encoding: str):
@@ -322,12 +340,14 @@ async def test_listing_declared_charset_is_honored_without_warning(caplog: pytes
     assert caplog.records[-1].message == "read report document"
 
 
+# Guards that the encoding fallback is for listings only; other reports fail on a bad byte.
 @pytest.mark.asyncio
 async def test_other_report_without_charset_stays_strict_on_bytes():
     with pytest.raises(ReportEncodingError):
         await read_document(b"one\ttwo\na\t\x80\n", None, SettlementReportRow.REPORT_TYPE)
 
 
+# Guards that skipping ragged rows is for listings only; other reports fail on one.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("row", [b"short\n", b"long\trow\textra\n"])
 @pytest.mark.parametrize("required_columns", [(), ("one",)])
@@ -339,6 +359,7 @@ async def test_other_report_stays_strict_on_ragged_rows(row: bytes, required_col
         )
 
 
+# Guards that an item with no summaries is skipped and counted in missing_asins.
 @pytest.mark.asyncio
 async def test_item_without_summaries_is_missing(caplog: pytest.LogCaptureFixture):
     fake = fixture(["a", "b"])
@@ -351,6 +372,7 @@ async def test_item_without_summaries_is_missing(caplog: pytest.LogCaptureFixtur
     assert cast(dict[str, int], summary.args)["missing_asins"] == 1
 
 
+# Guards that unrequested items are dropped and a repeated item is emitted once.
 @pytest.mark.asyncio
 async def test_response_filters_unrequested_and_repeated_items(monkeypatch: pytest.MonkeyPatch):
     fake = fixture(["a", "b"])
@@ -373,6 +395,7 @@ async def test_response_filters_unrequested_and_repeated_items(monkeypatch: pyte
     assert out[-1] == NOW
 
 
+# Guards that a catalog response with no items array counts as no items.
 @pytest.mark.asyncio
 async def test_response_without_items_is_empty(monkeypatch: pytest.MonkeyPatch):
     fake = fixture(["a"])
@@ -387,6 +410,7 @@ async def test_response_without_items_is_empty(monkeypatch: pytest.MonkeyPatch):
     assert await refresh(fake) == [NOW]
 
 
+# Guards that a listings report cancelled twice ends the refresh empty and moves the cursor.
 @pytest.mark.asyncio
 async def test_twice_cancelled_report_completes_empty_refresh():
     fake = fixture([])
@@ -398,6 +422,7 @@ async def test_twice_cancelled_report_completes_empty_refresh():
     assert len(fake.create_requests) == 2
 
 
+# Guards that a zero or negative interval fails before any request.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("interval", [timedelta(), timedelta(seconds=-1)])
 async def test_nonpositive_interval_fails_clearly(interval: timedelta):
@@ -407,6 +432,7 @@ async def test_nonpositive_interval_fails_clearly(interval: timedelta):
     assert fake.create_requests == fake.report_requests == []
 
 
+# Guards that validation needs a catalog_items interval of at least CATALOG_MIN_INTERVAL.
 @pytest.mark.parametrize("interval", [None, timedelta(), timedelta(hours=2, minutes=59)])
 def test_validation_rejects_short_catalog_interval(interval: timedelta | None):
     from types import SimpleNamespace
@@ -414,7 +440,7 @@ def test_validation_rejects_short_catalog_interval(interval: timedelta | None):
     from estuary_cdk.flow import ValidationError
     from source_amazon_selling_partner.models import OrdersResourceConfig
     from source_amazon_selling_partner.resources import validate_bindings
-    from .test_orders import make_config
+    from .helpers import make_config
 
     kwargs: dict[str, Any] = {} if interval is None else {"interval": interval}
     binding = SimpleNamespace(resourceConfig=OrdersResourceConfig(name="catalog_items", **kwargs))
@@ -424,6 +450,7 @@ def test_validation_rejects_short_catalog_interval(interval: timedelta | None):
     validate_bindings(make_config(MARKETS), [(binding, cast(Resource, SimpleNamespace(name="catalog_items")))])
 
 
+# Guards that a restart past a bucket edge, or a day later, still finds and reuses its report.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "interval, first, delay",
@@ -467,6 +494,7 @@ async def test_bucket_after_completed_refresh_creates_new_report(monkeypatch: py
     assert fake.create_requests[0]["dataStartTime"] != fake.create_requests[1]["dataStartTime"]
 
 
+# Guards that getReports is never asked for reports past retention, even for long intervals.
 @pytest.mark.asyncio
 async def test_catalog_lookback_is_bounded_by_retention(monkeypatch: pytest.MonkeyPatch):
     fake = fixture(["a"])
@@ -487,6 +515,7 @@ async def test_catalog_lookback_is_bounded_by_retention(monkeypatch: pytest.Monk
     assert len(fake.create_requests) == 1
 
 
+# Guards that a reused report ending FATAL fails with Amazon's diagnostic and the request date.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("previous_bucket", [False, True])
 async def test_reused_report_fatal_keeps_diagnostic(monkeypatch: pytest.MonkeyPatch, previous_bucket: bool):
@@ -511,6 +540,7 @@ async def test_reused_report_fatal_keeps_diagnostic(monkeypatch: pytest.MonkeyPa
     assert len(fake.create_requests) == 1
 
 
+# Guards that a report created just before its bucket start, from clock skew, is still reused.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("previous_bucket", [False, True])
 async def test_reuses_report_created_before_bucket_start(monkeypatch: pytest.MonkeyPatch, previous_bucket: bool):

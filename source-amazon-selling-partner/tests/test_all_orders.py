@@ -47,7 +47,7 @@ from .fake_amazon import (
     parse,
 )
 from .test_financial_transactions import record_operations
-from .test_orders import NOW, FakeTime, make_config, FrozenDatetime, collect
+from .helpers import NOW, FakeTime, make_config, FrozenDatetime, collect
 from .test_resources import SteppingTime
 
 LOG = logging.getLogger("test")
@@ -112,6 +112,7 @@ def requested(report_id: str, request: ReportRequest, status: str, created: date
     }
 
 
+# Guards the realtime read: one report from the overlap to the horizon, every line kept, poll waits.
 @pytest.mark.asyncio
 async def test_incremental_requests_one_report_and_emits_every_line():
     cursor = HORIZON - DAY
@@ -150,6 +151,7 @@ async def test_incremental_requests_one_report_and_emits_every_line():
     assert time.slept == [15, 30]
 
 
+# Guards that a window narrower than MIN_INCREMENTAL_WINDOW requests nothing.
 @pytest.mark.asyncio
 async def test_incremental_waits_for_a_window_of_the_minimum_width():
     fake = FakeAmazon(now=NOW, orders=[])
@@ -163,6 +165,7 @@ async def test_incremental_waits_for_a_window_of_the_minimum_width():
     assert fake.create_requests == [] and fake.report_requests == []
 
 
+# Guards that each report spans at most ALL_ORDERS_MAX_WINDOW, no more than 29 days.
 @pytest.mark.asyncio
 async def test_incremental_window_spans_at_most_the_maximum_range():
     cursor = HORIZON - timedelta(days=60)
@@ -264,6 +267,7 @@ async def test_a_report_amazon_lists_with_another_range_fails(echoed_shift: str,
     assert len(fake.create_requests) == 1
 
 
+# Guards that only a live report with the same range and marketplaces, recent enough, is reused.
 @pytest.mark.asyncio
 async def test_never_reuses_a_cancelled_or_aborted_report_or_another_request():
     request = request_for(HORIZON - DAY, HORIZON)
@@ -284,6 +288,7 @@ async def test_never_reuses_a_cancelled_or_aborted_report_or_another_request():
     assert len(fake.create_requests) == 1
 
 
+# Guards that a created report missing its echoed fields is trusted by reportId, with one warning.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("missing", [
     ["marketplaceIds"], ["dataStartTime"], ["dataEndTime"],
@@ -320,6 +325,7 @@ async def test_created_report_with_missing_echo_proceeds_once_warned(monkeypatch
     assert warning.args == {"report_id": "requested-1", "missing_fields": missing}
 
 
+# Guards that All Orders still emits and moves its cursor when the created report omits its echo.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backfill", [False, True])
 @pytest.mark.parametrize("missing", [
@@ -360,6 +366,7 @@ async def test_all_orders_created_report_missing_echo_advances_cursor(backfill: 
     assert warning.args == {"report_id": "requested-1", "missing_fields": missing}
 
 
+# Guards that a missing echo field doesn't excuse a start that differs once Amazon echoes one.
 @pytest.mark.asyncio
 async def test_created_report_missing_echo_still_rejects_a_different_start(monkeypatch: pytest.MonkeyPatch):
     request = request_for(HORIZON - DAY, HORIZON)
@@ -382,6 +389,7 @@ async def test_created_report_missing_echo_still_rejects_a_different_start(monke
     assert fake.get_report_requests == ["requested-1", "requested-1"]
 
 
+# Guards that a missing date echo doesn't excuse echoed marketplaces that differ.
 @pytest.mark.asyncio
 async def test_created_report_missing_echo_still_rejects_different_marketplaces(monkeypatch: pytest.MonkeyPatch):
     request = request_for(HORIZON - DAY, HORIZON)
@@ -406,6 +414,7 @@ async def test_created_report_missing_echo_still_rejects_different_marketplaces(
     assert fake.get_report_requests == ["requested-1"]
 
 
+# Guards that two cancellations still end the window empty when the echo has no end.
 @pytest.mark.asyncio
 async def test_created_report_missing_end_still_counts_cancellations(monkeypatch: pytest.MonkeyPatch):
     request = request_for(HORIZON - DAY, HORIZON)
@@ -488,6 +497,7 @@ async def test_reuses_the_newest_matching_report_whatever_the_marketplace_order(
     assert fake.create_requests == []
 
 
+# Guards that a cancelled report is requested once more, after checking for a twin, and read.
 @pytest.mark.asyncio
 async def test_a_cancelled_report_is_requested_once_more_and_its_data_read():
     cursor = HORIZON - DAY
@@ -572,6 +582,7 @@ async def test_a_cancelled_shorter_reused_report_does_not_count_toward_two_cance
     assert time.slept.count(300) == 2
 
 
+# Guards that a report with no data rows logs at debug and still moves the cursor.
 @pytest.mark.asyncio
 async def test_an_empty_order_report_is_logged_at_debug(caplog: pytest.LogCaptureFixture):
     fake = FakeAmazon(now=NOW, orders=[])
@@ -585,6 +596,7 @@ async def test_an_empty_order_report_is_logged_at_debug(caplog: pytest.LogCaptur
     assert record.levelno == logging.DEBUG
 
 
+# Guards that a FATAL report fails quoting the first 2000 characters of its diagnostic.
 @pytest.mark.asyncio
 async def test_an_aborted_report_fails_quoting_its_diagnostic_document():
     fake = FakeAmazon(now=NOW, orders=[], lifecycles=[["IN_QUEUE", "FATAL"]])
@@ -603,6 +615,7 @@ async def test_an_aborted_report_fails_quoting_its_diagnostic_document():
     assert len(fake.create_requests) == 1
 
 
+# Guards that a FATAL report with an unreadable charset still fails as FATAL, saying why.
 @pytest.mark.asyncio
 async def test_an_aborted_report_whose_diagnostic_cant_be_read_still_fails_as_aborted():
     fake = FakeAmazon(now=NOW, orders=[], lifecycles=[["IN_QUEUE", "FATAL"]])
@@ -617,6 +630,7 @@ async def test_an_aborted_report_whose_diagnostic_cant_be_read_still_fails_as_ab
     assert "could not be read" in message and "no-such-charset" in message
 
 
+# Guards that a FATAL report with a corrupt or malformed diagnostic still fails as FATAL.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["not gzip", "bad checksum", "malformed document"])
 async def test_an_aborted_report_whose_diagnostic_is_corrupt_still_fails_as_aborted(monkeypatch: pytest.MonkeyPatch, case: str):
@@ -644,6 +658,7 @@ async def test_an_aborted_report_whose_diagnostic_is_corrupt_still_fails_as_abor
     assert "requested-1" in message and "FATAL" in message and "could not be read" in message
 
 
+# Guards that a FATAL report with no diagnostic document fails without a download.
 @pytest.mark.asyncio
 async def test_an_aborted_report_without_a_document_fails():
     fake = FakeAmazon(now=NOW, orders=[], lifecycles=[["FATAL"]])
@@ -655,6 +670,7 @@ async def test_an_aborted_report_without_a_document_fails():
     assert fake.document_requests == []
 
 
+# Guards createReport's own bucket: its default limit and the backfill reserve wait.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "priority, reserve",
@@ -704,6 +720,7 @@ async def test_seam_between_backfill_and_incremental_is_covered_either_way(monke
     assert set(order_ids(backfilled) + order_ids(incremental)) == {"before", "at-cutoff", "after"}
 
 
+# Guards backfill's overlapping windows, a line on the seam, and a restart reading the same report.
 @pytest.mark.asyncio
 async def test_backfill_walks_overlapping_windows_and_a_restart_reads_the_same_report(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture):
     cutoff = HORIZON - DAY
@@ -744,6 +761,7 @@ async def test_backfill_walks_overlapping_windows_and_a_restart_reads_the_same_r
     assert max(spans(fake)) <= timedelta(days=29)
 
 
+# Guards that every backfill request, from listing to download, uses backfill priority.
 @pytest.mark.asyncio
 async def test_backfill_runs_every_request_at_backfill_priority():
     cutoff = HORIZON - DAY
@@ -771,6 +789,7 @@ async def test_backfill_runs_every_request_at_backfill_priority():
     assert {priority for _, priority in seen} == {Priority.BACKFILL}
 
 
+# Guards that backfill starts at the first midnight inside ALL_ORDERS_HISTORY_LIMIT, warning once.
 @pytest.mark.asyncio
 async def test_backfill_starts_no_earlier_than_amazon_serves_order_reports(caplog: pytest.LogCaptureFixture):
     cutoff = HORIZON - DAY
@@ -795,6 +814,7 @@ async def test_backfill_starts_no_earlier_than_amazon_serves_order_reports(caplo
     assert record.message.startswith("Amazon serves order reports for about two years only")
 
 
+# Guards that a backfill resumed later clamps its start to the history limit as of now.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("page", [None, "old"])
 async def test_a_backfill_resumed_long_after_its_cutoff_starts_no_earlier_than_amazon_serves(monkeypatch: pytest.MonkeyPatch, page: str | None):
@@ -812,6 +832,7 @@ async def test_a_backfill_resumed_long_after_its_cutoff_starts_no_earlier_than_a
     assert fake.create_requests[0]["dataStartTime"] == "2024-03-30T00:00:00Z"
 
 
+# Guards that a restart the same day computes the same clamped window and waits on its report.
 @pytest.mark.asyncio
 async def test_a_restart_in_the_first_window_clamped_to_two_years_waits_on_the_same_report(monkeypatch: pytest.MonkeyPatch):
     cutoff = HORIZON - DAY
@@ -842,6 +863,7 @@ def test_the_default_start_date_is_a_utc_midnight():
     assert start.tzinfo == UTC
 
 
+# Guards that a clock between seconds still gives whole-second report bounds and cursor.
 @pytest.mark.asyncio
 async def test_incremental_requests_whole_seconds_on_a_clock_between_seconds(monkeypatch: pytest.MonkeyPatch):
     cursor = HORIZON - DAY
@@ -855,6 +877,7 @@ async def test_incremental_requests_whole_seconds_on_a_clock_between_seconds(mon
     assert cursors(out) == [HORIZON]
 
 
+# Guards that a two-year clamp on a clock between seconds still starts at a whole midnight.
 @pytest.mark.asyncio
 async def test_backfill_clamped_to_two_years_requests_whole_seconds_on_a_clock_between_seconds(monkeypatch: pytest.MonkeyPatch):
     cutoff = HORIZON - DAY
@@ -870,6 +893,7 @@ async def test_backfill_clamped_to_two_years_requests_whole_seconds_on_a_clock_b
     assert cursors(out) == [api.to_iso(datetime(2024, 2, 29, tzinfo=UTC) + ALL_ORDERS_MAX_WINDOW - ALL_ORDERS_OVERLAP)]
 
 
+# Guards that an order Amazon records up to 30 minutes late is read in this window or the next.
 @pytest.mark.asyncio
 async def test_an_update_amazon_records_late_is_in_the_first_window_or_the_next(monkeypatch: pytest.MonkeyPatch):
     cursor = HORIZON - DAY
@@ -902,6 +926,7 @@ async def test_backfill_ends_at_once_when_start_date_is_after_the_cutoff():
     assert out == [] and fake.create_requests == []
 
 
+# Guards that a report column named like one of the connector's own fields fails the read.
 @pytest.mark.asyncio
 async def test_a_column_named_like_a_row_field_fails():
     cursor = HORIZON - DAY
@@ -915,6 +940,7 @@ async def test_a_column_named_like_a_row_field_fails():
         await collect(fetch_all_orders(client, MARKETPLACES, LOG, cursor))
 
 
+# Guards that every report column is captured as is, including address and tax ID columns.
 @pytest.mark.asyncio
 async def test_every_column_is_kept_including_the_buyer_taxpayer_number():
     cursor = HORIZON - DAY
@@ -962,6 +988,7 @@ async def validate(monkeypatch: pytest.MonkeyPatch, marketplaces: list[str], *bi
     )
 
 
+# Guards that all_orders refuses over 25 marketplaces, the most createReport takes.
 @pytest.mark.asyncio
 async def test_all_orders_refuses_more_marketplaces_than_create_report_takes(monkeypatch: pytest.MonkeyPatch):
     marketplaces = [f"MARKETPLACE{i}" for i in range(26)]
@@ -987,6 +1014,7 @@ async def test_all_orders_refuses_an_interval_under_an_hour(monkeypatch: pytest.
     await validate(monkeypatch, MARKETPLACES, OrdersResourceConfig(name="all_orders", interval=DAY))
 
 
+# Guards echo checks: only a created report may echo a wider range, kept at the request's bounds.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("created", [True, False])
 @pytest.mark.parametrize("start_delta,end_delta", [(-1, 1), (1, -1), (1, 1), (-1, -1)])

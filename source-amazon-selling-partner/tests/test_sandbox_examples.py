@@ -40,6 +40,7 @@ async def parse(name: str, prefix: str, item_cls: type, remainder_cls: type):
     return items, processor.get_remainder()
 
 
+# Guards that Amazon's searchOrders examples parse: one order each, the next token and the echo.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "name, order_id, next_token",
@@ -59,6 +60,7 @@ async def test_search_orders_examples(name: str, order_id: str, next_token: str 
     assert remainder.createdBefore is not None
 
 
+# Guards that serialNumbers in Amazon's example are kept when a document is written out.
 @pytest.mark.asyncio
 async def test_search_orders_serial_numbers_survive_capture_serialization():
     name = "search_orders_1.json"
@@ -74,6 +76,7 @@ async def test_search_orders_serial_numbers_survive_capture_serialization():
             assert item["product"]["serialNumbers"] == original_item["product"]["serialNumbers"]
 
 
+# Guards that orders without serialNumbers don't gain the field when written out.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", ["search_orders_2.json", "search_orders_3.json"])
 async def test_search_orders_missing_serial_numbers_stay_absent(name: str):
@@ -89,6 +92,7 @@ async def test_search_orders_missing_serial_numbers_stay_absent(name: str):
             assert "serialNumbers" not in item["product"]
 
 
+# Guards that serialNumbers survive the whole fetch_orders path, not just parsing.
 @pytest.mark.asyncio
 async def test_fetch_orders_preserves_example_serial_numbers(monkeypatch: pytest.MonkeyPatch):
     original = json.loads(example("search_orders_1.json"))["orders"][0]
@@ -134,6 +138,7 @@ async def test_list_transactions_example():
     assert [t["transactionType"] for t in page.payload.transactions] == ["Shipment"]
 
 
+# Guards that Amazon's getReports example parses, with its status and next token.
 def test_get_reports_example():
     page = GetReportsResponse.model_validate_json(example("get_reports.json"))
 
@@ -142,6 +147,7 @@ def test_get_reports_example():
     assert page.nextToken
 
 
+# Guards that Amazon's getReport example parses into a Report.
 def test_get_report_example():
     report = Report.model_validate_json(example("get_report.json"))
 
@@ -150,6 +156,7 @@ def test_get_report_example():
     assert report.processingStatus == ProcessingStatus.IN_PROGRESS
 
 
+# Guards that Amazon's getReportDocument example parses, with no compression set.
 def test_get_report_document_example():
     document = ReportDocument.model_validate_json(example("get_report_document.json"))
 

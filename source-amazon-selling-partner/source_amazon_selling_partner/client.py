@@ -81,6 +81,7 @@ class TokenBucket:
     """
 
     limit: OperationLimit
+    # Replaced in tests to run without real waiting.
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     rate: float = field(init=False)
@@ -138,6 +139,7 @@ class SPAPIClient:
     limits: dict[Operation, OperationLimit] = field(
         default_factory=lambda: dict(DEFAULT_LIMITS)
     )
+    # Replaced in tests to run without real waiting; passed on to every bucket.
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     buckets: dict[Operation, TokenBucket] = field(init=False, default_factory=dict)
@@ -242,6 +244,8 @@ class SPAPIClient:
         # The CDK's connection retries log the full URL before any error
         # reaches here, and can't be told not to. Only the URL's expiry,
         # five minutes after it is issued, limits that exposure.
+        # No total limit, unlike aiohttp's default of 300 seconds, so a long
+        # download isn't cut off; a connection or read that stalls still fails.
         try:
             return await self.http.request_stream(
                 log, url, with_token=False,

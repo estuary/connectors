@@ -224,6 +224,8 @@ EndpointConfig, MANAGED_OAUTH2_SPEC = build_config_and_oauth(APPLICATION_ID)
 ConnectorState = GenericConnectorState[ResourceState]
 
 
+# Configures every binding, not just orders. It is named for the first stream;
+# the class name is the title in the spec output, so it stays.
 class OrdersResourceConfig(ResourceConfigWithSchedule):
     PATH_POINTERS: ClassVar[list[str]] = ["/name"]
 

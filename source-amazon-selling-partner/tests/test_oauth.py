@@ -22,7 +22,7 @@ from source_amazon_selling_partner.models import (
 from source_amazon_selling_partner.resources import validate_credentials
 
 from .fake_amazon import FakeAmazon
-from .test_orders import NOW
+from .helpers import NOW
 
 APP_ID = "test-application-id"
 
@@ -39,6 +39,7 @@ def render(template: str, values: dict[str, str]) -> str:
     return result
 
 
+# Guards the OAuth consent URL and token request templates, with special characters escaped.
 def test_oauth_templates():
     _, oauth = build_config_and_oauth(APP_ID)
     assert oauth is not None
@@ -87,6 +88,7 @@ def config_input(title: str = "Login with Amazon", region: str = "North America"
     }
 
 
+# Guards that configs saved without credentials_title still parse as Login with Amazon.
 @pytest.mark.parametrize("app_id", [None, APP_ID])
 def test_existing_lwa_config_and_refresh(app_id: str | None):
     model, _ = build_config_and_oauth(app_id)
@@ -102,6 +104,7 @@ def test_existing_lwa_config_and_refresh(app_id: str | None):
         assert getattr(refresh, key) == data["credentials"][key]
 
 
+# Guards that with an app ID both credential arms refresh alike, and the OAuth arm's schema.
 def test_enabled_union_and_identical_refresh_credentials():
     model, oauth = build_config_and_oauth(APP_ID)
     assert oauth is not None
@@ -119,6 +122,7 @@ def test_enabled_union_and_identical_refresh_credentials():
     assert "North America" in arm["description"]
 
 
+# Guards that with no application ID the spec offers only Login with Amazon.
 @pytest.mark.asyncio
 async def test_default_spec_has_only_lwa():
     assert APPLICATION_ID is None
@@ -132,6 +136,7 @@ async def test_default_spec_has_only_lwa():
         model.model_validate(config_input("OAuth Credentials"))
 
 
+# Guards that OAuth credentials outside North America fail validation before any request.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("region", [Region.EUROPE, Region.FAR_EAST])
 async def test_managed_oauth_rejects_other_regions_before_network(region: str):
@@ -141,6 +146,7 @@ async def test_managed_oauth_rejects_other_regions_before_network(region: str):
         await validate_credentials(logging.getLogger("test"), None, config)  # pyright: ignore[reportArgumentType]
 
 
+# Guards that the region check lets OAuth in North America and Login with Amazon in Europe pass.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "title, region",
@@ -158,6 +164,7 @@ async def test_region_guard_allows_supported_credentials(title: str, region: str
     await validate_credentials(logging.getLogger("test"), cast(HTTPMixin, Http()), config)
 
 
+# Guards each credential arm's error advice, and that the OAuth advice names no client fields.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "title, guidance",

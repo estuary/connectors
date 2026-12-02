@@ -184,23 +184,7 @@ class FakeAmazon:
 
         if url.endswith("/catalog/2022-04-01/items"):
             self.catalog_requests.append(params)
-            if self.catalog_forbidden:
-                raise HTTPError("403: Access denied", 403)
-            assert params["identifiersType"] == "ASIN"
-            assert params["includedData"] == "summaries"
-            assert params["pageSize"] == 20
-            marketplace = params["marketplaceIds"]
-            assert "," not in marketplace
-            identifiers = params["identifiers"].split(",")
-            assert len(identifiers) <= 20
-            assert all(identifier.strip() for identifier in identifiers)
-            items = [i for i in self.catalog_items.get(marketplace, []) if i["asin"] in identifiers]
-            offset = int(params.get("pageToken", 0))
-            page = items[offset:offset + self.catalog_page_size]
-            pagination = {}
-            if offset + len(page) < len(items):
-                pagination["nextToken"] = str(offset + len(page))
-            return self._respond({"numberOfResults": len(items), "items": page, "pagination": pagination})
+            return self._search_catalog_items(params)
 
         self.requests.append(params)
 
@@ -211,7 +195,28 @@ class FakeAmazon:
             return self._list_transactions(dict(params))
 
         assert url.endswith(Order.PATH), url
+        return self._search_orders(params)
 
+    def _search_catalog_items(self, params: dict[str, Any]):
+        if self.catalog_forbidden:
+            raise HTTPError("403: Access denied", 403)
+        assert params["identifiersType"] == "ASIN"
+        assert params["includedData"] == "summaries"
+        assert params["pageSize"] == 20
+        marketplace = params["marketplaceIds"]
+        assert "," not in marketplace
+        identifiers = params["identifiers"].split(",")
+        assert len(identifiers) <= 20
+        assert all(identifier.strip() for identifier in identifiers)
+        items = [i for i in self.catalog_items.get(marketplace, []) if i["asin"] in identifiers]
+        offset = int(params.get("pageToken", 0))
+        page = items[offset:offset + self.catalog_page_size]
+        pagination = {}
+        if offset + len(page) < len(items):
+            pagination["nextToken"] = str(offset + len(page))
+        return self._respond({"numberOfResults": len(items), "items": page, "pagination": pagination})
+
+    def _search_orders(self, params: dict[str, Any]):
         if self.refresh_fails_on_page == len(self.requests):
             raise HTTPError(
                 "Encountered HTTP error status 400 which cannot be retried.\n"
@@ -388,6 +393,7 @@ class FakeAmazon:
         that range.
         """
         self.create_requests.append(body)
+        # Reject what createReport rejects.
         if "reportType" not in body:
             raise HTTPError("400: reportType is required", 400)
         if not 1 <= len(body.get("marketplaceIds") or []) <= MAX_REPORT_MARKETPLACES:
@@ -405,6 +411,8 @@ class FakeAmazon:
         options = body.get("reportOptions", {})
         if not all(isinstance(k, str) and isinstance(v, str) for k, v in options.items()):
             raise HTTPError("400: reportOptions values must be strings", 400)
+        # The statuses this report goes through; a Sales and Traffic report
+        # starting over two years ago is cancelled instead.
         number = len(self.create_requests)
         lifecycle = (
             self.lifecycles[number - 1]
@@ -423,6 +431,7 @@ class FakeAmazon:
                 raise HTTPError("400: this report type takes exactly one marketplace", 400)
             if start < self.now - SALES_AND_TRAFFIC_HISTORY:
                 lifecycle = ["CANCELLED"]
+        # Record the report as getReports will list it.
         report_id = f"requested-{number}"
         created = {
             "reportId": report_id,
