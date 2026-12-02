@@ -60,7 +60,9 @@ class TwentyRecord(BaseDocument, extra="allow"):
     ITEMS_KEY: ClassVar[str] = "{name_plural}"
     SINCE_PARAM: ClassVar[str] = "updatedAt[gte]"
     BEFORE_PARAM: ClassVar[str] = "updatedAt[lt]"
+    # id breaks updatedAt ties, so the (updatedAt, id) keyset cursor skips no rows.
     ORDER_BY: ClassVar[str] = "updatedAt[AscNullsFirst],id[AscNullsFirst]"
+    # Lists hide soft-deleted rows unless the filter names deletedAt; match both.
     INCLUDE_DELETED_FILTER: ClassVar[str] = (
         "or(deletedAt[is]:NULL,deletedAt[is]:NOT_NULL)"
     )
@@ -105,6 +107,8 @@ class RecordCursor(BaseModel):
     @field_validator("updatedAt", mode="before")
     @classmethod
     def parse_updated_at(cls, value: object) -> object:
+        # The cursor's updatedAt reads like "2026-10-29 07:48:33.413898+00".
+        # Pydantic rejects the bare "+00" offset; fromisoformat accepts it.
         return datetime.fromisoformat(value) if isinstance(value, str) else value
 
 

@@ -1,3 +1,14 @@
+"""Captures active Twenty objects over the REST API. System and remote objects
+are left out, except the noteTargets and taskTargets join objects.
+
+Reading order: models.py (config, record and cursor models), resources.py
+(credential and binding checks, discovery, wiring each object to the CDK),
+then api.py (paged requests; backfill_records and fetch_records yield the
+cursors the CDK saves). Each object runs a backfill of rows with updatedAt
+before a cutoff, and beside it incremental windows of updatedAt from that
+cutoff up to now minus api.LAG.
+"""
+
 from logging import Logger
 from typing import Callable, Awaitable
 

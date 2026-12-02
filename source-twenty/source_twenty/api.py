@@ -30,6 +30,8 @@ VALIDATION_ATTEMPTS = 3
 
 def _decode_cursor(cursor: str) -> tuple[datetime, str] | None:
     # Decoding is best-effort so a changed cursor format won't break captures.
+    # The cursor is base64 JSON of {updatedAt, id} with its "=" padding cut, so
+    # padding is restored; altchars also accepts the URL-safe alphabet.
     try:
         decoded = RecordCursor.model_validate_json(
             b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True)
@@ -45,13 +47,20 @@ def validation_should_retry(
     return attempt < VALIDATION_ATTEMPTS
 
 
+# Tests replace this to freeze the clock.
 def utc_now() -> datetime:
     return datetime.now(tz=UTC)
 
 
 def capture_horizon() -> datetime:
+    """The exclusive updatedAt upper bound for a backfill cutoff or a window."""
     timestamp = utc_now()
+    # Twenty compares updatedAt filters in whole milliseconds, so floor to one.
     return timestamp.replace(microsecond=timestamp.microsecond // 1000 * 1000) - LAG
+
+
+def metadata_url(base_url: str) -> str:
+    return f"{base_url.rstrip('/')}{ObjectMetadata.PATH}"
 
 
 def _timestamp(value: datetime) -> str:
@@ -74,7 +83,7 @@ async def list_objects(
     base_url: str,
     should_retry: ShouldRetryProtocol | None = None,
 ) -> AsyncGenerator[ObjectMetadata, None]:
-    url = f"{base_url.rstrip('/')}{ObjectMetadata.PATH}"
+    url = metadata_url(base_url)
     params: dict[str, str | int] = {"limit": PAGE_SIZE}
     seen: set[str] = set()
 
@@ -115,6 +124,7 @@ async def probe_object(
             pass
     except JSONError as err:
         raise ValueError(str(err)) from err
+    # Called for its checks: raises if the object's list or next cursor is missing.
     processor.get_remainder().page_info(object_name)
 
 
@@ -129,6 +139,7 @@ async def _list_records(
     limit: int = PAGE_SIZE,
     should_retry: ShouldRetryProtocol | None = None,
 ) -> IncrementalJsonProcessor[TwentyRecord, RecordsRemainder]:
+    """One page with since <= updatedAt < before (a cutoff or a window's horizon)."""
     url = base_url.rstrip("/") + TwentyRecord.PATH_TEMPLATE.format(
         name_plural=object_name
     )
@@ -144,6 +155,7 @@ async def _list_records(
     # The HTTP layer URL-encodes these parameters, including the filter, once.
     params: dict[str, str | int] = {
         "limit": limit,
+        # depth 0 leaves related records (such as a person's company) out of rows.
         "depth": 0,
         "order_by": TwentyRecord.ORDER_BY,
         "filter": f"and({','.join(filters)})",

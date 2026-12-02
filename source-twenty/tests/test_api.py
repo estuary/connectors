@@ -234,6 +234,51 @@ class RoutedHTTP(FakeHTTP):
         return await super().request(log, url, params, headers, should_retry)
 
 
+def key_request_info(path="rest/metadata/objects"):
+    url = URL(f"{BASE_URL}{path}")
+    headers = CIMultiDictProxy(
+        CIMultiDict({"Authorization": f"Bearer {config().credentials.access_token}"})
+    )
+    return RequestInfo(url, "GET", headers, url)
+
+
+def discover_failure_log(monkeypatch, error):
+    """Runs discover with one probe failing and returns what the CDK would log."""
+    http = RoutedHTTP(
+        {
+            "/rest/metadata/objects": response(
+                [object_metadata("opportunities"), object_metadata("people")]
+            ),
+            "/rest/opportunities": error,
+            "/rest/people": records_response([], object_name="people"),
+        }
+    )
+    connector = patched_connector(monkeypatch, http)
+    with pytest.raises(type(error)) as exc:
+        asyncio.run(connector.discover(LOG, discover_request()))
+    # The CDK logs an unhandled error with traceback.format_exception, which also
+    # prints the error's context.
+    return "".join(traceback.format_exception(exc.value))
+
+
+def echoed_key_error(status=403):
+    """An error body that repeats the Authorization header, as some proxies do."""
+    body = json.dumps(
+        {
+            "message": "Authorization header requires 'Credential' parameter. "
+            f"Authorization=Bearer {config().credentials.access_token}"
+        }
+    ).encode()
+    return HTTPError(
+        f"Encountered HTTP error status {status} which cannot be retried.\nURL: {BASE_URL}rest/people\nResponse:\n{body.decode()}",
+        status,
+        body,
+    )
+
+
+# --- Credentials: the metadata check behind validate_credentials ---
+
+
 @pytest.mark.parametrize(
     "code, message",
     [
@@ -247,6 +292,7 @@ class RoutedHTTP(FakeHTTP):
     ],
 )
 def test_validate_credentials_explains_http_errors(code, message):
+    """Each metadata HTTP status gets its own hint, and the server's text is kept."""
     http = FakeHTTP([HTTPError("test failure", code)])
 
     with pytest.raises(ConnectorValidationError) as exc:
@@ -259,6 +305,7 @@ def test_validate_credentials_explains_http_errors(code, message):
 
 @pytest.mark.parametrize("payload", [b"<html>Twenty web app</html>", {"data": []}])
 def test_validate_credentials_rejects_non_api_responses(payload):
+    """A reply that isn't Twenty's metadata list points at a wrong base URL."""
     http = FakeHTTP([payload])
 
     with pytest.raises(ConnectorValidationError) as exc:
@@ -279,6 +326,7 @@ def test_validate_credentials_rejects_non_api_responses(payload):
     ],
 )
 def test_validate_credentials_explains_connection_errors(error, hint):
+    """A connection failure gets a hint that fits its error class."""
     http = FakeHTTP([error])
 
     with pytest.raises(ConnectorValidationError) as exc:
@@ -292,30 +340,66 @@ def test_validate_credentials_explains_connection_errors(error, hint):
     )
 
 
-def test_connection_errors_never_show_the_api_key(monkeypatch):
-    key = config().credentials.access_token
-    assert key in repr(redirect_error())
+def test_validate_credentials_accepts_metadata():
+    """A good key passes with one metadata request carrying the token and HEADERS."""
+    http = FakeHTTP([response([object_metadata("people")])])
 
-    with pytest.raises(ConnectorValidationError) as exc:
-        asyncio.run(
-            resources.validate_credentials(LOG, FakeHTTP([redirect_error()]), config())
-        )
-    assert exc.value.errors[0].endswith("\n\nTooManyRedirects")
-    assert key not in exc.value.errors[0]
+    asyncio.run(resources.validate_credentials(LOG, http, config()))
 
-    http = FakeHTTP(
-        [
-            response([object_metadata("people")]),
-            response([object_metadata("people")]),
-            redirect_error(),
-        ]
+    assert http.token_source.credentials == config().credentials
+    assert len(http.requests) == 1
+    assert http.requests[0]["url"].path == "/rest/metadata/objects"
+    assert http.requests[0]["params"] == {"limit": 1}
+    assert http.requests[0]["headers"] == api.HEADERS
+
+
+def test_an_unparseable_reply_is_not_reported_as_an_http_status():
+    # aiohttp reports a reply it can't parse as a ClientResponseError with its
+    # parser's code 400; Twenty never sent that status.
+    error = ClientResponseError(
+        key_request_info(),
+        (),
+        status=400,
+        message="Bad status line:\n  Expected HTTP/:\n\n  b'SSH-2.0-OpenSSH_9.6'\n  ^",
     )
-    connector = patched_connector(monkeypatch, http)
+
     with pytest.raises(ConnectorValidationError) as exc:
-        asyncio.run(connector.validate(LOG, validation_request("people")))
-    assert exc.value.errors == [
-        "Object 'people': Connection failed while reading it. TooManyRedirects"
-    ]
+        asyncio.run(resources.validate_credentials(LOG, FakeHTTP([error]), config()))
+
+    assert "HTTP 400" not in exc.value.errors[0]
+    assert "SSH" not in exc.value.errors[0]
+    assert config().credentials.access_token not in exc.value.errors[0]
+
+
+def test_a_connect_timeout_points_at_the_base_url():
+    """A connect timeout asks the user to confirm the base URL."""
+    # What aiohttp raises when a wrong host or port never answers.
+    error = ConnectionTimeoutError(
+        f"Connection timeout to host {BASE_URL}rest/metadata/objects?limit=1"
+    )
+
+    with pytest.raises(ConnectorValidationError) as exc:
+        asyncio.run(resources.validate_credentials(LOG, FakeHTTP([error]), config()))
+
+    assert "confirm the base URL" in exc.value.errors[0]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ServerDisconnectedError(), ClientOSError(104, "Connection reset by peer")],
+    ids=["server-disconnected", "connection-reset"],
+)
+def test_a_dropped_connection_does_not_blame_the_base_url(error):
+    """A connection dropped after connecting says to try again, not to fix the URL."""
+    with pytest.raises(ConnectorValidationError) as exc:
+        asyncio.run(resources.validate_credentials(LOG, FakeHTTP([error]), config()))
+
+    assert "confirm the base URL" not in exc.value.errors[0]
+    assert "Please try again" in exc.value.errors[0]
+    assert exc.value.errors[0].endswith(type(error).__name__)
+
+
+# --- Validate: one probe read per bound object ---
 
 
 def test_validate_reports_a_bad_url_as_a_connection_failure(monkeypatch):
@@ -335,19 +419,8 @@ def test_validate_reports_a_bad_url_as_a_connection_failure(monkeypatch):
     ]
 
 
-def test_validate_credentials_accepts_metadata():
-    http = FakeHTTP([response([object_metadata("people")])])
-
-    asyncio.run(resources.validate_credentials(LOG, http, config()))
-
-    assert http.token_source.credentials == config().credentials
-    assert len(http.requests) == 1
-    assert http.requests[0]["url"].path == "/rest/metadata/objects"
-    assert http.requests[0]["params"] == {"limit": 1}
-    assert http.requests[0]["headers"] == api.HEADERS
-
-
 def test_validate_reports_a_broken_connection_per_object(monkeypatch):
+    """A connection that breaks on one object is reported beside the others' errors."""
     http = FakeHTTP(
         [
             response([object_metadata("people")]),
@@ -372,6 +445,7 @@ def test_validate_reports_a_broken_connection_per_object(monkeypatch):
 
 @pytest.mark.parametrize("code", [400, 403])
 def test_validate_explains_permission_denied(monkeypatch, code):
+    """PERMISSION_DENIED on a bound object, as 400 or 403, gets the role hint."""
     http = FakeHTTP(
         [
             response([object_metadata("people")]),
@@ -393,6 +467,7 @@ def test_validate_explains_permission_denied(monkeypatch, code):
 
 
 def test_validate_collects_object_read_failures(monkeypatch):
+    """Every bound object's error is reported; probes send the capture's query."""
     names = ["people", "companies", "customWidgets", "tasks"]
     http = FakeHTTP(
         [
@@ -430,6 +505,7 @@ def test_validate_collects_object_read_failures(monkeypatch):
 
 
 def test_validate_passes_when_every_bound_object_is_readable(monkeypatch):
+    """Validation passes when each bound object returns a page, without paging on."""
     http = FakeHTTP(
         [
             response([object_metadata("people")]),
@@ -462,6 +538,7 @@ def test_validate_passes_when_every_bound_object_is_readable(monkeypatch):
     ids=["removed", "deactivated", "renamed"],
 )
 def test_validate_explains_missing_bound_objects(monkeypatch, objects):
+    """A removed, deactivated or renamed bound object is reported from metadata."""
     http = FakeHTTP([response(objects[:1]), response(objects)])
     connector = Connector()
     monkeypatch.setattr(connector, "request", http.request)
@@ -480,6 +557,7 @@ def test_validate_explains_missing_bound_objects(monkeypatch, objects):
 
 
 def test_validate_collects_missing_and_unreadable_objects(monkeypatch):
+    """Missing and unreadable bound objects are reported in the same error."""
     http = FakeHTTP(
         [
             response([object_metadata("people")]),
@@ -503,6 +581,57 @@ def test_validate_collects_missing_and_unreadable_objects(monkeypatch):
     assert not http.responses
 
 
+def test_validate_reports_invalid_object_responses(monkeypatch):
+    """A record reply keyed by the wrong object names both keys in the error."""
+    http = FakeHTTP(
+        [
+            response([object_metadata("people")]),
+            response([object_metadata("people")]),
+            records_response([], object_name="companies"),
+        ]
+    )
+    connector = patched_connector(monkeypatch, http)
+
+    with pytest.raises(ConnectorValidationError) as exc:
+        asyncio.run(connector.validate(LOG, validation_request("people")))
+
+    assert len(exc.value.errors) == 1
+    assert "Object 'people': Invalid Twenty API response" in exc.value.errors[0]
+    assert "Expected object key 'people'" in exc.value.errors[0]
+    assert "found keys: ['companies']" in exc.value.errors[0]
+
+
+@pytest.mark.parametrize(
+    "payload", [b"<html>Twenty web app</html>", b'{"data":{"people":[']
+)
+def test_validate_reports_malformed_record_json(monkeypatch, payload):
+    """HTML or cut-off JSON from a record read is an invalid API response."""
+    http = FakeHTTP(
+        [
+            response([object_metadata("people")]),
+            response([object_metadata("people")]),
+            payload,
+        ]
+    )
+    connector = patched_connector(monkeypatch, http)
+
+    with pytest.raises(ConnectorValidationError) as exc:
+        asyncio.run(connector.validate(LOG, validation_request("people")))
+
+    assert len(exc.value.errors) == 1
+    assert "Object 'people': Invalid Twenty API response" in exc.value.errors[0]
+
+
+def test_validation_reads_stop_retrying_server_errors():
+    # The CDK retries 5xx forever unless should_retry says no; validation must finish with an error.
+    assert [
+        api.validation_should_retry(503, None, b"", attempt) for attempt in (1, 2, 3, 4)
+    ] == [True, True, False, False]
+
+
+# --- Open: wiring bindings to the read functions ---
+
+
 @pytest.mark.parametrize(
     "objects",
     [
@@ -515,6 +644,7 @@ def test_validate_collects_missing_and_unreadable_objects(monkeypatch):
 def test_open_preserves_binding_positions_and_skips_missing_objects(
     monkeypatch, caplog, objects
 ):
+    """Open keeps binding indexes and skips, with a warning, objects that are gone."""
     http = FakeHTTP(
         [
             response([object_metadata("companies"), *objects], "metadata-next"),
@@ -576,7 +706,60 @@ def test_open_preserves_binding_positions_and_skips_missing_objects(
     assert not http.responses
 
 
+def test_open_fails_when_every_bound_object_is_gone():
+    """Open fails when none of the bound objects is still in the workspace."""
+    http = FakeHTTP([response([object_metadata("companies")])])
+    bindings = [
+        CaptureBinding[ResourceConfig](
+            resourceConfig=ResourceConfig(name="customWidgets"),
+            resourcePath=["customWidgets"],
+            stateKey="customWidgets",
+        )
+    ]
+    with pytest.raises(RuntimeError, match="None of the capture's bound objects"):
+        asyncio.run(resources.enabled_resources(LOG, http, config(), bindings))
+
+
+def test_resource_wiring_uses_the_same_millisecond_cutoff(monkeypatch):
+    """Backfill stops before the shared cutoff and incremental starts at it."""
+    http = FakeHTTP(
+        [
+            response([object_metadata("customWidgets")]),
+            records_response([record(1, HORIZON - TICK)], object_name="customWidgets"),
+            records_response([record(2, HORIZON)], object_name="customWidgets"),
+        ]
+    )
+    resource = asyncio.run(resources.all_resources(LOG, http, config()))[0]
+    fetchers = {}
+
+    def open_binding(binding, binding_index, state, task, **kwargs):
+        fetchers.update(kwargs)
+
+    monkeypatch.setattr(resources.common, "open_binding", open_binding)
+    resource.open(None, 0, resource.initial_state, None, [])
+    state = resource.initial_state
+    backfill = collect(fetchers["fetch_page"](LOG, None, state.backfill.cutoff))
+    monkeypatch.setattr(api, "utc_now", lambda: NOW + timedelta(minutes=5))
+    incremental = collect(fetchers["fetch_changes"](LOG, state.inc.cursor))
+
+    assert [doc.id for doc in backfill] == [record(1)["id"]]
+    assert incremental[0].id == record(2)["id"]
+    assert incremental[-1] == HORIZON + timedelta(minutes=5)
+    assert (
+        'updatedAt[lt]:"2026-11-03T17:35:21.122Z"'
+        in (http.requests[1]["params"]["filter"])
+    )
+    assert (
+        'updatedAt[gte]:"2026-11-03T17:35:21.122Z"'
+        in (http.requests[2]["params"]["filter"])
+    )
+
+
+# --- Discover: picking objects and disabling unreadable ones ---
+
+
 def test_discovery_filters_objects_and_registers_scheduled_resources():
+    """Discovery keeps the right objects, sorted, each with default interval and state."""
     http = FakeHTTP(
         [
             response(
@@ -624,6 +807,7 @@ def test_discovery_filters_objects_and_registers_scheduled_resources():
 
 
 def test_metadata_pagination_is_used_during_discovery():
+    """Discovery follows the metadata list's next-page cursor."""
     cursor = "metadata+/cursor=="
     http = FakeHTTP(
         [
@@ -646,262 +830,9 @@ def test_metadata_pagination_is_used_during_discovery():
     assert http.requests[1]["url"].query["starting_after"] == cursor
 
 
-def test_backfill_pages_and_resumes_an_opaque_cursor_with_timestamp_ties():
-    page_cursor = "eyJ1cGRhdGVkQXQiOiIuMDMxMTIzWiJ9+/=="
-    rows = [record(i, CURSOR - TICK) for i in range(201)]
-    http = FakeHTTP(
-        [
-            records_response(rows[:200], page_cursor, "customWidgets"),
-            records_response(rows[200:], object_name="customWidgets"),
-        ]
-    )
-
-    first = collect(
-        api.backfill_records(http, BASE_URL, "customWidgets", LOG, None, CURSOR)
-    )
-
-    assert [doc.id for doc in first[:-1]] == [row["id"] for row in rows[:200]]
-    assert first[-1] == page_cursor
-    assert len(http.requests) == 1
-
-    resumed = collect(
-        api.backfill_records(http, BASE_URL, "customWidgets", LOG, first[-1], CURSOR)
-    )
-
-    assert [doc.id for doc in resumed] == [rows[-1]["id"]]
-    expected_filter = (
-        'and(updatedAt[lt]:"2026-11-03T17:34:00.031Z",'
-        "or(deletedAt[is]:NULL,deletedAt[is]:NOT_NULL))"
-    )
-    for sent in http.requests:
-        assert sent["url"].path == "/rest/customWidgets"
-        assert sent["headers"] == api.HEADERS
-        assert sent["params"]["limit"] == 200
-        assert sent["params"]["depth"] == 0
-        assert sent["params"]["order_by"] == (
-            "updatedAt[AscNullsFirst],id[AscNullsFirst]"
-        )
-        assert sent["params"]["filter"] == expected_filter
-    assert "starting_after" not in http.requests[0]["params"]
-    assert http.requests[1]["params"]["starting_after"] == page_cursor
-    assert http.requests[1]["url"].query["starting_after"] == page_cursor
-
-
-def test_empty_backfill_finishes_without_a_cursor():
-    http = FakeHTTP([records_response([])])
-    assert (
-        collect(api.backfill_records(http, BASE_URL, "people", LOG, None, CURSOR)) == []
-    )
-
-
-def test_incremental_window_pagination_and_strictly_increasing_checkpoints():
-    rows = [
-        record(1),
-        record(2, CURSOR + TICK),
-        record(3, CURSOR + TICK),
-        record(4, HORIZON - TICK),
-    ]
-    http = FakeHTTP(
-        [
-            records_response(rows[:1], "page-1"),
-            records_response(rows[1:2], "page-2"),
-            records_response(rows[2:3], "page-3"),
-            records_response(rows[3:]),
-        ]
-    )
-
-    items = collect(api.fetch_records(http, BASE_URL, "people", LOG, CURSOR))
-
-    docs = [item for item in items if isinstance(item, TwentyRecord)]
-    checkpoints = [item for item in items if isinstance(item, datetime)]
-    assert [doc.id for doc in docs] == [row["id"] for row in rows]
-    assert checkpoints == [CURSOR + TICK, HORIZON]
-    assert items[2] == CURSOR + TICK
-    assert items[-1] == HORIZON
-    expected_filter = (
-        'and(updatedAt[gte]:"2026-11-03T17:34:00.031Z",'
-        'updatedAt[lt]:"2026-11-03T17:35:21.122Z",'
-        "or(deletedAt[is]:NULL,deletedAt[is]:NOT_NULL))"
-    )
-    assert [r["params"].get("starting_after") for r in http.requests] == [
-        None,
-        "page-1",
-        "page-2",
-        "page-3",
-    ]
-    for index, sent in enumerate(http.requests):
-        assert set(sent["params"]) == {"limit", "depth", "order_by", "filter"} | (
-            {"starting_after"} if index else set()
-        )
-        assert sent["params"]["filter"] == expected_filter
-        assert sent["params"]["limit"] == 200
-        assert sent["params"]["depth"] == 0
-        assert sent["params"]["order_by"] == (
-            "updatedAt[AscNullsFirst],id[AscNullsFirst]"
-        )
-        assert sent["headers"] == api.HEADERS
-
-
-def test_incremental_restart_replays_checkpoint_timestamp_without_losing_ties():
-    rows = [record(i, CURSOR + TICK) for i in range(3)]
-    http = FakeHTTP([records_response(rows[:1], "uncommitted-next-page")])
-
-    async def stop_at_checkpoint():
-        generator = api.fetch_records(http, BASE_URL, "people", LOG, CURSOR)
-        first = await anext(generator)
-        checkpoint = await anext(generator)
-        await generator.aclose()
-        return first, checkpoint
-
-    first, checkpoint = asyncio.run(stop_at_checkpoint())
-    assert first.id == rows[0]["id"]
-    assert checkpoint == CURSOR + TICK
-
-    resumed_http = FakeHTTP([records_response(rows)])
-    resumed = collect(
-        api.fetch_records(resumed_http, BASE_URL, "people", LOG, checkpoint)
-    )
-
-    assert [doc.id for doc in resumed[:-1]] == [row["id"] for row in rows]
-    assert resumed[-1] == HORIZON
-    assert "starting_after" not in resumed_http.requests[0]["params"]
-    assert (
-        'updatedAt[gte]:"2026-11-03T17:34:00.032Z"'
-        in (resumed_http.requests[0]["params"]["filter"])
-    )
-
-
-@pytest.mark.parametrize("cursor", [HORIZON, HORIZON + TICK])
-def test_incremental_returns_early_when_horizon_does_not_advance(cursor):
-    http = FakeHTTP([])
-    assert collect(api.fetch_records(http, BASE_URL, "people", LOG, cursor)) == []
-    assert http.requests == []
-
-
-def test_empty_incremental_window_does_not_advance_cursor():
-    http = FakeHTTP([records_response([])])
-    assert collect(api.fetch_records(http, BASE_URL, "people", LOG, CURSOR)) == []
-    assert len(http.requests) == 1
-
-
-def test_incremental_empty_final_page_still_checkpoints_emitted_documents():
-    http = FakeHTTP([records_response([record(1)], "next"), records_response([])])
-    items = collect(api.fetch_records(http, BASE_URL, "people", LOG, CURSOR))
-    assert isinstance(items[0], TwentyRecord)
-    assert items[1:] == [HORIZON]
-
-
-@pytest.mark.parametrize("backfill", [True, False])
-def test_delete_restore_and_excluded_search_vector(backfill):
-    http = FakeHTTP(
-        [
-            records_response(
-                [
-                    record(1, deletedAt=timestamp(CURSOR)),
-                    record(1, CURSOR + TICK, companyId=None, customField="kept"),
-                ]
-            )
-        ]
-    )
-    generator = records_generator(http, backfill)
-    docs = [item for item in collect(generator) if isinstance(item, TwentyRecord)]
-
-    assert [doc.meta_.op for doc in docs] == ["d", "u"]
-    for doc in docs:
-        assert "searchVector" not in doc.model_dump()
-        assert "searchVector" not in doc.model_dump_json()
-    # The CDK emits documents with exclude_unset, so check that form too.
-    emitted = [
-        doc.model_dump(mode="json", by_alias=True, exclude_unset=True) for doc in docs
-    ]
-    assert emitted[0]["_meta"]["op"] == "d"
-    assert emitted[1].get("_meta", {"op": "u"})["op"] == "u"
-    restored = docs[-1].model_dump(mode="json", by_alias=True)
-    assert restored["_meta"]["op"] == "u"
-    assert restored["companyId"] is None
-    assert restored["customField"] == "kept"
-    assert restored["createdAt"] == "2020-01-01T00:00:00.000Z"
-
-
-@pytest.mark.parametrize("backfill", [True, False], ids=["backfill", "incremental"])
-@pytest.mark.parametrize("meta", [{"op": "d"}, "not an object"], ids=["delete", "bad"])
-def test_a_record_cannot_set_its_own_meta(backfill, meta):
-    # Only deletedAt marks a record deleted; a _meta in the reply is dropped.
-    http = FakeHTTP([records_response([record(1, _meta=meta)])])
-    docs = [
-        item
-        for item in collect(records_generator(http, backfill))
-        if isinstance(item, TwentyRecord)
-    ]
-
-    assert [doc.meta_.op for doc in docs] == ["u"]
-    emitted = docs[0].model_dump(mode="json", by_alias=True, exclude_unset=True)
-    assert emitted.get("_meta", {"op": "u"})["op"] == "u"
-
-
-@pytest.mark.parametrize("backfill", [True, False], ids=["backfill", "incremental"])
-def test_streamed_fractional_numbers_stay_numbers(backfill):
-    http = FakeHTTP(
-        [
-            records_response(
-                [
-                    record(
-                        1,
-                        score=12.75,
-                        count=3,
-                        address={"addressLat": 52.52, "addressLng": -0.1},
-                        raw={"values": [1, 2.5, "3.5"]},
-                    )
-                ]
-            )
-        ]
-    )
-    generator = records_generator(http, backfill)
-    docs = [item for item in collect(generator) if isinstance(item, TwentyRecord)]
-
-    emitted = json.loads(docs[0].model_dump_json(by_alias=True, exclude_unset=True))
-    assert emitted["score"] == 12.75
-    assert emitted["count"] == 3
-    assert emitted["address"] == {"addressLat": 52.52, "addressLng": -0.1}
-    assert emitted["raw"] == {"values": [1, 2.5, "3.5"]}
-
-
-def test_resource_wiring_uses_the_same_millisecond_cutoff(monkeypatch):
-    http = FakeHTTP(
-        [
-            response([object_metadata("customWidgets")]),
-            records_response([record(1, HORIZON - TICK)], object_name="customWidgets"),
-            records_response([record(2, HORIZON)], object_name="customWidgets"),
-        ]
-    )
-    resource = asyncio.run(resources.all_resources(LOG, http, config()))[0]
-    fetchers = {}
-
-    def open_binding(binding, binding_index, state, task, **kwargs):
-        fetchers.update(kwargs)
-
-    monkeypatch.setattr(resources.common, "open_binding", open_binding)
-    resource.open(None, 0, resource.initial_state, None, [])
-    state = resource.initial_state
-    backfill = collect(fetchers["fetch_page"](LOG, None, state.backfill.cutoff))
-    monkeypatch.setattr(api, "utc_now", lambda: NOW + timedelta(minutes=5))
-    incremental = collect(fetchers["fetch_changes"](LOG, state.inc.cursor))
-
-    assert [doc.id for doc in backfill] == [record(1)["id"]]
-    assert incremental[0].id == record(2)["id"]
-    assert incremental[-1] == HORIZON + timedelta(minutes=5)
-    assert (
-        'updatedAt[lt]:"2026-11-03T17:35:21.122Z"'
-        in (http.requests[1]["params"]["filter"])
-    )
-    assert (
-        'updatedAt[gte]:"2026-11-03T17:35:21.122Z"'
-        in (http.requests[2]["params"]["filter"])
-    )
-
-
 @pytest.mark.parametrize("field", ["isActive", "isRemote", "isSystem", "namePlural"])
 def test_discovery_requires_fields_used_to_select_streams(field):
+    """Discovery fails if metadata lacks a field used to pick objects."""
     metadata = object_metadata("people")
     del metadata[field]
     http = FakeHTTP([response([metadata])])
@@ -909,85 +840,8 @@ def test_discovery_requires_fields_used_to_select_streams(field):
         asyncio.run(resources.all_resources(LOG, http, config()))
 
 
-@pytest.mark.parametrize("field", ["id", "updatedAt", "deletedAt"])
-def test_record_contract_requires_key_cursor_and_deletion_status(field):
-    payload = record(1)
-    del payload[field]
-    http = FakeHTTP([records_response([payload])])
-    with pytest.raises(ValidationError):
-        collect(api.fetch_records(http, BASE_URL, "people", LOG, CURSOR))
-
-
-@pytest.mark.parametrize(
-    "backfill, rows", [(False, []), (True, []), (True, [record(1)])]
-)
-def test_record_response_names_expected_and_present_keys(backfill, rows):
-    http = FakeHTTP([records_response(rows, object_name="companies")])
-    with pytest.raises(
-        ValueError, match="Expected object key 'people'.*found keys: \\['companies'\\]"
-    ):
-        collect(records_generator(http, backfill))
-
-
-def test_validate_reports_invalid_object_responses(monkeypatch):
-    http = FakeHTTP(
-        [
-            response([object_metadata("people")]),
-            response([object_metadata("people")]),
-            records_response([], object_name="companies"),
-        ]
-    )
-    connector = patched_connector(monkeypatch, http)
-
-    with pytest.raises(ConnectorValidationError) as exc:
-        asyncio.run(connector.validate(LOG, validation_request("people")))
-
-    assert len(exc.value.errors) == 1
-    assert "Object 'people': Invalid Twenty API response" in exc.value.errors[0]
-    assert "Expected object key 'people'" in exc.value.errors[0]
-    assert "found keys: ['companies']" in exc.value.errors[0]
-
-
-@pytest.mark.parametrize(
-    "payload", [b"<html>Twenty web app</html>", b'{"data":{"people":[']
-)
-def test_validate_reports_malformed_record_json(monkeypatch, payload):
-    http = FakeHTTP(
-        [
-            response([object_metadata("people")]),
-            response([object_metadata("people")]),
-            payload,
-        ]
-    )
-    connector = patched_connector(monkeypatch, http)
-
-    with pytest.raises(ConnectorValidationError) as exc:
-        asyncio.run(connector.validate(LOG, validation_request("people")))
-
-    assert len(exc.value.errors) == 1
-    assert "Object 'people': Invalid Twenty API response" in exc.value.errors[0]
-
-
-@pytest.mark.parametrize("metadata", [True, False])
-def test_a_next_page_requires_its_cursor(metadata):
-    payload = response([]) if metadata else records_response([record(1)])
-    payload["pageInfo"].update(hasNextPage=True, endCursor=None)
-    http = FakeHTTP([payload])
-    with pytest.raises(ValidationError, match="endCursor"):
-        if metadata:
-            collect(api.list_objects(LOG, http, BASE_URL))
-        else:
-            collect(api.backfill_records(http, BASE_URL, "people", LOG, None, HORIZON))
-
-
-def test_validation_reads_stop_retrying_server_errors():
-    # The CDK retries 5xx forever unless should_retry says no; validation must finish with an error.
-    assert [
-        api.validation_should_retry(503, None, b"", attempt) for attempt in (1, 2, 3, 4)
-    ] == [True, True, False, False]
-
-
 def test_discover_reports_a_bad_key_before_reading_objects(monkeypatch):
+    """A bad key fails discovery before any object is read."""
     http = FakeHTTP([HTTPError("Token invalid.", 401)])
     connector = Connector()
     monkeypatch.setattr(connector, "request", http.request)
@@ -1001,6 +855,7 @@ def test_discover_reports_a_bad_key_before_reading_objects(monkeypatch):
 
 @pytest.mark.parametrize("status", [400, 403])
 def test_discover_disables_objects_the_role_cannot_read(monkeypatch, caplog, status):
+    """An object the role can't read is discovered disabled, not left out."""
     http = FakeHTTP(
         [
             response([object_metadata("people")]),
@@ -1103,6 +958,7 @@ def test_discover_fails_on_errors_that_are_not_about_one_object(monkeypatch, err
 
 
 def test_discover_fails_when_every_object_fails(monkeypatch):
+    """When every read fails and none was refused access, discovery fails."""
     http = RoutedHTTP(
         {
             "/rest/metadata/objects": response(
@@ -1119,6 +975,7 @@ def test_discover_fails_when_every_object_fails(monkeypatch):
 
 
 def test_discover_disables_every_object_a_role_cannot_read(monkeypatch):
+    """A role refused every object still discovers, with every binding disabled."""
     http = RoutedHTTP(
         {
             "/rest/metadata/objects": response(
@@ -1135,60 +992,370 @@ def test_discover_disables_every_object_a_role_cannot_read(monkeypatch):
     assert [b.disable for b in discovered.bindings] == [True, True]
 
 
-@pytest.mark.parametrize("step", ["discover", "validate"])
-def test_object_probes_run_concurrently_up_to_the_limit(monkeypatch, step):
-    names = [f"object{i}" for i in range(resources.PROBE_CONCURRENCY + 2)]
+@pytest.mark.parametrize(
+    "companies, people, expected",
+    [
+        (response({"records": []}), response({"records": []}), ValueError),
+        (
+            twenty_error(400, "BAD_REQUEST"),
+            twenty_error(400, "BAD_REQUEST"),
+            HTTPError,
+        ),
+        (response({"records": []}), twenty_error(404, "NOT_FOUND"), ValueError),
+    ],
+    ids=["invalid-response", "400", "mixed"],
+)
+def test_discover_fails_when_no_object_is_readable_even_with_one_permission_denied(
+    monkeypatch, companies, people, expected
+):
+    # A key without the Workflows permission is refused workflows in most workspaces,
+    # so one PERMISSION_DENIED must not switch off the check for a workspace problem.
     http = RoutedHTTP(
         {
-            "/rest/metadata/objects": response([object_metadata(n) for n in names]),
-            **{f"/rest/{n}": records_response([], object_name=n) for n in names},
+            "/rest/metadata/objects": response(
+                [
+                    object_metadata("companies"),
+                    object_metadata("people"),
+                    object_metadata("workflows"),
+                ]
+            ),
+            "/rest/companies": companies,
+            "/rest/people": people,
+            "/rest/workflows": twenty_error(400, "PERMISSION_DENIED"),
         }
     )
     connector = patched_connector(monkeypatch, http)
 
-    if step == "discover":
+    with pytest.raises(expected) as exc:
         asyncio.run(connector.discover(LOG, discover_request()))
-    else:
-        asyncio.run(connector.validate(LOG, validation_request(*names)))
+    # The first failure that isn't the permission denial, in object order.
+    assert type(exc.value) is expected
+    assert "PERMISSION_DENIED" not in str(exc.value)
 
-    probed = [
-        r["url"].path
-        for r in http.requests
-        if r["url"].path != "/rest/metadata/objects"
+
+def test_discover_with_no_objects_returns_no_bindings(monkeypatch):
+    """An empty workspace discovers no bindings, without an error."""
+    http = RoutedHTTP({"/rest/metadata/objects": response([])})
+    connector = patched_connector(monkeypatch, http)
+
+    assert asyncio.run(connector.discover(LOG, discover_request())).bindings == []
+
+
+# --- Backfill: history before the cutoff ---
+
+
+def test_backfill_pages_and_resumes_an_opaque_cursor_with_timestamp_ties():
+    """Backfill passes Twenty's cursor through unchanged across tied timestamps."""
+    page_cursor = "eyJ1cGRhdGVkQXQiOiIuMDMxMTIzWiJ9+/=="
+    rows = [record(i, CURSOR - TICK) for i in range(201)]
+    http = FakeHTTP(
+        [
+            records_response(rows[:200], page_cursor, "customWidgets"),
+            records_response(rows[200:], object_name="customWidgets"),
+        ]
+    )
+
+    first = collect(
+        api.backfill_records(http, BASE_URL, "customWidgets", LOG, None, CURSOR)
+    )
+
+    assert [doc.id for doc in first[:-1]] == [row["id"] for row in rows[:200]]
+    assert first[-1] == page_cursor
+    assert len(http.requests) == 1
+
+    resumed = collect(
+        api.backfill_records(http, BASE_URL, "customWidgets", LOG, first[-1], CURSOR)
+    )
+
+    assert [doc.id for doc in resumed] == [rows[-1]["id"]]
+    expected_filter = (
+        'and(updatedAt[lt]:"2026-11-03T17:34:00.031Z",'
+        "or(deletedAt[is]:NULL,deletedAt[is]:NOT_NULL))"
+    )
+    for sent in http.requests:
+        assert sent["url"].path == "/rest/customWidgets"
+        assert sent["headers"] == api.HEADERS
+        assert sent["params"]["limit"] == 200
+        assert sent["params"]["depth"] == 0
+        assert sent["params"]["order_by"] == (
+            "updatedAt[AscNullsFirst],id[AscNullsFirst]"
+        )
+        assert sent["params"]["filter"] == expected_filter
+    assert "starting_after" not in http.requests[0]["params"]
+    assert http.requests[1]["params"]["starting_after"] == page_cursor
+    assert http.requests[1]["url"].query["starting_after"] == page_cursor
+
+
+def test_empty_backfill_finishes_without_a_cursor():
+    """An empty backfill yields nothing, not even a page cursor."""
+    http = FakeHTTP([records_response([])])
+    assert (
+        collect(api.backfill_records(http, BASE_URL, "people", LOG, None, CURSOR)) == []
+    )
+
+
+# --- Incremental: updatedAt windows up to the horizon ---
+
+
+def test_incremental_window_pagination_and_strictly_increasing_checkpoints():
+    """Page checkpoints only move to a later time; the horizon comes last."""
+    rows = [
+        record(1),
+        record(2, CURSOR + TICK),
+        record(3, CURSOR + TICK),
+        record(4, HORIZON - TICK),
     ]
-    assert sorted(probed) == sorted(f"/rest/{n}" for n in names)
-    assert http.peak == resources.PROBE_CONCURRENCY
+    http = FakeHTTP(
+        [
+            records_response(rows[:1], "page-1"),
+            records_response(rows[1:2], "page-2"),
+            records_response(rows[2:3], "page-3"),
+            records_response(rows[3:]),
+        ]
+    )
+
+    items = collect(api.fetch_records(http, BASE_URL, "people", LOG, CURSOR))
+
+    docs = [item for item in items if isinstance(item, TwentyRecord)]
+    checkpoints = [item for item in items if isinstance(item, datetime)]
+    assert [doc.id for doc in docs] == [row["id"] for row in rows]
+    assert checkpoints == [CURSOR + TICK, HORIZON]
+    assert items[2] == CURSOR + TICK
+    assert items[-1] == HORIZON
+    expected_filter = (
+        'and(updatedAt[gte]:"2026-11-03T17:34:00.031Z",'
+        'updatedAt[lt]:"2026-11-03T17:35:21.122Z",'
+        "or(deletedAt[is]:NULL,deletedAt[is]:NOT_NULL))"
+    )
+    assert [r["params"].get("starting_after") for r in http.requests] == [
+        None,
+        "page-1",
+        "page-2",
+        "page-3",
+    ]
+    for index, sent in enumerate(http.requests):
+        assert set(sent["params"]) == {"limit", "depth", "order_by", "filter"} | (
+            {"starting_after"} if index else set()
+        )
+        assert sent["params"]["filter"] == expected_filter
+        assert sent["params"]["limit"] == 200
+        assert sent["params"]["depth"] == 0
+        assert sent["params"]["order_by"] == (
+            "updatedAt[AscNullsFirst],id[AscNullsFirst]"
+        )
+        assert sent["headers"] == api.HEADERS
 
 
-def test_bounded_probes_keep_input_order():
-    async def probe(name):
-        # Later names finish first.
-        await asyncio.sleep(0.001 * (10 - int(name)))
-        return name
+def test_incremental_restart_replays_checkpoint_timestamp_without_losing_ties():
+    """A restart replays the checkpoint's millisecond, so tied rows aren't lost."""
+    rows = [record(i, CURSOR + TICK) for i in range(3)]
+    http = FakeHTTP([records_response(rows[:1], "uncommitted-next-page")])
 
-    names = [str(i) for i in range(10)]
-    assert asyncio.run(resources._gather_bounded(names, probe)) == names
+    async def stop_at_checkpoint():
+        generator = api.fetch_records(http, BASE_URL, "people", LOG, CURSOR)
+        first = await anext(generator)
+        checkpoint = await anext(generator)
+        await generator.aclose()
+        return first, checkpoint
+
+    first, checkpoint = asyncio.run(stop_at_checkpoint())
+    assert first.id == rows[0]["id"]
+    assert checkpoint == CURSOR + TICK
+
+    resumed_http = FakeHTTP([records_response(rows)])
+    resumed = collect(
+        api.fetch_records(resumed_http, BASE_URL, "people", LOG, checkpoint)
+    )
+
+    assert [doc.id for doc in resumed[:-1]] == [row["id"] for row in rows]
+    assert resumed[-1] == HORIZON
+    assert "starting_after" not in resumed_http.requests[0]["params"]
+    assert (
+        'updatedAt[gte]:"2026-11-03T17:34:00.032Z"'
+        in (resumed_http.requests[0]["params"]["filter"])
+    )
 
 
-def test_a_failing_probe_raises_itself_and_cancels_the_rest():
-    cancelled = []
+@pytest.mark.parametrize("cursor", [HORIZON, HORIZON + TICK])
+def test_incremental_returns_early_when_horizon_does_not_advance(cursor):
+    """No request is sent when the horizon hasn't passed the cursor."""
+    http = FakeHTTP([])
+    assert collect(api.fetch_records(http, BASE_URL, "people", LOG, cursor)) == []
+    assert http.requests == []
 
-    async def probe(name):
-        if name == "bad":
-            raise ValueError("boom")
-        try:
-            await asyncio.sleep(1)
-        except asyncio.CancelledError:
-            cancelled.append(name)
-            raise
+
+def test_empty_incremental_window_does_not_advance_cursor():
+    """An empty window yields no checkpoint, so the cursor stays where it was."""
+    http = FakeHTTP([records_response([])])
+    assert collect(api.fetch_records(http, BASE_URL, "people", LOG, CURSOR)) == []
+    assert len(http.requests) == 1
+
+
+def test_incremental_empty_final_page_still_checkpoints_emitted_documents():
+    """An empty last page still checkpoints the horizon after rows were emitted."""
+    http = FakeHTTP([records_response([record(1)], "next"), records_response([])])
+    items = collect(api.fetch_records(http, BASE_URL, "people", LOG, CURSOR))
+    assert isinstance(items[0], TwentyRecord)
+    assert items[1:] == [HORIZON]
+
+
+def test_incremental_rejects_a_repeated_cursor():
+    """Incremental paging fails instead of looping when Twenty repeats a cursor."""
+    http = FakeHTTP(
+        [
+            records_response([record(1)], "A"),
+            records_response([record(2)], "A"),
+        ]
+    )
+    with pytest.raises(RuntimeError, match="did not advance"):
+        collect(api.fetch_records(http, BASE_URL, "people", LOG, CURSOR))
+    assert len(http.requests) == 2
+
+
+# --- Record model: what both read paths emit ---
+
+
+@pytest.mark.parametrize("backfill", [True, False])
+def test_delete_restore_and_excluded_search_vector(backfill):
+    """Soft-deleted rows become op d, live rows op u, and searchVector is dropped."""
+    http = FakeHTTP(
+        [
+            records_response(
+                [
+                    record(1, deletedAt=timestamp(CURSOR)),
+                    record(1, CURSOR + TICK, companyId=None, customField="kept"),
+                ]
+            )
+        ]
+    )
+    generator = records_generator(http, backfill)
+    docs = [item for item in collect(generator) if isinstance(item, TwentyRecord)]
+
+    assert [doc.meta_.op for doc in docs] == ["d", "u"]
+    for doc in docs:
+        assert "searchVector" not in doc.model_dump()
+        assert "searchVector" not in doc.model_dump_json()
+    # The CDK emits documents with exclude_unset, so check that form too.
+    emitted = [
+        doc.model_dump(mode="json", by_alias=True, exclude_unset=True) for doc in docs
+    ]
+    assert emitted[0]["_meta"]["op"] == "d"
+    assert emitted[1].get("_meta", {"op": "u"})["op"] == "u"
+    restored = docs[-1].model_dump(mode="json", by_alias=True)
+    assert restored["_meta"]["op"] == "u"
+    assert restored["companyId"] is None
+    assert restored["customField"] == "kept"
+    assert restored["createdAt"] == "2020-01-01T00:00:00.000Z"
+
+
+@pytest.mark.parametrize("backfill", [True, False], ids=["backfill", "incremental"])
+@pytest.mark.parametrize("meta", [{"op": "d"}, "not an object"], ids=["delete", "bad"])
+def test_a_record_cannot_set_its_own_meta(backfill, meta):
+    # Only deletedAt marks a record deleted; a _meta in the reply is dropped.
+    http = FakeHTTP([records_response([record(1, _meta=meta)])])
+    docs = [
+        item
+        for item in collect(records_generator(http, backfill))
+        if isinstance(item, TwentyRecord)
+    ]
+
+    assert [doc.meta_.op for doc in docs] == ["u"]
+    emitted = docs[0].model_dump(mode="json", by_alias=True, exclude_unset=True)
+    assert emitted.get("_meta", {"op": "u"})["op"] == "u"
+
+
+@pytest.mark.parametrize("backfill", [True, False], ids=["backfill", "incremental"])
+def test_streamed_fractional_numbers_stay_numbers(backfill):
+    """Fractional numbers from the streaming parser are written as numbers."""
+    http = FakeHTTP(
+        [
+            records_response(
+                [
+                    record(
+                        1,
+                        score=12.75,
+                        count=3,
+                        address={"addressLat": 52.52, "addressLng": -0.1},
+                        raw={"values": [1, 2.5, "3.5"]},
+                    )
+                ]
+            )
+        ]
+    )
+    generator = records_generator(http, backfill)
+    docs = [item for item in collect(generator) if isinstance(item, TwentyRecord)]
+
+    emitted = json.loads(docs[0].model_dump_json(by_alias=True, exclude_unset=True))
+    assert emitted["score"] == 12.75
+    assert emitted["count"] == 3
+    assert emitted["address"] == {"addressLat": 52.52, "addressLng": -0.1}
+    assert emitted["raw"] == {"values": [1, 2.5, "3.5"]}
+
+
+@pytest.mark.parametrize("field", ["id", "updatedAt", "deletedAt"])
+def test_record_contract_requires_key_cursor_and_deletion_status(field):
+    """A record without id, updatedAt or deletedAt fails validation."""
+    payload = record(1)
+    del payload[field]
+    http = FakeHTTP([records_response([payload])])
+    with pytest.raises(ValidationError):
+        collect(api.fetch_records(http, BASE_URL, "people", LOG, CURSOR))
+
+
+@pytest.mark.parametrize(
+    "backfill, rows", [(False, []), (True, []), (True, [record(1)])]
+)
+def test_record_response_names_expected_and_present_keys(backfill, rows):
+    """A reply keyed by another object fails with the expected and found keys."""
+    http = FakeHTTP([records_response(rows, object_name="companies")])
+    with pytest.raises(
+        ValueError, match="Expected object key 'people'.*found keys: \\['companies'\\]"
+    ):
+        collect(records_generator(http, backfill))
+
+
+@pytest.mark.parametrize("metadata", [True, False])
+def test_a_next_page_requires_its_cursor(metadata):
+    """A page with hasNextPage but no endCursor fails, for metadata and records."""
+    payload = response([]) if metadata else records_response([record(1)])
+    payload["pageInfo"].update(hasNextPage=True, endCursor=None)
+    http = FakeHTTP([payload])
+    with pytest.raises(ValidationError, match="endCursor"):
+        if metadata:
+            collect(api.list_objects(LOG, http, BASE_URL))
+        else:
+            collect(api.backfill_records(http, BASE_URL, "people", LOG, None, HORIZON))
+
+
+@pytest.mark.parametrize("backfill", [True, False])
+def test_records_stream_before_page_completion_and_cursors_follow(backfill):
+    """Rows are yielded while the page streams, and its cursor comes after them."""
+    # Exceed the processor's input buffer so the first record arrives before EOF.
+    rows = [
+        record(1, CURSOR + TICK),
+        record(2, CURSOR + 2 * TICK, customField="x" * 200_000),
+    ]
+    http = FakeHTTP([records_response(rows, "next")])
 
     async def run():
-        with pytest.raises(ValueError, match="boom"):
-            await resources._gather_bounded(["a", "bad", "b"], probe)
-        # The other probes are stopped before the error comes back, not left running.
-        return sorted(cancelled)
+        generator = records_generator(http, backfill)
+        try:
+            first = await anext(generator)
+            assert first.id == rows[0]["id"]
+            assert http.completed_streams == 0
+            second = await anext(generator)
+            assert second.id == rows[1]["id"]
+            checkpoint = await anext(generator)
+            assert checkpoint == ("next" if backfill else CURSOR + 2 * TICK)
+            assert http.completed_streams == 1
+            assert len(http.requests) == 1
+        finally:
+            await generator.aclose()
 
-    assert asyncio.run(run()) == ["a", "b"]
+    asyncio.run(run())
+
+
+# --- Cursor checks: paging must move forward ---
 
 
 @pytest.mark.parametrize(
@@ -1200,6 +1367,7 @@ def test_a_failing_probe_raises_itself_and_cancels_the_rest():
     ids=["repeat", "cycle"],
 )
 def test_metadata_paging_stops_on_a_cursor_cycle(pages):
+    """Metadata paging fails when a cursor repeats, at once or after a cycle."""
     http = FakeHTTP(
         [response([object_metadata(name)], cursor) for name, cursor in pages]
     )
@@ -1210,6 +1378,7 @@ def test_metadata_paging_stops_on_a_cursor_cycle(pages):
 @pytest.mark.parametrize("padding", [True, False])
 @pytest.mark.parametrize("suffix", ["Z", "+00"])
 def test_backfill_rejects_a_cursor_cycle_across_calls(padding, suffix):
+    """Backfill fails when Twenty hands back an earlier cursor on a later call."""
     cursors = [
         encoded_cursor(
             {"updatedAt": f"2026-11-03T09:12:44.50047{i}{suffix}", "id": "a"}
@@ -1260,6 +1429,7 @@ def test_backfill_rejects_a_cursor_cycle_across_calls(padding, suffix):
 def test_backfill_accepts_advancing_cursor_keys(
     current_time, current_id, next_time, next_id
 ):
+    """Backfill accepts a later time, or a new id at the same time, as progress."""
     current = encoded_cursor({"updatedAt": current_time, "id": current_id})
     following = encoded_cursor({"updatedAt": next_time, "id": next_id})
     http = FakeHTTP([records_response([record(1)], following)])
@@ -1300,6 +1470,7 @@ def test_backfill_accepts_advancing_cursor_keys(
     ids=["repeat", "equal_keys", "decreasing_microseconds", "encodings"],
 )
 def test_backfill_rejects_non_advancing_cursor_keys(current, following):
+    """Backfill fails on a repeated cursor or one whose key is equal or earlier."""
     if current != "same":
         # Distinct strings exercise decoded comparisons, including both encodings.
         assert current != following
@@ -1313,6 +1484,7 @@ def test_backfill_rejects_non_advancing_cursor_keys(current, following):
 
 
 def test_decode_cursor_reads_twentys_live_format():
+    """_decode_cursor reads real cursors: unpadded, with a "+00" offset."""
     # Page 1's endCursor and page 2's startCursor from bruno/Records/backfill page.yml.
     end = "eyJ1cGRhdGVkQXQiOiIyMDI2LTEwLTI5IDA3OjQ4OjMzLjQxMzg5OCswMCIsImlkIjoiNzY0YzVjOTktMTU0Ni00OWQxLWFkMWEtZDVlZmQxOGM5NDQ3In0"
     start = "eyJ1cGRhdGVkQXQiOiIyMDI2LTEwLTI5IDA3OjQ4OjMzLjQyMjA5KzAwIiwiaWQiOiI4NGY2OWIzYy02OWM0LTQ3NzItYTBjNy01Y2U0ZWU0NWQwNTAifQ"
@@ -1349,6 +1521,7 @@ def test_decode_cursor_reads_twentys_live_format():
     ],
 )
 def test_backfill_falls_back_to_repeat_check_for_unknown_cursor_formats(opaque):
+    """A cursor that won't decode falls back to the repeat check."""
     known = encoded_cursor({"updatedAt": "2026-11-03T09:12:44.500474Z", "id": "a"})
     http = FakeHTTP(
         [
@@ -1369,200 +1542,109 @@ def test_backfill_falls_back_to_repeat_check_for_unknown_cursor_formats(opaque):
         collect(api.backfill_records(http, BASE_URL, "people", LOG, opaque, HORIZON))
 
 
-@pytest.mark.parametrize("backfill", [True, False])
-def test_records_stream_before_page_completion_and_cursors_follow(backfill):
-    # Exceed the processor's input buffer so the first record arrives before EOF.
-    rows = [
-        record(1, CURSOR + TICK),
-        record(2, CURSOR + 2 * TICK, customField="x" * 200_000),
+# --- Concurrency: bounded object probes ---
+
+
+@pytest.mark.parametrize("step", ["discover", "validate"])
+def test_object_probes_run_concurrently_up_to_the_limit(monkeypatch, step):
+    """Object probes run in parallel, never more than PROBE_CONCURRENCY at once."""
+    names = [f"object{i}" for i in range(resources.PROBE_CONCURRENCY + 2)]
+    http = RoutedHTTP(
+        {
+            "/rest/metadata/objects": response([object_metadata(n) for n in names]),
+            **{f"/rest/{n}": records_response([], object_name=n) for n in names},
+        }
+    )
+    connector = patched_connector(monkeypatch, http)
+
+    if step == "discover":
+        asyncio.run(connector.discover(LOG, discover_request()))
+    else:
+        asyncio.run(connector.validate(LOG, validation_request(*names)))
+
+    probed = [
+        r["url"].path
+        for r in http.requests
+        if r["url"].path != "/rest/metadata/objects"
     ]
-    http = FakeHTTP([records_response(rows, "next")])
+    assert sorted(probed) == sorted(f"/rest/{n}" for n in names)
+    assert http.peak == resources.PROBE_CONCURRENCY
+
+
+def test_bounded_probes_keep_input_order():
+    """_gather_bounded returns results in input order, not finish order."""
+
+    async def probe(name):
+        # Later names finish first.
+        await asyncio.sleep(0.001 * (10 - int(name)))
+        return name
+
+    names = [str(i) for i in range(10)]
+    assert asyncio.run(resources._gather_bounded(names, probe)) == names
+
+
+def test_a_failing_probe_raises_itself_and_cancels_the_rest():
+    """The first failing probe is raised as itself and the rest are cancelled."""
+    cancelled = []
+
+    async def probe(name):
+        if name == "bad":
+            raise ValueError("boom")
+        try:
+            await asyncio.sleep(1)
+        except asyncio.CancelledError:
+            cancelled.append(name)
+            raise
 
     async def run():
-        generator = records_generator(http, backfill)
-        try:
-            first = await anext(generator)
-            assert first.id == rows[0]["id"]
-            assert http.completed_streams == 0
-            second = await anext(generator)
-            assert second.id == rows[1]["id"]
-            checkpoint = await anext(generator)
-            assert checkpoint == ("next" if backfill else CURSOR + 2 * TICK)
-            assert http.completed_streams == 1
-            assert len(http.requests) == 1
-        finally:
-            await generator.aclose()
+        with pytest.raises(ValueError, match="boom"):
+            await resources._gather_bounded(["a", "bad", "b"], probe)
+        # The other probes are stopped before the error comes back, not left running.
+        return sorted(cancelled)
 
-    asyncio.run(run())
-
-
-def test_incremental_rejects_a_repeated_cursor():
-    http = FakeHTTP(
-        [
-            records_response([record(1)], "A"),
-            records_response([record(2)], "A"),
-        ]
-    )
-    with pytest.raises(RuntimeError, match="did not advance"):
-        collect(api.fetch_records(http, BASE_URL, "people", LOG, CURSOR))
-    assert len(http.requests) == 2
-
-
-def test_open_fails_when_every_bound_object_is_gone():
-    http = FakeHTTP([response([object_metadata("companies")])])
-    bindings = [
-        CaptureBinding[ResourceConfig](
-            resourceConfig=ResourceConfig(name="customWidgets"),
-            resourcePath=["customWidgets"],
-            stateKey="customWidgets",
-        )
-    ]
-    with pytest.raises(RuntimeError, match="None of the capture's bound objects"):
-        asyncio.run(resources.enabled_resources(LOG, http, config(), bindings))
-
-
-@pytest.mark.parametrize(
-    "companies, people, expected",
-    [
-        (response({"records": []}), response({"records": []}), ValueError),
-        (
-            twenty_error(400, "BAD_REQUEST"),
-            twenty_error(400, "BAD_REQUEST"),
-            HTTPError,
-        ),
-        (response({"records": []}), twenty_error(404, "NOT_FOUND"), ValueError),
-    ],
-    ids=["invalid-response", "400", "mixed"],
-)
-def test_discover_fails_when_no_object_is_readable_even_with_one_permission_denied(
-    monkeypatch, companies, people, expected
-):
-    # A key without the Workflows permission is refused workflows in most workspaces,
-    # so one PERMISSION_DENIED must not switch off the check for a workspace problem.
-    http = RoutedHTTP(
-        {
-            "/rest/metadata/objects": response(
-                [
-                    object_metadata("companies"),
-                    object_metadata("people"),
-                    object_metadata("workflows"),
-                ]
-            ),
-            "/rest/companies": companies,
-            "/rest/people": people,
-            "/rest/workflows": twenty_error(400, "PERMISSION_DENIED"),
-        }
-    )
-    connector = patched_connector(monkeypatch, http)
-
-    with pytest.raises(expected) as exc:
-        asyncio.run(connector.discover(LOG, discover_request()))
-    # The first failure that isn't the permission denial, in object order.
-    assert type(exc.value) is expected
-    assert "PERMISSION_DENIED" not in str(exc.value)
-
-
-def test_discover_with_no_objects_returns_no_bindings(monkeypatch):
-    http = RoutedHTTP({"/rest/metadata/objects": response([])})
-    connector = patched_connector(monkeypatch, http)
-
-    assert asyncio.run(connector.discover(LOG, discover_request())).bindings == []
-
-
-def key_request_info(path="rest/metadata/objects"):
-    url = URL(f"{BASE_URL}{path}")
-    headers = CIMultiDictProxy(
-        CIMultiDict({"Authorization": f"Bearer {config().credentials.access_token}"})
-    )
-    return RequestInfo(url, "GET", headers, url)
-
-
-def test_an_unparseable_reply_is_not_reported_as_an_http_status():
-    # aiohttp reports a reply it can't parse as a ClientResponseError with its
-    # parser's code 400; Twenty never sent that status.
-    error = ClientResponseError(
-        key_request_info(),
-        (),
-        status=400,
-        message="Bad status line:\n  Expected HTTP/:\n\n  b'SSH-2.0-OpenSSH_9.6'\n  ^",
-    )
-
-    with pytest.raises(ConnectorValidationError) as exc:
-        asyncio.run(resources.validate_credentials(LOG, FakeHTTP([error]), config()))
-
-    assert "HTTP 400" not in exc.value.errors[0]
-    assert "SSH" not in exc.value.errors[0]
-    assert config().credentials.access_token not in exc.value.errors[0]
-
-
-def test_a_connect_timeout_points_at_the_base_url():
-    # What aiohttp raises when a wrong host or port never answers.
-    error = ConnectionTimeoutError(
-        f"Connection timeout to host {BASE_URL}rest/metadata/objects?limit=1"
-    )
-
-    with pytest.raises(ConnectorValidationError) as exc:
-        asyncio.run(resources.validate_credentials(LOG, FakeHTTP([error]), config()))
-
-    assert "confirm the base URL" in exc.value.errors[0]
-
-
-@pytest.mark.parametrize(
-    "error",
-    [ServerDisconnectedError(), ClientOSError(104, "Connection reset by peer")],
-    ids=["server-disconnected", "connection-reset"],
-)
-def test_a_dropped_connection_does_not_blame_the_base_url(error):
-    with pytest.raises(ConnectorValidationError) as exc:
-        asyncio.run(resources.validate_credentials(LOG, FakeHTTP([error]), config()))
-
-    assert "confirm the base URL" not in exc.value.errors[0]
-    assert "Please try again" in exc.value.errors[0]
-    assert exc.value.errors[0].endswith(type(error).__name__)
-
-
-def discover_failure_log(monkeypatch, error):
-    """Runs discover with one probe failing and returns what the CDK would log."""
-    http = RoutedHTTP(
-        {
-            "/rest/metadata/objects": response(
-                [object_metadata("opportunities"), object_metadata("people")]
-            ),
-            "/rest/opportunities": error,
-            "/rest/people": records_response([], object_name="people"),
-        }
-    )
-    connector = patched_connector(monkeypatch, http)
-    with pytest.raises(type(error)) as exc:
-        asyncio.run(connector.discover(LOG, discover_request()))
-    # The CDK logs an unhandled error with traceback.format_exception, which also
-    # prints the error's context.
-    return "".join(traceback.format_exception(exc.value))
+    assert asyncio.run(run()) == ["a", "b"]
 
 
 def test_a_failing_probe_is_logged_without_the_task_group(monkeypatch):
+    """A failing discovery probe is logged without the ExceptionGroup around it."""
     log = discover_failure_log(monkeypatch, twenty_error(401, "UNAUTHENTICATED"))
 
     assert "ExceptionGroup" not in log
 
 
-def echoed_key_error(status=403):
-    """An error body that repeats the Authorization header, as some proxies do."""
-    body = json.dumps(
-        {
-            "message": "Authorization header requires 'Credential' parameter. "
-            f"Authorization=Bearer {config().credentials.access_token}"
-        }
-    ).encode()
-    return HTTPError(
-        f"Encountered HTTP error status {status} which cannot be retried.\nURL: {BASE_URL}rest/people\nResponse:\n{body.decode()}",
-        status,
-        body,
+# --- Key redaction: the API key never reaches errors or logs ---
+
+
+def test_connection_errors_never_show_the_api_key(monkeypatch):
+    """A connection error's repr holds the key, so messages use its class name."""
+    key = config().credentials.access_token
+    assert key in repr(redirect_error())
+
+    with pytest.raises(ConnectorValidationError) as exc:
+        asyncio.run(
+            resources.validate_credentials(LOG, FakeHTTP([redirect_error()]), config())
+        )
+    assert exc.value.errors[0].endswith("\n\nTooManyRedirects")
+    assert key not in exc.value.errors[0]
+
+    http = FakeHTTP(
+        [
+            response([object_metadata("people")]),
+            response([object_metadata("people")]),
+            redirect_error(),
+        ]
     )
+    connector = patched_connector(monkeypatch, http)
+    with pytest.raises(ConnectorValidationError) as exc:
+        asyncio.run(connector.validate(LOG, validation_request("people")))
+    assert exc.value.errors == [
+        "Object 'people': Connection failed while reading it. TooManyRedirects"
+    ]
 
 
 @pytest.mark.parametrize("step", ["credentials", "validate", "discover"])
 def test_error_messages_never_show_a_key_the_server_echoes(monkeypatch, caplog, step):
+    """Credential, validate and discover messages never show an echoed key."""
     key = config().credentials.access_token
     metadata = response([object_metadata("opportunities"), object_metadata("people")])
 
@@ -1602,6 +1684,7 @@ def test_error_messages_never_show_a_key_the_server_echoes(monkeypatch, caplog, 
 
 @pytest.mark.parametrize("status", [401, 400, 500])
 def test_a_discover_failure_never_shows_a_key_the_server_echoes(monkeypatch, status):
+    """A failed discover's traceback never shows a key the server echoed."""
     # 401 and 500 fail discovery outright; a 400 on every object fails it as a
     # workspace problem.
     http = RoutedHTTP(
@@ -1622,6 +1705,7 @@ def test_a_discover_failure_never_shows_a_key_the_server_echoes(monkeypatch, sta
 
 @pytest.mark.parametrize("status", [401, 403, 404, 400])
 def test_a_validation_error_chain_never_shows_a_key_the_server_echoes(status):
+    """A validation error's traceback, with cause and context, hides the key."""
     with pytest.raises(ConnectorValidationError) as exc:
         asyncio.run(
             resources.validate_credentials(
@@ -1638,13 +1722,16 @@ def test_a_validation_error_chain_never_shows_a_key_the_server_echoes(status):
 
 @pytest.mark.parametrize("backfill", [True, False], ids=["backfill", "incremental"])
 def test_a_capture_error_never_shows_a_key_the_server_echoes(backfill):
+    """A backfill or incremental read error never shows an echoed key."""
     http = FakeHTTP([echoed_key_error(400)])
     if backfill:
-        records = resources._backfill_records(
+        records = resources._redacted_backfill_records(
             http, config(), "people", LOG, None, HORIZON
         )
     else:
-        records = resources._fetch_records(http, config(), "people", LOG, CURSOR)
+        records = resources._redacted_fetch_records(
+            http, config(), "people", LOG, CURSOR
+        )
 
     with pytest.raises(HTTPError) as exc:
         collect(records)
@@ -1656,6 +1743,7 @@ def test_a_capture_error_never_shows_a_key_the_server_echoes(backfill):
 
 
 def test_opening_a_capture_never_shows_a_key_the_server_echoes():
+    """An open that fails on metadata never shows an echoed key."""
     with pytest.raises(HTTPError) as exc:
         asyncio.run(
             resources.enabled_resources(

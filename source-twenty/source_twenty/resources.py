@@ -24,6 +24,7 @@ from .api import (
     capture_horizon,
     fetch_records,
     list_objects,
+    metadata_url,
     probe_object,
     validation_should_retry,
 )
@@ -31,7 +32,6 @@ from .models import (
     EndpointConfig,
     ErrorResponse,
     MetadataResponse,
-    ObjectMetadata,
     ResourceConfig,
     TwentyRecord,
 )
@@ -114,7 +114,7 @@ async def validate_credentials(log: Logger, http: HTTPMixin, config: EndpointCon
     Validates that the API key works against the configured Twenty server.
     """
     _set_token_source(http, config)
-    url = f"{config.base_url.rstrip('/')}{ObjectMetadata.PATH}"
+    url = metadata_url(config.base_url)
 
     try:
         MetadataResponse.model_validate_json(
@@ -158,7 +158,8 @@ async def validate_credentials(log: Logger, http: HTTPMixin, config: EndpointCon
 
 
 def _permission_denied(err: HTTPError) -> bool:
-    # Twenty answers 400 PERMISSION_DENIED when a role can't read an object.
+    # Twenty answers 400 PERMISSION_DENIED when a role can't read an object; a role
+    # missing a flag such as Workflows got the same body with 400 or 403.
     if err.code not in (400, 403) or err.body is None:
         return False
     try:
@@ -285,7 +286,7 @@ async def _redacted[T](
         raise _redacted_error(err, config) from None
 
 
-def _backfill_records(
+def _redacted_backfill_records(
     http: HTTPMixin,
     config: EndpointConfig,
     object_name: str,
@@ -298,7 +299,7 @@ def _backfill_records(
     )
 
 
-def _fetch_records(
+def _redacted_fetch_records(
     http: HTTPMixin,
     config: EndpointConfig,
     object_name: str,
@@ -338,8 +339,12 @@ def records_resource(
             binding_index,
             state,
             task,
-            fetch_page=functools.partial(_backfill_records, http, config, object_name),
-            fetch_changes=functools.partial(_fetch_records, http, config, object_name),
+            fetch_page=functools.partial(
+                _redacted_backfill_records, http, config, object_name
+            ),
+            fetch_changes=functools.partial(
+                _redacted_fetch_records, http, config, object_name
+            ),
         )
 
     return common.Resource(
