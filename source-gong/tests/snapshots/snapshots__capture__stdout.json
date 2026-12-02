@@ -1109,6 +1109,108 @@
     }
   ],
   [
+    "acmeCo/scorecards",
+    {
+      "_meta": {
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "answeredScorecardId": 6931518882539974840,
+      "answers": [
+        {
+          "answerText": "The team member did not engage in any two-way conversation, which meant there was no opportunity to understand the customer's business, identify pain points, connect problems to business impact, ask open-ended questions, or identify the decision process. Additionally, no clear and actionable next steps were defined with ownership and timing, as there was no prospect to interact with for these crucial sales activities.",
+          "isOverall": false,
+          "notApplicable": false,
+          "questionId": "190140606896333955",
+          "questionRevisionId": "1241807234865461760",
+          "score": null,
+          "selectedOptions": null
+        },
+        {
+          "answerText": "The transcript is a monologue by the team member, and no prospect was present. As no problems were identified, the team member could not connect any problems to business impact or consequences.",
+          "isOverall": false,
+          "notApplicable": true,
+          "questionId": "245333955930326169",
+          "questionRevisionId": "4680479293241477909",
+          "score": null,
+          "selectedOptions": null
+        },
+        {
+          "answerText": "The transcript is a monologue, and there was no prospect present during the call. Therefore, the team member did not have the opportunity to identify any pain points or current challenges of a prospect.",
+          "isOverall": false,
+          "notApplicable": false,
+          "questionId": "638759739501417620",
+          "questionRevisionId": "5891307062426449750",
+          "score": null,
+          "selectedOptions": null
+        },
+        {
+          "answerText": "The transcript indicates a monologue by the team member with a 100% talk ratio, meaning no other participant spoke. As such, the team member did not ask any questions, open-ended or otherwise, to a prospect.",
+          "isOverall": false,
+          "notApplicable": true,
+          "questionId": "1723781937606562914",
+          "questionRevisionId": "7806745554733927597",
+          "score": null,
+          "selectedOptions": null
+        },
+        {
+          "answerText": "The transcript consists of a monologue by the team member, which appears to be a literary reading. There was no interaction with a prospect, and consequently, no opportunity for the team member to demonstrate an understanding of any prospect's business, goals, or operating context.",
+          "isOverall": false,
+          "notApplicable": true,
+          "questionId": "3958478970626784536",
+          "questionRevisionId": "4054703307027216225",
+          "score": null,
+          "selectedOptions": null
+        },
+        {
+          "answerText": "The call transcript is a monologue by the team member, with no prospect interaction. Therefore, no next steps, ownership, or timing could be defined or mutually acknowledged with a prospect.",
+          "isOverall": false,
+          "notApplicable": false,
+          "questionId": "4444325794356053101",
+          "questionRevisionId": "8941572868935127141",
+          "score": 0,
+          "selectedOptions": null
+        },
+        {
+          "answerText": "The transcript is a monologue by the team member, and no prospect was present. Consequently, there was no discussion about decision processes, stakeholders, approval steps, or timelines.",
+          "isOverall": false,
+          "notApplicable": false,
+          "questionId": "4739217131237266817",
+          "questionRevisionId": "1917626410700158293",
+          "score": null,
+          "selectedOptions": null
+        },
+        {
+          "answerText": null,
+          "isOverall": true,
+          "notApplicable": false,
+          "questionId": "7099900930941536391",
+          "questionRevisionId": "2864748300809329462",
+          "score": 1,
+          "selectedOptions": null
+        },
+        {
+          "answerText": "Based on the provided transcript, the team member delivered a lengthy and descriptive monologue that appears to be a literary reading. The team member maintained a continuous narrative for the entire duration of the call, as indicated by the 100% talk ratio and the 12 minutes 46 seconds longest monologue metric.",
+          "isOverall": false,
+          "notApplicable": false,
+          "questionId": "7940141605666430215",
+          "questionRevisionId": "8850491118552831554",
+          "score": null,
+          "selectedOptions": null
+        }
+      ],
+      "callId": "7022652889306584427",
+      "callStartTime": "2026-08-28T08:00:00-07:00",
+      "editorUserId": null,
+      "reviewMethod": "AUTOMATIC",
+      "reviewTime": "2026-09-02T02:18:09.96087-07:00",
+      "reviewedUserId": "4164091100197006958",
+      "reviewerUserId": null,
+      "scorecardId": "6617040866921841803",
+      "scorecardName": "Discovery and qualification",
+      "visibilityType": "PUBLIC"
+    }
+  ],
+  [
     "acmeCo/users",
     {
       "_meta": {
