@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-02
+
+### Fixed
+- Materializing into a table with a single key field no longer fails on ClickHouse 26.5 and later.
+
 ## 2026-11-30
 
 ### Changed

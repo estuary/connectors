@@ -138,7 +138,7 @@ func parseSortingKey(sortingKey string) (plainCols []string, allPlain bool) {
 	var out = make([]string, 0, len(cols))
 	allPlain = true
 	for _, col := range cols {
-		col = strings.TrimSpace(col)
+		col = unwrapParens(strings.TrimSpace(col))
 		if strings.HasPrefix(col, "`") && strings.HasSuffix(col, "`") && len(col) > 1 {
 			// Real key columns have names like `Contract Code`, which no
 			// unquoted comparison against a Flow field would match.
@@ -150,6 +150,40 @@ func parseSortingKey(sortingKey string) (plainCols []string, allPlain bool) {
 		out = append(out, col)
 	}
 	return out, allPlain
+}
+
+// unwrapParens strips parentheses that enclose a whole term without making it
+// a tuple. ClickHouse 26.5 and later render ORDER BY (id) as "(id)" and ORDER
+// BY ((a), b) as "(a), b", where older servers drop the parentheses.
+func unwrapParens(term string) string {
+	for strings.HasPrefix(term, "(") {
+		var depth, closed = 0, -1
+		var quoted bool
+	scan:
+		for i := 0; i < len(term); i++ {
+			switch c := term[i]; {
+			case quoted && c == '\\':
+				i++
+			case c == '`':
+				quoted = !quoted
+			case quoted:
+			case c == '(':
+				depth++
+			case c == ')':
+				if depth--; depth == 0 {
+					closed = i
+					break scan
+				}
+			case c == ',' && depth == 1:
+				return term
+			}
+		}
+		if closed != len(term)-1 {
+			return term
+		}
+		term = strings.TrimSpace(term[1:closed])
+	}
+	return term
 }
 
 var identifierEscapes = map[byte]byte{'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t', '0': 0}
