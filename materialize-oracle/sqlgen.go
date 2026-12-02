@@ -19,13 +19,11 @@ const (
 	// Keys are a VARCHAR2 of this many characters, which always fits in 4000
 	// bytes, at up to 4 bytes per AL32UTF8 character. A field's maxLength
 	// doesn't size the column, since a key column isn't migrated when it grows.
+	//
+	// Before 23ai, a primary key's declared column lengths must fit an index
+	// entry: 6398 bytes with 8 KB blocks (ORA-01450). One string key fits, and
+	// the keys of a table with more need a DDL field config to size them.
 	keyVarcharChars = 1000
-
-	// keyVarcharCharsNoNative is keyVarcharChars before 23ai, which checks
-	// that a primary key's declared column lengths fit an index entry: 6398
-	// bytes with 8 KB blocks (ORA-01450). At 2000 bytes each, three string keys
-	// fit, or two and a binary one.
-	keyVarcharCharsNoNative = 500
 
 	timestampFormat   = `YYYY-MM-DD"T"HH24:MI:SS.FF9TZH:TZM`
 	goTimestampFormat = "2006-01-02T15:04:05.000000000-07:00"
@@ -161,11 +159,7 @@ func newOracleDialect(defaultSchema string, maxStringBytes int, majorVersion int
 	jsonMapping := sql.MapStatic("CLOB", sql.UsingConverter(sql.ToJsonString))
 	floatMapping := sql.MapStatic("BINARY_DOUBLE", sql.UsingConverter(floatConverter))
 
-	keyChars := keyVarcharChars
-	if !native {
-		keyChars = keyVarcharCharsNoNative
-	}
-	stringKey := mapVarchar(keyChars)
+	stringKey := mapVarchar(keyVarcharChars)
 	stringValue := sql.MapPrimaryKey(stringKey, mapText(maxStringBytes, nil))
 	numberAsText := mapText(maxStringBytes, sql.ToStr)
 

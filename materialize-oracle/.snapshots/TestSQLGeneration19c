@@ -32,7 +32,7 @@ CREATE TABLE key_value (
 
 --- Begin delta_updates createTargetTable ---
 CREATE TABLE delta_updates (
-	theKey VARCHAR2(500 CHAR),
+	theKey VARCHAR2(1000 CHAR),
 	aValue NUMBER(38,0),
 	flow_published_at TIMESTAMP(9) WITH TIME ZONE NOT NULL
 )--- End delta_updates createTargetTable ---
@@ -44,7 +44,7 @@ CREATE PRIVATE TEMPORARY TABLE "ORA$PTT_FLOW_LOAD_0" (key1 NUMBER(38,0), key2 NU
 
 --- Begin delta_updates createLoadTable ---
 
-CREATE PRIVATE TEMPORARY TABLE "ORA$PTT_FLOW_LOAD_1" (theKey VARCHAR2(500 CHAR)) ON COMMIT PRESERVE DEFINITION
+CREATE PRIVATE TEMPORARY TABLE "ORA$PTT_FLOW_LOAD_1" (theKey VARCHAR2(1000 CHAR)) ON COMMIT PRESERVE DEFINITION
 --- End delta_updates createLoadTable ---
 
 --- Begin key_value loadInsert ---
