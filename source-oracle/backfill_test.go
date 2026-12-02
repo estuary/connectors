@@ -92,6 +92,19 @@ func TestKeylessBackfillChunkSize(t *testing.T) {
 	})
 }
 
+// TestKeylessBackfillEmptyTable checks that a keyless backfill of an empty table
+// completes, and that rows inserted afterward are captured through replication.
+func TestKeylessBackfillEmptyTable(t *testing.T) {
+	var tb, ctx = oracleTestBackend(t), context.Background()
+	var uniqueID = "62071385"
+	var tableName = tb.CreateTable(ctx, t, uniqueID, "(id INTEGER, data VARCHAR(2000))")
+	var cs = tb.CaptureSpec(ctx, t, regexp.MustCompile(uniqueID))
+
+	t.Run("init", func(t *testing.T) { tests.VerifiedCapture(ctx, t, cs) })
+	tb.Insert(ctx, t, tableName, [][]any{{1, "one"}, {2, "two"}})
+	t.Run("main", func(t *testing.T) { tests.VerifiedCapture(ctx, t, cs) })
+}
+
 func setKeylessChunkMiB(t *testing.T, mib int) {
 	var prev = keylessBackfillChunkMiB
 	keylessBackfillChunkMiB = mib
