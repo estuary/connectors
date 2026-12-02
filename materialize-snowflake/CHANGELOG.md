@@ -1,5 +1,12 @@
 # materialize-snowflake
 
+## 2026-12-02
+
+### Changed
+- Two tasks may now stream into one table with high-performance Snowpipe
+  Streaming. A binding no longer fails because channels of another task, or of
+  a task that was deleted or renamed, stand on its table.
+
 ## 2026-12-01
 
 ### Changed
