@@ -723,6 +723,7 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	d.be.FinishedEvaluatingLoads()
 
 	for rows.Next() {
+		// pgx returns from Query before the results begin to arrive.
 		trace.Executed()
 		var binding int
 		var document json.RawMessage

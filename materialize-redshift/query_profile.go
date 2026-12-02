@@ -78,119 +78,123 @@ func (h *queryHistory) Fetch(ctx context.Context, ids []string) (map[string]log.
 			return nil, fmt.Errorf("query id %q: %w", id, err)
 		}
 	}
-	var in = strings.Join(placeholders, ", ")
 
-	rows, err := conn.Query(ctx, fmt.Sprintf(`
-SELECT query_id, TRIM(status), elapsed_time, queue_time, execution_time, compile_time,
-	planning_time, lock_wait_time, returned_rows, returned_bytes, result_cache_hit, TRIM(compute_type)
-FROM sys_query_history
-WHERE query_id IN (%s) AND TRIM(status) IN ('success', 'failed', 'canceled')`, in), args...)
-	if err != nil {
-		return nil, historyErr("querying history", err)
+	// each runs a query of a system view for the IDs, and calls row with
+	// each of its rows scanned into dest.
+	var each = func(view, query string, dest []any, row func()) error {
+		rows, err := conn.Query(ctx, fmt.Sprintf(query, strings.Join(placeholders, ", ")), args...)
+		if err != nil {
+			return historyErr("querying "+view, err)
+		}
+		if _, err := pgx.ForEachRow(rows, dest, func() error { row(); return nil }); err != nil {
+			return historyErr("reading "+view, err)
+		}
+		return nil
 	}
+
 	var out = make(map[string]log.Fields)
 	var id int64
 	var status, computeType string
 	var elapsed, queue, execution, compile, planning, lockWait, returnedRows, returnedBytes *int64
 	var cacheHit *bool
-	if _, err := pgx.ForEachRow(rows, []any{&id, &status, &elapsed, &queue, &execution, &compile,
-		&planning, &lockWait, &returnedRows, &returnedBytes, &cacheHit, &computeType}, func() error {
-		var fields = log.Fields{
-			"status":        status,
-			"totalMs":       micros(elapsed),
-			"executionMs":   micros(execution),
-			"compilationMs": micros(compile),
-			"planningMs":    micros(planning),
-			"rowsProduced":  deref(returnedRows),
-			"bytesProduced": deref(returnedBytes),
-		}
-		if queued := micros(queue); queued > 0 {
-			fields["queuedMs"] = queued
-		}
-		if blocked := micros(lockWait); blocked > 0 {
-			fields["blockedMs"] = blocked
-		}
-		if cacheHit != nil && *cacheHit {
-			fields["resultCacheHit"] = true
-		}
-		// A query not on the primary compute ran on concurrency scaling.
-		if computeType != "" && computeType != "primary" {
-			fields["computeType"] = computeType
-		}
-		out[strconv.FormatInt(id, 10)] = fields
-		return nil
-	}); err != nil {
-		return nil, historyErr("reading history", err)
-	} else if len(out) == 0 {
-		return out, nil
+	if err := each("history", `
+SELECT query_id, TRIM(status), elapsed_time, queue_time, execution_time, compile_time,
+	planning_time, lock_wait_time, returned_rows, returned_bytes, result_cache_hit, TRIM(compute_type)
+FROM sys_query_history
+WHERE query_id IN (%s) AND TRIM(status) IN ('success', 'failed', 'canceled')`,
+		[]any{&id, &status, &elapsed, &queue, &execution, &compile, &planning, &lockWait, &returnedRows, &returnedBytes, &cacheHit, &computeType},
+		func() {
+			var fields = log.Fields{
+				"status":        status,
+				"totalMs":       micros(elapsed),
+				"executionMs":   micros(execution),
+				"compilationMs": micros(compile),
+				"planningMs":    micros(planning),
+				"rowsProduced":  deref(returnedRows),
+				"bytesProduced": deref(returnedBytes),
+			}
+			if queued := micros(queue); queued > 0 {
+				fields["queuedMs"] = queued
+			}
+			if blocked := micros(lockWait); blocked > 0 {
+				fields["blockedMs"] = blocked
+			}
+			if cacheHit != nil && *cacheHit {
+				fields["resultCacheHit"] = true
+			}
+			// A query not on the primary compute ran on concurrency scaling.
+			if computeType != "" && computeType != "primary" {
+				fields["computeType"] = computeType
+			}
+			out[strconv.FormatInt(id, 10)] = fields
+		},
+	); err != nil || len(out) == 0 {
+		return out, err
 	}
+
+	// The views below also list queries whose history isn't final yet.
+	var final = func() log.Fields { return out[strconv.FormatInt(id, 10)] }
 
 	// Each step's scan reads rows and blocks of a table, and its other
 	// operators may spill to disk.
-	rows, err = conn.Query(ctx, fmt.Sprintf(`
+	var rowsScanned, blocksRead, localReadIO, remoteReadIO, spilledLocal, spilledRemote *int64
+	if err := each("query detail", `
 SELECT query_id,
 	SUM(CASE WHEN TRIM(step_name) = 'scan' THEN input_rows ELSE 0 END),
 	SUM(blocks_read), SUM(local_read_io), SUM(remote_read_io),
 	SUM(spilled_block_local_disk), SUM(spilled_block_remote_disk)
 FROM sys_query_detail
 WHERE query_id IN (%s) AND TRIM(metrics_level) = 'step'
-GROUP BY query_id`, in), args...)
-	if err != nil {
-		return nil, historyErr("querying query detail", err)
-	}
-	var rowsScanned, blocksRead, localReadIO, remoteReadIO, spilledLocal, spilledRemote *int64
-	if _, err := pgx.ForEachRow(rows, []any{&id, &rowsScanned, &blocksRead, &localReadIO, &remoteReadIO, &spilledLocal, &spilledRemote}, func() error {
-		if fields := out[strconv.FormatInt(id, 10)]; fields != nil {
-			fields["rowsScanned"] = deref(rowsScanned)
-			fields["blocksRead"] = deref(blocksRead)
-			fields["localReadIO"] = deref(localReadIO)
-			fields["remoteReadIO"] = deref(remoteReadIO)
-			fields["spillLocalBlocks"] = deref(spilledLocal)
-			fields["spillRemoteBlocks"] = deref(spilledRemote)
-		}
-		return nil
-	}); err != nil {
-		return nil, historyErr("reading query detail", err)
+GROUP BY query_id`,
+		[]any{&id, &rowsScanned, &blocksRead, &localReadIO, &remoteReadIO, &spilledLocal, &spilledRemote},
+		func() {
+			if fields := final(); fields != nil {
+				fields["rowsScanned"] = deref(rowsScanned)
+				fields["blocksRead"] = deref(blocksRead)
+				fields["localReadIO"] = deref(localReadIO)
+				fields["remoteReadIO"] = deref(remoteReadIO)
+				fields["spillLocalBlocks"] = deref(spilledLocal)
+				fields["spillRemoteBlocks"] = deref(spilledRemote)
+			}
+		},
+	); err != nil {
+		return nil, err
 	}
 
 	// Alerts flag what the planner or executor found wrong with a step, such
 	// as missing statistics or a nested loop join.
-	rows, err = conn.Query(ctx, fmt.Sprintf(`
-SELECT DISTINCT query_id, TRIM(alert) FROM sys_query_detail
-WHERE query_id IN (%s) AND TRIM(alert) <> ''`, in), args...)
-	if err != nil {
-		return nil, historyErr("querying query alerts", err)
-	}
 	var alert string
-	if _, err := pgx.ForEachRow(rows, []any{&id, &alert}, func() error {
-		if fields := out[strconv.FormatInt(id, 10)]; fields != nil {
-			alerts, _ := fields["alerts"].([]string)
-			fields["alerts"] = append(alerts, alert)
-		}
-		return nil
-	}); err != nil {
-		return nil, historyErr("reading query alerts", err)
+	if err := each("query alerts", `
+SELECT DISTINCT query_id, TRIM(alert) FROM sys_query_detail
+WHERE query_id IN (%s) AND TRIM(alert) <> ''`,
+		[]any{&id, &alert},
+		func() {
+			if fields := final(); fields != nil {
+				alerts, _ := fields["alerts"].([]string)
+				fields["alerts"] = append(alerts, alert)
+			}
+		},
+	); err != nil {
+		return nil, err
 	}
 
-	rows, err = conn.Query(ctx, fmt.Sprintf(`
+	var loadedRows, loadedBytes, sourceFiles, sourceFileBytes *int64
+	if err := each("load history", `
 SELECT query_id, SUM(loaded_rows), SUM(loaded_bytes), SUM(source_file_count), SUM(source_file_bytes)
 FROM sys_load_history
 WHERE query_id IN (%s)
-GROUP BY query_id`, in), args...)
-	if err != nil {
-		return nil, historyErr("querying load history", err)
-	}
-	var loadedRows, loadedBytes, sourceFiles, sourceFileBytes *int64
-	if _, err := pgx.ForEachRow(rows, []any{&id, &loadedRows, &loadedBytes, &sourceFiles, &sourceFileBytes}, func() error {
-		if fields := out[strconv.FormatInt(id, 10)]; fields != nil {
-			fields["loadedRows"] = deref(loadedRows)
-			fields["loadedBytes"] = deref(loadedBytes)
-			fields["sourceFiles"] = deref(sourceFiles)
-			fields["sourceFileBytes"] = deref(sourceFileBytes)
-		}
-		return nil
-	}); err != nil {
-		return nil, historyErr("reading load history", err)
+GROUP BY query_id`,
+		[]any{&id, &loadedRows, &loadedBytes, &sourceFiles, &sourceFileBytes},
+		func() {
+			if fields := final(); fields != nil {
+				fields["loadedRows"] = deref(loadedRows)
+				fields["loadedBytes"] = deref(loadedBytes)
+				fields["sourceFiles"] = deref(sourceFiles)
+				fields["sourceFileBytes"] = deref(sourceFileBytes)
+			}
+		},
+	); err != nil {
+		return nil, err
 	}
 
 	return out, nil
@@ -225,22 +229,9 @@ func newTableContext(uri string, locations []sql.InfoTableLocation) boilerplate.
 		}
 		defer conn.Close(ctx)
 
-		var out = make(log.Fields)
-		var errs []error
-
-		table, err := describeTable(ctx, conn, locations[binding])
-		if len(table) > 0 {
-			out["table"] = table
-		}
-		errs = append(errs, err)
-
-		warehouse, err := describeWarehouse(ctx, conn)
-		if len(warehouse) > 0 {
-			out["warehouse"] = warehouse
-		}
-		errs = append(errs, err)
-
-		return out, errors.Join(errs...)
+		table, tableErr := describeTable(ctx, conn, locations[binding])
+		warehouse, warehouseErr := describeWarehouse(ctx, conn)
+		return boilerplate.TableContextFields(table, warehouse), errors.Join(tableErr, warehouseErr)
 	}
 }
 

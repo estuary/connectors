@@ -1,5 +1,14 @@
 # materialize-redshift
 
+## 2026-12-02
+
+### Added
+- Load and commit queries that run for at least five seconds are logged as
+  `query profile` lines with the metrics Redshift records of them, such as
+  queue, lock wait, compile and execution time, rows and blocks scanned and
+  the rows a COPY loaded, and each table's distribution, sort key, size and
+  statistics on its first slow query.
+
 ## 2026-11-30
 
 ### Changed
