@@ -5,7 +5,7 @@ version: 'v0.0.3'
 workflows:
     '.github/workflows/classify-changes.yaml':
         - 'actions/checkout@v4.4.0'
-        - 'actions/setup-go@v5.6.0'
+        - 'actions/setup-go@v7.1.0'
     '.github/workflows/cloud-cas.yaml':
         - 'actions/checkout@v4.4.0'
         - 'peter-evans/create-pull-request@v7.0.11'
@@ -32,6 +32,7 @@ workflows:
         - 'actions/checkout@v4.4.0'
         - 'actions/download-artifact@v4.3.0'
         - 'actions/setup-go@v5.6.0'
+        - 'actions/setup-go@v7.1.0'
         - 'actions/upload-artifact@v4.6.2'
         - 'aquasecurity/setup-trivy@v0.3.1'
         - 'docker/build-push-action@v6.19.2'
@@ -114,6 +115,11 @@ dependencies:
     'actions/setup-go@v5.6.0':
         ref: 'v5.6.0'
         commit: 'sha1-40f1582b2485089dde7abd97c1529aa768e1baff'
+        owner_id: 44036562
+        repo_id: 192624594
+    'actions/setup-go@v7.1.0':
+        ref: 'v7.1.0'
+        commit: 'sha1-d8cbb8045d7f43706b9177cceb36c1f91a6644d5'
         owner_id: 44036562
         repo_id: 192624594
     'actions/setup-node@v4.4.0':
