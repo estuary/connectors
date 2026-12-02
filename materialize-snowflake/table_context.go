@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
@@ -18,32 +19,15 @@ import (
 func newTableContext(db *stdsql.DB, bindings []*binding) boilerplate.TableContext {
 	return func(ctx context.Context, binding int) (log.Fields, error) {
 		var b = bindings[binding]
-		var errs []error
-		var read = func(into map[string]any, fields log.Fields, err error) {
-			for k, v := range fields {
-				into[k] = v
-			}
-			errs = append(errs, err)
-		}
+		var table = make(log.Fields)
 
-		var table = make(map[string]any)
-		fields, err := describeTable(ctx, db, b)
-		read(table, fields, err)
-		fields, err = describeKeyClustering(ctx, db, b)
-		read(table, fields, err)
+		info, infoErr := describeTable(ctx, db, b)
+		maps.Copy(table, info)
+		clustering, clusteringErr := describeKeyClustering(ctx, db, b)
+		maps.Copy(table, clustering)
+		warehouse, warehouseErr := describeWarehouse(ctx, db)
 
-		var warehouse = make(map[string]any)
-		fields, err = describeWarehouse(ctx, db)
-		read(warehouse, fields, err)
-
-		var out = make(log.Fields)
-		if len(table) > 0 {
-			out["table"] = table
-		}
-		if len(warehouse) > 0 {
-			out["warehouse"] = warehouse
-		}
-		return out, errors.Join(errs...)
+		return boilerplate.TableContextFields(table, warehouse), errors.Join(infoErr, clusteringErr, warehouseErr)
 	}
 }
 

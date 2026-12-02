@@ -1,5 +1,13 @@
 # materialize-snowflake
 
+## 2026-12-02
+
+### Added
+- The first slow query of each table in a run also logs, on its query profile
+  line, the table's rows, size, clustering key and micro-partition overlap on
+  its key columns, and the warehouse's size, type, cluster counts and scaling
+  policy.
+
 ## 2026-12-01
 
 ### Changed

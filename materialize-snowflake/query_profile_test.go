@@ -7,6 +7,7 @@ import (
 
 	sql "github.com/estuary/connectors/materialize-sql"
 	"github.com/google/uuid"
+	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 )
 
@@ -83,7 +84,7 @@ func TestTableContext(t *testing.T) {
 	fields, err := newTableContext(db, []*binding{b})(ctx, 0)
 	require.NoError(t, err)
 
-	var table, warehouse = fields["table"].(map[string]any), fields["warehouse"].(map[string]any)
+	var table, warehouse = fields["table"].(log.Fields), fields["warehouse"].(log.Fields)
 	require.Equal(t, int64(1000), table["rows"])
 	require.Positive(t, table["bytes"])
 	require.Equal(t, int64(1), table["partitions"])
