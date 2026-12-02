@@ -1,5 +1,14 @@
 # materialize-motherduck
 
+## 2026-12-02
+
+### Added
+- Load and commit queries that run for at least five seconds are logged as
+  `query profile` lines with their MotherDuck query ID, their query history
+  metrics where the token may view them, the keys and key bounds of the
+  tables they read, and each table's estimated rows and DuckLake files on its
+  first slow query.
+
 ## 2026-11-30
 
 ### Changed

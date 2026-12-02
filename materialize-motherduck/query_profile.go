@@ -5,6 +5,7 @@ import (
 	stdsql "database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -171,22 +172,9 @@ func (q historyRow) fields() log.Fields {
 // table, and the duckling's size and version. database is a SQL literal.
 func newTableContext(db *stdsql.DB, database string, locations []sql.InfoTableLocation) boilerplate.TableContext {
 	return func(ctx context.Context, binding int) (log.Fields, error) {
-		var out = make(log.Fields)
-		var errs []error
-
-		warehouse, err := describeWarehouse(ctx, db, database)
-		if len(warehouse) > 0 {
-			out["warehouse"] = warehouse
-		}
-		errs = append(errs, err)
-
-		table, err := describeTable(ctx, db, database, locations[binding], warehouse["databaseType"] == "DUCKLAKE")
-		if len(table) > 0 {
-			out["table"] = table
-		}
-		errs = append(errs, err)
-
-		return out, errors.Join(errs...)
+		warehouse, warehouseErr := describeWarehouse(ctx, db, database)
+		table, tableErr := describeTable(ctx, db, database, locations[binding], warehouse["databaseType"] == "DUCKLAKE")
+		return boilerplate.TableContextFields(table, warehouse), errors.Join(tableErr, warehouseErr)
 	}
 }
 
@@ -239,9 +227,7 @@ WHERE database_name = `+database+` AND lower(schema_name) = lower(?) AND lower(t
 
 	if duckLake {
 		fields, err := describeDuckLakeTable(ctx, db, database, loc)
-		for k, v := range fields {
-			out[k] = v
-		}
+		maps.Copy(out, fields)
 		errs = append(errs, err)
 	}
 	return out, errors.Join(errs...)
