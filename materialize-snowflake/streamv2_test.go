@@ -747,10 +747,7 @@ func TestStreamV2Manager(t *testing.T) {
 		require.Equal(t, 2, countRowsIn(backfillTable))
 	})
 
-	t.Run("a second task on the table is rejected", func(t *testing.T) {
-		// Because a backfill truncates, a second task streaming into the table would
-		// wipe the first task's rows while the first task's channels and tokens stand.
-		// The first task's channels on the pipe are what betray it to the second.
+	t.Run("two tasks stream into one table", func(t *testing.T) {
 		var sharedTable = fmt.Sprintf("STREAMV2_TEST_TWO_TASKS_%d", time.Now().Unix())
 		t.Cleanup(func() {
 			db.ExecContext(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s;", sharedTable))
@@ -763,36 +760,52 @@ func TestStreamV2Manager(t *testing.T) {
 		tgt.Path = []string{cfg.Schema, sharedTable}
 		tgt.DeltaUpdates = true
 
+		var newSecond = func(prior streamV2Checkpoint) *streamV2Manager {
+			second, err := newStreamV2Manager(&cfg, db, testDialect, sm, testMaterialization+"-second", accountName, fullRange)
+			require.NoError(t, err)
+			singleChannelLayout(second)
+			second.addBinding(cfg.Database, cfg.Schema, sharedTable, tgt, prior)
+			return second
+		}
+
 		var first = newManager(fullRange)
 		first.addBinding(cfg.Database, cfg.Schema, sharedTable, tgt, nil)
 		writeRows(first, 0, 3)
-		_, err = first.flush(ctx)
+		firstEntries, err := first.flush(ctx)
 		require.NoError(t, err)
 		require.Equal(t, 3, countRowsIn(sharedTable))
 		var firstChannel = first.bindings[0].activeChannels[0].channelName
 
-		second, err := newStreamV2Manager(&cfg, db, testDialect, sm, testMaterialization+"-second", accountName, fullRange)
-		require.NoError(t, err)
-		singleChannelLayout(second)
-		second.addBinding(cfg.Database, cfg.Schema, sharedTable, tgt, nil)
-		var rejection = testWriteRow(ctx, second, 0, []any{"k", 1, json.RawMessage(`{}`)})
-		require.ErrorContains(t, rejection, sanitizeAndAppendHash(testMaterialization))
-		require.ErrorContains(t, rejection, firstChannel)
-		require.ErrorContains(t, rejection, "always_drop_tables_on_backfill")
-		t.Logf("the second task was rejected with: %s", rejection)
-
-		// The second task opened nothing: the first's channel is the only one on the
-		// pipe, and the table holds only the first's rows.
-		names, err := second.listChannels(ctx, cfg.Database, cfg.Schema, sharedTable)
-		require.NoError(t, err)
-		require.Equal(t, []string{firstChannel}, names)
-		require.Equal(t, 3, countRowsIn(sharedTable))
-
-		// The first task carries on unaffected.
-		writeRows(first, 3, 5)
-		_, err = first.flush(ctx)
+		// The second task opens a channel of its own beside the first's.
+		var second = newSecond(nil)
+		writeRows(second, 0, 2)
+		secondEntries, err := second.flush(ctx)
 		require.NoError(t, err)
 		require.Equal(t, 5, countRowsIn(sharedTable))
+		var secondChannel = second.bindings[0].activeChannels[0].channelName
+
+		names, err := second.listChannels(ctx, cfg.Database, cfg.Schema, sharedTable)
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{firstChannel, secondChannel}, names)
+
+		// Each task recovers from its own channel's committed offset.
+		var firstAgain = newManager(fullRange)
+		firstAgain.addBinding(cfg.Database, cfg.Schema, sharedTable, tgt, firstEntries[0])
+		writeRows(firstAgain, 3, 4)
+		require.Equal(t, firstChannel, firstAgain.bindings[0].activeChannels[0].channelName)
+		require.Equal(t, int64(3), firstAgain.bindings[0].activeChannels[0].progress.committed)
+		firstEntries, err = firstAgain.flush(ctx)
+		require.NoError(t, err)
+		require.Equal(t, int64(4), soleCheckpointItem(t, firstEntries, 0).Routed)
+
+		var secondAgain = newSecond(secondEntries[0])
+		writeRows(secondAgain, 2, 3)
+		require.Equal(t, secondChannel, secondAgain.bindings[0].activeChannels[0].channelName)
+		require.Equal(t, int64(2), secondAgain.bindings[0].activeChannels[0].progress.committed)
+		secondEntries, err = secondAgain.flush(ctx)
+		require.NoError(t, err)
+		require.Equal(t, int64(3), soleCheckpointItem(t, secondEntries, 0).Routed)
+		require.Equal(t, 7, countRowsIn(sharedTable))
 	})
 
 	t.Run("rejections", func(t *testing.T) {
