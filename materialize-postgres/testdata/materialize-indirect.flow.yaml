@@ -1,0 +1,22 @@
+import:
+  - ../../materialize-boilerplate/testdata/integration/collections.materialize.flow.yaml
+
+materializations:
+  acmeCo/tests/materialize-postgres/indirect:
+    endpoint:
+      local:
+        command: ["go", "run", "./cmd/connector"]
+        protobuf: true
+        config: config.local.yaml
+    bindings:
+    - resource:
+        table: indirect_standard
+      source: tests/simple
+      fields:
+        recommended: true
+    - resource:
+        table: indirect_delta
+        delta_updates: true
+      source: tests/simple
+      fields:
+        recommended: true

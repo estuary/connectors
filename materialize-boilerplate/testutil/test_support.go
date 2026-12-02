@@ -279,6 +279,9 @@ func RunMaterializationTest[EC boilerplate.EndpointConfiger, FC boilerplate.Fiel
 	runtime RuntimeConfig,
 ) {
 	requireRuntimeV1Selected(t)
+	if runtime.IndirectSpecs {
+		SkipRuntimeV1(t)
+	}
 
 	ctx := context.Background()
 	var snap strings.Builder
@@ -311,6 +314,9 @@ func RunMaterializationTestParallel[EC boilerplate.EndpointConfiger, FC boilerpl
 	runtime RuntimeConfig,
 ) {
 	requireRuntimeV1Selected(t)
+	if runtime.IndirectSpecs {
+		SkipRuntimeV1(t)
+	}
 
 	ctx := context.Background()
 	tsSuffix := testItemIdentifier + fmt.Sprintf("%d", time.Now().Unix())

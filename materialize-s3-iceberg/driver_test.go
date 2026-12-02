@@ -190,6 +190,11 @@ func TestIntegration(t *testing.T) {
 			boilerplate.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal})
 	})
 
+	t.Run("materialize-indirect", func(t *testing.T) {
+		boilerplate.RunMaterializationTest(t, NewMaterializer, "testdata/materialize-indirect.flow.yaml", makeResourceFn, materializeSanitizers(),
+			boilerplate.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal, IndirectSpecs: true})
+	})
+
 	t.Run("apply", func(t *testing.T) {
 		boilerplate.RunApplyTest(t, &driver{}, NewMaterializer, "testdata/apply.flow.yaml", makeResourceFn, boilerplate.RuntimeConfig{})
 	})
