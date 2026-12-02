@@ -19,7 +19,8 @@ $defs:
     type: object
 additionalProperties: true
 description: |-
-  Gong answered scorecard: one review of one call against a scorecard.
+  Gong answered scorecard: one review of one call against a scorecard,
+  whether a person or Gong AI filled it in.
 
   Incremental by reviewTime. Keyed on `answeredScorecardId`, because
   `scorecardId` names the scorecard definition and is shared by every

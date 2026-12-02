@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 import pytest
 
 from source_gong import api
-from source_gong.models import Scorecard
+from source_gong.models import EXTENSIVE_CONTENT_SELECTOR, ExtensiveCall, Scorecard
 
 LOG = logging.getLogger(__name__)
 
@@ -131,3 +131,46 @@ class TestFetchChangesByDay:
 
         (_, backfill_to, _), (incremental_from, _, _) = fake.requests
         assert backfill_to == incremental_from == "2026-09-02"
+
+
+class RecordingHTTP:
+    """Stands in for `HTTPSession`: records the JSON body of each request."""
+
+    def __init__(self):
+        self.bodies: list[object] = []
+
+    async def request(self, log, url, method="GET", params=None, json=None):
+        self.bodies.append(json)
+        return b"{}"
+
+
+async def post_body(cls, from_val: str, to_val: str) -> object:
+    http = RecordingHTTP()
+    await api._make_request(
+        cls, http, api.GongRateLimiter(), "https://gong", from_val, to_val, LOG, None
+    )
+    return http.bodies[0]
+
+
+class TestRequestBody:
+    @pytest.mark.asyncio
+    async def test_scorecards_ask_for_every_review_method_inside_the_filter(self):
+        assert await post_body(Scorecard, "2026-09-02", "2026-09-03") == {
+            "filter": {
+                "reviewFromDate": "2026-09-02",
+                "reviewToDate": "2026-09-03",
+                "reviewMethod": "BOTH",
+            }
+        }
+
+    @pytest.mark.asyncio
+    async def test_extensive_calls_keep_the_content_selector_beside_the_filter(self):
+        assert await post_body(
+            ExtensiveCall, "2026-09-02T00:00:00Z", "2026-09-03T00:00:00Z"
+        ) == {
+            "filter": {
+                "fromDateTime": "2026-09-02T00:00:00Z",
+                "toDateTime": "2026-09-03T00:00:00Z",
+            },
+            "contentSelector": EXTENSIVE_CONTENT_SELECTOR,
+        }

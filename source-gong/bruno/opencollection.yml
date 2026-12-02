@@ -195,9 +195,11 @@ docs:
     filters via **+ Add filter** — permissive ones, since the seeded calls are
     telephony uploads rather than web conferences.
 
-    **PENDING:** what the API records as the reviewer for an automatically
-    answered scorecard. If it names a system identity rather than a person,
-    that is worth knowing before assuming the stream is free of real accounts.
+    **DOCUMENTED (2026-12-02):** an automatically answered scorecard has
+    `reviewMethod: AUTOMATIC` and `reviewerUserId: null` — no person, and no
+    system identity either. The endpoint returns only `MANUAL` answers unless
+    `filter.reviewMethod` asks for more; the connector sends `BOTH`. See
+    `Scorecards / review method probe`.
 
     Re-run `Scorecards / definitions` and `Scorecards / answered` after each
     step; both currently return empty (200 and 404 respectively, see above).

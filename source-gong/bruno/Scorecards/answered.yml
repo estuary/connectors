@@ -44,6 +44,11 @@ docs: |-
   `Users / extensive` with the seed account. Keep the upper bound comfortably
   in the future when using this to check whether seeding worked.
 
+  **LIMITATION — this body sends no `reviewMethod`, so it returns only
+  `MANUAL` answers.** It is kept as the request behind the evidence above. The
+  connector sends `"reviewMethod": "BOTH"` inside `filter`; `review method
+  probe` compares the values.
+
   **LIMITATION — bare `YYYY-MM-DD` dates, not ISO-8601.** `reviewFromDate` and
   `reviewToDate` take a plain date, unlike every other filtered endpoint in
   this API. The `Scorecard` model sets `DATE_FORMAT = DateFormat.DATE` for

@@ -167,6 +167,8 @@ class FilteredGongResource(GongResource):
     FROM_PARAM: ClassVar[str]
     TO_PARAM: ClassVar[str]
     FILTER_WRAPPER: ClassVar[bool] = False
+    # Merged into the filter of POST bodies, beside the date bounds.
+    FILTER_EXTRA: ClassVar[dict[str, object]] = {}
     # Merged into POST bodies alongside the filter.
     BODY_EXTRA: ClassVar[dict[str, object]] = {}
 
@@ -337,7 +339,8 @@ class User(IncrementalGongResource):
 
 class Scorecard(IncrementalGongResource):
     """
-    Gong answered scorecard: one review of one call against a scorecard.
+    Gong answered scorecard: one review of one call against a scorecard,
+    whether a person or Gong AI filled it in.
 
     Incremental by reviewTime. Keyed on `answeredScorecardId`, because
     `scorecardId` names the scorecard definition and is shared by every
@@ -355,6 +358,8 @@ class Scorecard(IncrementalGongResource):
     FROM_PARAM = "reviewFromDate"
     TO_PARAM = "reviewToDate"
     FILTER_WRAPPER = True
+    # Without it Gong returns only the reviews a person filled in.
+    FILTER_EXTRA = {"reviewMethod": "BOTH"}
 
     answeredScorecardId: int
 

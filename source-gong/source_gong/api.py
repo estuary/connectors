@@ -130,7 +130,11 @@ async def _make_request(
             return await http.request(log, url, params=params)
 
         case HttpMethod.POST:
-            body: dict[str, object] = {cls.FROM_PARAM: from_val, cls.TO_PARAM: to_val}
+            body: dict[str, object] = {
+                cls.FROM_PARAM: from_val,
+                cls.TO_PARAM: to_val,
+                **cls.FILTER_EXTRA,
+            }
             if cls.FILTER_WRAPPER:
                 body = {"filter": body}
             body = {**body, **cls.BODY_EXTRA}

@@ -1,0 +1,49 @@
+info:
+  name: review method probe
+  type: http
+  seq: 4
+
+http:
+  method: POST
+  url: "{{base_url}}/v2/stats/activity/scorecards"
+  headers:
+    - name: content-type
+      value: application/json
+  body:
+    type: json
+    data: |-
+      {
+        "filter": {
+          "reviewFromDate": "{{review_from}}",
+          "reviewToDate": "{{review_to}}",
+          "reviewMethod": "{{review_method}}"
+        }
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://help.gong.io/apidocs/retrieve-answered-scorecards-for-applicable-reviewed-users-or-scorecards-for-a-date-range-v2statsactivityscorecards
+
+  **WHY:** `filter.reviewMethod` takes `AUTOMATIC`, `MANUAL` or `BOTH`, and
+  Gong documents `MANUAL` as the default. This probe compares each value
+  against `answered window probe`, which sends none, over the same window:
+
+      bru run "Scorecards/review method probe.yml" --env Gong --sandbox developer \
+        --env-var review_from=2026-08-01 --env-var review_to=2026-12-03 \
+        --env-var review_method=BOTH
+
+  **DOCUMENTED (2026-12-02):** "If not provided, returns `MANUAL` answered
+  scorecards." `AUTOMATIC` answers are the ones Gong AI filled in, and carry
+  `reviewerUserId: null`. Each answer reports its own `reviewMethod`
+  (`MANUAL` or `AUTOMATIC`). The connector sends `BOTH` inside `filter`
+  (`Scorecard.FILTER_EXTRA`, estuary/connectors#6006).
+
+  **PENDING:** not yet run against the sandbox, so whether it holds any
+  `AUTOMATIC` answers, and that the documented default holds live, are both
+  unverified.

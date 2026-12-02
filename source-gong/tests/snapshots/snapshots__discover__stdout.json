@@ -363,7 +363,7 @@
         }
       },
       "additionalProperties": true,
-      "description": "Gong answered scorecard: one review of one call against a scorecard.\n\nIncremental by reviewTime. Keyed on `answeredScorecardId`, because\n`scorecardId` names the scorecard definition and is shared by every\nreview of it.",
+      "description": "Gong answered scorecard: one review of one call against a scorecard,\nwhether a person or Gong AI filled it in.\n\nIncremental by reviewTime. Keyed on `answeredScorecardId`, because\n`scorecardId` names the scorecard definition and is shared by every\nreview of it.",
       "properties": {
         "_meta": {
           "$ref": "#/$defs/Meta",
