@@ -359,16 +359,10 @@ func (c *Config) tlsServerHost() string {
 	return c.Address
 }
 
-// ToURI converts the Config to a DSN string.
-func (c *Config) ToURI(ctx context.Context) (string, error) {
-	var address = c.Address
-	// If SSH Tunnel is configured, we are going to create a tunnel from localhost:5432
-	// to address through the bastion server, so we use the tunnel's address
-	if c.NetworkTunnel.InUse() {
-		address = "localhost:5432"
-	}
-
-	var user = c.User
+// EffectivePassword returns the secret to present as the Postgres password for the
+// configured authentication method. For AWS IAM, each call mints a new RDS auth token
+// from the session credentials the runtime injects.
+func (c *Config) EffectivePassword(ctx context.Context) (string, error) {
 	var pass = c.Password
 	if c.Credentials != nil {
 		switch c.Credentials.AuthType {
@@ -383,7 +377,7 @@ func (c *Config) ToURI(ctx context.Context) (string, error) {
 				ctx,
 				c.Address,
 				c.Credentials.AWSRegion,
-				user,
+				c.User,
 				credProvider,
 			)
 			if err != nil {
@@ -394,6 +388,23 @@ func (c *Config) ToURI(ctx context.Context) (string, error) {
 		case AzureIAM:
 			pass = c.Credentials.AzureToken()
 		}
+	}
+	return pass, nil
+}
+
+// ToURI converts the Config to a DSN string.
+func (c *Config) ToURI(ctx context.Context) (string, error) {
+	var address = c.Address
+	// If SSH Tunnel is configured, we are going to create a tunnel from localhost:5432
+	// to address through the bastion server, so we use the tunnel's address
+	if c.NetworkTunnel.InUse() {
+		address = "localhost:5432"
+	}
+
+	var user = c.User
+	pass, err := c.EffectivePassword(ctx)
+	if err != nil {
+		return "", err
 	}
 
 	var uri = url.URL{
@@ -486,6 +497,19 @@ func (db *postgresDatabase) connect(ctx context.Context) error {
 	pgtls.Configure(&config.ConnConfig.Config, db.config.Advanced.SSLMode, db.config.tlsServerHost())
 	if config.ConnConfig.ConnectTimeout == 0 {
 		config.ConnConfig.ConnectTimeout = 20 * time.Second
+	}
+	// By default the pool gives every connection it opens the password from connURI.
+	// With AWS IAM auth, that password is a token that expires after fifteen minutes,
+	// and the pool keeps opening connections for as long as the capture runs. We give
+	// each connection a fresh password to prevent the pool from using a potentially
+	// expired password when it opens a new connection.
+	config.BeforeConnect = func(ctx context.Context, cc *pgx.ConnConfig) error {
+		var pass, err = db.config.EffectivePassword(ctx)
+		if err != nil {
+			return err
+		}
+		cc.Password = pass
+		return nil
 	}
 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		// Register custom datatype handling details.

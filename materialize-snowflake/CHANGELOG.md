@@ -8,6 +8,11 @@
   its key columns, and the warehouse's size, type, cluster counts and scaling
   policy.
 
+### Fixed
+- The partition counts logged with a slow merge query no longer count the
+  table's partitions twice. A merge that scanned every partition of a table
+  could be logged as scanning half of them.
+
 ## 2026-12-01
 
 ### Changed

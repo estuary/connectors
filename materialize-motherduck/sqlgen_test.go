@@ -100,3 +100,22 @@ func runSQLGen(t *testing.T, testDialect sql.Dialect, testTemplates *templates) 
 
 	cupaloy.SnapshotT(t, snap.String())
 }
+
+func TestNormalizeTimeString(t *testing.T) {
+	for in, want := range map[string]any{
+		"14:30:00z":           "14:30:00Z",
+		"03:55:23.123456789z": "03:55:23.123456789Z",
+		"14:30:00Z":           "14:30:00Z",
+		"14:30:00+02:30":      "14:30:00+02:30",
+		"23:59:59.999-01:15":  "23:59:59.999-01:15",
+		"14:30:00":            "14:30:00",
+	} {
+		got, err := normalizeTimeString(in)
+		require.NoError(t, err)
+		require.Equal(t, want, got, in)
+	}
+
+	got, err := normalizeTimeString(nil)
+	require.NoError(t, err)
+	require.Nil(t, got)
+}

@@ -9,6 +9,9 @@
   tables they read, and each table's estimated rows and DuckLake files on its
   first slow query.
 
+### Fixed
+- Tasks no longer fail on a `format: time` value that ends in a lowercase `z`.
+
 ## 2026-11-30
 
 ### Changed
