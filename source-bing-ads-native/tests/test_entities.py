@@ -35,17 +35,26 @@ Handler = Callable[[dict[str, Any], dict[str, str]], Any]
 
 
 def _fault(code: int, error_code: str = "") -> bytes:
+    """A fault body in the shape the sandbox returns. An auth fault (105) is
+    an AdApiFaultDetail with `Errors` (bruno: Customer Management/user query);
+    any other is an ApiFaultDetail with `OperationErrors` (bruno: Campaigns/
+    unreachable account, Ad Groups/missing campaign). Faults 0, 117 and 207
+    were never recorded, so their shape follows the docs."""
+    error = {"Code": code, "ErrorCode": error_code, "Message": "nope"}
+    if code == 105:
+        return json.dumps({"TrackingId": "tracking-1", "Type": "AdApiFaultDetail", "Errors": [error]}).encode()
     return json.dumps(
-        {
-            "TrackingId": "tracking-1",
-            "Type": "AdApiFaultDetail",
-            "Errors": [{"Code": code, "ErrorCode": error_code, "Message": "nope"}],
-        }
+        {"TrackingId": "tracking-1", "Type": "ApiFaultDetail", "BatchErrors": [], "OperationErrors": [error]}
     ).encode()
 
 
+# The status each fault was recorded with; unrecorded ones use 400.
+FAULT_STATUS = {105: 401, 106: 403}
+
+
 def _http_error(code: int) -> HTTPError:
-    return HTTPError("Encountered HTTP error status 400.", 400, _fault(code))
+    status = FAULT_STATUS.get(code, 400)
+    return HTTPError(f"Encountered HTTP error status {status}.", status, _fault(code))
 
 
 class StubSession:
@@ -325,6 +334,34 @@ async def test_children_of_a_vanished_parent_are_skipped(caplog: pytest.LogCaptu
         ("ad groups", "9", None),
         ("ads", "10", "101"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_unchanged_data_snapshots_the_same_whatever_order_responses_arrive():
+    # The CDK hashes each snapshot pass and emits nothing when the hash is
+    # unchanged, so two passes over the same data must yield the same rows.
+    def handlers() -> dict[str, Handler]:
+        return {
+            "/User/Query": _user(),
+            "/Accounts/Search": _accounts(_account("2"), _account("1")),
+            "/Campaigns/QueryByAccountId": _campaigns({"1": ["10", "9"], "2": ["7"]}),
+            "/AdGroups/QueryByCampaignId": lambda body, headers: {
+                "AdGroups": [{"Id": f"{body['CampaignId']}{n}"} for n in ("2", "1")]
+            },
+            "/Ads/QueryByAdGroupId": lambda body, headers: {
+                "Ads": [{"Id": f"{body['AdGroupId']}{n}", "Type": "ResponsiveSearch"} for n in ("1", "0")]
+            },
+        }
+
+    async def snapshot(delays: dict[str, float]) -> list[dict[str, Any]]:
+        http = _session(handlers(), delays)
+        directory = AccountDirectory(http, False, [])
+        return [a.model_dump() async for a in snapshot_ads(http, directory, LOG)]
+
+    first = await snapshot({"/AdGroups/QueryByCampaignId:9": 0.05})
+    second = await snapshot({"/Ads/QueryByAdGroupId:101": 0.05, "/Campaigns/QueryByAccountId:2": 0.05})
+
+    assert first == second and len(first) == 12
 
 
 @pytest.mark.asyncio

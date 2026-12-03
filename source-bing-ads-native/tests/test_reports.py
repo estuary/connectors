@@ -270,10 +270,16 @@ async def test_report_faults_log_the_account_and_tracking_id(caplog: pytest.LogC
             headers: dict[str, str] | None = None,
             **kwargs: Any,
         ) -> bytes:
-            body = {"TrackingId": "t-9", "Errors": [{"Code": 106, "ErrorCode": "UserIsNotAuthorized", "Message": "no"}]}
-            raise HTTPError("Encountered HTTP error status 400.", 400, dumps(body).encode())
+            # Shaped as recorded (bruno: Campaigns/unreachable account).
+            body = {
+                "TrackingId": "t-9",
+                "Type": "ApiFaultDetail",
+                "BatchErrors": [],
+                "OperationErrors": [{"Code": 106, "ErrorCode": "UserIsNotAuthorized", "Message": "no"}],
+            }
+            raise HTTPError("Encountered HTTP error status 403.", 403, dumps(body).encode())
 
-    with pytest.raises(HTTPError, match="status 400"):
+    with pytest.raises(HTTPError, match="status 403"):
         async for _ in fetch_report_rows(
             LOG, _session(Rejecting()), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 1),
