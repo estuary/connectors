@@ -16,6 +16,18 @@ tables at a time interval that you set.
 
 <ReactPlayer controls url="https://www.youtube.com/watch?v=s0kGGp17pBg" />
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| REST or Glue catalogs | ✅ |  |
+| IAM authentication | ✅ | AWS IAM authentication option |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Supports AWS PrivateLink |
+| [Terraform configuration](/guides/terraform) | ✅ | Manage Iceberg connector tasks with Terraform |
+| Format v3 | ✅ | Supports Iceberg format v3 features such as nanosecond timestamps and variant columns |
+
 ## Prerequisites
 
 To use this connector, you'll need:
