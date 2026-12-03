@@ -414,19 +414,26 @@ async def backfill_report(
     page: PageCursor,
     cutoff: LogCursor,
 ) -> AsyncGenerator[ReportRow | PageCursor, None]:
-    """Fetch every report day from the start date through the cutoff day,
-    one window of BACKFILL_WINDOW_DAYS per call.
+    """Fetch one window of up to BACKFILL_WINDOW_DAYS report days, starting
+    at the page cursor (or the start date) and ending by the cutoff's day.
 
-    The first window starts at the start date, clamped to Microsoft's
-    retention for the report. Each window ends on its last day or on the
-    cutoff's day, whichever comes first, and both ends are inclusive. The
-    cutoff's day is the last day the backfill fetches; the incremental task
-    fetches it too, and every day after it.
+            page (or start_date)    window end         cutoff
+    ───────────────────┼────────────────────┼─────────────┼──▶ 1d ticks
+                       │                    │             │
+    RangeStart ────────[════════════════════╪═════════════╪══▶
+    RangeEnd ══════════╪════════════════════]             │
+    emitted ───────────[════════════════════]             │
+                       │                    │             └─ backfill's last
+                       │                    │                day
+                       │                    └─ the next call's page cursor is
+                       │                       the day after
+                       └─ start_date is clamped to Microsoft's retention
 
-    A window that ends before the cutoff's day yields the ISO date of the
-    next window's first day as the page cursor, then returns, so each call
-    checkpoints once and a resumed backfill starts at a window boundary.
-    The last window returns without a cursor, which ends the backfill.
+    Both range ends are inclusive whole days. The incremental task owns the
+    days after the cutoff's day. A window that ends before the cutoff's day
+    yields the next window's first day as an ISO date and returns, so a
+    resumed backfill starts at a window boundary. The last window returns
+    without a cursor, which ends the backfill.
     """
     assert isinstance(cutoff, datetime)
 
