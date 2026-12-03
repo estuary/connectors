@@ -63,10 +63,10 @@ func TestOpColumn(t *testing.T) {
 		},
 	}
 	// Column 0 holds the row state, then "id", "val" and "operation".
-	require.Equal(t, int64(3), opColumn(binding))
+	require.Equal(t, int64(3), opColumn(binding, &binding.Collection))
 
 	binding.FieldSelection.Values = []string{"val"}
-	require.Equal(t, int64(-1), opColumn(binding))
+	require.Equal(t, int64(-1), opColumn(binding, &binding.Collection))
 }
 
 func TestMarkStaleRowsDeleted(t *testing.T) {
