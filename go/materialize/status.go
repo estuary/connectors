@@ -136,7 +136,7 @@ func newStatusTracker(open *pm.Request_Open) *statusTracker {
 	if open.Materialization != nil {
 		index := make(map[string]int)
 		for _, b := range open.Materialization.Bindings {
-			name := b.Collection.Name.String()
+			name := open.Materialization.BindingCollection(b).Name.String()
 			if _, ok := index[name]; !ok {
 				index[name] = len(index)
 			}
