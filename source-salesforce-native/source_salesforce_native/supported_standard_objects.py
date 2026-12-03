@@ -4595,6 +4595,9 @@ SUPPORTED_STANDARD_OBJECTS: dict[str, ObjectDetails] = {
     "SurveyQuestion": {
         "cursor_field": CursorFields.SYSTEM_MODSTAMP,
     },
+    "SuveyQuestionChoice" {
+        "cursor_field": CursorFields.SYSTEM_MODSTAMP,
+    },
     "SurveyQuestionResponse": {
         "cursor_field": CursorFields.SYSTEM_MODSTAMP,
     },
@@ -4858,6 +4861,15 @@ SUPPORTED_STANDARD_OBJECTS: dict[str, ObjectDetails] = {
     },
     "VoiceCallShare": {
         "cursor_field": CursorFields.LAST_MODIFIED_DATE
+    },
+    "VoiceChnlInteractionEvent": {
+        "cursor_field": CursorFields.SYSTEM_MODSTAMP
+    },
+    "VoiceChnlInteractionEventShare": {
+        "cursor_field": CursorFields.LAST_MODIFIED_DATE
+    },
+    "VoiceChnlIntrctnDtlEvent": {
+        "cursor_field": CursorFields.SYSTEM_MODSTAMP
     },
     "VoiceOrgSetting": {
         "cursor_field": CursorFields.SYSTEM_MODSTAMP
