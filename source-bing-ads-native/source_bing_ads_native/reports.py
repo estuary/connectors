@@ -180,8 +180,8 @@ def _report_request(
 
 
 async def _submit(
-    http: HTTPSession,
     log: Logger,
+    http: HTTPSession,
     context: AccountContext,
     request: dict[str, Any],
 ) -> str:
@@ -199,8 +199,8 @@ async def _submit(
 
 
 async def _poll(
-    http: HTTPSession,
     log: Logger,
+    http: HTTPSession,
     context: AccountContext,
     request_id: str,
 ) -> ReportRequestStatus:
@@ -218,8 +218,8 @@ async def _poll(
 
 
 async def fetch_report_rows(
-    http: HTTPSession,
     log: Logger,
+    http: HTTPSession,
     context: AccountContext,
     definition: ReportDefinition,
     row_model: type[ReportRow],
@@ -242,7 +242,7 @@ async def fetch_report_rows(
 
     async with _report_jobs:
         try:
-            request_id = await _submit(http, log, context, request)
+            request_id = await _submit(log, http, context, request)
             # Microsoft support asks for the request ID to trace a job.
             fields["report_request_id"] = request_id
             job = f"{job}, request {request_id},"
@@ -252,7 +252,7 @@ async def fetch_report_rows(
             deadline = started + MAX_POLL_WAIT
             next_pending_log = started + PENDING_LOG_INTERVAL
             while True:
-                status = await _poll(http, log, context, request_id)
+                status = await _poll(log, http, context, request_id)
                 if status.Status != "Pending":
                     break
                 now = datetime.now(tz=UTC)
@@ -389,7 +389,7 @@ async def fetch_report(
     last_cursor = log_cursor
     for window_start, window_end in _windows(first_day, today, INCREMENTAL_WINDOW_DAYS):
         async for row in fetch_report_rows(
-            http, log, context, definition, row_model, window_start, window_end
+            log, http, context, definition, row_model, window_start, window_end
         ):
             yield row
 
@@ -448,7 +448,7 @@ async def backfill_report(
     window_end = min(window_start + (BACKFILL_WINDOW_DAYS - 1) * TICK, cutoff_day)
 
     async for row in fetch_report_rows(
-        http, log, context, definition, row_model, window_start, window_end
+        log, http, context, definition, row_model, window_start, window_end
     ):
         yield row
 
