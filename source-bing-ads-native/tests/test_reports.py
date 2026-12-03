@@ -426,35 +426,38 @@ async def test_lookback_windows_before_the_cursor_are_not_checkpointed(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_backfill_runs_from_start_to_cutoff_and_resumes_by_date(monkeypatch: pytest.MonkeyPatch):
+async def test_backfill_fetches_one_window_per_call_and_resumes_by_date(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(reports, "BACKFILL_WINDOW_DAYS", 4)
-    stub = ReportStub()
     start = datetime(2026, 10, 1, tzinfo=UTC)
     cutoff = datetime(2026, 10, 10, tzinfo=UTC)
 
-    items = await _drain(
-        backfill_report(
-            _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
-            start, LOG, None, cutoff,
+    # Each call fetches one window and checkpoints the next one's first day,
+    # as the runtime would, until a call ends without a cursor.
+    page: str | None = None
+    ranges: list[tuple[date, date]] = []
+    pages: list[str] = []
+    while True:
+        stub = ReportStub()
+        items = await _drain(
+            backfill_report(
+                _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+                start, LOG, page, cutoff,
+            )
         )
-    )
+        ranges += [_range(r) for r in stub.submitted]
+        cursors = [i for i in items if isinstance(i, str)]
+        assert len(stub.submitted) == 1 and len(cursors) <= 1
+        if not cursors:
+            break
+        page = cursors[0]
+        pages.append(page)
 
-    assert [_range(r) for r in stub.submitted] == [
+    assert ranges == [
         (date(2026, 10, 1), date(2026, 10, 4)),
         (date(2026, 10, 5), date(2026, 10, 8)),
         (date(2026, 10, 9), date(2026, 10, 10)),
     ]
-    # The final window ends the backfill without a trailing cursor.
-    assert [i for i in items if isinstance(i, str)] == ["2026-10-05", "2026-10-09"]
-
-    resumed = ReportStub()
-    await _drain(
-        backfill_report(
-            _session(resumed), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
-            start, LOG, "2026-10-09", cutoff,
-        )
-    )
-    assert [_range(r) for r in resumed.submitted] == [(date(2026, 10, 9), date(2026, 10, 10))]
+    assert pages == ["2026-10-05", "2026-10-09"]
 
 
 @pytest.mark.asyncio
