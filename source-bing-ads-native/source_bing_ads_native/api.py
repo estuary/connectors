@@ -3,12 +3,18 @@ import functools
 from contextlib import contextmanager
 from dataclasses import dataclass
 from logging import Logger
-from typing import AsyncGenerator, Awaitable, Callable, Iterable, Iterator
+from typing import Any, AsyncGenerator, Awaitable, Callable, Iterable, Iterator
 
 from estuary_cdk.buffer_ordered import buffer_ordered
 from estuary_cdk.http import HTTPError, HTTPSession
 
-from .errors import ACCESS_DENIED_CODES, credentials_rejected, fault_of
+from .errors import (
+    ACCESS_DENIED_CODES,
+    INVALID_AD_GROUP_ID,
+    INVALID_CAMPAIGN_ID,
+    credentials_rejected,
+    fault_of,
+)
 from .models import (
     SANDBOX_SCOPE,
     SCOPE,
@@ -376,19 +382,55 @@ async def _campaigns(
         )
 
 
+async def _child_request(
+    log: Logger,
+    http: HTTPSession,
+    context: AccountContext,
+    url: str,
+    body: dict[str, Any],
+    request: str,
+    ids: dict[str, str],
+    parent_gone: tuple[int, str],
+) -> bytes | None:
+    """The response to a query for a parent's children, or None when
+    Microsoft says the parent no longer exists.
+
+    A parent deleted after it was listed would otherwise fail the whole
+    snapshot. Its children are left out, as they would be on the next run.
+    """
+    try:
+        return await http.request(log, url, method="POST", json=body, headers=context.headers())
+    except HTTPError as err:
+        fault = fault_of(err)
+        if fault is not None and fault.has(*parent_gone):
+            log.warning(
+                "parent no longer exists, skipping its children",
+                {"request": request, **ids, "detail": fault.describe()},
+            )
+            return None
+        log.error(
+            "entity request failed",
+            {"request": request, **ids, "detail": fault.describe() if fault else err.message},
+        )
+        raise
+
+
 async def _ad_groups(
     log: Logger, http: HTTPSession, context: AccountContext, campaign: Campaign
 ) -> list[AdGroup]:
     """https://learn.microsoft.com/en-us/advertising/campaign-management-service/getadgroupsbycampaignid?view=bingads-13"""
-    url = f"{campaign_management_url(context.is_sandbox)}/AdGroups/QueryByCampaignId"
-    with _logged_failure(log, "ad groups", {"account_id": context.id, "campaign_id": campaign.Id}):
-        body = await http.request(
-            log,
-            url,
-            method="POST",
-            json={"CampaignId": campaign.Id},
-            headers=context.headers(),
-        )
+    body = await _child_request(
+        log,
+        http,
+        context,
+        f"{campaign_management_url(context.is_sandbox)}/AdGroups/QueryByCampaignId",
+        {"CampaignId": campaign.Id},
+        "ad groups",
+        {"account_id": context.id, "campaign_id": campaign.Id},
+        INVALID_CAMPAIGN_ID,
+    )
+    if body is None:
+        return []
     response = AdGroupsResponse.model_validate_json(
         body, context=ParentIds({"AccountId": context.id, "CampaignId": campaign.Id})
     )
@@ -399,16 +441,18 @@ async def _ads(
     log: Logger, http: HTTPSession, context: AccountContext, ad_group: AdGroup
 ) -> list[Ad]:
     """https://learn.microsoft.com/en-us/advertising/campaign-management-service/getadsbyadgroupid?view=bingads-13"""
-    url = f"{campaign_management_url(context.is_sandbox)}/Ads/QueryByAdGroupId"
-    ids = {"account_id": context.id, "campaign_id": ad_group.CampaignId, "ad_group_id": ad_group.Id}
-    with _logged_failure(log, "ads", ids):
-        body = await http.request(
-            log,
-            url,
-            method="POST",
-            json={"AdGroupId": ad_group.Id, "AdTypes": ALL_AD_TYPES},
-            headers=context.headers(),
-        )
+    body = await _child_request(
+        log,
+        http,
+        context,
+        f"{campaign_management_url(context.is_sandbox)}/Ads/QueryByAdGroupId",
+        {"AdGroupId": ad_group.Id, "AdTypes": ALL_AD_TYPES},
+        "ads",
+        {"account_id": context.id, "campaign_id": ad_group.CampaignId, "ad_group_id": ad_group.Id},
+        INVALID_AD_GROUP_ID,
+    )
+    if body is None:
+        return []
     response = AdsResponse.model_validate_json(
         body,
         context=ParentIds(
@@ -426,15 +470,18 @@ async def _asset_groups(
     log: Logger, http: HTTPSession, context: AccountContext, campaign: Campaign
 ) -> list[AssetGroup]:
     """https://learn.microsoft.com/en-us/advertising/campaign-management-service/getassetgroupsbycampaignid?view=bingads-13"""
-    url = f"{campaign_management_url(context.is_sandbox)}/AssetGroups/QueryByCampaignId"
-    with _logged_failure(log, "asset groups", {"account_id": context.id, "campaign_id": campaign.Id}):
-        body = await http.request(
-            log,
-            url,
-            method="POST",
-            json={"CampaignId": campaign.Id},
-            headers=context.headers(),
-        )
+    body = await _child_request(
+        log,
+        http,
+        context,
+        f"{campaign_management_url(context.is_sandbox)}/AssetGroups/QueryByCampaignId",
+        {"CampaignId": campaign.Id},
+        "asset groups",
+        {"account_id": context.id, "campaign_id": campaign.Id},
+        INVALID_CAMPAIGN_ID,
+    )
+    if body is None:
+        return []
     response = AssetGroupsResponse.model_validate_json(
         body, context=ParentIds({"AccountId": context.id, "CampaignId": campaign.Id})
     )

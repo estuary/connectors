@@ -292,6 +292,42 @@ async def test_failed_entity_requests_log_the_account_and_parent(caplog: pytest.
 
 
 @pytest.mark.asyncio
+async def test_children_of_a_vanished_parent_are_skipped(caplog: pytest.LogCaptureFixture):
+    # Campaign 9 and ad group 101 are deleted after they were listed.
+    def gone(code: int, name: str) -> HTTPError:
+        return HTTPError("Encountered HTTP error status 400.", 400, _fault(code, name))
+
+    http = _session(
+        {
+            "/User/Query": _user(),
+            "/Accounts/Search": _accounts(_account("1")),
+            "/Campaigns/QueryByAccountId": _campaigns({"1": ["10", "9"]}),
+            "/AdGroups/QueryByCampaignId": lambda body, headers: (
+                gone(1100, "CampaignServiceInvalidCampaignId")
+                if body["CampaignId"] == "9"
+                else {"AdGroups": [{"Id": "101"}, {"Id": "102"}]}
+            ),
+            "/Ads/QueryByAdGroupId": lambda body, headers: (
+                gone(1201, "CampaignServiceInvalidAdGroupId")
+                if body["AdGroupId"] == "101"
+                else {"Ads": [{"Id": "5", "Type": "ResponsiveSearch"}]}
+            ),
+        }
+    )
+    directory = AccountDirectory(http, False, [])
+
+    ads = [(a.CampaignId, a.AdGroupId, a.Id) async for a in snapshot_ads(http, directory, LOG)]
+
+    assert ads == [("10", "102", "5")]
+    warnings = [r.args for r in caplog.records if r.levelname == "WARNING"]
+    fields: Any = warnings
+    assert [(w["request"], w.get("campaign_id"), w.get("ad_group_id")) for w in fields] == [
+        ("ad groups", "9", None),
+        ("ads", "10", "101"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_campaigns_emit_in_account_then_campaign_order_despite_concurrency():
     http = _session(
         {

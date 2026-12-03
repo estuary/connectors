@@ -15,6 +15,12 @@ CONCURRENT_REQUEST_OVER_LIMIT = (207, "ConcurrentRequestOverLimit")
 
 ACCESS_DENIED_CODES = {INVALID_CREDENTIALS, USER_IS_NOT_AUTHORIZED}
 
+# A child query names a campaign or ad group that no longer exists, as when
+# it is deleted between listing it and querying its children. Probed with IDs
+# that never existed (bruno/Ad Groups/missing campaign, Ads/missing ad group).
+INVALID_CAMPAIGN_ID = (1100, "CampaignServiceInvalidCampaignId")
+INVALID_AD_GROUP_ID = (1201, "CampaignServiceInvalidAdGroupId")
+
 # Bounds retries. Without a callback the CDK retries 5xx responses
 # indefinitely. The CDK waits before each retry, from 1 s doubling to 30 s,
 # so 8 attempts wait about 90 s in all: longer than the 60 s Microsoft says to
