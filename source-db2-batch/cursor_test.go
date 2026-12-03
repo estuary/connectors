@@ -2,13 +2,19 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/bradleyjkemp/cupaloy"
+	boilerplate "github.com/estuary/connectors/source-boilerplate"
+	st "github.com/estuary/connectors/source-boilerplate/testing"
+	"github.com/stretchr/testify/require"
 )
 
 // TestBinaryCursorRejected verifies that binary columns cannot be used as cursor columns.
@@ -259,4 +265,68 @@ func TestStringCursorRoundTrip(t *testing.T) {
 	}
 	cs.Capture(ctx, t, nil)
 	cupaloy.SnapshotT(t, cs.Summary())
+}
+
+// captureStreamCheckpoints runs a capture and returns the state of its first
+// binding as of each checkpoint which has cursor values.
+func captureStreamCheckpoints(ctx context.Context, t *testing.T, cs *st.CaptureSpec) []streamState {
+	t.Helper()
+	var checkpoints []streamState
+	cs.Capture(ctx, t, func(data json.RawMessage) {
+		var state captureState
+		if err := json.Unmarshal(data, &state); err != nil || state.Streams == nil {
+			return // Not a checkpoint
+		}
+		var stream = state.Streams[boilerplate.StateKey(cs.Bindings[0].StateKey)]
+		if stream != nil && len(stream.CursorValues) > 0 {
+			checkpoints = append(checkpoints, *stream)
+		}
+	})
+	require.Empty(t, cs.Errors)
+	return checkpoints
+}
+
+// insertTestRows inserts rows of integer values in multi-row statements.
+func insertTestRows(t *testing.T, control *sql.DB, tableName string, rows []string) {
+	t.Helper()
+	for chunk := range slices.Chunk(rows, 500) {
+		executeControlQuery(t, control, fmt.Sprintf("INSERT INTO %s VALUES %s", tableName, strings.Join(chunk, ", ")))
+	}
+}
+
+// TestCheckpointBetweenCursorValues verifies that a partial-progress checkpoint is
+// only taken between two distinct cursor values. A query resumed from a checkpoint
+// taken inside a run of equal cursor values would skip the rest of that run.
+func TestCheckpointBetweenCursorValues(t *testing.T) {
+	var ctx, cs, control = context.Background(), testCaptureSpec(t), testControlClient(t)
+	var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+	createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY NOT NULL, sort_col INTEGER)")
+	cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+	setResourceCursor(t, cs.Bindings[0], "SORT_COL")
+	setShutdownAfterQuery(t, true)
+
+	// Rows come in runs which share a cursor value. A checkpoint comes due in the
+	// middle of the second run, so it has to wait for that run to end.
+	var runLengths = []int{documentsPerCheckpoint / 2, documentsPerCheckpoint, documentsPerCheckpoint / 2}
+	var rows []string
+	var rowsThroughCursor []int64 // The number of rows whose cursor is at most the index
+	for cursor, runLength := range runLengths {
+		for range runLength {
+			rows = append(rows, fmt.Sprintf("(%d, %d)", len(rows), cursor))
+		}
+		rowsThroughCursor = append(rowsThroughCursor, int64(len(rows)))
+	}
+	insertTestRows(t, control, tableName, rows)
+
+	var partialCheckpoints int
+	for _, checkpoint := range captureStreamCheckpoints(ctx, t, cs) {
+		// The resume query reads rows whose cursor is greater than the checkpointed
+		// one, so every row up to and including that cursor must be counted already.
+		var cursor = int(checkpoint.CursorValues[0].(float64))
+		require.Equal(t, rowsThroughCursor[cursor], checkpoint.DocumentCount, "checkpoint at cursor %d", cursor)
+		if checkpoint.DocumentCount < int64(len(rows)) {
+			partialCheckpoints++
+		}
+	}
+	require.NotZero(t, partialCheckpoints, "expected a partial-progress checkpoint as well as the final one")
 }
