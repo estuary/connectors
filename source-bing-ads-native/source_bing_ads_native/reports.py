@@ -34,9 +34,11 @@ MAX_CONCURRENT_REPORT_JOBS = 10
 _report_jobs = asyncio.Semaphore(MAX_CONCURRENT_REPORT_JOBS)
 
 # Microsoft suggests polling every few minutes and giving up after an hour.
-# Waits stay short so a stopping task isn't held up.
+# Small reports finish in seconds, so the wait starts short and doubles up
+# to a minute, which also keeps a stopping task from being held up long.
 # https://learn.microsoft.com/en-us/advertising/guides/request-download-report?view=bingads-13
-POLL_INTERVAL = timedelta(seconds=15)
+FIRST_POLL_INTERVAL = timedelta(seconds=1)
+MAX_POLL_INTERVAL = timedelta(minutes=1)
 MAX_POLL_WAIT = timedelta(hours=1)
 # How often a job that is still pending is logged, so a slow report shows
 # up in the task logs before it hits MAX_POLL_WAIT.
@@ -251,6 +253,7 @@ async def fetch_report_rows(
             started = datetime.now(tz=UTC)
             deadline = started + MAX_POLL_WAIT
             next_pending_log = started + PENDING_LOG_INTERVAL
+            poll_interval = FIRST_POLL_INTERVAL
             while True:
                 status = await _poll(log, http, context, request_id)
                 if status.Status != "Pending":
@@ -261,7 +264,8 @@ async def fetch_report_rows(
                 if now >= next_pending_log:
                     log.info("report still pending", fields | {"waited": str(now - started)})
                     next_pending_log = now + PENDING_LOG_INTERVAL
-                await asyncio.sleep(POLL_INTERVAL.total_seconds())
+                await asyncio.sleep(poll_interval.total_seconds())
+                poll_interval = min(poll_interval * 2, MAX_POLL_INTERVAL)
         except HTTPError as err:
             # Every report shares one submit URL, so the error alone doesn't
             # say which job failed.

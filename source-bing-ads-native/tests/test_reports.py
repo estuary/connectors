@@ -145,7 +145,7 @@ def _range(request: dict[str, Any]) -> tuple[date, date]:
 
 @pytest.fixture(autouse=True)
 def no_poll_wait(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(reports, "POLL_INTERVAL", timedelta(0))
+    monkeypatch.setattr(reports, "FIRST_POLL_INTERVAL", timedelta(0))
 
 
 def test_report_keys_are_the_grain_columns():
@@ -161,6 +161,27 @@ def test_report_keys_are_the_grain_columns():
     for r in REPORTS:
         for column in ("CurrencyCode", "CampaignName", "CampaignStatus", "QualityScore", "Keyword"):
             assert f"/{column}" not in r.key()
+
+
+@pytest.mark.asyncio
+async def test_polls_start_at_a_second_and_double_to_a_minute(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(reports, "FIRST_POLL_INTERVAL", timedelta(seconds=1))
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(reports.asyncio, "sleep", sleep)
+    stub = ReportStub(polls=["Pending"] * 9 + ["Success"])
+
+    await _drain(
+        fetch_report_rows(
+            LOG, _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            date(2026, 10, 1), date(2026, 10, 1),
+        )
+    )
+
+    assert waits == [1, 2, 4, 8, 16, 32, 60, 60, 60]
 
 
 @pytest.mark.asyncio
