@@ -392,39 +392,36 @@ async def backfill_report(
     page: PageCursor,
     cutoff: LogCursor,
 ) -> AsyncGenerator[ReportRow | PageCursor, None]:
-    """Fetch every report day from the start date through the cutoff day.
+    """Fetch every report day from the start date through the cutoff day,
+    one window of BACKFILL_WINDOW_DAYS per call.
 
-            page (or start_date)    window end         cutoff
-    ───────────────────┼────────────────────┼─────────────┼──▶ 1d ticks
-                       │                    │             │
-    RangeStart ────────[════════════════════╪═════════════╪══▶
-    RangeEnd ══════════╪════════════════════]             │
-    emitted ───────────[════════════════════]             │
-                       │                    │             └─ the last
-                       │                    │                backfilled day;
-                       │                    │                incremental owns
-                       │                    │                the days after it
-                       │                    └─ the next page starts the
-                       │                       day after
-                       └─ start_date is clamped to Microsoft's retention
+    The first window starts at the start date, clamped to Microsoft's
+    retention for the report. Each window ends on its last day or on the
+    cutoff's day, whichever comes first, and both ends are inclusive. The
+    cutoff's day is the last day the backfill fetches; the incremental task
+    fetches it too, and every day after it.
 
-    The page cursor is the ISO date of the next window's first day, so a
-    resumed backfill restarts at a window boundary.
+    A window that ends before the cutoff's day yields the ISO date of the
+    next window's first day as the page cursor, then returns, so each call
+    checkpoints once and a resumed backfill starts at a window boundary.
+    The last window returns without a cursor, which ends the backfill.
     """
     assert isinstance(cutoff, datetime)
 
     cutoff_day = cutoff.date()
-    first_day = (
+    window_start = (
         date.fromisoformat(page)
         if isinstance(page, str)
         else earliest_day(definition, start_date, cutoff_day)
     )
+    if window_start > cutoff_day:
+        return
+    window_end = min(window_start + (BACKFILL_WINDOW_DAYS - 1) * TICK, cutoff_day)
 
-    for window_start, window_end in _windows(first_day, cutoff_day, BACKFILL_WINDOW_DAYS):
-        async for row in fetch_report_rows(
-            http, log, context, definition, row_model, window_start, window_end
-        ):
-            yield row
+    async for row in fetch_report_rows(
+        http, log, context, definition, row_model, window_start, window_end
+    ):
+        yield row
 
-        if window_end < cutoff_day:
-            yield (window_end + TICK).isoformat()
+    if window_end < cutoff_day:
+        yield (window_end + TICK).isoformat()
