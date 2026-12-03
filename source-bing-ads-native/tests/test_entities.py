@@ -244,6 +244,33 @@ async def test_rejected_credentials_say_to_reauthenticate_at_run_time():
 
 
 @pytest.mark.asyncio
+async def test_a_failed_account_check_cancels_the_others():
+    finished: list[str] = []
+
+    def campaigns(body: dict[str, Any], headers: dict[str, str]) -> Any:
+        if body["AccountId"] == "1":
+            return _http_error(117)
+        finished.append(body["AccountId"])
+        return {"Campaigns": []}
+
+    http = _session(
+        {
+            "/User/Query": _user(),
+            "/Accounts/Search": _accounts(_account("1"), _account("2")),
+            "/Campaigns/QueryByAccountId": campaigns,
+        },
+        # Account 2's check is still waiting when account 1's fails.
+        delays={"/Campaigns/QueryByAccountId:2": 0.05},
+    )
+
+    with pytest.raises(HTTPError):
+        await AccountDirectory(http, False, []).accounts(LOG)
+    await asyncio.sleep(0.1)
+
+    assert finished == []
+
+
+@pytest.mark.asyncio
 async def test_campaigns_emit_in_account_then_campaign_order_despite_concurrency():
     http = _session(
         {

@@ -320,7 +320,15 @@ class AccountDirectory:
                     account=account, customer_id=customer_id, is_sandbox=self._is_sandbox
                 )
 
-        results = await asyncio.gather(*(resolve(a) for a in selected))
+        # Tasks, so that when one fails the rest are cancelled rather than
+        # left running against a capture that is already failing.
+        tasks = [asyncio.create_task(resolve(a)) for a in selected]
+        try:
+            results = await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
         errors = [r for r in results if isinstance(r, str)]
         readable = [r for r in results if isinstance(r, AccountContext)]
         if errors:
