@@ -2,8 +2,8 @@ use anyhow::{Context, Result};
 use avro::{encode, encode_key};
 use bytes::Bytes;
 use proto_flow::materialize::{
-    request::{Open, Store},
-    response::{Acknowledged, Flushed, Opened, StartedCommit},
+    request::{self, Open, Store},
+    response::{self, Acknowledged, Flushed, Opened, StartedCommit},
     Response,
 };
 use rdkafka::{
@@ -30,10 +30,10 @@ pub async fn run_transactions(input: &mut Input, output: &mut Output, open: Open
     let producer_context = producer.context();
 
     output.send(Response {
-        opened: Some(Opened {
+        kind: Some(response::Kind::Opened(Opened {
             runtime_checkpoint: None,
             ..Default::default()
-        }),
+        })),
         ..Default::default()
     })?;
 
@@ -54,38 +54,44 @@ pub async fn run_transactions(input: &mut Input, output: &mut Output, open: Open
             None => return Ok(()),
         };
 
-        if request.flush.is_some() {
-            output.send(Response {
-                flushed: Some(Flushed { state: None }),
-                ..Default::default()
-            })?;
-            tracing::debug!("wrote Flushed");
-        } else if let Some(store) = request.store {
-            let msg = msg_for_store(
-                &config.message_format,
-                &mut key_buf,
-                &mut payload_buf,
-                store,
-                &bindings,
-            )?;
-            producer_context.increment_pending();
-            send_when_queue_has_room(&producer, msg)?;
-        } else if request.start_commit.is_some() {
-            // Wait for explicit delivery confirmations for all messages,
-            // or fail-fast on first delivery failure.
-            producer_context.wait_for_all_successful_acks(&bindings)?;
+        match request.kind {
+            Some(request::Kind::Flush(_)) => {
+                output.send(Response {
+                    kind: Some(response::Kind::Flushed(Flushed { state: None })),
+                    ..Default::default()
+                })?;
+                tracing::debug!("wrote Flushed");
+            }
+            Some(request::Kind::Store(store)) => {
+                let msg = msg_for_store(
+                    &config.message_format,
+                    &mut key_buf,
+                    &mut payload_buf,
+                    store,
+                    &bindings,
+                )?;
+                producer_context.increment_pending();
+                send_when_queue_has_room(&producer, msg)?;
+            }
+            Some(request::Kind::StartCommit(_)) => {
+                // Wait for explicit delivery confirmations for all messages,
+                // or fail-fast on first delivery failure.
+                producer_context.wait_for_all_successful_acks(&bindings)?;
 
-            output.send(Response {
-                started_commit: Some(StartedCommit { state: None }),
-                ..Default::default()
-            })?;
-            tracing::debug!("wrote StartedCommit");
-        } else if request.acknowledge.is_some() {
-            output.send(Response {
-                acknowledged: Some(Acknowledged { state: None }),
-                ..Default::default()
-            })?;
-            tracing::debug!("wrote Acknowledged");
+                output.send(Response {
+                    kind: Some(response::Kind::StartedCommit(StartedCommit { state: None })),
+                    ..Default::default()
+                })?;
+                tracing::debug!("wrote StartedCommit");
+            }
+            Some(request::Kind::Acknowledge(_)) => {
+                output.send(Response {
+                    kind: Some(response::Kind::Acknowledged(Acknowledged { state: None })),
+                    ..Default::default()
+                })?;
+                tracing::debug!("wrote Acknowledged");
+            }
+            _ => {}
         }
 
         key_buf.clear();

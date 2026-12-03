@@ -194,16 +194,16 @@ fn binding_info(binding: &Binding, avro_logical_types: bool) -> Result<ComputedB
     let collection = binding.collection.to_owned().unwrap();
 
     let collection_schema = if collection.read_schema_json.is_empty() {
-        collection.write_schema_json
+        &collection.write_schema_json
     } else {
-        collection.read_schema_json
+        &collection.read_schema_json
     };
 
-    let json_schema = doc::validation::build_bundle(&collection_schema)?;
+    let json_schema = doc::validation::build_bundle(collection_schema)?;
     let validator = doc::Validator::new(json_schema)?;
     let collection_shape = Shape::infer(validator.schema(), validator.schema_index());
     let collection_locations = collection_shape.locations();
-    let collection_projections = collection.projections;
+    let collection_projections = &collection.projections;
 
     // The fields in the schema must be sorted to match the ordering of
     // constructed values for Avro serialization to work.
@@ -219,7 +219,7 @@ fn binding_info(binding: &Binding, avro_logical_types: bool) -> Result<ComputedB
         .map(|field| {
             let (shape, is_required) = field_to_shape(
                 field,
-                &collection_projections,
+                collection_projections,
                 &collection_locations,
                 avro_logical_types,
             );

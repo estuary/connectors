@@ -46,7 +46,6 @@ pub async fn do_validate(req: Validate) -> Result<Vec<Binding>> {
             let res: Resource = serde_json::from_slice(&binding.resource_config_json)?;
 
             Ok(Binding {
-                constraints: Default::default(),
                 projection_constraints: binding
                     .collection
                     .as_ref()
