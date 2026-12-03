@@ -1,0 +1,24 @@
+import:
+  - ../../materialize-boilerplate/testdata/integration/collections.materialize.flow.yaml
+
+materializations:
+  acmeCo/tests/materialize-clickhouse/indirect:
+    endpoint:
+      local:
+        command: ["go", "run", "./cmd/connector"]
+        protobuf: true
+        config: config.local.yaml
+    bindings:
+    - resource:
+        table: indirect_standard
+        partition_by: toYYYYMM(flow_published_at)
+      source: tests/simple
+      fields:
+        recommended: true
+    - resource:
+        table: indirect_delta
+        delta_updates: true
+        partition_by: toYYYYMM(flow_published_at)
+      source: tests/simple
+      fields:
+        recommended: true
