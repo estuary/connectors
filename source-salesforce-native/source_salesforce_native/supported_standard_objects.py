@@ -4595,7 +4595,7 @@ SUPPORTED_STANDARD_OBJECTS: dict[str, ObjectDetails] = {
     "SurveyQuestion": {
         "cursor_field": CursorFields.SYSTEM_MODSTAMP,
     },
-    "SuveyQuestionChoice" {
+    "SuveyQuestionChoice": {
         "cursor_field": CursorFields.SYSTEM_MODSTAMP,
     },
     "SurveyQuestionResponse": {
