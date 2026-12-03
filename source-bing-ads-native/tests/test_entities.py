@@ -27,7 +27,7 @@ from source_bing_ads_native.api import (
 from source_bing_ads_native.errors import CredentialsRejected, should_retry
 from source_bing_ads_native.models import EndpointConfig
 from source_bing_ads_native.resources import validate_credentials
-from source_bing_ads_native.http import with_developer_token
+from source_bing_ads_native.http import BingAdsHTTPMixin, with_developer_token
 
 LOG = getLogger(__name__)
 
@@ -447,6 +447,72 @@ def test_authenticated_request_needs_developer_token():
         "CustomerId": "1",
         "DeveloperToken": "token",
     }
+
+
+class _FakeResponse:
+    """Just enough of an aiohttp response for HTTPMixin._request_stream."""
+
+    def __init__(self, status: int, body: bytes):
+        self.status = status
+        self.body = body
+        self.headers: dict[str, str] = {}
+        self.content_type = "application/json"
+        self.request_info = type("RequestInfo", (), {"url": "https://example/"})()
+        self.content = self
+
+    async def read(self) -> bytes:
+        return self.body
+
+    async def release(self) -> None:
+        pass
+
+    def raise_for_status(self) -> None:
+        pass
+
+    async def iter_any(self):
+        yield self.body
+
+
+@pytest.mark.asyncio
+async def test_requests_go_through_the_cdk_with_developer_token_and_fault_retries(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # Runs the real HTTPMixin request path; only the connection is faked.
+    import estuary_cdk.http as cdk_http
+
+    monkeypatch.setattr(cdk_http, "SERVER_ERROR_INITIAL_BACKOFF", 0)
+    responses = [_FakeResponse(500, _fault(117, "CallRateExceeded")), _FakeResponse(200, b"{}")]
+    sent: list[tuple[str, bool, dict[str, Any]]] = []
+
+    async def connect(
+        log: Any,
+        url: str,
+        method: str,
+        params: Any,
+        json: Any,
+        form: Any,
+        with_token: bool,
+        headers: dict[str, Any],
+        timeout: Any,
+    ) -> _FakeResponse:
+        sent.append((url, with_token, headers))
+        return responses.pop(0) if responses else _FakeResponse(200, b"{}")
+
+    http = BingAdsHTTPMixin()
+    http.rate_limiter = cdk_http.RateLimiter()
+    http.developer_token = "token"
+    monkeypatch.setattr(http, "_establish_connection_and_get_response", connect)
+
+    body = await http.request(LOG, "https://api/x", method="POST", json={}, headers={"CustomerId": "1"})
+
+    # The call-rate fault was retried, and both tries carried the developer token.
+    assert body == b"{}"
+    assert [h for _, _, h in sent] == [{"CustomerId": "1", "DeveloperToken": "token"}] * 2
+
+    # A signed download URL goes without the developer token.
+    sent.clear()
+    await http.request_stream(LOG, "https://blob/x", with_token=False)
+    assert sent == [("https://blob/x", False, {})]
 
 
 @pytest.mark.parametrize(
