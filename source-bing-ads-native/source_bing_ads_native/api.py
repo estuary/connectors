@@ -99,7 +99,7 @@ def by_id[T: (Account, Campaign, AdGroup, Ad, AssetGroup)](items: list[T]) -> li
     return sorted(items, key=lambda item: int(item.Id))
 
 
-async def query_user(http: HTTPSession, log: Logger, is_sandbox: bool) -> UserQueryResponse:
+async def query_user(log: Logger, http: HTTPSession, is_sandbox: bool) -> UserQueryResponse:
     """Return the authenticated user and their customer roles. Needs no
     CustomerId or CustomerAccountId headers.
 
@@ -123,7 +123,7 @@ async def query_user(http: HTTPSession, log: Logger, is_sandbox: bool) -> UserQu
 
 
 async def search_accounts(
-    http: HTTPSession, log: Logger, is_sandbox: bool, user_id: str
+    log: Logger, http: HTTPSession, is_sandbox: bool, user_id: str
 ) -> list[Account]:
     """Every account the user can reach, deduplicated, in Id order.
 
@@ -158,8 +158,8 @@ def account_headers(customer_id: str, account_id: str) -> dict[str, str]:
 
 
 async def _query_campaigns(
-    http: HTTPSession,
     log: Logger,
+    http: HTTPSession,
     is_sandbox: bool,
     customer_id: str,
     account_id: str,
@@ -230,7 +230,7 @@ def _customer_id_candidates(
 
 
 async def _resolve_customer_id(
-    http: HTTPSession, log: Logger, is_sandbox: bool, account: Account, candidates: list[str]
+    log: Logger, http: HTTPSession, is_sandbox: bool, account: Account, candidates: list[str]
 ) -> str:
     """Return the first candidate CustomerId that can read the account.
 
@@ -240,7 +240,7 @@ async def _resolve_customer_id(
     last_error: HTTPError | None = None
     for customer_id in candidates:
         try:
-            await _query_campaigns(http, log, is_sandbox, customer_id, account.Id, "Search")
+            await _query_campaigns(log, http, is_sandbox, customer_id, account.Id, "Search")
             return customer_id
         except HTTPError as err:
             fault = fault_of(err)
@@ -276,8 +276,8 @@ class AccountDirectory:
             return self._accounts
 
     async def _discover(self, log: Logger) -> list[AccountContext]:
-        user = await query_user(self._http, log, self._is_sandbox)
-        reachable = await search_accounts(self._http, log, self._is_sandbox, user.User.Id)
+        user = await query_user(log, self._http, self._is_sandbox)
+        reachable = await search_accounts(log, self._http, self._is_sandbox, user.User.Id)
 
         if not reachable:
             raise AccountAccessError(
@@ -306,8 +306,8 @@ class AccountDirectory:
             async with semaphore:
                 try:
                     customer_id = await _resolve_customer_id(
-                        self._http,
                         log,
+                        self._http,
                         self._is_sandbox,
                         account,
                         _customer_id_candidates(account, roles),
@@ -368,16 +368,16 @@ def _logged_failure(log: Logger, request: str, ids: dict[str, str]) -> Iterator[
 
 
 async def _campaigns(
-    http: HTTPSession, log: Logger, context: AccountContext
+    log: Logger, http: HTTPSession, context: AccountContext
 ) -> list[Campaign]:
     with _logged_failure(log, "campaigns", {"account_id": context.id}):
         return await _query_campaigns(
-            http, log, context.is_sandbox, context.customer_id, context.id, ALL_CAMPAIGN_TYPES
+            log, http, context.is_sandbox, context.customer_id, context.id, ALL_CAMPAIGN_TYPES
         )
 
 
 async def _ad_groups(
-    http: HTTPSession, log: Logger, context: AccountContext, campaign: Campaign
+    log: Logger, http: HTTPSession, context: AccountContext, campaign: Campaign
 ) -> list[AdGroup]:
     """https://learn.microsoft.com/en-us/advertising/campaign-management-service/getadgroupsbycampaignid?view=bingads-13"""
     url = f"{campaign_management_url(context.is_sandbox)}/AdGroups/QueryByCampaignId"
@@ -396,7 +396,7 @@ async def _ad_groups(
 
 
 async def _ads(
-    http: HTTPSession, log: Logger, context: AccountContext, ad_group: AdGroup
+    log: Logger, http: HTTPSession, context: AccountContext, ad_group: AdGroup
 ) -> list[Ad]:
     """https://learn.microsoft.com/en-us/advertising/campaign-management-service/getadsbyadgroupid?view=bingads-13"""
     url = f"{campaign_management_url(context.is_sandbox)}/Ads/QueryByAdGroupId"
@@ -423,7 +423,7 @@ async def _ads(
 
 
 async def _asset_groups(
-    http: HTTPSession, log: Logger, context: AccountContext, campaign: Campaign
+    log: Logger, http: HTTPSession, context: AccountContext, campaign: Campaign
 ) -> list[AssetGroup]:
     """https://learn.microsoft.com/en-us/advertising/campaign-management-service/getassetgroupsbycampaignid?view=bingads-13"""
     url = f"{campaign_management_url(context.is_sandbox)}/AssetGroups/QueryByCampaignId"
@@ -468,7 +468,7 @@ async def snapshot_campaigns(
     http: HTTPSession, directory: AccountDirectory, log: Logger
 ) -> AsyncGenerator[Campaign, None]:
     contexts = await directory.accounts(log)
-    async for campaign in _in_order(functools.partial(_campaigns, http, log), contexts):
+    async for campaign in _in_order(functools.partial(_campaigns, log, http), contexts):
         yield campaign
 
 
@@ -476,9 +476,9 @@ async def snapshot_ad_groups(
     http: HTTPSession, directory: AccountDirectory, log: Logger
 ) -> AsyncGenerator[AdGroup, None]:
     for context in await directory.accounts(log):
-        campaigns = await _campaigns(http, log, context)
+        campaigns = await _campaigns(log, http, context)
         async for ad_group in _in_order(
-            functools.partial(_ad_groups, http, log, context), campaigns
+            functools.partial(_ad_groups, log, http, context), campaigns
         ):
             yield ad_group
 
@@ -487,9 +487,9 @@ async def snapshot_ads(
     http: HTTPSession, directory: AccountDirectory, log: Logger
 ) -> AsyncGenerator[Ad, None]:
     for context in await directory.accounts(log):
-        for campaign in await _campaigns(http, log, context):
-            ad_groups = await _ad_groups(http, log, context, campaign)
-            async for ad in _in_order(functools.partial(_ads, http, log, context), ad_groups):
+        for campaign in await _campaigns(log, http, context):
+            ad_groups = await _ad_groups(log, http, context, campaign)
+            async for ad in _in_order(functools.partial(_ads, log, http, context), ad_groups):
                 yield ad
 
 
@@ -500,9 +500,9 @@ async def snapshot_asset_groups(
         # The endpoint only takes Performance Max campaigns, the only kind
         # with asset groups.
         campaigns = [
-            c for c in await _campaigns(http, log, context) if c.CampaignType == "PerformanceMax"
+            c for c in await _campaigns(log, http, context) if c.CampaignType == "PerformanceMax"
         ]
         async for asset_group in _in_order(
-            functools.partial(_asset_groups, http, log, context), campaigns
+            functools.partial(_asset_groups, log, http, context), campaigns
         ):
             yield asset_group

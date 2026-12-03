@@ -170,7 +170,7 @@ async def test_report_job_submits_polls_and_parses_the_download():
     rows = [
         row
         async for row in fetch_report_rows(
-            _session(stub), LOG, CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            LOG, _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 2),
         )
     ]
@@ -199,7 +199,7 @@ async def test_success_without_a_url_is_an_empty_report():
     rows = [
         row
         async for row in fetch_report_rows(
-            _session(stub), LOG, CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            LOG, _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 1),
         )
     ]
@@ -213,7 +213,7 @@ async def test_failed_report_raises():
 
     with pytest.raises(RuntimeError, match="account 1 .* status Error"):
         async for _ in fetch_report_rows(
-            _session(stub), LOG, CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            LOG, _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 1),
         ):
             pass
@@ -226,7 +226,7 @@ async def test_report_still_pending_past_the_deadline_raises(monkeypatch: pytest
 
     with pytest.raises(RuntimeError, match="still pending"):
         async for _ in fetch_report_rows(
-            _session(stub), LOG, CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            LOG, _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 1),
         ):
             pass
@@ -249,7 +249,7 @@ async def test_report_faults_log_the_account_and_tracking_id(caplog: pytest.LogC
 
     with pytest.raises(HTTPError, match="status 400"):
         async for _ in fetch_report_rows(
-            _session(Rejecting()), LOG, CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            LOG, _session(Rejecting()), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 1),
         ):
             pass
@@ -270,7 +270,7 @@ async def test_long_pending_report_is_logged_with_its_request_id(
 
     await _drain(
         fetch_report_rows(
-            _session(stub), LOG, CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            LOG, _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 1),
         )
     )
@@ -286,7 +286,7 @@ async def test_failed_report_names_its_request_id():
     with pytest.raises(RuntimeError, match="request job-1"):
         await _drain(
             fetch_report_rows(
-                _session(ReportStub(polls=["Error"])), LOG, CONTEXT, CAMPAIGN_REPORT,
+                LOG, _session(ReportStub(polls=["Error"])), CONTEXT, CAMPAIGN_REPORT,
                 CAMPAIGN_REPORT.row_model(), date(2026, 10, 1), date(2026, 10, 1),
             )
         )
@@ -311,7 +311,7 @@ async def test_a_download_url_that_isnt_https_is_refused():
     with pytest.raises(RuntimeError, match="isn't HTTPS"):
         await _drain(
             fetch_report_rows(
-                _session(stub), LOG, CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+                LOG, _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
                 date(2026, 10, 1), date(2026, 10, 1),
             )
         )
@@ -327,7 +327,7 @@ async def test_a_failed_download_hides_the_signed_url():
     with pytest.raises(HTTPError) as err:
         await _drain(
             fetch_report_rows(
-                _session(Expired()), LOG, CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+                LOG, _session(Expired()), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
                 date(2026, 10, 1), date(2026, 10, 1),
             )
         )
@@ -360,7 +360,7 @@ async def test_budget_summary_has_no_aggregation_and_keeps_its_dates():
     rows = [
         r
         async for r in fetch_report_rows(
-            _session(stub), LOG, CONTEXT, BUDGET_REPORT, BUDGET_REPORT.row_model(),
+            LOG, _session(stub), CONTEXT, BUDGET_REPORT, BUDGET_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 1),
         )
     ]
