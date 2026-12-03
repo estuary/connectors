@@ -2,7 +2,9 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -12,6 +14,8 @@ import (
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	"github.com/estuary/connectors/materialize-boilerplate/testutil"
 	sql "github.com/estuary/connectors/materialize-sql"
+	pf "github.com/estuary/flow/go/protocols/flow"
+	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/stretchr/testify/require"
 )
 
@@ -72,6 +76,11 @@ func TestIntegration(t *testing.T) {
 		})
 	})
 
+	t.Run("materialize-indirect", func(t *testing.T) {
+		sql.RunMaterializationTest(t, sqlDriver, "testdata/materialize-indirect.flow.yaml", makeResourceFn, nil,
+			sql.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal, IndirectSpecs: true})
+	})
+
 	t.Run("apply", func(t *testing.T) {
 		sql.RunApplyTest(t, sqlDriver, "testdata/apply.flow.yaml", makeResourceFn)
 	})
@@ -126,4 +135,81 @@ func TestPopulateInfoSchemaSchemaNames(t *testing.T) {
 		require.NoError(t, c.PopulateInfoSchema(ctx, is, [][]string{{schema, "some_table"}}), schema)
 		require.Empty(t, is.Resources(), schema)
 	}
+}
+
+// Changing disable_key_distribution_optimization makes every key field of every
+// binding INCOMPATIBLE.
+func TestValidateKeyDistributionChange(t *testing.T) {
+	if testing.Short() {
+		t.Skip()
+	}
+
+	var ctx = context.Background()
+
+	t.Run("inline request", func(t *testing.T) {
+		resp, err := NewDriver().Validate(ctx, keyDistributionChangedReq(t))
+		require.NoError(t, err)
+		require.Len(t, resp.Bindings, 1)
+		requireKeyFieldsIncompatible(t, resp, 0)
+	})
+
+	t.Run("indirect request", func(t *testing.T) {
+		resp, err := NewDriver().Validate(ctx, testutil.IndirectValidateReq(t, keyDistributionChangedReq(t), mustMarshal(t, tableConfig{Table: "key_distribution_change_b"})))
+		require.NoError(t, err)
+		require.Len(t, resp.Bindings, 2)
+		for i := range resp.Bindings {
+			requireKeyFieldsIncompatible(t, resp, i)
+		}
+	})
+}
+
+// keyDistributionChangedReq returns a single-binding inline Validate request on
+// the shared boilerplate test collection, whose endpoint config disables key
+// distribution optimization and whose last materialization enabled it.
+func keyDistributionChangedReq(t *testing.T) *pm.Request_Validate {
+	t.Helper()
+
+	specBytes, err := os.ReadFile("../materialize-boilerplate/testdata/validate_apply_test_cases/generated_specs/base.flow.proto")
+	require.NoError(t, err)
+	var spec pf.MaterializationSpec
+	require.NoError(t, spec.Unmarshal(specBytes))
+
+	var lastCfg = config{ProjectID: testProjectID, InstanceID: testInstanceID, Database: testDatabase}
+	var nextCfg = lastCfg
+	nextCfg.Advanced.DisableKeyDistributionOptimization = true
+
+	return &pm.Request_Validate{
+		Name:          spec.Name,
+		ConnectorType: pf.MaterializationSpec_IMAGE,
+		ConfigJson:    mustMarshal(t, nextCfg),
+		LastMaterialization: &pf.MaterializationSpec{
+			Name:       spec.Name,
+			ConfigJson: mustMarshal(t, map[string]any{"config": lastCfg}),
+		},
+		Bindings: []*pm.Request_Validate_Binding{{
+			ResourceConfigJson: mustMarshal(t, tableConfig{Table: "key_distribution_change"}),
+			Collection:         spec.Bindings[0].Collection,
+		}},
+	}
+}
+
+// requireKeyFieldsIncompatible requires that the response's binding at index i
+// marks exactly the shared test collection's key field INCOMPATIBLE.
+func requireKeyFieldsIncompatible(t *testing.T, resp *pm.Response_Validated, i int) {
+	t.Helper()
+	var incompatible []string
+	for _, pc := range resp.Bindings[i].ProjectionConstraints {
+		if pc.Constraint.Type == pm.Response_Validated_Constraint_INCOMPATIBLE {
+			require.Contains(t, pc.Constraint.Reason, "disable_key_distribution_optimization", "binding %d", i)
+			incompatible = append(incompatible, pc.Field)
+		}
+	}
+	require.Equal(t, []string{"key"}, incompatible, "binding %d", i)
+}
+
+func mustMarshal(t *testing.T, v any) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	require.NoError(t, err)
+	return raw
 }

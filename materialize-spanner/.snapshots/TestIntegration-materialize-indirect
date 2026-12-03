@@ -1,0 +1,57 @@
+Task: acmeCo/tests/materialize-spanner/indirect
+
+Resource: indirect_a
+["applied.actionDescription", "\nCREATE TABLE IF NOT EXISTS indirect_a (\n\tflow_key_hash INT64 NOT NULL,\n\t\tid INT64 NOT NULL,\n\t\tc__meta JSON NOT NULL,\n\t\tc__meta_op STRING(MAX) NOT NULL,\n\t\tcanary STRING(MAX) NOT NULL,\n\t\tflow_published_at TIMESTAMP NOT NULL,\n\t\tval INT64\n) PRIMARY KEY (flow_key_hash, id)\n\n\nCREATE TABLE IF NOT EXISTS indirect_b (\n\tflow_key_hash INT64 NOT NULL,\n\t\tid INT64 NOT NULL,\n\t\tc__meta JSON NOT NULL,\n\t\tc__meta_op STRING(MAX) NOT NULL,\n\t\tcanary STRING(MAX) NOT NULL,\n\t\tflow_published_at TIMESTAMP NOT NULL,\n\t\tval INT64\n) PRIMARY KEY (flow_key_hash, id)\n"]
+["connectorState",{}]
+["connectorState",{}]
+["connectorState",{}]
+["connectorState",{}]
+["applied.actionDescription", ""]
+["connectorState",{"updated":{}}]
+
+{"Name":"c__meta","Nullable":false,"Type":"JSON"}
+{"Name":"c__meta_op","Nullable":false,"Type":"STRING(MAX)"}
+{"Name":"canary","Nullable":false,"Type":"STRING(MAX)"}
+{"Name":"flow_published_at","Nullable":false,"Type":"TIMESTAMP"}
+{"Name":"id","Nullable":false,"Type":"INT64"}
+{"Name":"val","Nullable":true,"Type":"INT64"}
+
+Table Data:
+{"c__meta":"string_value:\"{\\\"op\\\":\\\"c\\\",\\\"uuid\\\":\\\"39ffa500-1deb-11b2-8000-071353030311\\\"}\"","c__meta_op":"c","canary":"devilish","flow_key_hash":-9105318085603802964,"flow_published_at":"string_value:\"1970-01-01T03:00:02Z\"","id":9,"val":9}
+{"c__meta":"string_value:\"{\\\"op\\\":\\\"c\\\",\\\"uuid\\\":\\\"39670e80-1deb-11b2-8000-071353030311\\\"}\"","c__meta_op":"c","canary":"roaches","flow_key_hash":-6873002678636213555,"flow_published_at":"string_value:\"1970-01-01T03:00:01Z\"","id":8,"val":8}
+{"c__meta":"string_value:\"{\\\"op\\\":\\\"d\\\",\\\"uuid\\\":\\\"3b30d200-1deb-11b2-8000-071353030311\\\"}\"","c__meta_op":"d","canary":"asteroid","flow_key_hash":-4640687271668624146,"flow_published_at":"string_value:\"1970-01-01T03:00:04Z\"","id":11,"val":11}
+{"c__meta":"string_value:\"{\\\"op\\\":\\\"u\\\",\\\"uuid\\\":\\\"3e2bc280-1deb-11b2-8000-071353030311\\\"}\"","c__meta_op":"u","canary":"splatters","flow_key_hash":-4052466453699787802,"flow_published_at":"string_value:\"1970-01-01T03:00:09Z\"","id":3,"val":3}
+{"c__meta":"string_value:\"{\\\"op\\\":\\\"c\\\",\\\"uuid\\\":\\\"3a983b80-1deb-11b2-8000-071353030311\\\"}\"","c__meta_op":"c","canary":"glucose's","flow_key_hash":-2408371864701034737,"flow_published_at":"string_value:\"1970-01-01T03:00:03Z\"","id":10,"val":10}
+{"c__meta":"string_value:\"{\\\"op\\\":\\\"c\\\",\\\"uuid\\\":\\\"77a80200-1dda-11b2-8000-071353030311\\\"}\"","c__meta_op":"c","canary":"Kringle's","flow_key_hash":1000385178204227360,"flow_published_at":"string_value:\"1970-01-01T01:00:04Z\"","id":5,"val":5}
+{"c__meta":"string_value:\"{\\\"op\\\":\\\"c\\\",\\\"uuid\\\":\\\"770f6b80-1dda-11b2-8000-071353030311\\\"}\"","c__meta_op":"c","canary":"strengthen","flow_key_hash":3232700585171816769,"flow_published_at":"string_value:\"1970-01-01T01:00:03Z\"","id":4,"val":4}
+{"c__meta":"string_value:\"{\\\"op\\\":\\\"c\\\",\\\"uuid\\\":\\\"38ce7800-1deb-11b2-8000-071353030311\\\"}\"","c__meta_op":"c","canary":"pieced","flow_key_hash":5465015992139406178,"flow_published_at":"string_value:\"1970-01-01T03:00:00Z\"","id":7,"val":7}
+{"c__meta":"string_value:\"{\\\"op\\\":\\\"c\\\",\\\"uuid\\\":\\\"78409880-1dda-11b2-8000-071353030311\\\"}\"","c__meta_op":"c","canary":"grosbeak's","flow_key_hash":7697331399106995587,"flow_published_at":"string_value:\"1970-01-01T01:00:05Z\"","id":6,"val":6}
+
+Resource: indirect_b
+["applied.actionDescription", "\nCREATE TABLE IF NOT EXISTS indirect_a (\n\tflow_key_hash INT64 NOT NULL,\n\t\tid INT64 NOT NULL,\n\t\tc__meta JSON NOT NULL,\n\t\tc__meta_op STRING(MAX) NOT NULL,\n\t\tcanary STRING(MAX) NOT NULL,\n\t\tflow_published_at TIMESTAMP NOT NULL,\n\t\tval INT64\n) PRIMARY KEY (flow_key_hash, id)\n\n\nCREATE TABLE IF NOT EXISTS indirect_b (\n\tflow_key_hash INT64 NOT NULL,\n\t\tid INT64 NOT NULL,\n\t\tc__meta JSON NOT NULL,\n\t\tc__meta_op STRING(MAX) NOT NULL,\n\t\tcanary STRING(MAX) NOT NULL,\n\t\tflow_published_at TIMESTAMP NOT NULL,\n\t\tval INT64\n) PRIMARY KEY (flow_key_hash, id)\n"]
+["connectorState",{}]
+["connectorState",{}]
+["connectorState",{}]
+["connectorState",{}]
+["applied.actionDescription", ""]
+["connectorState",{"updated":{}}]
+
+{"Name":"c__meta","Nullable":false,"Type":"JSON"}
+{"Name":"c__meta_op","Nullable":false,"Type":"STRING(MAX)"}
+{"Name":"canary","Nullable":false,"Type":"STRING(MAX)"}
+{"Name":"flow_published_at","Nullable":false,"Type":"TIMESTAMP"}
+{"Name":"id","Nullable":false,"Type":"INT64"}
+{"Name":"val","Nullable":true,"Type":"INT64"}
+
+Table Data:
+{"c__meta":"string_value:\"{\\\"op\\\":\\\"c\\\",\\\"uuid\\\":\\\"39ffa500-1deb-11b2-8000-071353030311\\\"}\"","c__meta_op":"c","canary":"devilish","flow_key_hash":-9105318085603802964,"flow_published_at":"string_value:\"1970-01-01T03:00:02Z\"","id":9,"val":9}
+{"c__meta":"string_value:\"{\\\"op\\\":\\\"c\\\",\\\"uuid\\\":\\\"39670e80-1deb-11b2-8000-071353030311\\\"}\"","c__meta_op":"c","canary":"roaches","flow_key_hash":-6873002678636213555,"flow_published_at":"string_value:\"1970-01-01T03:00:01Z\"","id":8,"val":8}
+{"c__meta":"string_value:\"{\\\"op\\\":\\\"d\\\",\\\"uuid\\\":\\\"3b30d200-1deb-11b2-8000-071353030311\\\"}\"","c__meta_op":"d","canary":"asteroid","flow_key_hash":-4640687271668624146,"flow_published_at":"string_value:\"1970-01-01T03:00:04Z\"","id":11,"val":11}
+{"c__meta":"string_value:\"{\\\"op\\\":\\\"u\\\",\\\"uuid\\\":\\\"3e2bc280-1deb-11b2-8000-071353030311\\\"}\"","c__meta_op":"u","canary":"splatters","flow_key_hash":-4052466453699787802,"flow_published_at":"string_value:\"1970-01-01T03:00:09Z\"","id":3,"val":3}
+{"c__meta":"string_value:\"{\\\"op\\\":\\\"c\\\",\\\"uuid\\\":\\\"3a983b80-1deb-11b2-8000-071353030311\\\"}\"","c__meta_op":"c","canary":"glucose's","flow_key_hash":-2408371864701034737,"flow_published_at":"string_value:\"1970-01-01T03:00:03Z\"","id":10,"val":10}
+{"c__meta":"string_value:\"{\\\"op\\\":\\\"c\\\",\\\"uuid\\\":\\\"77a80200-1dda-11b2-8000-071353030311\\\"}\"","c__meta_op":"c","canary":"Kringle's","flow_key_hash":1000385178204227360,"flow_published_at":"string_value:\"1970-01-01T01:00:04Z\"","id":5,"val":5}
+{"c__meta":"string_value:\"{\\\"op\\\":\\\"c\\\",\\\"uuid\\\":\\\"770f6b80-1dda-11b2-8000-071353030311\\\"}\"","c__meta_op":"c","canary":"strengthen","flow_key_hash":3232700585171816769,"flow_published_at":"string_value:\"1970-01-01T01:00:03Z\"","id":4,"val":4}
+{"c__meta":"string_value:\"{\\\"op\\\":\\\"c\\\",\\\"uuid\\\":\\\"38ce7800-1deb-11b2-8000-071353030311\\\"}\"","c__meta_op":"c","canary":"pieced","flow_key_hash":5465015992139406178,"flow_published_at":"string_value:\"1970-01-01T03:00:00Z\"","id":7,"val":7}
+{"c__meta":"string_value:\"{\\\"op\\\":\\\"c\\\",\\\"uuid\\\":\\\"78409880-1dda-11b2-8000-071353030311\\\"}\"","c__meta_op":"c","canary":"grosbeak's","flow_key_hash":7697331399106995587,"flow_published_at":"string_value:\"1970-01-01T01:00:05Z\"","id":6,"val":6}
+
+
