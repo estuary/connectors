@@ -134,7 +134,7 @@ func TestIntegration(t *testing.T) {
 			return regexp.MustCompile(`"upload_duration_ms":\s*\d+`).ReplaceAllString(s, `"upload_duration_ms": "<upload_duration_ms>"`)
 		},
 		// The stream offset tokens are prefixed with a hash of the runtime
-		// checkpoint (see buildDriverCheckpoint), so they differ per transaction
+		// checkpoint (see buildState), so they differ per transaction
 		// and per run. Their deterministic ":N" suffix is left intact.
 		sql.SanitizeCheckpointHashes(`"offset_token":"([0-9a-f]{16}):\d+"`, "offset-token"),
 	}
