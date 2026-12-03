@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -28,6 +29,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
 )
 
@@ -164,6 +166,11 @@ func (c config) dataClient(ctx context.Context) (*bigtable.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Fail RPCs on dead connections so they're retried.
+	opts = append(opts, option.WithGRPCDialOption(grpc.WithKeepaliveParams(keepalive.ClientParameters{
+		Time:    30 * time.Second,
+		Timeout: 10 * time.Second,
+	})))
 
 	// AppProfile applies only to data operations; the admin client has no
 	// equivalent concept and routes through the instance directly.
