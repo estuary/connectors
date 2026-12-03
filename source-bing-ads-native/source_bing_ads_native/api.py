@@ -7,7 +7,7 @@ from typing import AsyncGenerator, Awaitable, Callable, Iterable
 from estuary_cdk.buffer_ordered import buffer_ordered
 from estuary_cdk.http import HTTPError, HTTPSession
 
-from .errors import ACCESS_DENIED_CODES, fault_of
+from .errors import ACCESS_DENIED_CODES, credentials_rejected, fault_of
 from .models import (
     SANDBOX_SCOPE,
     SCOPE,
@@ -102,14 +102,23 @@ async def query_user(http: HTTPSession, log: Logger, is_sandbox: bool) -> UserQu
     """Return the authenticated user and their customer roles. Needs no
     CustomerId or CustomerAccountId headers.
 
+    Raises `CredentialsRejected` when Microsoft rejects the credentials. This
+    is the first request of every run, so the error says what to do both in
+    validation and in a running capture.
+
     https://learn.microsoft.com/en-us/advertising/customer-management-service/getuser?view=bingads-13
     """
     url = f"{customer_management_url(is_sandbox)}/User/Query"
     # A null UserId means the authenticated user.
     body = {"UserId": None}
-    return UserQueryResponse.model_validate_json(
-        await http.request(log, url, method="POST", json=body)
-    )
+    try:
+        response = await http.request(log, url, method="POST", json=body)
+    except HTTPError as err:
+        rejected = credentials_rejected(err)
+        if rejected is not None:
+            raise rejected from err
+        raise
+    return UserQueryResponse.model_validate_json(response)
 
 
 async def search_accounts(

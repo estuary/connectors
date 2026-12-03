@@ -11,7 +11,6 @@ from estuary_cdk.http import HTTPError, TokenSource
 from .api import (
     AccountAccessError,
     AccountDirectory,
-    query_user,
     snapshot_accounts,
     snapshot_ad_groups,
     snapshot_ads,
@@ -20,7 +19,7 @@ from .api import (
     token_exchange_scope,
 )
 from .builtin_reports import REPORTS
-from .errors import INVALID_CREDENTIALS, fault_of
+from .errors import CredentialsRejected
 from .http import BingAdsHTTPMixin
 from .models import ConnectorState, EndpointConfig, OAUTH2_SPEC, utc_now
 from .reports import (
@@ -79,24 +78,9 @@ async def validate_credentials(log: Logger, http: BingAdsHTTPMixin, config: Endp
         credentials.access_token_expires_at = utc_now() + timedelta(seconds=token.expires_in)
 
     try:
-        await query_user(http, log, config.advanced.is_sandbox)
-    except HTTPError as err:
-        if err.code == 401:
-            raise ValidationError(
-                [f"Invalid credentials. Please re-authenticate with Microsoft.\n\n{err.message}"]
-            )
-        fault = fault_of(err)
-        if fault is not None and INVALID_CREDENTIALS in fault.codes():
-            raise ValidationError(
-                [
-                    "Microsoft rejected the credentials. Please re-authenticate "
-                    f"with Microsoft.\n\n{fault.describe()}"
-                ]
-            )
-        raise
-
-    try:
         await AccountDirectory(http, config.advanced.is_sandbox, config.account_ids).accounts(log)
+    except CredentialsRejected as err:
+        raise ValidationError([str(err)])
     except AccountAccessError as err:
         raise ValidationError(err.errors)
 

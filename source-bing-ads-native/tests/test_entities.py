@@ -24,7 +24,7 @@ from source_bing_ads_native.api import (
     snapshot_campaigns,
     token_exchange_scope,
 )
-from source_bing_ads_native.errors import should_retry
+from source_bing_ads_native.errors import CredentialsRejected, should_retry
 from source_bing_ads_native.models import EndpointConfig
 from source_bing_ads_native.resources import validate_credentials
 from source_bing_ads_native.http import with_developer_token
@@ -236,6 +236,14 @@ async def test_other_errors_fail_discovery():
 
 
 @pytest.mark.asyncio
+async def test_rejected_credentials_say_to_reauthenticate_at_run_time():
+    http = _session({"/User/Query": lambda body, headers: _http_error(105)})
+
+    with pytest.raises(CredentialsRejected, match="re-authenticate"):
+        await AccountDirectory(http, False, []).accounts(LOG)
+
+
+@pytest.mark.asyncio
 async def test_campaigns_emit_in_account_then_campaign_order_despite_concurrency():
     http = _session(
         {
@@ -442,3 +450,26 @@ async def test_validate_exchanges_only_an_expired_access_token(expires_in: timed
     assert config.credentials.access_token == ("fresh" if exchanges else "stored")
     # Saving a rotated refresh token is left to capture startup.
     assert config.credentials.refresh_token == "stored"
+
+
+@pytest.mark.asyncio
+async def test_validate_reports_rejected_credentials():
+    from estuary_cdk.flow import ValidationError
+
+    http = _session({"/User/Query": lambda body, headers: _http_error(105)})
+    config = EndpointConfig.model_validate(
+        {
+            "credentials": {
+                "credentials_title": "OAuth Credentials",
+                "client_id": "id",
+                "client_secret": "secret",
+                "refresh_token": "stored",
+                "developer_token": "token",
+                "access_token": "stored",
+                "access_token_expires_at": (datetime.now(tz=UTC) + timedelta(hours=1)).isoformat(),
+            }
+        }
+    )
+
+    with pytest.raises(ValidationError, match="re-authenticate"):
+        await validate_credentials(LOG, http, config)
