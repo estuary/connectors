@@ -38,6 +38,9 @@ _report_jobs = asyncio.Semaphore(MAX_CONCURRENT_REPORT_JOBS)
 # https://learn.microsoft.com/en-us/advertising/guides/request-download-report?view=bingads-13
 POLL_INTERVAL = timedelta(seconds=15)
 MAX_POLL_WAIT = timedelta(hours=1)
+# How often a job that is still pending is logged, so a slow report shows
+# up in the task logs before it hits MAX_POLL_WAIT.
+PENDING_LOG_INTERVAL = timedelta(minutes=5)
 
 # Days requested per backfill job, so a long history checkpoints often.
 BACKFILL_WINDOW_DAYS = 30
@@ -230,30 +233,40 @@ async def fetch_report_rows(
     """
     request = _report_request(definition, context.id, first_day, last_day)
     job = f"{definition.name} for account {context.id} ({first_day} to {last_day})"
+    fields: dict[str, Any] = {
+        "report": definition.name,
+        "account_id": context.id,
+        "first_day": str(first_day),
+        "last_day": str(last_day),
+    }
 
     async with _report_jobs:
         try:
             request_id = await _submit(http, log, context, request)
+            # Microsoft support asks for the request ID to trace a job.
+            fields["report_request_id"] = request_id
+            job = f"{job}, request {request_id},"
+            log.debug("report submitted", fields)
 
-            deadline = datetime.now(tz=UTC) + MAX_POLL_WAIT
+            started = datetime.now(tz=UTC)
+            deadline = started + MAX_POLL_WAIT
+            next_pending_log = started + PENDING_LOG_INTERVAL
             while True:
                 status = await _poll(http, log, context, request_id)
                 if status.Status != "Pending":
                     break
-                if datetime.now(tz=UTC) >= deadline:
+                now = datetime.now(tz=UTC)
+                if now >= deadline:
                     raise RuntimeError(f"{job} was still pending after {MAX_POLL_WAIT}.")
+                if now >= next_pending_log:
+                    log.info("report still pending", fields | {"waited": str(now - started)})
+                    next_pending_log = now + PENDING_LOG_INTERVAL
                 await asyncio.sleep(POLL_INTERVAL.total_seconds())
         except HTTPError as err:
             # Every report shares one submit URL, so the error alone doesn't
             # say which job failed.
             fault = fault_of(err)
-            log.error("report failed", {
-                "report": definition.name,
-                "account_id": context.id,
-                "first_day": str(first_day),
-                "last_day": str(last_day),
-                "detail": fault.describe() if fault else err.message,
-            })
+            log.error("report failed", fields | {"detail": fault.describe() if fault else err.message})
             raise
 
         if status.Status != "Success":
@@ -261,13 +274,25 @@ async def fetch_report_rows(
 
         # Success without a URL means the report has no rows.
         if status.ReportDownloadUrl is None:
-            log.debug("report has no data", {"report": definition.name, "account_id": context.id})
+            log.debug("report has no data", fields)
             return
 
-        # The download URL lasts about five minutes after the poll that
-        # returned it, and it's signed, so it's fetched straight away and
-        # without the access token.
-        _, body = await http.request_stream(log, status.ReportDownloadUrl, with_token=False)
+        # The URL is signed, so it carries its own access and is fetched
+        # without the access token. Fetching it over plain HTTP would expose
+        # that signature.
+        if not status.ReportDownloadUrl.startswith("https://"):
+            raise RuntimeError(f"{job} has a download URL that isn't HTTPS.")
+
+        # The URL lasts about five minutes after the poll that returned it,
+        # so it's fetched straight away.
+        try:
+            _, body = await http.request_stream(log, status.ReportDownloadUrl, with_token=False)
+        except HTTPError as err:
+            # The CDK's message includes the URL, and with it the signature.
+            # Status and body are enough to say what went wrong.
+            raise HTTPError(
+                f"Downloading {job} failed with HTTP status {err.code}.", err.code, err.body
+            ) from None
 
         async def unzipped() -> AsyncGenerator[bytes, None]:
             async for chunk in UnzipStream(body()):
@@ -286,10 +311,7 @@ async def fetch_report_rows(
                 if key in seen_keys:
                     # Two rows sharing a key means the key is coarser than
                     # the report's real grain, and one row overwrites the other.
-                    log.debug(
-                        "duplicate report key",
-                        {"report": definition.name, "account_id": context.id, "key": key},
-                    )
+                    log.debug("duplicate report key", fields | {"key": key})
                 seen_keys.add(key)
             yield row
 

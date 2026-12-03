@@ -261,6 +261,82 @@ async def test_report_faults_log_the_account_and_tracking_id(caplog: pytest.LogC
 
 
 @pytest.mark.asyncio
+async def test_long_pending_report_is_logged_with_its_request_id(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    monkeypatch.setattr(reports, "PENDING_LOG_INTERVAL", timedelta(0))
+    stub = ReportStub(polls=["Pending", "Pending", "Success"])
+    caplog.set_level("DEBUG")
+
+    await _drain(
+        fetch_report_rows(
+            _session(stub), LOG, CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            date(2026, 10, 1), date(2026, 10, 1),
+        )
+    )
+
+    pending = [r for r in caplog.records if r.getMessage().startswith("report still pending")]
+    assert len(pending) == 2
+    fields: Any = pending[0].args
+    assert fields["report_request_id"] == "job-1" and fields["account_id"] == CONTEXT.id
+
+
+@pytest.mark.asyncio
+async def test_failed_report_names_its_request_id():
+    with pytest.raises(RuntimeError, match="request job-1"):
+        await _drain(
+            fetch_report_rows(
+                _session(ReportStub(polls=["Error"])), LOG, CONTEXT, CAMPAIGN_REPORT,
+                CAMPAIGN_REPORT.row_model(), date(2026, 10, 1), date(2026, 10, 1),
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_download_url_that_isnt_https_is_refused():
+    class PlainHTTP(ReportStub):
+        async def request(
+            self,
+            log: Any,
+            url: str,
+            method: str = "GET",
+            json: Any = None,
+            headers: dict[str, str] | None = None,
+            **kwargs: Any,
+        ) -> bytes:
+            body = await super().request(log, url, method, json, headers, **kwargs)
+            return body.replace(b"https://blob/", b"http://blob/")
+
+    stub = PlainHTTP()
+    with pytest.raises(RuntimeError, match="isn't HTTPS"):
+        await _drain(
+            fetch_report_rows(
+                _session(stub), LOG, CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+                date(2026, 10, 1), date(2026, 10, 1),
+            )
+        )
+    assert stub.downloads == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_download_hides_the_signed_url():
+    class Expired(ReportStub):
+        async def request_stream(self, log: Any, url: str, with_token: bool = True, **kwargs: Any):
+            raise HTTPError(f"Encountered HTTP error status 403.\nURL: {url}?sig=secret", 403, b"expired")
+
+    with pytest.raises(HTTPError) as err:
+        await _drain(
+            fetch_report_rows(
+                _session(Expired()), LOG, CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+                date(2026, 10, 1), date(2026, 10, 1),
+            )
+        )
+
+    assert "sig=secret" not in str(err.value) and "blob" not in str(err.value)
+    assert err.value.code == 403 and "request job-1" in str(err.value)
+
+
+@pytest.mark.asyncio
 async def test_budget_summary_has_no_aggregation_and_keeps_its_dates():
     class BudgetStub(ReportStub):
         async def request_stream(self, log: Any, url: str, with_token: bool = True, **kwargs: Any):
