@@ -271,6 +271,27 @@ async def test_a_failed_account_check_cancels_the_others():
 
 
 @pytest.mark.asyncio
+async def test_failed_entity_requests_log_the_account_and_parent(caplog: pytest.LogCaptureFixture):
+    http = _session(
+        {
+            "/User/Query": _user(),
+            "/Accounts/Search": _accounts(_account("1")),
+            "/Campaigns/QueryByAccountId": _campaigns({"1": ["10"]}),
+            "/AdGroups/QueryByCampaignId": lambda body, headers: _http_error(117),
+        }
+    )
+
+    with pytest.raises(HTTPError):
+        [g async for g in snapshot_ad_groups(http, AccountDirectory(http, False, []), LOG)]
+
+    [record] = [r for r in caplog.records if r.levelname == "ERROR"]
+    fields: Any = record.args
+    assert fields["request"] == "ad groups"
+    assert fields["account_id"] == "1" and fields["campaign_id"] == "10"
+    assert "117" in fields["detail"] and "TrackingId tracking-1" in fields["detail"]
+
+
+@pytest.mark.asyncio
 async def test_campaigns_emit_in_account_then_campaign_order_despite_concurrency():
     http = _session(
         {

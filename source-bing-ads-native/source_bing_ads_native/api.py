@@ -1,8 +1,9 @@
 import asyncio
 import functools
+from contextlib import contextmanager
 from dataclasses import dataclass
 from logging import Logger
-from typing import AsyncGenerator, Awaitable, Callable, Iterable
+from typing import AsyncGenerator, Awaitable, Callable, Iterable, Iterator
 
 from estuary_cdk.buffer_ordered import buffer_ordered
 from estuary_cdk.http import HTTPError, HTTPSession
@@ -351,12 +352,28 @@ async def snapshot_accounts(
         yield context.account
 
 
+@contextmanager
+def _logged_failure(log: Logger, request: str, ids: dict[str, str]) -> Iterator[None]:
+    """Log which account and parent a failed entity request was for. The
+    request URLs carry no IDs, so the error alone doesn't say."""
+    try:
+        yield
+    except HTTPError as err:
+        fault = fault_of(err)
+        log.error(
+            "entity request failed",
+            {"request": request, **ids, "detail": fault.describe() if fault else err.message},
+        )
+        raise
+
+
 async def _campaigns(
     http: HTTPSession, log: Logger, context: AccountContext
 ) -> list[Campaign]:
-    return await _query_campaigns(
-        http, log, context.is_sandbox, context.customer_id, context.id, ALL_CAMPAIGN_TYPES
-    )
+    with _logged_failure(log, "campaigns", {"account_id": context.id}):
+        return await _query_campaigns(
+            http, log, context.is_sandbox, context.customer_id, context.id, ALL_CAMPAIGN_TYPES
+        )
 
 
 async def _ad_groups(
@@ -364,15 +381,16 @@ async def _ad_groups(
 ) -> list[AdGroup]:
     """https://learn.microsoft.com/en-us/advertising/campaign-management-service/getadgroupsbycampaignid?view=bingads-13"""
     url = f"{campaign_management_url(context.is_sandbox)}/AdGroups/QueryByCampaignId"
-    response = AdGroupsResponse.model_validate_json(
-        await http.request(
+    with _logged_failure(log, "ad groups", {"account_id": context.id, "campaign_id": campaign.Id}):
+        body = await http.request(
             log,
             url,
             method="POST",
             json={"CampaignId": campaign.Id},
             headers=context.headers(),
-        ),
-        context=ParentIds({"AccountId": context.id, "CampaignId": campaign.Id}),
+        )
+    response = AdGroupsResponse.model_validate_json(
+        body, context=ParentIds({"AccountId": context.id, "CampaignId": campaign.Id})
     )
     return by_id(response.AdGroups)
 
@@ -382,14 +400,17 @@ async def _ads(
 ) -> list[Ad]:
     """https://learn.microsoft.com/en-us/advertising/campaign-management-service/getadsbyadgroupid?view=bingads-13"""
     url = f"{campaign_management_url(context.is_sandbox)}/Ads/QueryByAdGroupId"
-    response = AdsResponse.model_validate_json(
-        await http.request(
+    ids = {"account_id": context.id, "campaign_id": ad_group.CampaignId, "ad_group_id": ad_group.Id}
+    with _logged_failure(log, "ads", ids):
+        body = await http.request(
             log,
             url,
             method="POST",
             json={"AdGroupId": ad_group.Id, "AdTypes": ALL_AD_TYPES},
             headers=context.headers(),
-        ),
+        )
+    response = AdsResponse.model_validate_json(
+        body,
         context=ParentIds(
             {
                 "AccountId": context.id,
@@ -406,15 +427,16 @@ async def _asset_groups(
 ) -> list[AssetGroup]:
     """https://learn.microsoft.com/en-us/advertising/campaign-management-service/getassetgroupsbycampaignid?view=bingads-13"""
     url = f"{campaign_management_url(context.is_sandbox)}/AssetGroups/QueryByCampaignId"
-    response = AssetGroupsResponse.model_validate_json(
-        await http.request(
+    with _logged_failure(log, "asset groups", {"account_id": context.id, "campaign_id": campaign.Id}):
+        body = await http.request(
             log,
             url,
             method="POST",
             json={"CampaignId": campaign.Id},
             headers=context.headers(),
-        ),
-        context=ParentIds({"AccountId": context.id, "CampaignId": campaign.Id}),
+        )
+    response = AssetGroupsResponse.model_validate_json(
+        body, context=ParentIds({"AccountId": context.id, "CampaignId": campaign.Id})
     )
     if response.PartialErrors:
         raise RuntimeError(
