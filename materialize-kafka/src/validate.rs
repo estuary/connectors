@@ -40,16 +40,15 @@ pub async fn do_validate(req: Validate) -> Result<Vec<Binding>> {
             .context("Could not connect to the configured schema registry. Double check your configuration and try again.")?;
     }
 
-    req.bindings
-        .iter()
-        .map(|binding| {
+    req.resolved_bindings()
+        .map(|(binding, resolved)| {
             let res: Resource = serde_json::from_slice(&binding.resource_config_json)?;
+            let (collection, _) = resolved.with_context(|| {
+                format!("binding for topic {:?} must have a collection spec", res.topic)
+            })?;
 
             Ok(Binding {
-                projection_constraints: binding
-                    .collection
-                    .as_ref()
-                    .expect("binding must have collection spec")
+                projection_constraints: collection
                     .projections
                     .iter()
                     .map(|p| ProjectionConstraint {

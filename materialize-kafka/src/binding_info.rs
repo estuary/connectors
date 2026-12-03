@@ -1,5 +1,5 @@
 use crate::configuration::{MessageFormat, SchemaRegistryConfig};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use doc::{shape::ObjProperty, Shape};
 use json::{ptr::Token, Pointer};
 use futures::stream::{self, StreamExt};
@@ -7,7 +7,9 @@ use json::schema::{
     self,
     types::{self},
 };
-use proto_flow::flow::{inference, materialization_spec::Binding, Projection};
+use proto_flow::flow::{
+    inference, materialization_spec::Binding, CollectionSpec, MaterializationSpec, Projection,
+};
 use reqwest::Client;
 use serde::Deserialize;
 use xxhash_rust::xxh3::xxh3_64;
@@ -29,14 +31,22 @@ pub struct BindingSchema {
 }
 
 pub async fn get_binding_info(
-    bindings: &[Binding],
+    spec: &MaterializationSpec,
     message_format: &MessageFormat,
     schema_registry_config: Option<&SchemaRegistryConfig>,
     avro_logical_types: bool,
 ) -> Result<Vec<BindingInfo>> {
-    let computed = bindings
-        .iter()
-        .map(|binding| binding_info(binding, avro_logical_types))
+    let computed = spec
+        .resolved_bindings()
+        .map(|(binding, resolved)| {
+            let (collection, _) = resolved.with_context(|| {
+                format!(
+                    "binding {:?} must have a collection spec",
+                    binding.resource_path
+                )
+            })?;
+            binding_info(binding, collection, avro_logical_types)
+        })
         .collect::<Result<Vec<_>>>()?;
 
     if matches!(message_format, MessageFormat::JSON) {
@@ -179,7 +189,11 @@ struct ComputedBinding {
     field_names: Vec<String>,
 }
 
-fn binding_info(binding: &Binding, avro_logical_types: bool) -> Result<ComputedBinding> {
+fn binding_info(
+    binding: &Binding,
+    collection: &CollectionSpec,
+    avro_logical_types: bool,
+) -> Result<ComputedBinding> {
     let field_selection = binding.field_selection.to_owned().unwrap();
     let mut fields: Vec<String> = field_selection
         .keys
@@ -190,8 +204,6 @@ fn binding_info(binding: &Binding, avro_logical_types: bool) -> Result<ComputedB
     if !field_selection.document.is_empty() {
         fields.push(field_selection.document);
     }
-
-    let collection = binding.collection.to_owned().unwrap();
 
     let collection_schema = if collection.read_schema_json.is_empty() {
         &collection.write_schema_json

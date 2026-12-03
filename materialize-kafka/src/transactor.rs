@@ -38,7 +38,7 @@ pub async fn run_transactions(input: &mut Input, output: &mut Output, open: Open
     })?;
 
     let bindings = get_binding_info(
-        &spec.bindings,
+        &spec,
         &config.message_format,
         config.schema_registry.as_ref(),
         config.avro_logical_types,
