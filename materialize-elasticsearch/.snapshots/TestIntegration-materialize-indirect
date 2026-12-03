@@ -1,0 +1,38 @@
+Task: acmeCo/tests/materialize-elasticsearch/indirect
+
+Resource: indirect_standard
+["applied.actionDescription", "create index \"indirect_standard\"\ncreate index \"indirect_delta\""]
+["connectorState",{}]
+["connectorState",{}]
+["connectorState",{}]
+["connectorState",{}]
+["applied.actionDescription", ""]
+["connectorState",{"updated":{}}]
+
+{"Name":"_meta/op","Nullable":true,"Type":"text"}
+{"Name":"canary","Nullable":true,"Type":"text"}
+{"Name":"flow_document","Nullable":true,"Type":"flattened"}
+{"Name":"flow_published_at","Nullable":true,"Type":"date"}
+{"Name":"id","Nullable":true,"Type":"long"}
+{"Name":"val","Nullable":true,"Type":"long"}
+
+Table Data:
+
+Resource: indirect_delta
+["applied.actionDescription", "create index \"indirect_standard\"\ncreate index \"indirect_delta\""]
+["connectorState",{}]
+["connectorState",{}]
+["connectorState",{}]
+["connectorState",{}]
+["applied.actionDescription", ""]
+["connectorState",{"updated":{}}]
+
+{"Name":"_meta/op","Nullable":true,"Type":"text"}
+{"Name":"canary","Nullable":true,"Type":"text"}
+{"Name":"flow_published_at","Nullable":true,"Type":"date"}
+{"Name":"id","Nullable":true,"Type":"long"}
+{"Name":"val","Nullable":true,"Type":"long"}
+
+Table Data:
+
+

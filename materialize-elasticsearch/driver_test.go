@@ -49,6 +49,11 @@ func TestIntegration(t *testing.T) {
 			boilerplate.RuntimeConfig{Shards: 1, Fidelity: m.FidelityExact, ConfigOverrides: required.configOverrides()})
 	})
 
+	t.Run("materialize-indirect", func(t *testing.T) {
+		boilerplate.RunMaterializationTest(t, NewMaterializer, "testdata/materialize-indirect.flow.yaml", makeResourceFn, nil,
+			boilerplate.RuntimeConfig{Shards: 1, Fidelity: m.FidelityExact, ConfigOverrides: required.configOverrides(), IndirectSpecs: true})
+	})
+
 	t.Run("apply", func(t *testing.T) {
 		boilerplate.RunApplyTest(t, &driver{}, NewMaterializer, "testdata/apply.flow.yaml", makeResourceFn,
 			boilerplate.RuntimeConfig{ConfigOverrides: required.configOverrides()})
