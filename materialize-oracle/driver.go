@@ -485,45 +485,41 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table, templates
 		}
 	}
 
-	if col, err := target.PublishedAtColumn(); err != nil {
-		b.inferredDeletesReason = err
-	} else {
-		b.inferredDeletesReason = addInferredDeletes(b, col, t.cfg.HardDelete)
-	}
+	b.inferredDeletesSQL, b.inferredDeletesReason = setupInferredDeletes(target, t.cfg.HardDelete)
 
 	t.bindings = append(t.bindings, b)
 	return nil
 }
 
-// addInferredDeletes prepares b to remove the rows whose published column is
-// earlier than a boundary: to delete them, or with soft deletes to set their
-// _meta/op to 'd'.
-func addInferredDeletes(b *binding, published *sql.Column, hardDelete bool) error {
+// setupInferredDeletes returns the statement that removes the rows of target
+// published before the boundary bound as :1: deleting them, or with soft
+// deletes setting their _meta/op to 'd'. Rows already marked 'd' are left
+// alone, so they aren't rewritten or counted again by later backfills. If
+// target can't apply inferred deletes, it returns the reason instead.
+func setupInferredDeletes(target sql.Table, hardDelete bool) (string, error) {
+	published, err := target.PublishedAtColumn()
+	if err != nil {
+		return "", err
+	}
 	// With castToString the column holds text.
 	if published.BareDDL != timestampDDL {
-		return fmt.Errorf("column %s is not a TIMESTAMP", published.Identifier)
-	} else if hardDelete {
-		b.inferredDeletesSQL = inferredDeletesSQL(b.target.Identifier, published.Identifier, "")
-		return nil
+		return "", fmt.Errorf("column %s is not a TIMESTAMP", published.Identifier)
 	}
-	for _, col := range b.target.Values {
-		if col.Ptr == "/_meta/op" {
-			b.inferredDeletesSQL = inferredDeletesSQL(b.target.Identifier, published.Identifier, col.Identifier)
-			return nil
-		}
+	if hardDelete {
+		return fmt.Sprintf("DELETE FROM %s WHERE %s", target.Identifier, publishedBefore(published.Identifier)), nil
 	}
-	return fmt.Errorf("the binding excludes the _meta/op field, which soft deletes need to mark them deleted")
+	op, err := target.MetaOpColumn()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s AND (%s IS NULL OR %s <> 'd')",
+		target.Identifier, op.Identifier, publishedBefore(published.Identifier), op.Identifier, op.Identifier), nil
 }
 
-// inferredDeletesSQL deletes the rows whose published column is earlier than
-// the boundary bound as :1, which is parsed like a stored value, or sets their
-// op column to 'd' if op is set.
-func inferredDeletesSQL(table, published, op string) string {
-	var where = fmt.Sprintf("%s < TO_TIMESTAMP_TZ(:1, '%s')", published, timestampFormat)
-	if op == "" {
-		return fmt.Sprintf("DELETE FROM %s WHERE %s", table, where)
-	}
-	return fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s", table, op, where)
+// publishedBefore is the condition that a row's published column is earlier
+// than the boundary bound as :1, which is parsed like a stored value.
+func publishedBefore(published string) string {
+	return fmt.Sprintf("%s < TO_TIMESTAMP_TZ(:1, '%s')", published, timestampFormat)
 }
 
 func (t *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSpec, _ pf.RangeSpec) (m.RuntimeCheckpoint, error) {

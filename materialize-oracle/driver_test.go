@@ -363,7 +363,7 @@ func TestIntegration(t *testing.T) {
 				i, boundary.Add(off).Format(goTimestampFormat))
 			require.NoError(t, err)
 		}
-		_, err = db.ExecContext(ctx, inferredDeletesSQL(table, "published", ""), boundary.Format(goTimestampFormat))
+		_, err = db.ExecContext(ctx, "DELETE FROM "+table+" WHERE "+publishedBefore("published"), boundary.Format(goTimestampFormat))
 		require.NoError(t, err)
 
 		var kept []int

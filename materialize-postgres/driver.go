@@ -437,14 +437,18 @@ func newTransactor(
 }
 
 type binding struct {
-	target             sql.Table
-	nullFieldsToStrip  []string
-	loadInsertSQL      string
-	storeUpdateSQL     string
-	storeInsertSQL     string
-	deleteQuerySQL     string
-	loadQuerySQL       string
-	inferredDeletesSQL string
+	target            sql.Table
+	nullFieldsToStrip []string
+	loadInsertSQL     string
+	storeUpdateSQL    string
+	storeInsertSQL    string
+	deleteQuerySQL    string
+	loadQuerySQL      string
+	// inferredDeletesSQL deletes the rows published before a boundary, or with
+	// soft deletes marks them deleted. It is empty when inferredDeletesReason
+	// says why the binding can't apply inferred deletes.
+	inferredDeletesSQL    string
+	inferredDeletesReason error
 }
 
 func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boilerplate.InfoSchema) error {
@@ -478,9 +482,7 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boile
 		}
 	}
 
-	if col, err := target.PublishedAtColumn(); err == nil {
-		b.inferredDeletesSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < $1;", target.Identifier, col.Identifier)
-	}
+	b.inferredDeletesSQL, b.inferredDeletesReason = setupInferredDeletes(target, t.cfg.HardDelete)
 
 	t.bindings = append(t.bindings, b)
 
@@ -505,6 +507,31 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boile
 	return nil
 }
 
+// setupInferredDeletes returns the statement that removes the rows of target
+// published before the boundary bound as $1: deleting them, or with soft
+// deletes setting their _meta/op to 'd'. Rows already marked 'd' are left
+// alone, so they aren't rewritten or counted again by later backfills. If
+// target can't apply inferred deletes, it returns the reason instead.
+func setupInferredDeletes(target sql.Table, hardDelete bool) (string, error) {
+	published, err := target.PublishedAtColumn()
+	if err != nil {
+		return "", err
+	}
+	// With castToString the column holds text.
+	if published.BareDDL != timestampDDL {
+		return "", fmt.Errorf("column %s is not a %s", published.Identifier, timestampDDL)
+	}
+	if hardDelete {
+		return fmt.Sprintf("DELETE FROM %s WHERE %s < $1;", target.Identifier, published.Identifier), nil
+	}
+	op, err := target.MetaOpColumn()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s < $1 AND %s IS DISTINCT FROM 'd';",
+		target.Identifier, op.Identifier, published.Identifier, op.Identifier), nil
+}
+
 func (t *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSpec, _ pf.RangeSpec) (m.RuntimeCheckpoint, error) {
 	return t.store.fence.Checkpoint, nil
 }
@@ -525,8 +552,7 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			continue
 		}
 		if b.inferredDeletesSQL == "" {
-			var _, reason = b.target.PublishedAtColumn()
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, b.inferredDeletesReason))
 			continue
 		}
 		t.inferredDeletes[binding] = boundary

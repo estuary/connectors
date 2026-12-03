@@ -27,8 +27,8 @@ const (
 	QueryProfileMaxWait = 10 * time.Minute
 	// tableContextTimeout bounds reading a table's context.
 	tableContextTimeout = time.Minute
-	// queryProfileMaxBindings is the most bindings logged of a query over
-	// many of them: those it looks up the most keys of.
+	// queryProfileMaxBindings is the most number of bindings logged for queries
+	// that span across multiple bindings. We select the ones with the most keys.
 	queryProfileMaxBindings = 10
 )
 
@@ -55,10 +55,11 @@ type QueryIDReporter func(ctx context.Context, setID func(string)) (context.Cont
 // logged profile. Fields it returns with an error are still logged.
 type TableContext func(ctx context.Context, binding int) (log.Fields, error)
 
-// TableContextFields are the fields a TableContext returns of a binding's
-// table and of the warehouse its bindings share, without those it couldn't
-// read. A query over several bindings logs the table's with its binding and
-// the warehouse's once.
+// TableContextFields builds the log.Fields output of TableContext (see the
+// definition above): the table's fields under "table" and the warehouse's
+// under "warehouse", leaving out whichever is empty. For a query over several
+// bindings, the profiler logs "table" with each binding and everything else
+// once.
 func TableContextFields(table, warehouse log.Fields) log.Fields {
 	var out = make(log.Fields)
 	if len(table) > 0 {
@@ -103,9 +104,9 @@ type profiledQuery struct {
 	finished time.Time
 }
 
-// profiledTable is a binding the query reads or writes, with the fields its
-// table's context is added to: the query's own, or the binding's among those
-// of a query over several bindings.
+// profiledTable is a binding the query reads or writes, with its log.Fields
+// which includes table context, the query's own fields if any, and the
+// binding's fields if any.
 type profiledTable struct {
 	binding int
 	fields  log.Fields
@@ -223,9 +224,8 @@ func (qp *QueryProfile) bindingFields(binding int) log.Fields {
 	return out
 }
 
-// allFields are the fields a query over every binding the phase has learned
-// of is logged with: those of each binding, or of the bindings with the most
-// keys and how many more were left out.
+// allFields are the fields of a query spanning multiple bindings.
+// We select the top bindings based on the number of keys per binding.
 func (qp *QueryProfile) allFields() (log.Fields, []profiledTable) {
 	qp.mu.Lock()
 	defer qp.mu.Unlock()
