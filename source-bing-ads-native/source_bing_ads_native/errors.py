@@ -86,6 +86,26 @@ def fault_of(err: HTTPError) -> Fault | None:
     return parse_fault(err.body)
 
 
+class CredentialsRejected(RuntimeError):
+    """Microsoft rejected the access token or the developer token. Only the
+    user can fix this, by signing in again or fixing the developer token."""
+
+
+def credentials_rejected(err: HTTPError) -> CredentialsRejected | None:
+    """The error to raise in place of `err` when it says the credentials were
+    rejected: a 401, or fault 105 (InvalidCredentials)."""
+    fault = fault_of(err)
+    if fault is not None and INVALID_CREDENTIALS in fault.codes():
+        detail = fault.describe()
+    elif err.code == 401:
+        detail = err.message
+    else:
+        return None
+    return CredentialsRejected(
+        f"Microsoft rejected the credentials. Please re-authenticate with Microsoft.\n\n{detail}"
+    )
+
+
 def should_retry(
     log: Logger, status: int, headers: Headers, body: bytes, attempt: int
 ) -> bool:
