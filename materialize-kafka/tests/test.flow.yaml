@@ -95,6 +95,37 @@ materializations:
             flow_document: {}
             value/slash~1nested: {}
 
+  acmeCo/materialize-kafka/json-indirect:
+    shards:
+      flags:
+        indirect-specs: "true"
+    endpoint:
+      local:
+        command:
+          - cargo
+          - run
+        protobuf: true
+        config:
+          bootstrap_servers: "localhost:9092"
+          topic_partitions: 3
+          topic_replication_factor: 1
+          message_format: JSON
+          compression: gzip
+    bindings:
+      - resource:
+          topic: test_topic_json_indirect_1
+        source: test/collection
+        fields:
+          recommended: true
+          include:
+            flow_document: {}
+            value/slash~1nested: {}
+      - resource:
+          topic: test_topic_json_indirect_2
+        source: test/collection
+        fields:
+          recommended: true
+
 collections:
   test/collection:
     schema:
