@@ -86,6 +86,7 @@ class ReportStub:
         self.empty = empty
         self.submitted: list[dict[str, Any]] = []
         self.downloads: list[tuple[str, bool]] = []
+        self.download_timeouts: list[Any] = []
         self._poll_count: dict[str, int] = {}
 
     async def request(
@@ -110,6 +111,7 @@ class ReportStub:
 
     async def request_stream(self, log: Any, url: str, with_token: bool = True, **kwargs: Any):
         self.downloads.append((url, with_token))
+        self.download_timeouts.append(kwargs.get("timeout"))
         request = self.submitted[int(url.rsplit("-", 1)[1].removesuffix(".zip")) - 1]
         time = request["ReportRequest"]["Time"]
         first = date(**{k.lower(): v for k, v in time["CustomDateRangeStart"].items()})
@@ -204,6 +206,9 @@ async def test_report_job_submits_polls_and_parses_the_download():
     # London time, as in Airbyte's connector.
     assert request["Time"]["ReportTimeZone"] == "GreenwichMeanTimeDublinEdinburghLisbonLondon"
     assert stub.downloads == [("https://blob/job-1.zip", False)]
+    # Longer than aiohttp's 5-minute default, with a read timeout for stalls.
+    [timeout] = stub.download_timeouts
+    assert timeout.total > 300 and timeout.sock_read is not None
 
     assert [r.TimePeriod for r in rows] == ["2026-10-01", "2026-10-02"]  # type: ignore[attr-defined]
     row = rows[0].model_dump()

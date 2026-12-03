@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime, timedelta
 from logging import DEBUG, Logger
 from typing import Any, AsyncGenerator, Literal
 
+import aiohttp
 from pydantic import create_model
 
 from estuary_cdk.capture.common import LogCursor, PageCursor
@@ -40,6 +41,12 @@ _report_jobs = asyncio.Semaphore(MAX_CONCURRENT_REPORT_JOBS)
 FIRST_POLL_INTERVAL = timedelta(seconds=1)
 MAX_POLL_INTERVAL = timedelta(minutes=1)
 MAX_POLL_WAIT = timedelta(hours=1)
+# A large report can take longer to download than aiohttp's default
+# 5-minute total, and a download that fails is submitted again on restart,
+# so it could fail the same way forever. The total is raised for downloads
+# only, and a read timeout catches a download that stalls midway.
+DOWNLOAD_TIMEOUT = aiohttp.ClientTimeout(total=60 * 60, sock_connect=30, sock_read=5 * 60)
+
 # How often a job that is still pending is logged, so a slow report shows
 # up in the task logs before it hits MAX_POLL_WAIT.
 PENDING_LOG_INTERVAL = timedelta(minutes=5)
@@ -290,7 +297,9 @@ async def fetch_report_rows(
         # The URL lasts about five minutes after the poll that returned it,
         # so it's fetched straight away.
         try:
-            _, body = await http.request_stream(log, status.ReportDownloadUrl, with_token=False)
+            _, body = await http.request_stream(
+                log, status.ReportDownloadUrl, with_token=False, timeout=DOWNLOAD_TIMEOUT
+            )
         except HTTPError as err:
             # The CDK's message includes the URL, and with it the signature.
             # Status and body are enough to say what went wrong.
