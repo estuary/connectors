@@ -77,6 +77,11 @@ func TestIntegration(t *testing.T) {
 				ConfigOverrides: map[string]any{"advanced.no_flow_document": true}})
 	})
 
+	t.Run("materialize-indirect", func(t *testing.T) {
+		sql.RunMaterializationTest(t, NewDriver(), "testdata/materialize-indirect.flow.yaml", makeResourceFn, actionDescSanitizers,
+			sql.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal, IndirectSpecs: true})
+	})
+
 	t.Run("inferred-deletes", func(t *testing.T) {
 		if testutil.RuntimeV1() {
 			t.Skip("backfill signals require runtime-next")

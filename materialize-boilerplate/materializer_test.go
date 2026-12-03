@@ -149,21 +149,41 @@ func TestRunApply(t *testing.T) {
 			},
 		},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			req := &pm.Request_Apply{
-				Materialization:     tt.newSpec,
-				Version:             "thisone",
-				LastMaterialization: tt.originalSpec,
-				LastVersion:         "oldone",
-			}
+		for _, form := range specForms {
+			t.Run(tt.name+"/"+form.name, func(t *testing.T) {
+				req := &pm.Request_Apply{
+					Materialization:     form.next(tt.newSpec),
+					Version:             "thisone",
+					LastMaterialization: form.last(tt.originalSpec),
+					LastVersion:         "oldone",
+				}
 
-			is := testInfoSchemaFromSpec(t, tt.originalSpec, func(in string) string { return in })
-			got := &testCalls{}
+				is := testInfoSchemaFromSpec(t, req.LastMaterialization, func(in string) string { return in })
+				got := &testCalls{}
 
-			_, err := RunApply(ctx, req, makeTestMaterializerFn(got, is))
-			require.NoError(t, err)
-			require.Equal(t, tt.want, *got)
-		})
+				_, err := RunApply(ctx, req, makeTestMaterializerFn(got, is))
+				require.NoError(t, err)
+				require.Equal(t, tt.want, *got)
+			})
+		}
+	}
+}
+
+func TestBuildMappedBindingIndirect(t *testing.T) {
+	inline := loadMaterializerSpec(t, "base.flow.proto")
+	second := *inline.Bindings[0]
+	second.ResourcePath = []string{"key_value_2"}
+	inline.Bindings = append(inline.Bindings, &second)
+
+	indirect := indirectSpec(inline)
+	require.Len(t, indirect.LinkedCollections, 1)
+
+	for idx := range inline.Bindings {
+		want, err := buildMappedBinding(testEndpointConfiger{}, &testMaterializer{}, *inline, idx)
+		require.NoError(t, err)
+		got, err := buildMappedBinding(testEndpointConfiger{}, &testMaterializer{}, *indirect, idx)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
 	}
 }
 

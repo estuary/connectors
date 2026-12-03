@@ -188,6 +188,11 @@ func TestIntegration(t *testing.T) {
 			boilerplate.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal})
 	})
 
+	t.Run("materialize-indirect", func(t *testing.T) {
+		boilerplate.RunMaterializationTest(t, NewMaterializer, "testdata/materialize-indirect-rest-local.flow.yaml", makeResourceFn, actionDescSanitizers,
+			boilerplate.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal, IndirectSpecs: true})
+	})
+
 	t.Run("inferred-deletes", func(t *testing.T) {
 		boilerplate.SkipRuntimeV1(t)
 

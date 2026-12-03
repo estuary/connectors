@@ -225,7 +225,6 @@ func configSchema(parserSchema json.RawMessage) json.RawMessage {
 			"path": {
 				"type": "string",
 				"title": "Path",
-				"format": "string",
 				"pattern": "^/.+",
 				"description": "The path to the Dropbox folder to read from. For example, \"/my-folder\".",
 				"order": 1
