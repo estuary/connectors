@@ -21,7 +21,14 @@ import (
 )
 
 var featureFlagDefaults = map[string]common.FlagDefault{
-	// No feature flags yet
+	// When set, backfills certain to restate a binding's source in full are bracketed by
+	// BackfillBegin and BackfillComplete messages. See shouldEmitBackfillSignals.
+	"emit_backfill_signals": common.FlagEnabledForTasksCreatedAfter("2026-12-10"),
+
+	// When set, backfill signals are sent even when the endpoint or resource configuration
+	// means a backfill might not capture every row of the source, e.g. a query template
+	// override.
+	"ignore_config_for_backfill_signals": common.FlagDisabled,
 }
 
 // Config tells the connector how to connect to and interact with the source database.

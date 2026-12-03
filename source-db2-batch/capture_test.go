@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"testing"
@@ -490,6 +491,122 @@ func TestTypedTable(t *testing.T) {
 		}
 		cs.Capture(ctx, t, nil)
 
+		cupaloy.SnapshotT(t, cs.Summary())
+	})
+}
+
+// TestBackfillSignals exercises backfill signals with emit_backfill_signals set.
+// Each capture sends its sourced schemas right before its first BackfillBegin, and
+// the test harness fails the capture if a signal doesn't stand alone in its
+// checkpoint.
+func TestBackfillSignals(t *testing.T) {
+	var ctx, control = context.Background(), testControlClient(t)
+
+	var backfillSignalsCaptureSpec = func(t *testing.T) *st.CaptureSpec {
+		var cs = testCaptureSpec(t)
+		cs.EndpointSpec.(*Config).Advanced.FeatureFlags = "emit_backfill_signals"
+		cs.Validator = &st.OrderedCaptureValidator{IncludeBackfillMarkers: true, PrettyDocuments: true}
+		setShutdownAfterQuery(t, true)
+		return cs
+	}
+	var insertRows = func(t *testing.T, tableName string, from, to int) {
+		for i := from; i < to; i++ {
+			executeControlQuery(t, control, fmt.Sprintf("INSERT INTO %s VALUES (?, ?)", tableName), i, fmt.Sprintf("Value for row %d", i))
+		}
+	}
+	// A checkpoint from partway through an incremental backfill which sent BackfillBegin.
+	var midBackfillCheckpoint = func(cs *st.CaptureSpec) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(
+			`{"bindingStateV1":{%q:{"CursorNames":["ID"],"CursorValues":[4],"DocumentCount":5,"IsAwaitingBackfillComplete":true}}}`,
+			cs.Bindings[0].StateKey,
+		))
+	}
+
+	// Every poll of a full-refresh binding is a complete restatement.
+	t.Run("FullRefresh", func(t *testing.T) {
+		var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+		createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY NOT NULL, data VARCHAR(100))")
+		var cs = backfillSignalsCaptureSpec(t)
+		cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+
+		insertRows(t, tableName, 0, 5)
+		cs.Capture(ctx, t, nil)
+		executeControlQuery(t, control, fmt.Sprintf("DELETE FROM %s WHERE id IN (1, 3)", tableName))
+		cs.Capture(ctx, t, nil)
+		cupaloy.SnapshotT(t, cs.Summary())
+	})
+
+	// Only the first poll of an incremental binding is a complete restatement.
+	t.Run("Incremental", func(t *testing.T) {
+		var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+		createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY NOT NULL, data VARCHAR(100))")
+		var cs = backfillSignalsCaptureSpec(t)
+		cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+		setResourceCursor(t, cs.Bindings[0], "ID")
+
+		insertRows(t, tableName, 0, 5)
+		cs.Capture(ctx, t, nil)
+		insertRows(t, tableName, 5, 10)
+		cs.Capture(ctx, t, nil)
+		cupaloy.SnapshotT(t, cs.Summary())
+	})
+
+	// An incremental backfill resumed partway through must complete without
+	// beginning again. A second BackfillBegin would mark the rows captured before
+	// the resume as stale, and BackfillComplete would then delete them.
+	t.Run("IncrementalResume", func(t *testing.T) {
+		var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+		createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY NOT NULL, data VARCHAR(100))")
+		var cs = backfillSignalsCaptureSpec(t)
+		cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+		setResourceCursor(t, cs.Bindings[0], "ID")
+
+		insertRows(t, tableName, 0, 10)
+		cs.Checkpoint = midBackfillCheckpoint(cs)
+		cs.Capture(ctx, t, nil)
+		cupaloy.SnapshotT(t, cs.Summary())
+	})
+
+	// A template override added partway through a backfill means the backfill may
+	// not capture the whole table, so it must never send BackfillComplete, even
+	// after the override is removed again.
+	t.Run("RuleFailsMidBackfill", func(t *testing.T) {
+		var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+		createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY NOT NULL, data VARCHAR(100))")
+		var cs = backfillSignalsCaptureSpec(t)
+		cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+		setResourceCursor(t, cs.Bindings[0], "ID")
+
+		var setTemplate = func(tmpl string) {
+			var res Resource
+			require.NoError(t, json.Unmarshal(cs.Bindings[0].ResourceConfigJson, &res))
+			res.Template = tmpl
+			var bs, err = json.Marshal(res)
+			require.NoError(t, err)
+			cs.Bindings[0].ResourceConfigJson = bs
+		}
+
+		insertRows(t, tableName, 0, 10)
+		cs.Checkpoint = midBackfillCheckpoint(cs)
+		setTemplate(fmt.Sprintf(`SELECT * FROM %s WHERE id > @flow_cursor_value[0] AND id < 8 ORDER BY id`, tableName))
+		cs.Capture(ctx, t, nil)
+
+		setTemplate("")
+		cs.Capture(ctx, t, nil)
+		cupaloy.SnapshotT(t, cs.Summary())
+	})
+
+	// A backfill whose query can't run must not send BackfillBegin, which would
+	// truncate the collection with nothing to replace its documents.
+	t.Run("QueryFails", func(t *testing.T) {
+		var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+		createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY NOT NULL, data VARCHAR(100))")
+		var cs = backfillSignalsCaptureSpec(t)
+		cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+		setResourceCursor(t, cs.Bindings[0], "UPDATED_AT") // Nonexistent column
+
+		insertRows(t, tableName, 0, 5)
+		cs.Capture(ctx, t, nil)
 		cupaloy.SnapshotT(t, cs.Summary())
 	})
 }
