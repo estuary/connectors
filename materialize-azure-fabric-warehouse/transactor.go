@@ -54,6 +54,7 @@ type transactor struct {
 	loadFiles  *boilerplate.StagedFiles
 	bindings   []*binding
 	be         *m.BindingEvents
+	profiler   *boilerplate.QueryProfiler
 
 	// inferredDeletesEnabled permits deleting rows published before a
 	// completed backfill.
@@ -124,6 +125,7 @@ func newTransactor(
 		b.store.mergeBounds = sql.NewMergeBoundsBuilder(target.Keys, ep.Dialect.Literal)
 		t.bindings = append(t.bindings, b)
 	}
+	t.profiler = newQueryProfiler(cfg, t.bindings)
 
 	return t, nil
 }
@@ -176,12 +178,14 @@ func (t *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSp
 	return t.fence.Checkpoint, nil
 }
 
-func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) error) error {
+func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) error) (returnErr error) {
 	var ctx = it.Context()
 
 	hadLoads := false
+	var profile = t.profiler.NewProfile()
 	for it.Next() {
 		hadLoads = true
+		profile.AddKeys(it.Binding, 1)
 		b := t.bindings[it.Binding]
 
 		if converted, err := b.target.ConvertKey(it.Key); err != nil {
@@ -227,17 +231,19 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 			return fmt.Errorf("flushing store file: %w", err)
 		}
 
+		var bounds = b.load.mergeBounds.Build()
+		profile.SetBounds(idx, bounds)
 		params := &queryParams{
 			Table:             b.target,
 			URIs:              uris,
 			StorageAccountKey: t.cfg.StorageAccountKey,
-			Bounds:            b.load.mergeBounds.Build(),
+			Bounds:            bounds,
 		}
 
 		var createQuery strings.Builder
 		if err := t.templates.createLoadTable.Execute(&createQuery, params); err != nil {
 			return fmt.Errorf("rendering create load table: %w", err)
-		} else if _, err := txn.ExecContext(ctx, createQuery.String()); err != nil {
+		} else if _, err := execTraced(ctx, txn, profile, idx, createQuery.String()); err != nil {
 			log.WithField(
 				"query", redactedQuery(createQuery, t.cfg.StorageAccountKey),
 			).Error("create load table query failed")
@@ -264,12 +270,15 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	}
 
 	q := strings.Join(unionQueries, "\nUNION ALL\n")
-	rows, err := txn.QueryContext(ctx, q)
+	var _, trace = profile.TraceAll(ctx, "load")
+	defer func() { trace.Finish(returnErr) }()
+	rows, err := txn.QueryContext(ctx, labelQuery(trace, q))
 	if err != nil {
 		log.WithField("query", q).Error("load query failed")
 		return fmt.Errorf("querying load documents: %w", err)
 	}
 	defer rows.Close()
+	trace.Executed()
 	t.be.FinishedEvaluatingLoads()
 
 	for rows.Next() {
@@ -281,6 +290,7 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		}
 
 		doc := json.RawMessage(document)
+		trace.AddDocument(len(doc))
 		if b := t.bindings[binding]; len(b.nullFieldsToStrip) > 0 {
 			if doc, err = sql.StripNullFields(doc, b.nullFieldsToStrip); err != nil {
 				return fmt.Errorf("stripping null fields: %w", err)
@@ -389,6 +399,13 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		affected := make([]int64, len(t.bindings))
 		inferredDeleted := make(map[int]int64, len(t.inferredDeletes))
 
+		var profile = t.profiler.NewProfile()
+		for idx, b := range t.bindings {
+			if parameters[idx] != nil && b.store.mustMerge {
+				profile.SetBounds(idx, sql.MergeBounds(parameters[idx].Bounds))
+			}
+		}
+
 		if err := commitRetry.Do(ctx, "committing store transaction", func(ctx context.Context) error {
 			txn, err := db.BeginTx(ctx, nil)
 			if err != nil {
@@ -410,7 +427,7 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 					if err := tpl.Execute(&query, params); err != nil {
 						return 0, err
 					}
-					res, err := txn.ExecContext(ctx, query.String())
+					res, err := execTraced(ctx, txn, profile, idx, query.String())
 					if err != nil {
 						log.WithField(
 							"query", redactedQuery(query, t.cfg.StorageAccountKey),
@@ -469,7 +486,7 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 				}); err != nil {
 					return fmt.Errorf("evaluating inferred deletes query for %s: %w", b.target.Identifier, err)
 				}
-				res, err := txn.ExecContext(ctx, query.String())
+				res, err := execTraced(ctx, txn, t.profiler.NewProfile(), binding, query.String())
 				if err != nil {
 					log.WithField("query", redactedQuery(query, t.cfg.StorageAccountKey)).Error("inferred deletes query failed")
 					return fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
@@ -484,7 +501,7 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 				return fmt.Errorf("getting fence update rows affected: %w", err)
 			} else if rows != 1 {
 				return fmt.Errorf("this instance was fenced off by another")
-			} else if err := txn.Commit(); err != nil {
+			} else if err := commitTraced(ctx, txn, t.profiler); err != nil {
 				return fmt.Errorf("committing store transaction: %w", err)
 			}
 
@@ -522,7 +539,9 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 	}, nil
 }
 
-func (t *transactor) Destroy() {}
+func (t *transactor) Destroy() {
+	t.profiler.Stop()
+}
 
 func redactedQuery(query strings.Builder, storageAccountKey string) string {
 	return strings.ReplaceAll(query.String(), storageAccountKey, "REDACTED")
