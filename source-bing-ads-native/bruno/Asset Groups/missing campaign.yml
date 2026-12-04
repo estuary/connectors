@@ -1,0 +1,34 @@
+info:
+  name: missing campaign
+  type: http
+  seq: 3
+
+http:
+  method: POST
+  url: "{{campaign_management_url}}/AssetGroups/QueryByCampaignId"
+  headers:
+    - name: CustomerId
+      value: "{{customer_id}}"
+    - name: CustomerAccountId
+      value: "{{account_id}}"
+  body:
+    type: json
+    data: |-
+      {"CampaignId": "1"}
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://learn.microsoft.com/en-us/advertising/campaign-management-service/getassetgroupsbycampaignid?view=bingads-13
+
+  **WHY:** what the connector's `_asset_groups` gets when its parent campaign
+  is gone. Campaign `1` doesn't exist in the account.
+
+  **VERIFIED (2026-12-03):** `400` with `OperationErrors` code `1100`
+  `CampaignServiceInvalidCampaignId`, `Type: ApiFaultDetail`: a whole-request
+  fault, not an entry in `PartialErrors`.

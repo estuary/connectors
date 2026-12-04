@@ -15,6 +15,12 @@ CONCURRENT_REQUEST_OVER_LIMIT = (207, "ConcurrentRequestOverLimit")
 
 ACCESS_DENIED_CODES = {INVALID_CREDENTIALS, USER_IS_NOT_AUTHORIZED}
 
+# A child query names a campaign or ad group that no longer exists, as when
+# it is deleted between listing it and querying its children. Probed with IDs
+# that never existed (bruno/Ad Groups/missing campaign, Ads/missing ad group).
+INVALID_CAMPAIGN_ID = (1100, "CampaignServiceInvalidCampaignId")
+INVALID_AD_GROUP_ID = (1201, "CampaignServiceInvalidAdGroupId")
+
 # Bounds retries. Without a callback the CDK retries 5xx responses
 # indefinitely. The CDK waits before each retry, from 1 s doubling to 30 s,
 # so 8 attempts wait about 90 s in all: longer than the 60 s Microsoft says to
@@ -84,6 +90,26 @@ def fault_of(err: HTTPError) -> Fault | None:
     if err.body is None:
         return None
     return parse_fault(err.body)
+
+
+class CredentialsRejected(RuntimeError):
+    """Microsoft rejected the access token or the developer token. Only the
+    user can fix this, by signing in again or fixing the developer token."""
+
+
+def credentials_rejected(err: HTTPError) -> CredentialsRejected | None:
+    """The error to raise in place of `err` when it says the credentials were
+    rejected: a 401, or fault 105 (InvalidCredentials)."""
+    fault = fault_of(err)
+    if fault is not None and INVALID_CREDENTIALS in fault.codes():
+        detail = fault.describe()
+    elif err.code == 401:
+        detail = err.message
+    else:
+        return None
+    return CredentialsRejected(
+        f"Microsoft rejected the credentials. Please re-authenticate with Microsoft.\n\n{detail}"
+    )
 
 
 def should_retry(

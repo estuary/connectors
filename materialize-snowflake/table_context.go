@@ -85,8 +85,7 @@ func keyClusteringFields(info string) (log.Fields, error) {
 	}, nil
 }
 
-// warehouseColumns are the columns of SHOW WAREHOUSES that are logged, by the
-// names they're logged under.
+// warehouseColumns are the columns of SHOW WAREHOUSES
 var warehouseColumns = map[string]string{
 	"type":                                "type",
 	"size":                                "size",
@@ -99,8 +98,7 @@ var warehouseColumns = map[string]string{
 	"resource_constraint":                 "resourceConstraint",
 }
 
-// describeWarehouse reads the session's warehouse as SHOW WAREHOUSES lists
-// it, which the role may not be allowed to see, and the Snowflake version.
+// describeWarehouse reads SHOW WAREHOUSES and the Snowflake version.
 func describeWarehouse(ctx context.Context, db *stdsql.DB) (log.Fields, error) {
 	var name, version stdsql.NullString
 	if err := db.QueryRowContext(ctx, "SELECT CURRENT_WAREHOUSE(), CURRENT_VERSION()").Scan(&name, &version); err != nil {
