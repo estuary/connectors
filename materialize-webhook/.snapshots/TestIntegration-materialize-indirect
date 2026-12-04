@@ -56,4 +56,19 @@ Table Data:
 {"payload":"{\"_meta\":{\"op\":\"d\",\"uuid\":\"3d932c00-1deb-11b2-8000-071353030311\"},\"canary\":\"armament's\",\"id\":2,\"val\":2}"}
 {"payload":"{\"_meta\":{\"op\":\"u\",\"uuid\":\"3e2bc280-1deb-11b2-8000-071353030311\"},\"canary\":\"splatters\",\"id\":3,\"val\":3}"}
 
+Resource: http://localhost:18321/indirect-other
+["applied.actionDescription", ""]
+["connectorState",{}]
+["connectorState",{}]
+["connectorState",{}]
+["connectorState",{}]
+["applied.actionDescription", ""]
+["connectorState",{"updated":{}}]
+
+
+Table Data:
+{"payload":"{\"_meta\":{\"uuid\":\"4257e000-1deb-11b2-8000-071353030311\"},\"id\":1,\"label\":\"updated\"}"}
+{"payload":"{\"_meta\":{\"uuid\":\"7d9de300-1dda-11b2-8000-071353030311\"},\"id\":1,\"label\":\"first\"}"}
+{"payload":"{\"_meta\":{\"uuid\":\"7e367980-1dda-11b2-8000-071353030311\"},\"id\":2,\"label\":\"second\"}"}
+
 

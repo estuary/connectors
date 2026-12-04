@@ -1,7 +1,7 @@
 Task: acmeCo/tests/materialize-elasticsearch/indirect
 
 Resource: indirect_standard
-["applied.actionDescription", "create index \"indirect_standard\"\ncreate index \"indirect_delta\""]
+["applied.actionDescription", "create index \"indirect_standard\"\ncreate index \"indirect_delta\"\ncreate index \"indirect_other\""]
 ["connectorState",{}]
 ["connectorState",{}]
 ["connectorState",{}]
@@ -19,7 +19,7 @@ Resource: indirect_standard
 Table Data:
 
 Resource: indirect_delta
-["applied.actionDescription", "create index \"indirect_standard\"\ncreate index \"indirect_delta\""]
+["applied.actionDescription", "create index \"indirect_standard\"\ncreate index \"indirect_delta\"\ncreate index \"indirect_other\""]
 ["connectorState",{}]
 ["connectorState",{}]
 ["connectorState",{}]
@@ -32,6 +32,22 @@ Resource: indirect_delta
 {"Name":"flow_published_at","Nullable":true,"Type":"date"}
 {"Name":"id","Nullable":true,"Type":"long"}
 {"Name":"val","Nullable":true,"Type":"long"}
+
+Table Data:
+
+Resource: indirect_other
+["applied.actionDescription", "create index \"indirect_standard\"\ncreate index \"indirect_delta\"\ncreate index \"indirect_other\""]
+["connectorState",{}]
+["connectorState",{}]
+["connectorState",{}]
+["connectorState",{}]
+["applied.actionDescription", ""]
+["connectorState",{"updated":{}}]
+
+{"Name":"flow_document","Nullable":true,"Type":"flattened"}
+{"Name":"flow_published_at","Nullable":true,"Type":"date"}
+{"Name":"id","Nullable":true,"Type":"long"}
+{"Name":"label","Nullable":true,"Type":"text"}
 
 Table Data:
 

@@ -19,3 +19,8 @@ materializations:
       source: tests/simple
       fields:
         recommended: true
+    - resource:
+        relativePath: indirect-other
+      source: tests/indirect-other
+      fields:
+        recommended: true

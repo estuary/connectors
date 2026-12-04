@@ -1,7 +1,7 @@
 Task: acmeCo/tests/materialize-dynamodb/indirect
 
 Resource: indirect_a
-["applied.actionDescription", "create table \"indirect_a\"\ncreate table \"indirect_b\""]
+["applied.actionDescription", "create table \"indirect_a\"\ncreate table \"indirect_b\"\ncreate table \"indirect_other\""]
 ["connectorState",{}]
 ["connectorState",{}]
 ["connectorState",{}]
@@ -26,7 +26,7 @@ Table Data:
 {"_meta/op":"u","canary":"splatters","flow_document":{"_meta":{"op":"u","uuid":"3e2bc280-1deb-11b2-8000-071353030311"},"canary":"splatters","id":3,"val":3},"flow_published_at":"1970-01-01T03:00:09.000000000Z","id":3,"val":3}
 
 Resource: indirect_b
-["applied.actionDescription", "create table \"indirect_a\"\ncreate table \"indirect_b\""]
+["applied.actionDescription", "create table \"indirect_a\"\ncreate table \"indirect_b\"\ncreate table \"indirect_other\""]
 ["connectorState",{}]
 ["connectorState",{}]
 ["connectorState",{}]
@@ -49,5 +49,20 @@ Table Data:
 {"_meta/op":"d","canary":"asteroid","flow_document":{"_meta":{"op":"d","uuid":"3b30d200-1deb-11b2-8000-071353030311"},"canary":"asteroid","id":11,"val":11},"flow_published_at":"1970-01-01T03:00:04.000000000Z","id":11,"val":11}
 {"_meta/op":"d","canary":"penguin","flow_document":{"_meta":{"op":"d","uuid":"3c61ff00-1deb-11b2-8000-071353030311"},"canary":"penguin","id":12,"val":12},"flow_published_at":"1970-01-01T03:00:06.000000000Z","id":12,"val":12}
 {"_meta/op":"u","canary":"splatters","flow_document":{"_meta":{"op":"u","uuid":"3e2bc280-1deb-11b2-8000-071353030311"},"canary":"splatters","id":3,"val":3},"flow_published_at":"1970-01-01T03:00:09.000000000Z","id":3,"val":3}
+
+Resource: indirect_other
+["applied.actionDescription", "create table \"indirect_a\"\ncreate table \"indirect_b\"\ncreate table \"indirect_other\""]
+["connectorState",{}]
+["connectorState",{}]
+["connectorState",{}]
+["connectorState",{}]
+["applied.actionDescription", ""]
+["connectorState",{"updated":{}}]
+
+{"Name":"id","Nullable":false,"Type":"N"}
+
+Table Data:
+{"flow_document":{"_meta":{"uuid":"4257e000-1deb-11b2-8000-071353030311"},"id":1,"label":"updated"},"flow_published_at":"1970-01-01T03:00:16.000000000Z","id":1,"label":"updated"}
+{"flow_document":{"_meta":{"uuid":"7e367980-1dda-11b2-8000-071353030311"},"id":2,"label":"second"},"flow_published_at":"1970-01-01T01:00:15.000000000Z","id":2,"label":"second"}
 
 

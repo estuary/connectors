@@ -24,3 +24,10 @@ materializations:
       source: tests/simple
       fields:
         recommended: true
+    - resource:
+        table: indirect_other
+        dataset: testing
+        partition_by: DATE(flow_published_at)
+      source: tests/indirect-other
+      fields:
+        recommended: true

@@ -21,3 +21,9 @@ materializations:
       source: tests/simple
       fields:
         recommended: true
+    - resource:
+        table: indirect_other
+        delta_updates: true
+      source: tests/indirect-other
+      fields:
+        recommended: true

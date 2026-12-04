@@ -1,14 +1,14 @@
 Task: acmeCo/tests/materialize-clickhouse/indirect
 
 Resource: indirect_standard
-["applied.actionDescription", "\nCREATE TABLE IF NOT EXISTS indirect_standard (\n\t\t`id` Int64,\n\t\t`_meta/op` String,\n\t\tcanary String,\n\t\tflow_published_at DateTime64(6, 'UTC'),\n\t\tval Nullable(Int64),\n\t\tflow_document String,\n\t\t_is_deleted UInt8 DEFAULT 0\n)\nENGINE = ReplacingMergeTree(flow_published_at, _is_deleted)\nPARTITION BY (toYYYYMM(flow_published_at))\nORDER BY (`id`)\nSETTINGS\n\tallow_experimental_replacing_merge_with_cleanup = 1,\n\tmin_age_to_force_merge_seconds = 604800,\n\tmin_age_to_force_merge_on_partition_only = 1,\n\tenable_replacing_merge_with_cleanup_for_min_age_to_force_merge = 1;\n\n\nCREATE TABLE IF NOT EXISTS indirect_delta (\n\t\t`id` Int64,\n\t\t`_meta/op` String,\n\t\tcanary String,\n\t\tflow_published_at DateTime64(6, 'UTC'),\n\t\tval Nullable(Int64)\n)\nENGINE = MergeTree\nPARTITION BY (toYYYYMM(flow_published_at))\nORDER BY (`id`)\n;\n"]
+["applied.actionDescription", "\nCREATE TABLE IF NOT EXISTS indirect_standard (\n\t\t`id` Int64,\n\t\t`_meta/op` String,\n\t\tcanary String,\n\t\tflow_published_at DateTime64(6, 'UTC'),\n\t\tval Nullable(Int64),\n\t\tflow_document String,\n\t\t_is_deleted UInt8 DEFAULT 0\n)\nENGINE = ReplacingMergeTree(flow_published_at, _is_deleted)\nPARTITION BY (toYYYYMM(flow_published_at))\nORDER BY (`id`)\nSETTINGS\n\tallow_experimental_replacing_merge_with_cleanup = 1,\n\tmin_age_to_force_merge_seconds = 604800,\n\tmin_age_to_force_merge_on_partition_only = 1,\n\tenable_replacing_merge_with_cleanup_for_min_age_to_force_merge = 1;\n\n\nCREATE TABLE IF NOT EXISTS indirect_delta (\n\t\t`id` Int64,\n\t\t`_meta/op` String,\n\t\tcanary String,\n\t\tflow_published_at DateTime64(6, 'UTC'),\n\t\tval Nullable(Int64)\n)\nENGINE = MergeTree\nPARTITION BY (toYYYYMM(flow_published_at))\nORDER BY (`id`)\n;\n\n\nCREATE TABLE IF NOT EXISTS indirect_other (\n\t\t`id` Int64,\n\t\tflow_published_at DateTime64(6, 'UTC'),\n\t\tlabel String,\n\t\tflow_document String,\n\t\t_is_deleted UInt8 DEFAULT 0\n)\nENGINE = ReplacingMergeTree(flow_published_at, _is_deleted)\nPARTITION BY (toYYYYMM(flow_published_at))\nORDER BY (`id`)\nSETTINGS\n\tallow_experimental_replacing_merge_with_cleanup = 1,\n\tmin_age_to_force_merge_seconds = 604800,\n\tmin_age_to_force_merge_on_partition_only = 1,\n\tenable_replacing_merge_with_cleanup_for_min_age_to_force_merge = 1;\n"]
 ["connectorState",{"updated":{}}]
-["connectorState",{"updated":{"indirect_delta":{"MovePartitions":[{"id":"197001","rows":6}],"Round":1,"StoredRows":6,"Verified":true},"indirect_standard":{"MovePartitions":[{"id":"197001","rows":6}],"Round":1,"StoredRows":6,"Verified":true}}}]
-["connectorState",{"updated":{"indirect_delta":null,"indirect_standard":null},"mergePatch":true}]
+["connectorState",{"updated":{"indirect_delta":{"MovePartitions":[{"id":"197001","rows":6}],"Round":1,"StoredRows":6,"Verified":true},"indirect_other":{"MovePartitions":[{"id":"197001","rows":2}],"Round":1,"StoredRows":2,"Verified":true},"indirect_standard":{"MovePartitions":[{"id":"197001","rows":6}],"Round":1,"StoredRows":6,"Verified":true}}}]
+["connectorState",{"updated":{"indirect_delta":null,"indirect_other":null,"indirect_standard":null},"mergePatch":true}]
 ["connectorState",{"updated":{}}]
-["connectorState",{"updated":{"indirect_delta":{"MovePartitions":[{"id":"197001","rows":10}],"Round":3,"StoredRows":10,"Verified":true},"indirect_standard":{"MovePartitions":[{"id":"197001","rows":8}],"Round":3,"StoredRows":8,"Verified":true}}}]
+["connectorState",{"updated":{"indirect_delta":{"MovePartitions":[{"id":"197001","rows":10}],"Round":3,"StoredRows":10,"Verified":true},"indirect_other":{"MovePartitions":[{"id":"197001","rows":1}],"Round":3,"StoredRows":1,"Verified":true},"indirect_standard":{"MovePartitions":[{"id":"197001","rows":8}],"Round":3,"StoredRows":8,"Verified":true}}}]
 ["applied.actionDescription", ""]
-["connectorState",{"updated":{"indirect_delta":null,"indirect_standard":null},"mergePatch":true}]
+["connectorState",{"updated":{"indirect_delta":null,"indirect_other":null,"indirect_standard":null},"mergePatch":true}]
 ["connectorState",{"updated":{}}]
 
 {"Name":"_meta/op","Nullable":false,"Type":"String"}
@@ -35,14 +35,14 @@ Table Data:
 {"_is_deleted":0,"_meta/op":"d","canary":"asteroid","flow_document":{"_meta":{"op":"d","uuid":"3b30d200-1deb-11b2-8000-071353030311"},"canary":"asteroid","id":11,"val":11},"flow_published_at":"1970-01-01T03:00:04Z","id":11,"val":11}
 
 Resource: indirect_delta
-["applied.actionDescription", "\nCREATE TABLE IF NOT EXISTS indirect_standard (\n\t\t`id` Int64,\n\t\t`_meta/op` String,\n\t\tcanary String,\n\t\tflow_published_at DateTime64(6, 'UTC'),\n\t\tval Nullable(Int64),\n\t\tflow_document String,\n\t\t_is_deleted UInt8 DEFAULT 0\n)\nENGINE = ReplacingMergeTree(flow_published_at, _is_deleted)\nPARTITION BY (toYYYYMM(flow_published_at))\nORDER BY (`id`)\nSETTINGS\n\tallow_experimental_replacing_merge_with_cleanup = 1,\n\tmin_age_to_force_merge_seconds = 604800,\n\tmin_age_to_force_merge_on_partition_only = 1,\n\tenable_replacing_merge_with_cleanup_for_min_age_to_force_merge = 1;\n\n\nCREATE TABLE IF NOT EXISTS indirect_delta (\n\t\t`id` Int64,\n\t\t`_meta/op` String,\n\t\tcanary String,\n\t\tflow_published_at DateTime64(6, 'UTC'),\n\t\tval Nullable(Int64)\n)\nENGINE = MergeTree\nPARTITION BY (toYYYYMM(flow_published_at))\nORDER BY (`id`)\n;\n"]
+["applied.actionDescription", "\nCREATE TABLE IF NOT EXISTS indirect_standard (\n\t\t`id` Int64,\n\t\t`_meta/op` String,\n\t\tcanary String,\n\t\tflow_published_at DateTime64(6, 'UTC'),\n\t\tval Nullable(Int64),\n\t\tflow_document String,\n\t\t_is_deleted UInt8 DEFAULT 0\n)\nENGINE = ReplacingMergeTree(flow_published_at, _is_deleted)\nPARTITION BY (toYYYYMM(flow_published_at))\nORDER BY (`id`)\nSETTINGS\n\tallow_experimental_replacing_merge_with_cleanup = 1,\n\tmin_age_to_force_merge_seconds = 604800,\n\tmin_age_to_force_merge_on_partition_only = 1,\n\tenable_replacing_merge_with_cleanup_for_min_age_to_force_merge = 1;\n\n\nCREATE TABLE IF NOT EXISTS indirect_delta (\n\t\t`id` Int64,\n\t\t`_meta/op` String,\n\t\tcanary String,\n\t\tflow_published_at DateTime64(6, 'UTC'),\n\t\tval Nullable(Int64)\n)\nENGINE = MergeTree\nPARTITION BY (toYYYYMM(flow_published_at))\nORDER BY (`id`)\n;\n\n\nCREATE TABLE IF NOT EXISTS indirect_other (\n\t\t`id` Int64,\n\t\tflow_published_at DateTime64(6, 'UTC'),\n\t\tlabel String,\n\t\tflow_document String,\n\t\t_is_deleted UInt8 DEFAULT 0\n)\nENGINE = ReplacingMergeTree(flow_published_at, _is_deleted)\nPARTITION BY (toYYYYMM(flow_published_at))\nORDER BY (`id`)\nSETTINGS\n\tallow_experimental_replacing_merge_with_cleanup = 1,\n\tmin_age_to_force_merge_seconds = 604800,\n\tmin_age_to_force_merge_on_partition_only = 1,\n\tenable_replacing_merge_with_cleanup_for_min_age_to_force_merge = 1;\n"]
 ["connectorState",{"updated":{}}]
-["connectorState",{"updated":{"indirect_delta":{"MovePartitions":[{"id":"197001","rows":6}],"Round":1,"StoredRows":6,"Verified":true},"indirect_standard":{"MovePartitions":[{"id":"197001","rows":6}],"Round":1,"StoredRows":6,"Verified":true}}}]
-["connectorState",{"updated":{"indirect_delta":null,"indirect_standard":null},"mergePatch":true}]
+["connectorState",{"updated":{"indirect_delta":{"MovePartitions":[{"id":"197001","rows":6}],"Round":1,"StoredRows":6,"Verified":true},"indirect_other":{"MovePartitions":[{"id":"197001","rows":2}],"Round":1,"StoredRows":2,"Verified":true},"indirect_standard":{"MovePartitions":[{"id":"197001","rows":6}],"Round":1,"StoredRows":6,"Verified":true}}}]
+["connectorState",{"updated":{"indirect_delta":null,"indirect_other":null,"indirect_standard":null},"mergePatch":true}]
 ["connectorState",{"updated":{}}]
-["connectorState",{"updated":{"indirect_delta":{"MovePartitions":[{"id":"197001","rows":10}],"Round":3,"StoredRows":10,"Verified":true},"indirect_standard":{"MovePartitions":[{"id":"197001","rows":8}],"Round":3,"StoredRows":8,"Verified":true}}}]
+["connectorState",{"updated":{"indirect_delta":{"MovePartitions":[{"id":"197001","rows":10}],"Round":3,"StoredRows":10,"Verified":true},"indirect_other":{"MovePartitions":[{"id":"197001","rows":1}],"Round":3,"StoredRows":1,"Verified":true},"indirect_standard":{"MovePartitions":[{"id":"197001","rows":8}],"Round":3,"StoredRows":8,"Verified":true}}}]
 ["applied.actionDescription", ""]
-["connectorState",{"updated":{"indirect_delta":null,"indirect_standard":null},"mergePatch":true}]
+["connectorState",{"updated":{"indirect_delta":null,"indirect_other":null,"indirect_standard":null},"mergePatch":true}]
 ["connectorState",{"updated":{}}]
 
 {"Name":"_meta/op","Nullable":false,"Type":"String"}
@@ -68,5 +68,26 @@ Table Data:
 {"_meta/op":"d","canary":"asteroid","flow_published_at":"1970-01-01T03:00:04Z","id":11,"val":11}
 {"_meta/op":"c","canary":"penguin","flow_published_at":"1970-01-01T03:00:05Z","id":12,"val":12}
 {"_meta/op":"d","canary":"penguin","flow_published_at":"1970-01-01T03:00:06Z","id":12,"val":12}
+
+Resource: indirect_other
+["applied.actionDescription", "\nCREATE TABLE IF NOT EXISTS indirect_standard (\n\t\t`id` Int64,\n\t\t`_meta/op` String,\n\t\tcanary String,\n\t\tflow_published_at DateTime64(6, 'UTC'),\n\t\tval Nullable(Int64),\n\t\tflow_document String,\n\t\t_is_deleted UInt8 DEFAULT 0\n)\nENGINE = ReplacingMergeTree(flow_published_at, _is_deleted)\nPARTITION BY (toYYYYMM(flow_published_at))\nORDER BY (`id`)\nSETTINGS\n\tallow_experimental_replacing_merge_with_cleanup = 1,\n\tmin_age_to_force_merge_seconds = 604800,\n\tmin_age_to_force_merge_on_partition_only = 1,\n\tenable_replacing_merge_with_cleanup_for_min_age_to_force_merge = 1;\n\n\nCREATE TABLE IF NOT EXISTS indirect_delta (\n\t\t`id` Int64,\n\t\t`_meta/op` String,\n\t\tcanary String,\n\t\tflow_published_at DateTime64(6, 'UTC'),\n\t\tval Nullable(Int64)\n)\nENGINE = MergeTree\nPARTITION BY (toYYYYMM(flow_published_at))\nORDER BY (`id`)\n;\n\n\nCREATE TABLE IF NOT EXISTS indirect_other (\n\t\t`id` Int64,\n\t\tflow_published_at DateTime64(6, 'UTC'),\n\t\tlabel String,\n\t\tflow_document String,\n\t\t_is_deleted UInt8 DEFAULT 0\n)\nENGINE = ReplacingMergeTree(flow_published_at, _is_deleted)\nPARTITION BY (toYYYYMM(flow_published_at))\nORDER BY (`id`)\nSETTINGS\n\tallow_experimental_replacing_merge_with_cleanup = 1,\n\tmin_age_to_force_merge_seconds = 604800,\n\tmin_age_to_force_merge_on_partition_only = 1,\n\tenable_replacing_merge_with_cleanup_for_min_age_to_force_merge = 1;\n"]
+["connectorState",{"updated":{}}]
+["connectorState",{"updated":{"indirect_delta":{"MovePartitions":[{"id":"197001","rows":6}],"Round":1,"StoredRows":6,"Verified":true},"indirect_other":{"MovePartitions":[{"id":"197001","rows":2}],"Round":1,"StoredRows":2,"Verified":true},"indirect_standard":{"MovePartitions":[{"id":"197001","rows":6}],"Round":1,"StoredRows":6,"Verified":true}}}]
+["connectorState",{"updated":{"indirect_delta":null,"indirect_other":null,"indirect_standard":null},"mergePatch":true}]
+["connectorState",{"updated":{}}]
+["connectorState",{"updated":{"indirect_delta":{"MovePartitions":[{"id":"197001","rows":10}],"Round":3,"StoredRows":10,"Verified":true},"indirect_other":{"MovePartitions":[{"id":"197001","rows":1}],"Round":3,"StoredRows":1,"Verified":true},"indirect_standard":{"MovePartitions":[{"id":"197001","rows":8}],"Round":3,"StoredRows":8,"Verified":true}}}]
+["applied.actionDescription", ""]
+["connectorState",{"updated":{"indirect_delta":null,"indirect_other":null,"indirect_standard":null},"mergePatch":true}]
+["connectorState",{"updated":{}}]
+
+{"Name":"flow_document","Nullable":false,"Type":"String"}
+{"Name":"flow_published_at","Nullable":false,"Type":"DateTime64(6, 'UTC')"}
+{"Name":"id","Nullable":false,"Type":"Int64"}
+{"Name":"label","Nullable":false,"Type":"String"}
+
+Table Data:
+{"_is_deleted":0,"flow_document":{"_meta":{"uuid":"7d9de300-1dda-11b2-8000-071353030311"},"id":1,"label":"first"},"flow_published_at":"1970-01-01T01:00:14Z","id":1,"label":"first"}
+{"_is_deleted":0,"flow_document":{"_meta":{"uuid":"4257e000-1deb-11b2-8000-071353030311"},"id":1,"label":"updated"},"flow_published_at":"1970-01-01T03:00:16Z","id":1,"label":"updated"}
+{"_is_deleted":0,"flow_document":{"_meta":{"uuid":"7e367980-1dda-11b2-8000-071353030311"},"id":2,"label":"second"},"flow_published_at":"1970-01-01T01:00:15Z","id":2,"label":"second"}
 
 
