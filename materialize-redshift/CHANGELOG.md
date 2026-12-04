@@ -5,6 +5,12 @@
 ### Added
 - Support for materialization specs that list each source collection once and refer to it from each binding.
 
+### Changed
+- When using soft deletes, inferred deletes now set `_meta/op` to `d` on the
+  rows published before a completed backfill instead of deleting them.
+- When using soft deletes, inferred deletes are no longer applied to bindings
+  that exclude the `_meta/op` field.
+
 ## 2026-12-02
 
 ### Added
