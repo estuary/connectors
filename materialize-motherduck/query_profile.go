@@ -67,7 +67,9 @@ func setQueryID(ctx context.Context, conn queryRower, trace *boilerplate.QueryTr
 func execTraced(ctx context.Context, txn *stdsql.Tx, profile *boilerplate.QueryProfile, binding int, query string, args ...any) (stdsql.Result, error) {
 	var _, trace = profile.Trace(ctx, binding, boilerplate.StatementKind(query))
 	res, err := txn.ExecContext(ctx, query, args...)
-	setQueryID(ctx, txn, trace)
+	if err == nil {
+		setQueryID(ctx, txn, trace)
+	}
 	trace.Finish(err)
 	return res, err
 }
