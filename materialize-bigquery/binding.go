@@ -11,10 +11,15 @@ import (
 )
 
 type binding struct {
-	target             sql.Table
-	nullFieldsToStrip  []string
-	storeInsertSQL     string
-	inferredDeletesSQL string
+	target            sql.Table
+	nullFieldsToStrip []string
+	storeInsertSQL    string
+	// inferredDeletesSQL deletes the rows published before a boundary, or with
+	// soft deletes marks them deleted, with %s for the boundary literal. It is
+	// empty when inferredDeletesReason says why the binding can't apply
+	// inferred deletes.
+	inferredDeletesSQL    string
+	inferredDeletesReason error
 
 	loadSchema       bigquery.Schema
 	storeSchema      bigquery.Schema
