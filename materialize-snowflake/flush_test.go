@@ -112,3 +112,63 @@ func TestMergeBoundsCoverOnlyTheirRound(t *testing.T) {
 	require.Contains(t, merge, "MERGE INTO")
 	require.Contains(t, merge, "l.ID >= 'm' AND l.ID <= 'm'")
 }
+
+func TestSetupInferredDeletes(t *testing.T) {
+	var published = sql.Column{
+		Identifier: "FLOW_PUBLISHED_AT",
+		Projection: sql.Projection{Projection: pf.Projection{
+			Field:     "flow_published_at",
+			Ptr:       "/_meta/uuid",
+			Inference: pf.Inference{String_: &pf.Inference_String{Format: "date-time", ContentEncoding: "uuid"}},
+		}},
+	}
+	var op = sql.Column{Identifier: `"_meta/op"`, Projection: sql.Projection{Projection: pf.Projection{Field: "_meta/op", Ptr: "/_meta/op"}}}
+
+	for _, tc := range []struct {
+		name       string
+		values     []sql.Column
+		hardDelete bool
+		want       string
+		wantErr    string
+	}{
+		{
+			name:       "hard delete",
+			values:     []sql.Column{published, op},
+			hardDelete: true,
+			want:       `DELETE FROM THE_TABLE WHERE FLOW_PUBLISHED_AT < ?;`,
+		},
+		{
+			name:   "soft delete",
+			values: []sql.Column{published, op},
+			want:   `UPDATE THE_TABLE SET "_meta/op" = 'd' WHERE FLOW_PUBLISHED_AT < ? AND "_meta/op" IS DISTINCT FROM 'd';`,
+		},
+		{
+			name:       "hard delete needs no _meta/op",
+			values:     []sql.Column{published},
+			hardDelete: true,
+			want:       `DELETE FROM THE_TABLE WHERE FLOW_PUBLISHED_AT < ?;`,
+		},
+		{
+			name:    "soft delete without _meta/op",
+			values:  []sql.Column{published},
+			wantErr: "the binding excludes the _meta/op field, which must be included to apply inferred deletes as soft deletes",
+		},
+		{
+			name:       "published at excluded",
+			values:     []sql.Column{op},
+			hardDelete: true,
+			wantErr:    "the binding excludes the flow_published_at field, which must be included to apply inferred deletes",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := setupInferredDeletes(sql.Table{Identifier: "THE_TABLE", Values: tc.values}, tc.hardDelete)
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				require.Empty(t, got)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
