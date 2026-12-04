@@ -40,36 +40,31 @@ type computeDescriber interface {
 
 // newQueryProfiler profiles the load and merge jobs of the bindings. A
 // table's first profile also logs the table's metadata from the catalog, and
-// the compute application that ran the job.
+// the compute application that ran the job as its warehouse.
 func newQueryProfiler(cat *catalog.Catalog, compute computeRunner, bindings []boilerplate.MappedBinding[config, resource, mapped]) *boilerplate.QueryProfiler {
 	var paths = make([][]string, len(bindings))
 	for i, b := range bindings {
 		paths[i] = b.ResourcePath
 	}
 	history, _ := compute.(boilerplate.QueryHistory)
-	// The application is the same for every table, so only the first table
-	// to be profiled logs it.
-	var described bool
 	return boilerplate.NewQueryProfiler(history, profileInterval, nil, paths, func(ctx context.Context, binding int) (log.Fields, error) {
-		var out = make(log.Fields)
+		var table, application log.Fields
 		var errs []error
 
 		if tbl, err := cat.GetTable(ctx, paths[binding][0], paths[binding][1]); err != nil {
 			errs = append(errs, fmt.Errorf("getting table: %w", err))
 		} else {
-			out["table"] = tableFields(tbl.Metadata)
+			table = tableFields(tbl.Metadata)
 		}
 
-		if describer, ok := compute.(computeDescriber); ok && !described {
-			described = true
-			if application, err := describer.describe(ctx); err != nil {
+		if describer, ok := compute.(computeDescriber); ok {
+			var err error
+			if application, err = describer.describe(ctx); err != nil {
 				errs = append(errs, err)
-			} else {
-				out["application"] = application
 			}
 		}
 
-		return out, errors.Join(errs...)
+		return boilerplate.TableContextFields(table, application), errors.Join(errs...)
 	})
 }
 
