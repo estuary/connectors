@@ -46,7 +46,7 @@ jobs:
   publish_delayed:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
         with:
           # Full history is required: the plan step walks first-parent commits
           # per connector directory and checks for revert references on main.
