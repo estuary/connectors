@@ -1,10 +1,12 @@
 package connector
 
 import (
+	"math"
 	"testing"
 	"time"
 
 	"github.com/estuary/connectors/go/common"
+	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	sql "github.com/estuary/connectors/materialize-sql"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	"github.com/stretchr/testify/require"
@@ -25,7 +27,7 @@ func TestFlushFeatureFlags(t *testing.T) {
 			var flags = common.ResolveFlags(tc.flags, featureFlagDefaults, common.CreatedAt{})
 			var d = &transactor{
 				bindings:               []*binding{{target: sql.Table{}, inferredDeletesSQL: "DELETE"}},
-				primary:                true,
+				state:                  boilerplate.NewShardedState[*stateItem](0, math.MaxUint32, nil),
 				inferredDeletesEnabled: sql.InferredDeletesEnabled(flags),
 			}
 			require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: boundary}))
@@ -37,7 +39,7 @@ func TestFlushFeatureFlags(t *testing.T) {
 func TestFlushNonPrimary(t *testing.T) {
 	var d = &transactor{
 		bindings:               []*binding{{target: sql.Table{}, inferredDeletesSQL: "DELETE"}},
-		primary:                false,
+		state:                  boilerplate.NewShardedState[*stateItem](1, math.MaxUint32, nil),
 		inferredDeletesEnabled: true,
 	}
 	require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: time.Now()}))
@@ -47,7 +49,7 @@ func TestFlushNonPrimary(t *testing.T) {
 func TestFlushDeltaUpdatesExempt(t *testing.T) {
 	var d = &transactor{
 		bindings:               []*binding{{target: sql.Table{TableShape: sql.TableShape{DeltaUpdates: true}}, inferredDeletesSQL: "DELETE"}},
-		primary:                true,
+		state:                  boilerplate.NewShardedState[*stateItem](0, math.MaxUint32, nil),
 		inferredDeletesEnabled: true,
 	}
 	require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: time.Now()}))
@@ -57,7 +59,7 @@ func TestFlushDeltaUpdatesExempt(t *testing.T) {
 func TestFlushNoPublishedAtColumn(t *testing.T) {
 	var d = &transactor{
 		bindings:               []*binding{{target: sql.Table{}, inferredDeletesSQL: ""}},
-		primary:                true,
+		state:                  boilerplate.NewShardedState[*stateItem](0, math.MaxUint32, nil),
 		inferredDeletesEnabled: true,
 	}
 	require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: time.Now()}))
