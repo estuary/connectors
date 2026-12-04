@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-08
+
+### Added
+- New `table_identifier_case` advanced option sets the casing of the namespace
+  and table names of newly created tables.
+- New `field_name_case` advanced option sets the casing of the column names of
+  newly created tables.
+
 ## 2026-12-07
 
 ### Added

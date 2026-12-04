@@ -1,0 +1,20 @@
+bucket: test-warehouse
+region: us-east-1
+prefix: warehouse
+namespace: TESTS
+upload_interval: PT1S
+s3_endpoint: http://localhost:9702
+credentials:
+    auth_type: AWSAccessKey
+    awsAccessKeyId: flow
+    awsSecretAccessKey: flow_secret
+catalog:
+    catalog_type: Iceberg REST Server
+    uri: http://localhost:9700/api/catalog
+    credential: root:s3cr3t
+    warehouse: test_warehouse
+    scope: PRINCIPAL_ROLE:ALL
+advanced:
+    table_identifier_case: preserve
+    field_name_case: uppercase
+    feature_flags: allow_existing_tables_for_new_bindings

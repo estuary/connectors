@@ -29,6 +29,10 @@ import (
 // checkpoints for the Recovery Log with Idempotent Apply pattern.
 const flowCheckpointsKey = "flow_checkpoints_v1"
 
+// flowFieldNameCaseKey is the table property used to record the
+// field_name_case a table was created with.
+const flowFieldNameCaseKey = "flow_field_name_case"
+
 type catalog struct {
 	cfg           *config
 	locationStyle LocationStyle
@@ -358,6 +362,30 @@ type tableInfo struct {
 	fieldIDs map[string]int
 }
 
+// resolveColumn returns the column name and field ID for a field, preferring
+// an exact match over a case-insensitive one.
+func (ti tableInfo) resolveColumn(field, table string) (string, int, error) {
+	if id, ok := ti.fieldIDs[field]; ok {
+		return field, id, nil
+	}
+
+	var matchingColumns []string
+	for column := range ti.fieldIDs {
+		if strings.EqualFold(column, field) {
+			matchingColumns = append(matchingColumns, column)
+		}
+	}
+	switch len(matchingColumns) {
+	case 0:
+		return "", 0, fmt.Errorf("selected field %q has no column in table %q", field, table)
+	case 1:
+		return matchingColumns[0], ti.fieldIDs[matchingColumns[0]], nil
+	default:
+		slices.Sort(matchingColumns)
+		return "", 0, fmt.Errorf("selected field %q matches multiple columns %q in table %q", field, matchingColumns, table)
+	}
+}
+
 func (c *catalog) tableInfos(ctx context.Context, resourcePaths [][]string) ([]tableInfo, error) {
 	idents := make([]icebergtable.Identifier, len(resourcePaths))
 	for i, p := range resourcePaths {
@@ -420,11 +448,13 @@ func (c *catalog) CreateResource(ctx context.Context, b *pf.MaterializationSpec_
 			icebergtable.PropertyFormatVersion, v, strings.Join(opts, " and "))
 	}
 
+	fieldNameCase := c.cfg.fieldNameCase()
+
 	fields := make([]iceberg.NestedField, 0, len(parquetSchema))
 	for i, f := range parquetSchema {
 		fields = append(fields, iceberg.NestedField{
 			ID:       i + 1,
-			Name:     f.Name,
+			Name:     fieldNameCase.applyToField(f.Name),
 			Type:     parquetTypeToIcebergType(f.DataType),
 			Required: f.Required,
 		})
@@ -445,11 +475,15 @@ func (c *catalog) CreateResource(ctx context.Context, b *pf.MaterializationSpec_
 			props[icebergtable.PropertyFormatVersion] = "3"
 		}
 		for k, v := range res.AdditionalTableProperties {
-			// Never let a user-supplied key override the name mapping.
-			if k == icebergtable.DefaultNameMappingKey {
+			// Never let a user-supplied key override properties managed by the
+			// connector.
+			if k == icebergtable.DefaultNameMappingKey || k == flowFieldNameCaseKey {
 				continue
 			}
 			props[k] = v
+		}
+		if fieldNameCase != identifierCasePreserve {
+			props[flowFieldNameCaseKey] = string(fieldNameCase)
 		}
 
 		opts := []icebergcatalog.CreateTableOpt{icebergcatalog.WithProperties(props)}
@@ -551,6 +585,12 @@ func (c *catalog) UpdateResource(_ context.Context, bindingUpdate boilerplate.Bi
 		tbl, err := c.cat.LoadTable(ctx, bindingUpdate.Binding.ResourcePath)
 		if err != nil {
 			return fmt.Errorf("loading table %q: %w", fqn, err)
+		}
+
+		// New columns use the table's casing, not the current field_name_case.
+		var fieldNameCase = tableFieldNameCase(tbl.Properties())
+		for i := range adds {
+			adds[i].name = fieldNameCase.applyToField(adds[i].name)
 		}
 
 		tx := tbl.NewTransaction()
@@ -729,6 +769,17 @@ func scrubNameMapping(props iceberg.Properties, migrated []string) (string, bool
 		return "", false, fmt.Errorf("marshaling name mapping: %w", err)
 	}
 	return string(mappingJSON), true, nil
+}
+
+// tableFieldNameCase returns the field_name_case a table was created with,
+// which is preserve for tables that do not record one.
+func tableFieldNameCase(props iceberg.Properties) identifierCase {
+	switch fieldNameCase := identifierCase(props[flowFieldNameCaseKey]); fieldNameCase {
+	case identifierCaseLowercase, identifierCaseUppercase:
+		return fieldNameCase
+	default:
+		return identifierCasePreserve
+	}
 }
 
 func (c *catalog) appendFiles(

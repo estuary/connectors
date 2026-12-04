@@ -260,6 +260,30 @@
                 "description": "Use the Iceberg variant column type (format v3) for object/array/multi-type fields and the root document instead of JSON strings. Toggling this on an existing materialization applies to data going forward: existing rows read as null for converted columns unless the binding is explicitly backfilled.",
                 "default": false,
                 "nonsensitive": true
+              },
+              "table_identifier_case": {
+                "type": "string",
+                "enum": [
+                  "lowercase",
+                  "uppercase",
+                  "preserve"
+                ],
+                "title": "Table Identifier Case",
+                "description": "Casing applied to the namespace and table name (together the Iceberg table identifier) of tables created by this materialization. 'lowercase' (the default) folds them to lower case so a binding for MyTable creates the table mytable; 'uppercase' folds them to upper case which is needed for catalogs where unquoted identifiers resolve upper-case such as Snowflake's; 'preserve' uses them exactly as written in the binding. Changing this option only applies to bindings added or backfilled afterwards: other existing bindings keep writing to their existing tables.",
+                "default": "lowercase",
+                "nonsensitive": true
+              },
+              "field_name_case": {
+                "type": "string",
+                "enum": [
+                  "lowercase",
+                  "uppercase",
+                  "preserve"
+                ],
+                "title": "Field Name Case",
+                "description": "Casing applied to the names of columns in tables created by this materialization. 'preserve' (the default) names them exactly as the fields are named in the collection; 'lowercase' folds them to lower case; 'uppercase' folds them to upper case which is needed for catalogs where unquoted identifiers resolve upper-case such as Snowflake's. Each table keeps the casing it was created with: changing this option does not rename existing columns or change the casing of columns later added to existing tables. A table re-created by a backfill is a new table and uses the current setting.",
+                "default": "preserve",
+                "nonsensitive": true
               }
             },
             "additionalProperties": false,
