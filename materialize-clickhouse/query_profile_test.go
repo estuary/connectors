@@ -139,16 +139,21 @@ func TestQueryHistoryFetchErrors(t *testing.T) {
 		cluster, local error
 		denied         bool
 		keepsCluster   bool
+		calls          int
 	}{
 		{name: "no such cluster, and no grant on the log", cluster: exception(chproto.ErrClusterDoesntExist), local: exception(chproto.ErrAccessDenied), denied: true},
 		{name: "no grant to read other replicas, and no log", cluster: exception(chproto.ErrAccessDenied), local: exception(chproto.ErrUnknownTable), denied: true},
 		{name: "one replica's log fails otherwise", cluster: exception(chproto.ErrBadGet), local: exception(chproto.ErrMemoryLimitExceeded)},
 		{name: "the cluster's logs fail otherwise", cluster: exception(chproto.ErrMemoryLimitExceeded), keepsCluster: true},
 		{name: "the connection drops", cluster: io.EOF, keepsCluster: true},
+		{name: "the cluster's logs keep failing", cluster: exception(chproto.ErrAuthenticationFailed), local: io.EOF, calls: clusterFailureLimit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var h = &queryHistory{conn: &historyConn{cluster: tc.cluster, local: tc.local}, cluster: historyCluster}
-			_, err := h.Fetch(t.Context(), []string{"q1"})
+			var err error
+			for range max(tc.calls, 1) {
+				_, err = h.Fetch(t.Context(), []string{"q1"})
+			}
 			require.Error(t, err)
 			require.Equal(t, tc.denied, errors.Is(err, boilerplate.ErrQueryHistoryDenied))
 			require.Equal(t, tc.keepsCluster, h.cluster != "")

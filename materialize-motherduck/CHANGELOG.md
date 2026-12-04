@@ -1,5 +1,11 @@
 # materialize-motherduck
 
+## 2026-12-04
+
+### Changed
+- Query profiles log a query's wait for resources as `queuedMs`, like other
+  materializations, and no longer ask for the query ID of a failed statement.
+
 ## 2026-12-03
 
 ### Added

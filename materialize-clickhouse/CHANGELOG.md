@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-04
+
+### Changed
+- Query profiles read only the local query log after three failed reads in a
+  row of every replica's log, and log a warning when they switch.
+
+### Fixed
+- A load query that fails is no longer profiled as one that ran and returned
+  no documents.
+
 ## 2026-12-02
 
 ### Added

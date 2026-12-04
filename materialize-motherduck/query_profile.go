@@ -67,7 +67,9 @@ func setQueryID(ctx context.Context, conn queryRower, trace *boilerplate.QueryTr
 func execTraced(ctx context.Context, txn *stdsql.Tx, profile *boilerplate.QueryProfile, binding int, query string, args ...any) (stdsql.Result, error) {
 	var _, trace = profile.Trace(ctx, binding, boilerplate.StatementKind(query))
 	res, err := txn.ExecContext(ctx, query, args...)
-	setQueryID(ctx, txn, trace)
+	if err == nil {
+		setQueryID(ctx, txn, trace)
+	}
 	trace.Finish(err)
 	return res, err
 }
@@ -155,7 +157,7 @@ func (q historyRow) fields() log.Fields {
 		"spillToDiskBytes": q.spilled.Int64,
 	}
 	if q.wait.Int64 > 0 {
-		out["waitMs"] = q.wait.Int64
+		out["queuedMs"] = q.wait.Int64
 	}
 	if q.errorType.String != "" {
 		out["errorType"] = q.errorType.String

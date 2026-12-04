@@ -41,12 +41,11 @@ func TestMergeProfiles(t *testing.T) {
 		var deleting = merge(1, 0)
 		deleting.Query, deleting.InferredDeletesQuery = "", "DELETE"
 		var stats = map[int]python.BindingStats{
-			0: {Binding: 0, MergeMs: 9000, Retries: 1, Commit: map[string]string{"operation": "overwrite", "added-data-files": "2"}},
+			0: {Binding: 0, MergeMs: 9000, Retries: 1},
 			1: {Binding: 1, InferredDeletesMs: 400},
 		}
 		require.Equal(t, log.Fields{
 			"rows": int64(7), "mergeMs": int64(9000), "retries": 1,
-			"commit": log.Fields{"operation": "overwrite", "added-data-files": int64(2)},
 		}, mergeFields(merge(0, 7), stats))
 		require.Equal(t, log.Fields{"inferredDeletesMs": int64(400)}, mergeFields(deleting, stats))
 		require.Equal(t, log.Fields{"rows": int64(7)}, mergeFields(merge(0, 7), nil))
@@ -76,13 +75,50 @@ func TestMergeProfiles(t *testing.T) {
 
 func TestSummaryFields(t *testing.T) {
 	require.Equal(t, log.Fields{
-		"operation": "overwrite", "added-data-files": int64(3), "deleted-data-files": int64(2),
-		"removed-files-size": int64(900), "changed-partition-count": int64(1), "total-records": int64(50),
+		"operation": "overwrite", "addedDataFiles": int64(3), "deletedDataFiles": int64(2),
+		"removedFilesSize": int64(900), "changedPartitionCount": int64(1), "totalRecords": int64(50),
 	}, summaryFields(map[string]string{
 		"operation": "overwrite", "added-data-files": "3", "deleted-data-files": "2",
 		"removed-files-size": "900", "changed-partition-count": "1", "total-records": "50",
 		"spark.app.id": "app-1", "engine-version": "3.5.3", "app-id": "app-1",
 	}))
+}
+
+func TestCommittedSnapshots(t *testing.T) {
+	md, err := table.ParseMetadataString(`{
+		"format-version": 2,
+		"table-uuid": "cefe08fd-c720-4f53-8a07-e142d48a4d6d",
+		"location": "s3://warehouse/ns/tbl",
+		"last-sequence-number": 4,
+		"last-updated-ms": 1000400,
+		"last-column-id": 1,
+		"current-schema-id": 0,
+		"schemas": [{"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "id", "required": true, "type": "long"}]}],
+		"default-spec-id": 0,
+		"partition-specs": [{"spec-id": 0, "fields": []}],
+		"last-partition-id": 999,
+		"default-sort-order-id": 0,
+		"sort-orders": [{"order-id": 0, "fields": []}],
+		"current-snapshot-id": 4,
+		"refs": {"main": {"snapshot-id": 4, "type": "branch"}},
+		"snapshots": [
+			{"sequence-number": 1, "snapshot-id": 1, "timestamp-ms": 999000, "manifest-list": "s3://warehouse/ns/tbl/m1.avro",
+				"summary": {"operation": "append", "spark.app.id": "app-1", "added-records": "1"}},
+			{"sequence-number": 2, "snapshot-id": 2, "parent-snapshot-id": 1, "timestamp-ms": 1000100, "manifest-list": "s3://warehouse/ns/tbl/m2.avro",
+				"summary": {"operation": "append", "spark.app.id": "app-2", "added-records": "2"}},
+			{"sequence-number": 3, "snapshot-id": 3, "parent-snapshot-id": 2, "timestamp-ms": 1000200, "manifest-list": "s3://warehouse/ns/tbl/m3.avro",
+				"summary": {"operation": "overwrite", "spark.app.id": "app-1", "added-data-files": "3"}},
+			{"sequence-number": 4, "snapshot-id": 4, "parent-snapshot-id": 3, "timestamp-ms": 1000400, "manifest-list": "s3://warehouse/ns/tbl/m4.avro",
+				"summary": {"operation": "delete", "spark.app.id": "app-1", "deleted-records": "4"}}
+		]
+	}`)
+	require.NoError(t, err)
+
+	require.Equal(t, []log.Fields{
+		{"operation": "overwrite", "addedDataFiles": int64(3)},
+		{"operation": "delete", "deletedRecords": int64(4)},
+	}, committedSnapshots(md, "app-1", 1000000))
+	require.Nil(t, committedSnapshots(md, "app-3", 1000000))
 }
 
 func TestTableFields(t *testing.T) {
@@ -130,7 +166,7 @@ func TestTableFields(t *testing.T) {
 		"properties":    map[string]string{"write.merge.mode": "merge-on-read", "commit.retry.num-retries": "10"},
 		"snapshotAt":    "2026-07-07T17:24:29Z",
 		"snapshot": log.Fields{
-			"operation": "overwrite", "total-records": int64(9), "total-data-files": int64(4), "total-delete-files": int64(2),
+			"operation": "overwrite", "totalRecords": int64(9), "totalDataFiles": int64(4), "totalDeleteFiles": int64(2),
 		},
 	}, tableFields(md))
 }
@@ -139,7 +175,7 @@ func TestJobRunFields(t *testing.T) {
 	var created = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	require.Equal(t, log.Fields{
 		"status": emrTypes.JobRunStateSuccess, "releaseLabel": "emr-7.7.0",
-		"pendingMs": int64(40000), "executionMs": int64(90000), "queuedMs": int64(1500), "attempt": int32(2),
+		"queuedMs": int64(40000), "executionMs": int64(90000), "concurrencyQueuedMs": int64(1500), "attempt": int32(2),
 	}, jobRunFields(&emrTypes.JobRun{
 		State:                      emrTypes.JobRunStateSuccess,
 		ReleaseLabel:               aws.String("emr-7.7.0"),

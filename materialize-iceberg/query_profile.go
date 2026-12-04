@@ -30,6 +30,13 @@ const (
 	// profileMaxBindings is the most bindings logged of a merge job: those
 	// the job took the longest to merge.
 	profileMaxBindings = 10
+	// emrProfileMinDuration is how long a job must run on EMR Serverless to be
+	// profiled. Every EMR Serverless job runs longer than the default
+	// threshold, so a higher one keeps only the slow tail.
+	emrProfileMinDuration = 2 * time.Minute
+	// profileCommitsTimeout bounds reading the snapshots a slow merge job
+	// committed from the catalog.
+	profileCommitsTimeout = 30 * time.Second
 )
 
 // computeDescriber is implemented by compute backends that can describe what
@@ -40,37 +47,36 @@ type computeDescriber interface {
 
 // newQueryProfiler profiles the load and merge jobs of the bindings. A
 // table's first profile also logs the table's metadata from the catalog, and
-// the compute application that ran the job.
+// the compute application that ran the job as its warehouse.
 func newQueryProfiler(cat *catalog.Catalog, compute computeRunner, bindings []boilerplate.MappedBinding[config, resource, mapped]) *boilerplate.QueryProfiler {
 	var paths = make([][]string, len(bindings))
 	for i, b := range bindings {
 		paths[i] = b.ResourcePath
 	}
 	history, _ := compute.(boilerplate.QueryHistory)
-	// The application is the same for every table, so only the first table
-	// to be profiled logs it.
-	var described bool
-	return boilerplate.NewQueryProfiler(history, profileInterval, nil, paths, func(ctx context.Context, binding int) (log.Fields, error) {
-		var out = make(log.Fields)
+	var p = boilerplate.NewQueryProfiler(history, profileInterval, nil, paths, func(ctx context.Context, binding int) (log.Fields, error) {
+		var table, application log.Fields
 		var errs []error
 
 		if tbl, err := cat.GetTable(ctx, paths[binding][0], paths[binding][1]); err != nil {
 			errs = append(errs, fmt.Errorf("getting table: %w", err))
 		} else {
-			out["table"] = tableFields(tbl.Metadata)
+			table = tableFields(tbl.Metadata)
 		}
 
-		if describer, ok := compute.(computeDescriber); ok && !described {
-			described = true
-			if application, err := describer.describe(ctx); err != nil {
+		if describer, ok := compute.(computeDescriber); ok {
+			var err error
+			if application, err = describer.describe(ctx); err != nil {
 				errs = append(errs, err)
-			} else {
-				out["application"] = application
 			}
 		}
 
-		return out, errors.Join(errs...)
+		return boilerplate.TableContextFields(table, application), errors.Join(errs...)
 	})
+	if _, ok := compute.(*emrClient); ok {
+		p.SetMinDuration(emrProfileMinDuration)
+	}
+	return p
 }
 
 func traceJob(trace *boilerplate.QueryTrace, res jobResult) {
@@ -93,9 +99,42 @@ type mergedBinding struct {
 	*pendingMerge
 }
 
+// commitReader reads the snapshots that a merge job committed to the table at
+// path at or after sinceMs. It returns nil if they can't be read.
+type commitReader func(path []string, sinceMs int64) []log.Fields
+
+// readCommits reads the snapshots that the Spark application appID committed,
+// from the catalog.
+func (t *transactor) readCommits(ctx context.Context, appID string) commitReader {
+	return func(path []string, sinceMs int64) []log.Fields {
+		tbl, err := t.catalog.GetTable(ctx, path[0], path[1])
+		if err != nil {
+			log.WithError(err).WithField("table", path).Debug("reading committed snapshots for a query profile failed")
+			return nil
+		}
+		return committedSnapshots(tbl.Metadata, appID, sinceMs)
+	}
+}
+
+// committedSnapshots are the operation and summary of each snapshot the Spark
+// application committed to the table at or after sinceMs, oldest first.
+func committedSnapshots(md table.Metadata, appID string, sinceMs int64) []log.Fields {
+	var out []log.Fields
+	for _, s := range md.Snapshots() {
+		if s.Summary == nil || s.TimestampMs < sinceMs || s.Summary.Properties["spark.app.id"] != appID {
+			continue
+		}
+		var fields = summaryFields(s.Summary.Properties)
+		fields["operation"] = string(s.Summary.Operation)
+		out = append(out, fields)
+	}
+	return out
+}
+
 // profileMerges adds the bindings a merge job ran to its profile, with what
-// the job measured of each.
-func profileMerges(profile *boilerplate.QueryProfile, trace *boilerplate.QueryTrace, merged []mergedBinding, stats []python.BindingStats) {
+// the job measured of each and, if commits is not nil, the snapshots it
+// committed.
+func profileMerges(profile *boilerplate.QueryProfile, trace *boilerplate.QueryTrace, merged []mergedBinding, stats []python.BindingStats, commits commitReader) {
 	var byBinding = make(map[int]python.BindingStats, len(stats))
 	for _, s := range stats {
 		byBinding[s.Binding] = s
@@ -113,6 +152,11 @@ func profileMerges(profile *boilerplate.QueryProfile, trace *boilerplate.QueryTr
 		}
 		for k, v := range mergeFields(m, byBinding) {
 			profile.Set(m.idx, k, v)
+		}
+		if s, ok := byBinding[m.Binding]; ok && commits != nil && s.StartedMs > 0 {
+			if c := commits(m.path, s.StartedMs); len(c) > 0 {
+				profile.Set(m.idx, "commits", c)
+			}
 		}
 	}
 }
@@ -151,9 +195,6 @@ func mergeFields(m mergedBinding, stats map[int]python.BindingStats) log.Fields 
 	if s.Retries > 0 {
 		out["retries"] = s.Retries
 	}
-	if len(s.Commit) > 0 {
-		out["commit"] = summaryFields(s.Commit)
-	}
 	return out
 }
 
@@ -168,10 +209,22 @@ func summaryFields(summary map[string]string) log.Fields {
 		} else if !hasAnyPrefix(k, "added-", "deleted-", "removed-", "total-", "changed-partition-count") {
 			continue
 		} else if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-			out[k] = n
+			out[camelCase(k)] = n
 		}
 	}
 	return out
+}
+
+// camelCase converts a kebab-case snapshot summary key, such as
+// "added-data-files", to the camelCase of other profile fields.
+func camelCase(key string) string {
+	var parts = strings.Split(key, "-")
+	for i := 1; i < len(parts); i++ {
+		if parts[i] != "" {
+			parts[i] = strings.ToUpper(parts[i][:1]) + parts[i][1:]
+		}
+	}
+	return strings.Join(parts, "")
 }
 
 func hasAnyPrefix(s string, prefixes ...string) bool {
@@ -331,13 +384,13 @@ func jobRunFields(run *emrTypes.JobRun) log.Fields {
 		out["releaseLabel"] = *run.ReleaseLabel
 	}
 	if run.CreatedAt != nil && run.StartedAt != nil {
-		out["pendingMs"] = run.StartedAt.Sub(*run.CreatedAt).Milliseconds()
+		out["queuedMs"] = run.StartedAt.Sub(*run.CreatedAt).Milliseconds()
 	}
 	if run.StartedAt != nil && run.EndedAt != nil {
 		out["executionMs"] = run.EndedAt.Sub(*run.StartedAt).Milliseconds()
 	}
 	if queued := aws.ToInt64(run.QueuedDurationMilliseconds); queued > 0 {
-		out["queuedMs"] = queued
+		out["concurrencyQueuedMs"] = queued
 	}
 	if attempt := aws.ToInt32(run.Attempt); attempt > 1 {
 		out["attempt"] = attempt

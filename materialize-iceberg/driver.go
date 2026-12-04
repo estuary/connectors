@@ -690,6 +690,7 @@ func (d *materialization) NewTransactor(
 		cfg:                    d.cfg,
 		bucket:                 d.bucket,
 		compute:                d.compute,
+		catalog:                d.catalog,
 		templates:              d.templates,
 		bindings:               make([]binding, 0, len(mappedBindings)),
 		loadFiles:              boilerplate.NewStagedFiles(stagedFileClient{}, d.bucket, fileSizeLimit, d.cfg.Compute.BucketPath, false, false),

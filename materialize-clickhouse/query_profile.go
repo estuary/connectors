@@ -23,6 +23,10 @@ const profileInterval = 15 * time.Second
 // historyCluster is the cluster of a ClickHouse Cloud service's replicas.
 const historyCluster = "default"
 
+// clusterFailureLimit is how many reads in a row of every replica's query log
+// may fail before only the local log is read.
+const clusterFailureLimit = 3
+
 // historyWindow bounds the log searched for awaiting queries, all of which
 // finished within the profiler's wait limit.
 var historyWindow = boilerplate.QueryProfileMaxWait + time.Minute
@@ -39,6 +43,8 @@ type queryHistory struct {
 	// our queries, which may or may not have the logs for the query
 	// we are looking for.
 	cluster string
+	// clusterFailures counts the reads in a row of cluster's logs that failed.
+	clusterFailures int
 }
 
 func newQueryProfiler(conn chdriver.Conn, bindings []*binding) *boilerplate.QueryProfiler {
@@ -46,7 +52,7 @@ func newQueryProfiler(conn chdriver.Conn, bindings []*binding) *boilerplate.Quer
 	var tables = make([]string, len(bindings))
 	for i, b := range bindings {
 		paths[i] = b.target.Path
-		tables[i] = b.target.Path[0]
+		tables[i] = b.target.InfoLocation.TableName
 	}
 	return boilerplate.NewQueryProfiler(&queryHistory{conn: conn, cluster: historyCluster}, profileInterval, reportQueryID, paths,
 		newTableContext(conn, tables))
@@ -83,10 +89,15 @@ func (t *transactor) prepareBatchTraced(ctx context.Context, conn chdriver.Conn,
 func (h *queryHistory) Fetch(ctx context.Context, ids []string) (map[string]log.Fields, error) {
 	if h.cluster != "" {
 		var out, err = h.fetch(ctx, fmt.Sprintf("clusterAllReplicas('%s', system.query_log)", h.cluster), ids)
-		if !isException(err, chproto.ErrClusterDoesntExist, chproto.ErrBadGet, chproto.ErrAccessDenied) {
-			return out, err
+		if err == nil {
+			h.clusterFailures = 0
+			return out, nil
 		}
-		log.WithError(err).Debug("reading the query log of every replica failed; reading that of one")
+		h.clusterFailures++
+		if !isException(err, chproto.ErrClusterDoesntExist, chproto.ErrBadGet, chproto.ErrAccessDenied) && h.clusterFailures < clusterFailureLimit {
+			return nil, err
+		}
+		log.WithError(err).Warn("reading the query log of every replica failed; reading only the local log from now on")
 		h.cluster = ""
 	}
 

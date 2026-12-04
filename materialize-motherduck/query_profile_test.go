@@ -21,7 +21,7 @@ func TestHistoryFields(t *testing.T) {
 	var s = func(v string) stdsql.NullString { return stdsql.NullString{String: v, Valid: true} }
 
 	require.Equal(t, log.Fields{
-		"totalMs": int64(9000), "executionMs": int64(7000), "waitMs": int64(2000),
+		"totalMs": int64(9000), "executionMs": int64(7000), "queuedMs": int64(2000),
 		"uploadedBytes": int64(10), "downloadedBytes": int64(20), "spillToDiskBytes": int64(30),
 		"errorType": "OUT_OF_MEMORY", "instanceType": "standard",
 	}, historyRow{
