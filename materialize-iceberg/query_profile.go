@@ -30,6 +30,10 @@ const (
 	// profileMaxBindings is the most bindings logged of a merge job: those
 	// the job took the longest to merge.
 	profileMaxBindings = 10
+	// emrProfileMinDuration is how long a job must run on EMR Serverless to be
+	// profiled. Every EMR Serverless job runs longer than the default
+	// threshold, so a higher one keeps only the slow tail.
+	emrProfileMinDuration = 2 * time.Minute
 )
 
 // computeDescriber is implemented by compute backends that can describe what
@@ -47,7 +51,7 @@ func newQueryProfiler(cat *catalog.Catalog, compute computeRunner, bindings []bo
 		paths[i] = b.ResourcePath
 	}
 	history, _ := compute.(boilerplate.QueryHistory)
-	return boilerplate.NewQueryProfiler(history, profileInterval, nil, paths, func(ctx context.Context, binding int) (log.Fields, error) {
+	var p = boilerplate.NewQueryProfiler(history, profileInterval, nil, paths, func(ctx context.Context, binding int) (log.Fields, error) {
 		var table, application log.Fields
 		var errs []error
 
@@ -66,6 +70,10 @@ func newQueryProfiler(cat *catalog.Catalog, compute computeRunner, bindings []bo
 
 		return boilerplate.TableContextFields(table, application), errors.Join(errs...)
 	})
+	if _, ok := compute.(*emrClient); ok {
+		p.SetMinDuration(emrProfileMinDuration)
+	}
+	return p
 }
 
 func traceJob(trace *boilerplate.QueryTrace, res jobResult) {
