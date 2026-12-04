@@ -226,7 +226,6 @@ func newOracleDialect(defaultSchema string, maxStringBytes int, majorVersion int
 	if !native {
 		delete(migratable, "boolean")
 		migratable["number(1,0)"] = toText("CASE %s WHEN 1 THEN 'true' WHEN 0 THEN 'false' END")
-		migratable["binary_double"] = toText(binaryDoubleToTextNoScalar)
 	}
 
 	return sql.Dialect{
@@ -257,17 +256,9 @@ func newOracleDialect(defaultSchema string, maxStringBytes int, majorVersion int
 }
 
 // binaryDoubleToText writes a number as JSON does, in its shortest exact form,
-// and NaN and the infinities as Flow names them.
+// and NaN and the infinities as Flow names them. The number's text is taken
+// out of a JSON object, since 19c has no JSON_SCALAR.
 const binaryDoubleToText = `CASE
-	WHEN %[1]s IS NAN THEN 'NaN'
-	WHEN %[1]s = BINARY_DOUBLE_INFINITY THEN 'Infinity'
-	WHEN %[1]s = -BINARY_DOUBLE_INFINITY THEN '-Infinity'
-	ELSE JSON_SERIALIZE(JSON_SCALAR(%[1]s))
-END`
-
-// binaryDoubleToTextNoScalar is binaryDoubleToText for databases without
-// JSON_SCALAR, which takes the number's text out of a JSON object.
-const binaryDoubleToTextNoScalar = `CASE
 	WHEN %[1]s IS NAN THEN 'NaN'
 	WHEN %[1]s = BINARY_DOUBLE_INFINITY THEN 'Infinity'
 	WHEN %[1]s = -BINARY_DOUBLE_INFINITY THEN '-Infinity'
