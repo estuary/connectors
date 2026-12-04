@@ -1,1 +1,1 @@
-SELECT * FROM "test"."foobar" ORDER BY "updated_at";
+SELECT * FROM "test"."foobar" ORDER BY "updated_at" NULLS FIRST;

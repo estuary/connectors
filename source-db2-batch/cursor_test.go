@@ -106,6 +106,45 @@ func TestCaptureWithTwoColumnCursor(t *testing.T) {
 	})
 }
 
+// TestCaptureWithNullCursor exercises the handling of NULL values in cursor columns.
+func TestCaptureWithNullCursor(t *testing.T) {
+	var ctx, cs, control = context.Background(), testCaptureSpec(t), testControlClient(t)
+	var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+	createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY NOT NULL, data VARCHAR(100), sort_col INTEGER)")
+
+	cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+	setResourceCursor(t, cs.Bindings[0], "SORT_COL")
+	t.Run("Discovery", func(t *testing.T) { cupaloy.SnapshotT(t, summarizeBindings(t, cs.Bindings)) })
+
+	t.Run("Capture", func(t *testing.T) {
+		setShutdownAfterQuery(t, true)
+		// First batch with mix of NULL and non-NULL cursor values
+		for _, row := range []string{
+			"(0, 'Value with NULL cursor', NULL)",
+			"(1, 'Value with cursor 10', 10)",
+			"(2, 'Another NULL cursor', NULL)",
+			"(3, 'Value with cursor 20', 20)",
+			"(4, 'Third NULL cursor', NULL)",
+		} {
+			executeControlQuery(t, control, fmt.Sprintf("INSERT INTO %s (id, data, sort_col) VALUES %s", tableName, row))
+		}
+		cs.Capture(ctx, t, nil)
+
+		// Second batch testing NULL handling after initial cursor
+		for _, row := range []string{
+			"(5, 'Late NULL cursor', NULL)",   // Will not be captured
+			"(6, 'Value with cursor 15', 15)", // Will not be captured (cursor 20 is already seen)
+			"(7, 'Value with cursor 25', 25)",
+			"(8, 'Another late NULL', NULL)", // Will not be captured
+			"(9, 'Final value cursor 30', 30)",
+		} {
+			executeControlQuery(t, control, fmt.Sprintf("INSERT INTO %s (id, data, sort_col) VALUES %s", tableName, row))
+		}
+		cs.Capture(ctx, t, nil)
+		cupaloy.SnapshotT(t, cs.Summary())
+	})
+}
+
 // TestNonexistentCursor exercises the situation of a capture whose configured
 // cursor column doesn't actually exist.
 func TestNonexistentCursor(t *testing.T) {

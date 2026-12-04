@@ -180,7 +180,7 @@ const tableQueryTemplateCursor = `
       {{- end -}}
       {{quoteIdentifier $k}} > @flow_cursor_value[{{$i}}]
     {{- end -}})
-  {{- end}} ORDER BY {{range $i, $k := $.CursorFields}}{{if gt $i 0}}, {{end}}{{quoteIdentifier $k}}{{end -}};
+  {{- end}} ORDER BY {{range $i, $k := $.CursorFields}}{{if gt $i 0}}, {{end}}{{quoteIdentifier $k}} NULLS FIRST{{end -}};
 {{- end -}}
 `
 

@@ -4,6 +4,8 @@
 
 ### Fixed
 - An incremental binding no longer skips rows that share a cursor value with the last row it captured before restarting partway through a query.
+- An incremental binding no longer stops capturing new rows when only some of the rows it captures have a NULL cursor value.
+- An incremental binding no longer skips rows with a NULL cursor value when it restarts partway through a query.
 
 ## 2026-11-24
 
