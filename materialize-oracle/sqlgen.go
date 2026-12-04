@@ -132,13 +132,10 @@ var timestampConverter sql.ElementConverter = sql.StringCastConverter(func(str s
 // PopulateInfoSchema reports it. The driver binds a bool as the number 1 or 0.
 const boolNumberDDL = "NUMBER(1,0)"
 
-// newOracleDialect is the dialect of a database of major version majorVersion.
-func newOracleDialect(defaultSchema string, maxStringBytes int, majorVersion int) sql.Dialect {
-	var native = hasNativeFeatures(majorVersion)
-
-	boolMapping := sql.MapStatic("BOOLEAN")
-	if !native {
-		boolMapping = sql.MapStatic(boolNumberDDL)
+func newOracleDialect(defaultSchema string, maxStringBytes int, hasBoolean bool) sql.Dialect {
+	boolMapping, boolType, boolToText := sql.MapStatic("BOOLEAN"), "boolean", "LOWER(TO_CHAR(%s))"
+	if !hasBoolean {
+		boolMapping, boolType, boolToText = sql.MapStatic(boolNumberDDL), "number(1,0)", "CASE %s WHEN 1 THEN 'true' WHEN 0 THEN 'false' END"
 	}
 	jsonMapping := sql.MapStatic("CLOB", sql.UsingConverter(sql.ToJsonString))
 	floatMapping := sql.MapStatic("BINARY_DOUBLE", sql.UsingConverter(floatConverter))
@@ -194,26 +191,20 @@ func newOracleDialect(defaultSchema string, maxStringBytes int, majorVersion int
 		}
 	}
 
-	var migratable = sql.MigrationSpecs{
-		"number(38,0)": append(toText("TO_CHAR(%s)"),
-			sql.NewMigrationSpec([]string{"BINARY_DOUBLE"}, sql.WithCastSQL(castTo("TO_BINARY_DOUBLE(%s)")))),
-		"binary_double":               toText(binaryDoubleToText),
-		"boolean":                     toText("LOWER(TO_CHAR(%s))"),
-		"date":                        toText("TO_CHAR(%s, 'YYYY-MM-DD')"),
-		"timestamp(9) with time zone": toText(`TO_CHAR(SYS_EXTRACT_UTC(%s), 'YYYY-MM-DD"T"HH24:MI:SS.FF9"Z"')`),
-		"varchar2": {
-			// Oracle widens a VARCHAR2 in place, without rewriting the table.
-			sql.NewMigrationSpec([]string{text}, sql.WithDirectCast()),
-			sql.NewMigrationSpec([]string{"CLOB"}, sql.WithCastSQL(castTo("TO_CLOB(%s)"))),
-		},
-	}
-	if !native {
-		delete(migratable, "boolean")
-		migratable["number(1,0)"] = toText("CASE %s WHEN 1 THEN 'true' WHEN 0 THEN 'false' END")
-	}
-
 	return sql.Dialect{
-		MigratableTypes: migratable,
+		MigratableTypes: sql.MigrationSpecs{
+			"number(38,0)": append(toText("TO_CHAR(%s)"),
+				sql.NewMigrationSpec([]string{"BINARY_DOUBLE"}, sql.WithCastSQL(castTo("TO_BINARY_DOUBLE(%s)")))),
+			"binary_double":               toText(binaryDoubleToText),
+			boolType:                      toText(boolToText),
+			"date":                        toText("TO_CHAR(%s, 'YYYY-MM-DD')"),
+			"timestamp(9) with time zone": toText(`TO_CHAR(SYS_EXTRACT_UTC(%s), 'YYYY-MM-DD"T"HH24:MI:SS.FF9"Z"')`),
+			"varchar2": {
+				// Oracle widens a VARCHAR2 in place, without rewriting the table.
+				sql.NewMigrationSpec([]string{text}, sql.WithDirectCast()),
+				sql.NewMigrationSpec([]string{"CLOB"}, sql.WithCastSQL(castTo("TO_CLOB(%s)"))),
+			},
+		},
 		DirectCastSQL: sql.DirectCastPerColumn(func(table sql.Table, m sql.ColumnTypeMigration) string {
 			return fmt.Sprintf("ALTER TABLE %s MODIFY (%s %s)", table.Identifier, m.Identifier, m.BareDDL)
 		}),
@@ -330,7 +321,6 @@ func loadTableName(dialect sql.Dialect, prefix string, binding int) string {
 }
 
 type templates struct {
-	createTargetTable *template.Template
 	alterTableColumns *template.Template
 	createLoadTable   *template.Template
 	loadInsert        *template.Template
@@ -341,18 +331,14 @@ type templates struct {
 	updateFence       *template.Template
 }
 
-// renderTemplates renders the connector's SQL for a database of major version
-// majorVersion. Only the Load templates use tempTablePrefix.
-func renderTemplates(dialect sql.Dialect, tempTablePrefix string, majorVersion int) templates {
-	// Before 23ai, client.CreateTable ignores the error of an existing table.
-	var createTable = "CREATE TABLE"
-	if hasNativeFeatures(majorVersion) {
-		createTable = "CREATE TABLE IF NOT EXISTS"
+// createTableTemplate renders a table's CREATE TABLE. Without IF NOT EXISTS,
+// client.CreateTable ignores the error of an existing table.
+func createTableTemplate(dialect sql.Dialect, ifNotExists bool) *template.Template {
+	var create = "CREATE TABLE"
+	if ifNotExists {
+		create += " IF NOT EXISTS"
 	}
-
-	var tplAll = sql.MustParseTemplate(dialect, "root", `
-{{ define "createTargetTable" -}}
-{{ CreateTable }} {{$.Identifier}} (
+	return sql.MustParseTemplate(dialect, "createTargetTable", create+` {{$.Identifier}} (
 	{{- range $ind, $col := $.Columns }}
 	{{- if $ind }},{{ end }}
 	{{$col.Identifier}} {{$col.DDL}}
@@ -365,9 +351,13 @@ func renderTemplates(dialect sql.Dialect, tempTablePrefix string, majorVersion i
 	{{- end -}}
 	)
 	{{- end }}
-)
-{{- end }}
+)`)
+}
 
+// renderTemplates renders the connector's SQL. Only the Load templates use
+// tempTablePrefix.
+func renderTemplates(dialect sql.Dialect, tempTablePrefix string) templates {
+	var tplAll = sql.MustParseTemplate(dialect, "root", `
 -- Adds columns and drops NOT NULL constraints in one statement.
 
 {{ define "alterTableColumns" }}
@@ -476,13 +466,11 @@ UPDATE {{ Identifier $.TablePath }}
 	AND   {{ ColumnIdentifier "fence" }} = {{ $.Fence }}
 {{ end }}
 `, template.FuncMap{
-		"Bind":        bindExpr,
-		"CreateTable": func() string { return createTable },
-		"LoadTable":   func(binding int) string { return loadTableName(dialect, tempTablePrefix, binding) },
+		"Bind":      bindExpr,
+		"LoadTable": func(binding int) string { return loadTableName(dialect, tempTablePrefix, binding) },
 	})
 
 	return templates{
-		createTargetTable: tplAll.Lookup("createTargetTable"),
 		alterTableColumns: tplAll.Lookup("alterTableColumns"),
 		createLoadTable:   tplAll.Lookup("createLoadTable"),
 		loadInsert:        tplAll.Lookup("loadInsert"),

@@ -34,7 +34,7 @@ func testConfig() config {
 }
 
 // testConfig21c is the 21c database of docker-compose.yaml, which is without
-// the features of 23ai (see hasNativeFeatures).
+// the BOOLEAN type and CREATE TABLE IF NOT EXISTS.
 func testConfig21c() config {
 	var cfg = testConfig()
 	cfg.Address, cfg.Database = "localhost:1523", "XEPDB1"
@@ -298,7 +298,7 @@ func TestIntegration(t *testing.T) {
 		_, major, err := queryMajorVersion(ctx, db)
 		require.NoError(t, err)
 		var flagDDL, flagValue = "BOOLEAN", "TO_BOOLEAN(MOD(level, 2))"
-		if !hasNativeFeatures(major) {
+		if major < nativeMajorVersion {
 			flagDDL, flagValue = boolNumberDDL, "MOD(level, 2)"
 		}
 
@@ -405,17 +405,11 @@ func TestIntegration(t *testing.T) {
 		require.Equal(t, []int{2, 3, 4}, kept)
 	}))
 
-	// Before 23ai, CreateTable of an existing table succeeds.
+	// CreateTable of an existing table succeeds without IF NOT EXISTS.
 	t.Run("create-existing", forEachDatabase(func(t *testing.T, cfg config) {
 		var ctx = context.Background()
 		var c = &client{db: cfg.openDB()}
 		defer c.Close()
-		var err error
-		_, c.majorVersion, err = queryMajorVersion(ctx, c.db)
-		require.NoError(t, err)
-		if hasNativeFeatures(c.majorVersion) {
-			t.Skip("CREATE TABLE IF NOT EXISTS")
-		}
 
 		var name = fmt.Sprintf("CREATE_EXISTING_%d", time.Now().UnixNano())
 		var schema string
@@ -445,7 +439,7 @@ func TestIntegration(t *testing.T) {
 			NewDriver(),
 			"testdata/fence.flow.yaml",
 			makeResourceFn,
-			testTemplates.createTargetTable,
+			createTableTemplate(testDialect, true),
 			func(ctx context.Context, c sql.Client, fence sql.Fence) error {
 				var fenceUpdate strings.Builder
 				if err := testTemplates.updateFence.Execute(&fenceUpdate, fence); err != nil {
