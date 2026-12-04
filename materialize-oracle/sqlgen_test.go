@@ -13,28 +13,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var testDialect = newOracleDialect("FLOW", 4000, nativeMajorVersion)
-var testTemplates = renderTemplates(testDialect, defaultTempTablePrefix, nativeMajorVersion)
+var testDialect = newOracleDialect("FLOW", 4000, true)
+var testTemplates = renderTemplates(testDialect, defaultTempTablePrefix)
 
 func TestSQLGeneration(t *testing.T) {
-	cupaloy.SnapshotT(t, sqlGeneration(t, testDialect, testTemplates))
+	cupaloy.SnapshotT(t, sqlGeneration(t, true))
 }
 
 // TestSQLGeneration19c is TestSQLGeneration for a database without the BOOLEAN
 // type and CREATE TABLE IF NOT EXISTS.
 func TestSQLGeneration19c(t *testing.T) {
-	var dialect = newOracleDialect("FLOW", 4000, 19)
-	cupaloy.SnapshotT(t, sqlGeneration(t, dialect, renderTemplates(dialect, defaultTempTablePrefix, 19)))
+	cupaloy.SnapshotT(t, sqlGeneration(t, false))
 }
 
-func sqlGeneration(t *testing.T, testDialect sql.Dialect, testTemplates templates) string {
+func sqlGeneration(t *testing.T, native bool) string {
+	var testDialect = newOracleDialect("FLOW", 4000, native)
+	var testTemplates = renderTemplates(testDialect, defaultTempTablePrefix)
 	snap, _ := sql.RunSqlGenTests(
 		t,
 		testDialect,
 		func(table string) []string { return []string{table} },
 		sql.TestTemplates{
 			TableTemplates: []*template.Template{
-				testTemplates.createTargetTable,
+				createTableTemplate(testDialect, native),
 				testTemplates.createLoadTable,
 				testTemplates.loadInsert,
 				testTemplates.loadQuery,

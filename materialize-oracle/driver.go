@@ -307,31 +307,17 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				metaBase = append(metaBase, cfg.Schema)
 			}
 
-			var dialect = newOracleDialect(schema, maxStringBytes, majorVersion)
-			var templates = renderTemplates(dialect, defaultTempTablePrefix, majorVersion)
+			var native = majorVersion >= nativeMajorVersion
+			var dialect = newOracleDialect(schema, maxStringBytes, native)
 
 			return &sql.Endpoint[config]{
-				Config:          cfg,
-				Dialect:         dialect,
-				MetaCheckpoints: sql.FlowCheckpointsTable(metaBase),
-				NewClient: func(_ context.Context, _ string, ep *sql.Endpoint[config]) (sql.Client, error) {
-					return newClient(ep, majorVersion), nil
-				},
-				CreateTableTemplate: templates.createTargetTable,
-				NewTransactor: func(
-					ctx context.Context,
-					_ string,
-					featureFlags map[string]bool,
-					ep *sql.Endpoint[config],
-					fence sql.Fence,
-					bindings []sql.Table,
-					open pm.Request_Open,
-					is *boilerplate.InfoSchema,
-					be *m.BindingEvents,
-				) (m.Transactor, error) {
-					return newTransactor(ctx, majorVersion, featureFlags, ep, fence, bindings, open, is, be)
-				},
-				ConcurrentApply: false,
+				Config:              cfg,
+				Dialect:             dialect,
+				MetaCheckpoints:     sql.FlowCheckpointsTable(metaBase),
+				NewClient:           newClient,
+				CreateTableTemplate: createTableTemplate(dialect, native),
+				NewTransactor:       newTransactor,
+				ConcurrentApply:     false,
 			}, nil
 		},
 		PreReqs: preReqs,
@@ -403,7 +389,7 @@ var _ m.Transactor = (*transactor)(nil)
 
 func newTransactor(
 	ctx context.Context,
-	majorVersion int,
+	materializationName string,
 	featureFlags map[string]bool,
 	ep *sql.Endpoint[config],
 	fence sql.Fence,
@@ -442,7 +428,7 @@ func newTransactor(
 		return nil, fmt.Errorf("querying PRIVATE_TEMP_TABLE_PREFIX: %w", err)
 	}
 
-	var templates = renderTemplates(ep.Dialect, t.tempTablePrefix, majorVersion)
+	var templates = renderTemplates(ep.Dialect, t.tempTablePrefix)
 	var fenceUpdate strings.Builder
 	if err := templates.updateFence.Execute(&fenceUpdate, fence); err != nil {
 		return nil, fmt.Errorf("evaluating fence template: %w", err)

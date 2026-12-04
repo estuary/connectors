@@ -22,20 +22,14 @@ import (
 	"github.com/sijms/go-ora/v2/network"
 )
 
-// minimumMajorVersion is Oracle Database 19c.
-const minimumMajorVersion = 19
+const (
+	// minimumMajorVersion is Oracle Database 19c.
+	minimumMajorVersion = 19
+	// nativeMajorVersion is Oracle Database 23ai, which has the BOOLEAN type
+	// and CREATE TABLE IF NOT EXISTS.
+	nativeMajorVersion = 23
+)
 
-// nativeMajorVersion is Oracle Database 23ai, the first release with the
-// BOOLEAN type and CREATE TABLE IF NOT EXISTS. Before it, booleans are a
-// NUMBER(1,0) of 1 or 0, and an existing table is detected by ORA-00955. See
-// hasNativeFeatures.
-const nativeMajorVersion = 23
-
-// hasNativeFeatures is whether a database of major version uses the BOOLEAN
-// type and CREATE TABLE IF NOT EXISTS.
-func hasNativeFeatures(major int) bool { return major >= nativeMajorVersion }
-
-// queryMajorVersion returns the database's full version, and its major version.
 func queryMajorVersion(ctx context.Context, db *stdsql.DB) (string, int, error) {
 	var version string
 	if err := db.QueryRowContext(ctx,
@@ -51,21 +45,15 @@ func queryMajorVersion(ctx context.Context, db *stdsql.DB) (string, int, error) 
 }
 
 type client struct {
-	db           *stdsql.DB
-	ep           *sql.Endpoint[config]
-	templates    templates
-	majorVersion int
+	db        *stdsql.DB
+	ep        *sql.Endpoint[config]
+	templates templates
 }
 
 var _ sql.Client = (*client)(nil)
 
-func newClient(ep *sql.Endpoint[config], majorVersion int) *client {
-	return &client{
-		db:           ep.Config.openDB(),
-		ep:           ep,
-		templates:    renderTemplates(ep.Dialect, defaultTempTablePrefix, majorVersion),
-		majorVersion: majorVersion,
-	}
+func newClient(ctx context.Context, materializationName string, ep *sql.Endpoint[config]) (sql.Client, error) {
+	return &client{db: ep.Config.openDB(), ep: ep, templates: renderTemplates(ep.Dialect, defaultTempTablePrefix)}, nil
 }
 
 func preReqs(ctx context.Context, cfg config, _ map[string]bool) *cerrors.PrereqErr {
@@ -238,7 +226,7 @@ func (c *client) CreateTable(ctx context.Context, tc sql.TableCreate) error {
 			"the key of table %s is longer than an index entry of this database holds: set the DDL field configuration of its string keys to a shorter type, such as VARCHAR2(200 CHAR)",
 			tc.Identifier))
 	}
-	if oracleErrorCode(err) == 955 && !hasNativeFeatures(c.majorVersion) {
+	if oracleErrorCode(err) == 955 {
 		// Without CREATE TABLE IF NOT EXISTS, a table that already exists is
 		// ORA-00955, which is also raised by any other object of the name.
 		var exists int
