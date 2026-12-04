@@ -148,11 +148,7 @@ func newTransactor(
 		if cfg.Advanced.NoFlowDocument {
 			b.nullFieldsToStrip = target.NullablePropertiesToStrip()
 		}
-		if col, err := target.PublishedAtColumn(); err != nil {
-			b.inferredDeletesReason = err
-		} else {
-			b.inferredDeletesReason = addInferredDeletes(b, col, is)
-		}
+		b.inferredDeletesSQL, b.inferredDeletesReason = setupInferredDeletes(target, is, cfg.HardDelete)
 		t.bindings = append(t.bindings, b)
 	}
 
@@ -170,32 +166,47 @@ type binding struct {
 	loadMergeBounds  *sql.MergeBoundsBuilder
 	storeMergeBounds *sql.MergeBoundsBuilder
 
-	// inferredDeletesSQL deletes the rows published before a boundary. It is
-	// empty when inferredDeletesReason states why inferred deletes cannot be
-	// applied to the table.
+	// inferredDeletesSQL deletes the rows published before a boundary, or with
+	// soft deletes marks them deleted. It is empty when inferredDeletesReason
+	// states why inferred deletes cannot be applied to the table.
 	inferredDeletesSQL    string
 	inferredDeletesReason error
 }
 
-// addInferredDeletes prepares b to delete the rows whose col is earlier than
-// a boundary. It returns why inferred deletes cannot be applied to b, as a
+// setupInferredDeletes returns the statement that removes the rows of target
+// published before the boundary bound as ?: deleting them, or with soft
+// deletes setting their _meta/op to 'd'. Rows already marked 'd' are left
+// alone, so they aren't rewritten or counted again by later backfills. If
+// target can't apply inferred deletes, it returns the reason instead, as a
 // clause suited for an operator.
-func addInferredDeletes(b *binding, col *sql.Column, is *boilerplate.InfoSchema) error {
-	var res = is.GetResource(b.target.Path)
-	if res == nil {
-		return fmt.Errorf("table %s was not found in the database", b.target.Identifier)
+func setupInferredDeletes(target sql.Table, is *boilerplate.InfoSchema, hardDelete bool) (string, error) {
+	published, err := target.PublishedAtColumn()
+	if err != nil {
+		return "", err
 	}
-	var existing = res.GetField(col.Field)
+	var res = is.GetResource(target.Path)
+	if res == nil {
+		return "", fmt.Errorf("table %s was not found in the database", target.Identifier)
+	}
+	var existing = res.GetField(published.Field)
 	if existing == nil {
-		return fmt.Errorf("column %s was not found in the table", col.Identifier)
+		return "", fmt.Errorf("column %s was not found in the table", published.Identifier)
 	} else if !strings.EqualFold(existing.Type, "timestamp with time zone") {
-		return fmt.Errorf("column %s is not a TIMESTAMP WITH TIME ZONE", col.Identifier)
+		return "", fmt.Errorf("column %s is not a TIMESTAMP WITH TIME ZONE", published.Identifier)
 	}
 
-	// Stored values reach col by a cast of their RFC3339 string to TIMESTAMP
-	// WITH TIME ZONE, so the boundary takes the same cast.
-	b.inferredDeletesSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < CAST(? AS TIMESTAMP WITH TIME ZONE);", b.target.Identifier, col.Identifier)
-	return nil
+	// Stored values reach the column by a cast of their RFC3339 string to
+	// TIMESTAMP WITH TIME ZONE, so the boundary takes the same cast.
+	var where = fmt.Sprintf("%s < CAST(? AS TIMESTAMP WITH TIME ZONE)", published.Identifier)
+	if hardDelete {
+		return fmt.Sprintf("DELETE FROM %s WHERE %s;", target.Identifier, where), nil
+	}
+	op, err := target.MetaOpColumn()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s AND %s IS DISTINCT FROM 'd';",
+		target.Identifier, op.Identifier, where, op.Identifier), nil
 }
 
 func (t *transactor) UnmarshalState(state json.RawMessage) error { return nil }
