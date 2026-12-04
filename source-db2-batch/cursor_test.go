@@ -369,3 +369,57 @@ func TestCheckpointBetweenCursorValues(t *testing.T) {
 	}
 	require.NotZero(t, partialCheckpoints, "expected a partial-progress checkpoint as well as the final one")
 }
+
+// TestNullCursorNotCheckpointedMidQuery verifies that a partial-progress checkpoint
+// never persists a NULL cursor value, and that a capture resumed from one captures
+// every row the checkpoint doesn't count.
+func TestNullCursorNotCheckpointedMidQuery(t *testing.T) {
+	var ctx, cs, control = context.Background(), testCaptureSpec(t), testControlClient(t)
+	var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+	createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY NOT NULL, major INTEGER, minor INTEGER)")
+	cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+	setResourceCursor(t, cs.Bindings[0], "MAJOR", "MINOR")
+	setShutdownAfterQuery(t, true)
+
+	// The default template sorts NULL first, so the rows with a NULL major are read
+	// before the others. Each of them has a distinct minor, so every one is a boundary
+	// between cursor values and a partial-progress checkpoint comes due among them.
+	// Without the check, that checkpoint would save a NULL major.
+	var nullRows, nonNullRows = documentsPerCheckpoint + 500, documentsPerCheckpoint + 500
+	var rows []string
+	for i := range nullRows {
+		rows = append(rows, fmt.Sprintf("(%d, NULL, %d)", len(rows), i))
+	}
+	for i := range nonNullRows {
+		rows = append(rows, fmt.Sprintf("(%d, %d, 0)", len(rows), i))
+	}
+	insertTestRows(t, control, tableName, rows)
+
+	var partialCheckpoints []streamState
+	for _, checkpoint := range captureStreamCheckpoints(ctx, t, cs) {
+		if checkpoint.DocumentCount == int64(len(rows)) {
+			continue // The end of the query, which no query resumes from
+		}
+		require.NotContains(t, checkpoint.CursorValues, nil, "persisted a NULL cursor value partway through the query")
+		partialCheckpoints = append(partialCheckpoints, checkpoint)
+	}
+	require.NotEmpty(t, partialCheckpoints, "expected a partial-progress checkpoint as well as the final one")
+
+	// Restart the capture from the first partial-progress checkpoint. The resume
+	// query must reach every row which that checkpoint doesn't count.
+	var resumeFrom = partialCheckpoints[0]
+	var checkpointJSON, err = marshalStreamState(boilerplate.StateKey(cs.Bindings[0].StateKey), &resumeFrom)
+	require.NoError(t, err)
+	cs.Checkpoint = checkpointJSON
+	var resumedDocuments int64
+	cs.Capture(ctx, t, func(data json.RawMessage) {
+		var document struct {
+			Meta json.RawMessage `json:"_meta"`
+		}
+		if err := json.Unmarshal(data, &document); err == nil && document.Meta != nil {
+			resumedDocuments++
+		}
+	})
+	require.Empty(t, cs.Errors)
+	require.Equal(t, int64(len(rows))-resumeFrom.DocumentCount, resumedDocuments, "rows captured after resuming from cursor %v", resumeFrom.CursorValues)
+}
