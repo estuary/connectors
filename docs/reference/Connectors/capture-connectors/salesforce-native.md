@@ -26,6 +26,7 @@ If the Bulk API limit is reached, Estuary falls back to using the REST API.
 | [Capture deletes](#handling-deletes) | ✅ | Captures `IsDeleted` fields as soft deletes |
 | [OAuth and Client Credential auth](#authentication) | ✅ | Supports different setups |
 | [Private networking](/private-byoc/privatelink) | ✅ <br/>On [private or BYOC deployments](/private-byoc) |  |
+| [Terraform configuration](/guides/terraform) | ✅ | Manage Salesforce connector tasks with Terraform |
 | [Field redaction](/features/redaction) | ✅ | Block or hash columns |
 
 ## Supported data resources

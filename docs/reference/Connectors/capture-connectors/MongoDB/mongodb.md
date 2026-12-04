@@ -23,7 +23,7 @@ This connector supports the following features:
 | [Batch capture mode](#capture-modes) | ✅ | Work with real-time and batch streams in the same connector task |
 | [SSH tunneling](#ssh-tunneling) | ✅ | [Private and BYOC](/private-byoc) deployments can also support [reverse SSH](/guides/connect-network/#expose-ports-on-a-reverse-ssh-tunnel-bastion) |
 | [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Support for AWS PrivateLink, Azure Private Link, and GCP Private Service Connect |
-| [Terraform configuration](/guides/terraform) | ✅ | Manage MongoDB connector tasks with Terraform |
+| [Terraform configuration](/guides/terraform) | ✅<br/>MongoDB and DocumentDB supported | Manage MongoDB connector tasks with Terraform |
 
 ## Data model
 

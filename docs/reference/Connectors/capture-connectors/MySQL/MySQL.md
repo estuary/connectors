@@ -30,7 +30,7 @@ This connector and its variants include the following features:
 | [IAM authentication](#iam-authentication) | ✅<br/>Cloud-based variants can use the IAM option for the relevant platform | AWS, Azure, and GCP IAM options |
 | [SSH tunneling](/guides/connect-network) | ✅ | [Private and BYOC](/private-byoc) deployments can also support [reverse SSH](/guides/connect-network/#expose-ports-on-a-reverse-ssh-tunnel-bastion) |
 | [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Support for AWS PrivateLink, Azure Private Link, and GCP Private Service Connect |
-| [Terraform configuration](/guides/terraform) | ✅<br/>Self-hosted, Aurora, and RDS connector tasks supported | Manage MySQL connector tasks with Terraform |
+| [Terraform configuration](/guides/terraform) | ✅<br/>Self-hosted, Aurora, RDS, and batch connector tasks supported | Manage MySQL connector tasks with Terraform |
 | [History mode](/guides/customize-dataflows/#history-mode) | ✅ | |
 | [Rediscovery interval](/guides/customize-dataflows/#rediscovery-interval) | ✅ | |
 
