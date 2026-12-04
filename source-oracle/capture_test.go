@@ -723,3 +723,49 @@ func TestPrimaryKeyUpdateFromNull(t *testing.T) {
 
 	cupaloy.SnapshotT(t, cs.Summary())
 }
+
+// TestLogArchivedOnlyToAnotherDestination verifies that the connector can read a
+// redo log whose only archived copy is in destination 2 after Oracle has reused
+// the log's online file.
+func TestLogArchivedOnlyToAnotherDestination(t *testing.T) {
+	var tb, ctx = oracleTestBackend(t), context.Background()
+	var uniqueID = "73192048"
+	var tableName = tb.CreateTable(ctx, t, uniqueID, "(id INTEGER PRIMARY KEY, data VARCHAR(2000))")
+	var cs = tb.CaptureSpec(ctx, t, regexp.MustCompile(uniqueID))
+
+	tb.Insert(ctx, t, tableName, [][]any{{1, "one"}})
+	t.Run("init", func(t *testing.T) { tests.VerifiedCapture(ctx, t, cs) })
+
+	// Setting only LOG_ARCHIVE_DEST_2 would turn off the default destination,
+	// which is destination 1.
+	var dest1 string
+	require.NoError(t, tb.control.QueryRowContext(ctx, "SELECT DESTINATION FROM V$ARCHIVE_DEST_STATUS WHERE DEST_ID = 1").Scan(&dest1))
+	tb.Query(ctx, t, true, fmt.Sprintf("ALTER SYSTEM SET LOG_ARCHIVE_DEST_1='LOCATION=%s' SCOPE=MEMORY", dest1))
+	tb.Query(ctx, t, true, "ALTER SYSTEM SET LOG_ARCHIVE_DEST_2='LOCATION=/tmp' SCOPE=MEMORY")
+	t.Cleanup(func() {
+		tb.Query(ctx, t, false, "ALTER SYSTEM SET LOG_ARCHIVE_DEST_STATE_1=ENABLE SCOPE=MEMORY")
+		tb.Query(ctx, t, false, "ALTER SYSTEM SET LOG_ARCHIVE_DEST_2='' SCOPE=MEMORY")
+		// Oracle never copies the paused log to destination 1, so destination 1's
+		// archived logs have a gap. A newer dictionary build keeps extract-mode
+		// captures from reading back past it.
+		tb.Query(ctx, t, false, "BEGIN SYS.DBMS_LOGMNR_D.BUILD(options => DBMS_LOGMNR_D.STORE_IN_REDO_LOGS); END;")
+		tb.Query(ctx, t, false, "ALTER SYSTEM ARCHIVE LOG CURRENT")
+	})
+
+	// Archive the log holding row 2 while destination 1 is paused, so that log's
+	// only copy is in destination 2.
+	tb.Insert(ctx, t, tableName, [][]any{{2, "two"}})
+	tb.Query(ctx, t, true, "ALTER SYSTEM SET LOG_ARCHIVE_DEST_STATE_1=DEFER SCOPE=MEMORY")
+	tb.Query(ctx, t, true, "ALTER SYSTEM ARCHIVE LOG CURRENT")
+	tb.Query(ctx, t, true, "ALTER SYSTEM SET LOG_ARCHIVE_DEST_STATE_1=ENABLE SCOPE=MEMORY")
+	tb.Insert(ctx, t, tableName, [][]any{{3, "three"}})
+
+	// Switch logs once per online log group, so Oracle reuses the paused log's
+	// online file. The connector then has to read the copy in destination 2.
+	var groups int
+	require.NoError(t, tb.control.QueryRowContext(ctx, "SELECT COUNT(*) FROM V$LOG WHERE THREAD# = 1").Scan(&groups))
+	for range groups {
+		tb.Query(ctx, t, true, "ALTER SYSTEM ARCHIVE LOG CURRENT")
+	}
+	t.Run("main", func(t *testing.T) { tests.VerifiedCapture(ctx, t, cs) })
+}
