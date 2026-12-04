@@ -168,10 +168,22 @@ func summaryFields(summary map[string]string) log.Fields {
 		} else if !hasAnyPrefix(k, "added-", "deleted-", "removed-", "total-", "changed-partition-count") {
 			continue
 		} else if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-			out[k] = n
+			out[camelCase(k)] = n
 		}
 	}
 	return out
+}
+
+// camelCase converts a kebab-case snapshot summary key, such as
+// "added-data-files", to the camelCase of other profile fields.
+func camelCase(key string) string {
+	var parts = strings.Split(key, "-")
+	for i := 1; i < len(parts); i++ {
+		if parts[i] != "" {
+			parts[i] = strings.ToUpper(parts[i][:1]) + parts[i][1:]
+		}
+	}
+	return strings.Join(parts, "")
 }
 
 func hasAnyPrefix(s string, prefixes ...string) bool {

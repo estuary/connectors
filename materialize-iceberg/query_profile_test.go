@@ -46,7 +46,7 @@ func TestMergeProfiles(t *testing.T) {
 		}
 		require.Equal(t, log.Fields{
 			"rows": int64(7), "mergeMs": int64(9000), "retries": 1,
-			"commit": log.Fields{"operation": "overwrite", "added-data-files": int64(2)},
+			"commit": log.Fields{"operation": "overwrite", "addedDataFiles": int64(2)},
 		}, mergeFields(merge(0, 7), stats))
 		require.Equal(t, log.Fields{"inferredDeletesMs": int64(400)}, mergeFields(deleting, stats))
 		require.Equal(t, log.Fields{"rows": int64(7)}, mergeFields(merge(0, 7), nil))
@@ -76,8 +76,8 @@ func TestMergeProfiles(t *testing.T) {
 
 func TestSummaryFields(t *testing.T) {
 	require.Equal(t, log.Fields{
-		"operation": "overwrite", "added-data-files": int64(3), "deleted-data-files": int64(2),
-		"removed-files-size": int64(900), "changed-partition-count": int64(1), "total-records": int64(50),
+		"operation": "overwrite", "addedDataFiles": int64(3), "deletedDataFiles": int64(2),
+		"removedFilesSize": int64(900), "changedPartitionCount": int64(1), "totalRecords": int64(50),
 	}, summaryFields(map[string]string{
 		"operation": "overwrite", "added-data-files": "3", "deleted-data-files": "2",
 		"removed-files-size": "900", "changed-partition-count": "1", "total-records": "50",
@@ -130,7 +130,7 @@ func TestTableFields(t *testing.T) {
 		"properties":    map[string]string{"write.merge.mode": "merge-on-read", "commit.retry.num-retries": "10"},
 		"snapshotAt":    "2026-07-07T17:24:29Z",
 		"snapshot": log.Fields{
-			"operation": "overwrite", "total-records": int64(9), "total-data-files": int64(4), "total-delete-files": int64(2),
+			"operation": "overwrite", "totalRecords": int64(9), "totalDataFiles": int64(4), "totalDeleteFiles": int64(2),
 		},
 	}, tableFields(md))
 }
