@@ -1,9 +1,13 @@
 # materialize-sqlite
 
-## 2026-12-07
+## 2026-12-03
 
 ### Added
 - Support for materialization specs that list each source collection once and refer to it from each binding.
+
+### Changed
+- Inferred deletes now set `_meta/op` to `d` on the rows published before a
+  completed backfill instead of deleting them.
 
 ## 2026-11-30
 
