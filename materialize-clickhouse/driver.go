@@ -801,10 +801,10 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 				defer func() { trace.Finish(err) }()
 
 				rows, err := t.load.conn.Query(queryCtx, b.load.querySQL)
-				trace.Executed()
 				if err != nil {
 					return fmt.Errorf("querying Load documents for %s: %w", b.target.Identifier, err)
 				}
+				trace.Executed()
 				defer rows.Close()
 
 				for rows.Next() {
