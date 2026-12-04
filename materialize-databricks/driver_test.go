@@ -51,44 +51,46 @@ func TestIntegration(t *testing.T) {
 			t.Skip("backfill signals require runtime-next")
 		}
 		testutil.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
-			var ctx = context.Background()
-			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn, sql.RuntimeConfig{})
-			uri, err := cfg.ToURI(taskName)
-			require.NoError(t, err)
-			db, err := stdsql.Open("databricks", uri)
-			require.NoError(t, err)
-			defer db.Close()
+			for _, hardDelete := range []bool{true, false} {
+				t.Run(fmt.Sprintf("hardDelete=%t", hardDelete), func(t *testing.T) {
+					var ctx = context.Background()
+					var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn,
+						sql.RuntimeConfig{ConfigOverrides: map[string]any{"hardDelete": hardDelete}})
+					uri, err := cfg.ToURI(taskName)
+					require.NoError(t, err)
+					db, err := stdsql.Open("databricks", uri)
+					require.NoError(t, err)
+					defer db.Close()
 
-			// Two shards, so that the primary applies the inferred deletes after
-			// applying a peer's staged stores.
-			testutil.RunFlowctl(t, "raw", "preview-next",
-				"--name", task.Name,
-				"--source", task.SourcePath,
-				"--fixture", "testdata/inferred-deletes.fixture.json",
-				"--shards", "2",
-				"--timeout", "10m",
-			)
+					// Two shards, so that the primary applies the inferred deletes
+					// after applying a peer's staged stores.
+					testutil.RunFlowctl(t, "raw", "preview-next",
+						"--name", task.Name,
+						"--source", task.SourcePath,
+						"--fixture", "testdata/inferred-deletes.fixture.json",
+						"--shards", "2",
+						"--timeout", "10m",
+					)
 
-			// The fixture stores ids 1-3, then re-stores only id 1 during a
-			// backfill. Only the standard table with a flow_published_at column
-			// loses the rows published before the backfill.
-			for table, want := range map[string][]int64{
-				"inferred_deletes_standard":        {1},
-				"inferred_deletes_delta":           {1, 1, 2, 3},
-				"inferred_deletes_no_published_at": {1, 2, 3},
-			} {
-				var identifier = fmt.Sprintf("`%s`.`%s`.`%s`", cfg.CatalogName, cfg.SchemaName, task.Resource(t, table))
-				rows, err := db.QueryContext(ctx, "SELECT id FROM "+identifier+" ORDER BY id;")
-				require.NoError(t, err)
-				var ids []int64
-				for rows.Next() {
-					var id int64
-					require.NoError(t, rows.Scan(&id))
-					ids = append(ids, id)
-				}
-				require.NoError(t, rows.Err())
-				require.NoError(t, rows.Close())
-				require.Equal(t, want, ids, table)
+					// The fixture stores ids 1-3, then re-stores only id 1 during
+					// a backfill. Only a standard table with a flow_published_at
+					// column loses the rows published before the backfill, or with
+					// soft deletes has them marked deleted ("d").
+					var standard = []string{"1"}
+					if !hardDelete {
+						standard = []string{"1", "2d", "3d"}
+					}
+					for table, want := range map[string][]string{
+						"inferred_deletes_standard":        standard,
+						"inferred_deletes_delta":           {"1", "1", "2", "3"},
+						"inferred_deletes_no_published_at": {"1", "2", "3"},
+					} {
+						var identifier = fmt.Sprintf("`%s`.`%s`.`%s`", cfg.CatalogName, cfg.SchemaName, task.Resource(t, table))
+						rows, err := db.QueryContext(ctx, "SELECT id, "+testDialect.Identifier("_meta/op")+" FROM "+identifier+" ORDER BY id;")
+						require.NoError(t, err)
+						require.Equal(t, want, sql.ScanInferredDeletesRows(t, rows), table)
+					}
+				})
 			}
 		})
 	})
