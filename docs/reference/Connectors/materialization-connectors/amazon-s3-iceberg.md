@@ -70,6 +70,8 @@ Estuary collections to your tables.
 | `/upload_interval`                | Upload Interval       | Frequency at which files will be uploaded. Must be a valid ISO8601 duration string no greater than 4 hours.                                         | string | PT5M             |
 | `/advanced/nanosecond_timestamps` | Nanosecond Timestamps | Use nanosecond precision (Iceberg format v3) for date-time columns instead of microsecond precision (format v2).                                    | bool   | false            |
 | `/advanced/variant_columns`       | Variant Columns       | Use the Iceberg variant column type (format v3) for object/array/multi-type fields and the root document instead of JSON strings.                   | bool   | false            |
+| `/advanced/table_identifier_case` | Table Identifier Case | Casing for the namespace and table names of new tables: `lowercase`, `uppercase`, or `preserve`. See [Table and Column Name Casing](#table-and-column-name-casing). | string | lowercase        |
+| `/advanced/field_name_case`       | Field Name Case       | Casing for the column names of new tables: `preserve`, `lowercase`, or `uppercase`. See [Table and Column Name Casing](#table-and-column-name-casing). | string | preserve         |
 | **`/catalog/catalog_type`**       | Catalog Type          | Either "Iceberg REST Server" or "AWS Glue".                                                                                                         | string | Required         |
 | `/catalog/glue_id`                | Glue Catalog ID       | Glue Catalog ID to use. If not specified, defaults to the account ID of the configured credentials. This enables cross-account Glue catalog access. | string |                  |
 | **`/catalog/uri`**                | URI                   | URI identifying the REST catalog, in the format of 'https://yourserver.com/catalog'.                                                                | string | Required         |
@@ -168,6 +170,35 @@ root document are stored as strings.
 
 Make sure your query engine supports reading format v3 variant columns (for example Spark 4.0,
 Snowflake, or DuckDB 1.5.3 and later) before enabling this option.
+
+## Table and Column Name Casing
+
+By default, namespace and table names are folded to lower case, and columns are named exactly as
+the fields are named in the collection. Two advanced options change this for tables the
+materialization creates:
+
+- `table_identifier_case` sets the casing of the namespace and table name.
+- `field_name_case` sets the casing of column names.
+
+Both accept `lowercase`, `uppercase`, and `preserve`, which uses names exactly as written. Use
+`uppercase` for catalogs where unquoted identifiers resolve to upper case, such as Snowflake's.
+
+Changing either option only affects tables created afterwards:
+
+- A binding that already exists keeps writing to its existing table.
+- An existing table keeps the column casing it was created with, including for columns added to
+  it later.
+- A backfill you request for a binding re-creates its table, so the new table uses the current
+  settings. If that changes the casing of the table's name, the previous table is dropped as part
+  of the backfill.
+- A backfill that Estuary triggers automatically for an incompatible schema change re-creates the
+  table under its existing name, and applies only the current `field_name_case`.
+
+A character whose upper or lower case form would no longer match it case-insensitively, such as
+the dotless `ı`, is left unchanged in column names.
+
+The AWS Glue catalog stores namespace and table names in lower case, so it only supports the
+default `lowercase` for `table_identifier_case`. `field_name_case` works with both catalog types.
 
 ## Table Maintenance
 

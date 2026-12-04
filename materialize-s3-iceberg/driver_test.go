@@ -190,6 +190,11 @@ func TestIntegration(t *testing.T) {
 			boilerplate.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal})
 	})
 
+	t.Run("materialize-uppercase", func(t *testing.T) {
+		boilerplate.RunMaterializationTest(t, NewMaterializer, "testdata/materialize-uppercase.flow.yaml", makeResourceFn, materializeSanitizers(),
+			boilerplate.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal})
+	})
+
 	t.Run("apply", func(t *testing.T) {
 		boilerplate.RunApplyTest(t, &driver{}, NewMaterializer, "testdata/apply.flow.yaml", makeResourceFn, boilerplate.RuntimeConfig{})
 	})
@@ -333,6 +338,18 @@ func TestIntegration(t *testing.T) {
 		runOmitTableLocationBucketMismatchTest(t, cfg)
 	})
 
+	t.Run("field-name-case-create", func(t *testing.T) {
+		runFieldNameCaseCreateTest(t, cfg)
+	})
+
+	t.Run("field-name-case-update", func(t *testing.T) {
+		runFieldNameCaseUpdateTest(t, cfg)
+	})
+
+	t.Run("table-identifier-case-backfill", func(t *testing.T) {
+		runTableIdentifierCaseBackfillTest(t, cfg)
+	})
+
 	// Migration test is skipped because Iceberg does not support the type
 	// migrations exercised by the test (e.g. long→string).
 	//t.Run("migrate", func(t *testing.T) {
@@ -425,6 +442,14 @@ func TestIntegrationGlue(t *testing.T) {
 
 	t.Run("variant-disable-flip", func(t *testing.T) {
 		runVariantDisableFlipTest(t, cfg)
+	})
+
+	t.Run("field-name-case-create", func(t *testing.T) {
+		runFieldNameCaseCreateTest(t, cfg)
+	})
+
+	t.Run("field-name-case-update", func(t *testing.T) {
+		runFieldNameCaseUpdateTest(t, cfg)
 	})
 }
 
@@ -2237,4 +2262,631 @@ func TestCanMigrate(t *testing.T) {
 	// back to a JSON string, but never to any other type.
 	require.True(t, str.CanMigrate(mboilerplate.ExistingField{Type: "variant"}))
 	require.False(t, lng.CanMigrate(mboilerplate.ExistingField{Type: "variant"}))
+}
+
+func identifierCaseTestConfig(catalogType catalogType, adv advancedConfig) config {
+	return config{
+		Bucket:         "bucket",
+		Region:         "us-east-1",
+		Namespace:      "ns",
+		UploadInterval: "PT5M",
+		Credentials: &filesink.CredentialsConfig{
+			AuthType: filesink.AWSAccessKey,
+			AccessKeyCredentials: filesink.AccessKeyCredentials{
+				AWSAccessKeyID:     "id",
+				AWSSecretAccessKey: "secret",
+			},
+		},
+		Catalog:  catalogConfig{CatalogType: catalogType, URI: "http://localhost", Warehouse: "warehouse"},
+		Advanced: &adv,
+	}
+}
+
+func TestIdentifierCaseValidate(t *testing.T) {
+	tests := []struct {
+		name        string
+		catalogType catalogType
+		adv         advancedConfig
+		wantErr     string
+	}{
+		{
+			name:        "options unset",
+			catalogType: catalogTypeRest,
+		},
+		{
+			name:        "uppercase table and field names",
+			catalogType: catalogTypeRest,
+			adv:         advancedConfig{TableIdentifierCase: identifierCaseUppercase, FieldNameCase: identifierCaseUppercase},
+		},
+		{
+			name:        "invalid table_identifier_case",
+			catalogType: catalogTypeRest,
+			adv:         advancedConfig{TableIdentifierCase: "upper"},
+			wantErr:     `invalid table_identifier_case "upper"`,
+		},
+		{
+			name:        "invalid field_name_case",
+			catalogType: catalogTypeRest,
+			adv:         advancedConfig{FieldNameCase: "upper"},
+			wantErr:     `invalid field_name_case "upper"`,
+		},
+		{
+			name:        "glue with lowercase table names",
+			catalogType: catalogTypeGlue,
+			adv:         advancedConfig{TableIdentifierCase: identifierCaseLowercase, FieldNameCase: identifierCaseUppercase},
+		},
+		{
+			name:        "glue with uppercase table names",
+			catalogType: catalogTypeGlue,
+			adv:         advancedConfig{TableIdentifierCase: identifierCaseUppercase},
+			wantErr:     "not supported with the AWS Glue catalog",
+		},
+		{
+			name:        "glue with preserved table names",
+			catalogType: catalogTypeGlue,
+			adv:         advancedConfig{TableIdentifierCase: identifierCasePreserve},
+			wantErr:     "not supported with the AWS Glue catalog",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := identifierCaseTestConfig(tt.catalogType, tt.adv).Validate()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestResourceParameters(t *testing.T) {
+	tests := []struct {
+		name string
+		res  resource
+		want []string
+	}{
+		{
+			name: "without defaults lowercases",
+			res:  resource{Namespace: "Ns", Table: "My-Table"},
+			want: []string{"ns", "my-table"},
+		},
+		{
+			name: "lowercase",
+			res:  resource{Namespace: "Ns", Table: "MyTable", TableIdentifierCase: identifierCaseLowercase},
+			want: []string{"ns", "mytable"},
+		},
+		{
+			name: "uppercase",
+			res:  resource{Namespace: "Ns", Table: "MyTable", TableIdentifierCase: identifierCaseUppercase},
+			want: []string{"NS", "MYTABLE"},
+		},
+		{
+			name: "preserve",
+			res:  resource{Namespace: "Ns", Table: "MyTable", TableIdentifierCase: identifierCasePreserve},
+			want: []string{"Ns", "MyTable"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path, delta, err := tt.res.Parameters()
+			require.NoError(t, err)
+			require.True(t, delta)
+			require.Equal(t, tt.want, path)
+		})
+	}
+}
+
+// TestResolveResourcePaths pins that changing table_identifier_case keeps
+// existing bindings on their tables, while new and backfilled bindings follow
+// the configured case.
+func TestResolveResourcePaths(t *testing.T) {
+	type requestBinding struct {
+		table    string
+		backfill uint32
+	}
+	type lastBinding struct {
+		path     []string
+		backfill uint32
+		disabled bool
+	}
+
+	tests := []struct {
+		name      string
+		tableCase identifierCase
+		last      []lastBinding
+		bindings  []requestBinding
+		retain    bool
+		want      [][]string
+		wantErr   string
+	}{
+		{
+			name:     "options unset lowercases",
+			bindings: []requestBinding{{table: "Orders"}},
+			want:     [][]string{{"ns", "orders"}},
+		},
+		{
+			name:      "new binding uses the configured case",
+			tableCase: identifierCaseUppercase,
+			bindings:  []requestBinding{{table: "orders"}},
+			want:      [][]string{{"NS", "ORDERS"}},
+		},
+		{
+			name:      "existing binding keeps its table",
+			tableCase: identifierCaseUppercase,
+			last:      []lastBinding{{path: []string{"ns", "orders"}}},
+			bindings:  []requestBinding{{table: "orders"}},
+			want:      [][]string{{"ns", "orders"}},
+		},
+		{
+			name:      "existing binding keeps its table when switching back",
+			tableCase: identifierCaseLowercase,
+			last:      []lastBinding{{path: []string{"NS", "ORDERS"}}},
+			bindings:  []requestBinding{{table: "orders"}},
+			want:      [][]string{{"NS", "ORDERS"}},
+		},
+		{
+			name:      "existing binding with a character that does not case fold keeps its table",
+			tableCase: identifierCaseUppercase,
+			last:      []lastBinding{{path: []string{"ns", "adı"}}},
+			bindings:  []requestBinding{{table: "adı"}},
+			want:      [][]string{{"ns", "adı"}},
+		},
+		{
+			name:      "re-enabled binding keeps its table",
+			tableCase: identifierCaseUppercase,
+			last:      []lastBinding{{path: []string{"ns", "orders"}, disabled: true}},
+			bindings:  []requestBinding{{table: "orders"}},
+			want:      [][]string{{"ns", "orders"}},
+		},
+		{
+			name:      "backfilled binding uses the configured case",
+			tableCase: identifierCaseUppercase,
+			last:      []lastBinding{{path: []string{"ns", "orders"}, backfill: 1}},
+			bindings:  []requestBinding{{table: "orders", backfill: 2}},
+			want:      [][]string{{"NS", "ORDERS"}},
+		},
+		{
+			name:      "backfilled binding keeps its table when tables are retained",
+			tableCase: identifierCaseUppercase,
+			last:      []lastBinding{{path: []string{"ns", "orders"}, backfill: 1}},
+			bindings:  []requestBinding{{table: "orders", backfill: 2}},
+			retain:    true,
+			want:      [][]string{{"ns", "orders"}},
+		},
+		{
+			name:      "lower backfill counter is not a backfill",
+			tableCase: identifierCaseUppercase,
+			last:      []lastBinding{{path: []string{"ns", "orders"}, backfill: 3}},
+			bindings:  []requestBinding{{table: "orders"}},
+			want:      [][]string{{"ns", "orders"}},
+		},
+		{
+			name:      "active binding is matched before the inactive one its backfill left behind",
+			tableCase: identifierCaseLowercase,
+			last: []lastBinding{
+				{path: []string{"NS", "ORDERS"}, backfill: 1},
+				{path: []string{"ns", "orders"}, disabled: true},
+			},
+			bindings: []requestBinding{{table: "orders", backfill: 1}},
+			want:     [][]string{{"NS", "ORDERS"}},
+		},
+		{
+			name:      "bindings differing only in case keep their own tables",
+			tableCase: identifierCaseLowercase,
+			last:      []lastBinding{{path: []string{"ns", "orders"}}, {path: []string{"ns", "Orders"}}},
+			bindings:  []requestBinding{{table: "Orders"}, {table: "orders"}},
+			want:      [][]string{{"ns", "Orders"}, {"ns", "orders"}},
+		},
+		{
+			name: "options unset matches the lowercased path first",
+			last: []lastBinding{
+				{path: []string{"ns", "MyTable"}, disabled: true},
+				{path: []string{"ns", "mytable"}, disabled: true},
+			},
+			bindings: []requestBinding{{table: "MyTable"}},
+			want:     [][]string{{"ns", "mytable"}},
+		},
+		{
+			name:      "new binding differing only in case from an existing one",
+			tableCase: identifierCasePreserve,
+			last:      []lastBinding{{path: []string{"ns", "Orders"}}},
+			bindings:  []requestBinding{{table: "orders"}, {table: "Orders"}},
+			want:      [][]string{{"ns", "orders"}, {"ns", "Orders"}},
+		},
+		{
+			name:      "multiple existing tables differing only in case",
+			tableCase: identifierCaseLowercase,
+			last:      []lastBinding{{path: []string{"ns", "Orders"}}, {path: []string{"ns", "ORDERS"}}},
+			bindings:  []requestBinding{{table: "orders"}},
+			wantErr:   `table "ns.orders" matches multiple existing tables`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := identifierCaseTestConfig(catalogTypeRest, advancedConfig{TableIdentifierCase: tt.tableCase})
+
+			var lastSpec *pf.MaterializationSpec
+			if tt.last != nil {
+				lastSpec = &pf.MaterializationSpec{}
+				for _, b := range tt.last {
+					spec := &pf.MaterializationSpec_Binding{ResourcePath: b.path, Backfill: b.backfill}
+					if b.disabled {
+						lastSpec.InactiveBindings = append(lastSpec.InactiveBindings, spec)
+					} else {
+						lastSpec.Bindings = append(lastSpec.Bindings, spec)
+					}
+				}
+			}
+
+			var resources []resource
+			var bindings []*pm.Request_Validate_Binding
+			for _, b := range tt.bindings {
+				resources = append(resources, resource{Table: b.table}.WithDefaults(cfg))
+				bindings = append(bindings, &pm.Request_Validate_Binding{Backfill: b.backfill})
+			}
+
+			got, err := resolveResourcePaths(resources, bindings, lastSpec, tt.retain)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// TestReplacedTablePaths pins that only a backfill which changed the case of a
+// binding's path has its previous table dropped.
+func TestReplacedTablePaths(t *testing.T) {
+	type binding struct {
+		table    string
+		path     []string
+		backfill uint32
+		disabled bool
+	}
+
+	tests := []struct {
+		name      string
+		tableCase identifierCase
+		last      []binding
+		bindings  []binding
+		want      [][]string
+	}{
+		{
+			name:     "new binding",
+			bindings: []binding{{table: "orders", path: []string{"ns", "orders"}}},
+		},
+		{
+			name:      "existing binding kept on its table",
+			tableCase: identifierCaseUppercase,
+			last:      []binding{{path: []string{"ns", "orders"}}},
+			bindings:  []binding{{table: "orders", path: []string{"ns", "orders"}}},
+		},
+		{
+			name:     "backfill re-creating the table in place",
+			last:     []binding{{path: []string{"ns", "orders"}}},
+			bindings: []binding{{table: "orders", path: []string{"ns", "orders"}, backfill: 1}},
+		},
+		{
+			name:      "backfill changing the case of the path",
+			tableCase: identifierCaseUppercase,
+			last:      []binding{{path: []string{"ns", "orders"}}},
+			bindings:  []binding{{table: "orders", path: []string{"NS", "ORDERS"}, backfill: 1}},
+			want:      [][]string{{"ns", "orders"}},
+		},
+		{
+			name:      "backfill of a re-enabled binding changing the case of the path",
+			tableCase: identifierCaseUppercase,
+			last:      []binding{{path: []string{"ns", "orders"}, disabled: true}},
+			bindings:  []binding{{table: "orders", path: []string{"NS", "ORDERS"}, backfill: 1}},
+			want:      [][]string{{"ns", "orders"}},
+		},
+		{
+			name:      "previous path used by another binding",
+			tableCase: identifierCasePreserve,
+			last:      []binding{{path: []string{"ns", "orders"}}},
+			bindings: []binding{
+				{table: "Orders", path: []string{"ns", "Orders"}, backfill: 1},
+				{table: "orders", path: []string{"ns", "orders"}},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := identifierCaseTestConfig(catalogTypeRest, advancedConfig{TableIdentifierCase: tt.tableCase})
+
+			var lastSpec = &pf.MaterializationSpec{}
+			for _, b := range tt.last {
+				spec := &pf.MaterializationSpec_Binding{ResourcePath: b.path, Backfill: b.backfill}
+				if b.disabled {
+					lastSpec.InactiveBindings = append(lastSpec.InactiveBindings, spec)
+				} else {
+					lastSpec.Bindings = append(lastSpec.Bindings, spec)
+				}
+			}
+			var spec = &pf.MaterializationSpec{}
+			for _, b := range tt.bindings {
+				spec.Bindings = append(spec.Bindings, &pf.MaterializationSpec_Binding{
+					ResourceConfigJson: json.RawMessage(fmt.Sprintf(`{"table": %q}`, b.table)),
+					ResourcePath:       b.path,
+					Backfill:           b.backfill,
+				})
+			}
+
+			got, err := replacedTablePaths(cfg, spec, lastSpec)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// TestApplyToField pins that a cased field name always matches the field
+// ignoring case, which is how existing columns are found.
+func TestApplyToField(t *testing.T) {
+	tests := []struct {
+		name          string
+		fieldNameCase identifierCase
+		field         string
+		want          string
+	}{
+		{name: "preserve", fieldNameCase: identifierCasePreserve, field: "userId", want: "userId"},
+		{name: "lowercase", fieldNameCase: identifierCaseLowercase, field: "userId", want: "userid"},
+		{name: "uppercase", fieldNameCase: identifierCaseUppercase, field: "userId", want: "USERID"},
+		{name: "uppercase keeps dotless i", fieldNameCase: identifierCaseUppercase, field: "adı", want: "ADı"},
+		{name: "lowercase keeps dotted I", fieldNameCase: identifierCaseLowercase, field: "İD", want: "İd"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.fieldNameCase.applyToField(tt.field)
+			require.Equal(t, tt.want, got)
+			require.True(t, strings.EqualFold(got, tt.field))
+		})
+	}
+}
+
+func TestTableFieldNameCase(t *testing.T) {
+	require.Equal(t, identifierCasePreserve, tableFieldNameCase(iceberg.Properties{}))
+	require.Equal(t, identifierCaseUppercase, tableFieldNameCase(iceberg.Properties{flowFieldNameCaseKey: "uppercase"}))
+	require.Equal(t, identifierCaseLowercase, tableFieldNameCase(iceberg.Properties{flowFieldNameCaseKey: "lowercase"}))
+	require.Equal(t, identifierCasePreserve, tableFieldNameCase(iceberg.Properties{flowFieldNameCaseKey: "unknown"}))
+}
+
+// TestResolveColumn pins how a selected field is matched to its column when
+// the transactor opens: an exact match first, then a single case-insensitive
+// match.
+func TestResolveColumn(t *testing.T) {
+	info := tableInfo{fieldIDs: map[string]int{"id": 1, "MYFIELD": 2, "Dup": 3, "DUP": 4}}
+
+	tests := []struct {
+		field      string
+		wantColumn string
+		wantID     int
+		wantErr    string
+	}{
+		{field: "id", wantColumn: "id", wantID: 1},
+		{field: "myField", wantColumn: "MYFIELD", wantID: 2},
+		{field: "Dup", wantColumn: "Dup", wantID: 3},
+		{field: "dup", wantErr: `selected field "dup" matches multiple columns ["DUP" "Dup"] in table "ns.tbl"`},
+		{field: "missing", wantErr: `selected field "missing" has no column in table "ns.tbl"`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.field, func(t *testing.T) {
+			column, id, err := info.resolveColumn(tt.field, "ns.tbl")
+			if tt.wantErr != "" {
+				require.EqualError(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.wantColumn, column)
+			require.Equal(t, tt.wantID, id)
+		})
+	}
+}
+
+// runFieldNameCaseCreateTest exercises CreateResource with each
+// field_name_case: columns and the name mapping use the configured case, and
+// the case is recorded on the table unless it is preserve. A user-supplied
+// value for the recorded case is ignored.
+func runFieldNameCaseCreateTest(t *testing.T, cfg config) {
+	boilerplate.SkipRuntimeV1(t)
+	t.Helper()
+	ctx := context.Background()
+	ensureNamespace(t, cfg)
+
+	tests := []struct {
+		fieldNameCase   identifierCase
+		wantColumns     []string
+		wantProperty    string
+		wantHasProperty bool
+	}{
+		{fieldNameCase: identifierCasePreserve, wantColumns: []string{"Id", "myField"}},
+		{fieldNameCase: identifierCaseUppercase, wantColumns: []string{"ID", "MYFIELD"}, wantProperty: "uppercase", wantHasProperty: true},
+		{fieldNameCase: identifierCaseLowercase, wantColumns: []string{"id", "myfield"}, wantProperty: "lowercase", wantHasProperty: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(string(tt.fieldNameCase), func(t *testing.T) {
+			cfg := withAdvanced(cfg, func(a *advancedConfig) { a.FieldNameCase = tt.fieldNameCase })
+			cat, err := newCatalog(ctx, cfg, NestedLocationStyle, false)
+			require.NoError(t, err)
+
+			// Same per-run naming convention as newRegressionTable, so concurrent
+			// runs can't collide and leaked tables are swept by the cleanup.
+			table := fmt.Sprintf("case_create_%s_flow_test_%d", tt.fieldNameCase, time.Now().Unix())
+			ident := icebergtable.Identifier{cfg.Namespace, table}
+
+			binding := &pf.MaterializationSpec_Binding{
+				ResourcePath: ident,
+				Collection: pf.CollectionSpec{
+					Name: "acmeCo/tests/case-create",
+					Projections: []pf.Projection{
+						{Field: "Id", Ptr: "/Id", IsPrimaryKey: true, Inference: pf.Inference{
+							Types:   []string{"string"},
+							String_: &pf.Inference_String{},
+							Exists:  pf.Inference_MUST,
+						}},
+						{Field: "myField", Ptr: "/myField", Inference: pf.Inference{
+							Types:   []string{"string"},
+							String_: &pf.Inference_String{},
+						}},
+					},
+				},
+				FieldSelection: pf.FieldSelection{Keys: []string{"Id"}, Values: []string{"myField"}},
+			}
+
+			_, apply, err := cat.CreateResource(ctx, binding, resource{
+				AdditionalTableProperties: map[string]string{flowFieldNameCaseKey: "lowercase"},
+			})
+			require.NoError(t, err)
+			require.NoError(t, apply(ctx))
+			t.Cleanup(func() {
+				if err := cat.cat.DropTable(ctx, ident); err != nil {
+					t.Log("failed to drop table", ident, err)
+				}
+			})
+
+			tbl, err := cat.cat.LoadTable(ctx, ident)
+			require.NoError(t, err)
+
+			var columns []string
+			for _, f := range tbl.Schema().Fields() {
+				columns = append(columns, f.Name)
+			}
+			require.Equal(t, tt.wantColumns, columns)
+
+			property, hasProperty := tbl.Properties()[flowFieldNameCaseKey]
+			require.Equal(t, tt.wantHasProperty, hasProperty)
+			require.Equal(t, tt.wantProperty, property)
+
+			mapped := nameMappingNames(t, tbl)
+			require.Len(t, mapped, len(tt.wantColumns))
+			for _, column := range tt.wantColumns {
+				require.True(t, mapped[column], "name mapping is missing column %q", column)
+			}
+		})
+	}
+}
+
+// runFieldNameCaseUpdateTest exercises UpdateResource adding a column to an
+// existing table: the column is named per the casing recorded on the table,
+// not the current field_name_case.
+func runFieldNameCaseUpdateTest(t *testing.T, cfg config) {
+	boilerplate.SkipRuntimeV1(t)
+	t.Helper()
+	ctx := context.Background()
+
+	tests := []struct {
+		name          string
+		configCase    identifierCase
+		tableProps    iceberg.Properties
+		existing      string
+		wantNewColumn string
+	}{
+		{
+			name:          "table without recorded case",
+			configCase:    identifierCaseUppercase,
+			existing:      "id",
+			wantNewColumn: "newField",
+		},
+		{
+			name:          "table with uppercase recorded",
+			configCase:    identifierCasePreserve,
+			tableProps:    iceberg.Properties{flowFieldNameCaseKey: "uppercase"},
+			existing:      "ID",
+			wantNewColumn: "NEWFIELD",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := withAdvanced(cfg, func(a *advancedConfig) { a.FieldNameCase = tt.configCase })
+			rt := newRegressionTable(t, ctx, cfg, fmt.Sprintf("case_update_%s", tt.configCase), tt.tableProps,
+				iceberg.NestedField{ID: 1, Name: tt.existing, Type: iceberg.PrimitiveTypes.String, Required: false})
+
+			update := mboilerplate.BindingUpdate[config, resource, mappedType]{
+				Binding: mboilerplate.MappedBinding[config, resource, mappedType]{
+					MaterializationSpec_Binding: pf.MaterializationSpec_Binding{ResourcePath: rt.ident},
+				},
+				NewProjections: []mboilerplate.MappedProjection[mappedType]{{
+					Projection: mboilerplate.Projection{
+						Projection: pf.Projection{
+							Field: "newField",
+							Inference: pf.Inference{
+								Types:   []string{"string"},
+								String_: &pf.Inference_String{},
+							},
+						},
+					},
+				}},
+			}
+
+			_, apply, err := rt.cat.UpdateResource(ctx, update)
+			require.NoError(t, err)
+			require.NoError(t, apply(ctx))
+
+			tbl, err := rt.cat.cat.LoadTable(ctx, rt.ident)
+			require.NoError(t, err)
+
+			var columns []string
+			for _, f := range tbl.Schema().Fields() {
+				columns = append(columns, f.Name)
+			}
+			require.Equal(t, []string{tt.existing, tt.wantNewColumn}, columns)
+		})
+	}
+}
+
+// runTableIdentifierCaseBackfillTest exercises the Apply of a backfill that
+// changed the case of a binding's path: the previous table is dropped, and a
+// repeated Apply finds nothing left to drop.
+func runTableIdentifierCaseBackfillTest(t *testing.T, cfg config) {
+	boilerplate.SkipRuntimeV1(t)
+	t.Helper()
+	ctx := context.Background()
+
+	cfg = withAdvanced(cfg, func(a *advancedConfig) { a.TableIdentifierCase = identifierCaseUppercase })
+	rt := newRegressionTable(t, ctx, cfg, "case_backfill", nil,
+		iceberg.NestedField{ID: 1, Name: "id", Type: iceberg.PrimitiveTypes.String, Required: false})
+
+	configJSON, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	res := resource{Table: rt.ident[1]}.WithDefaults(cfg)
+	resourceJSON, err := json.Marshal(res)
+	require.NoError(t, err)
+	backfilledPath, _, err := res.Parameters()
+	require.NoError(t, err)
+
+	req := &pm.Request_Apply{
+		Materialization: &pf.MaterializationSpec{
+			Name:       "acmeCo/tests/table-identifier-case-backfill",
+			ConfigJson: configJSON,
+			Bindings: []*pf.MaterializationSpec_Binding{{
+				ResourceConfigJson: resourceJSON,
+				ResourcePath:       backfilledPath,
+				Backfill:           1,
+			}},
+		},
+		LastMaterialization: &pf.MaterializationSpec{
+			Bindings: []*pf.MaterializationSpec_Binding{{ResourcePath: rt.ident}},
+		},
+	}
+
+	dropped, err := dropReplacedTables(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, []string{fmt.Sprintf("drop table %q", pathToFQN(rt.ident))}, dropped)
+
+	_, err = rt.cat.cat.LoadTable(ctx, rt.ident)
+	require.ErrorIs(t, err, icebergcatalog.ErrNoSuchTable)
+
+	dropped, err = dropReplacedTables(ctx, req)
+	require.NoError(t, err)
+	require.Empty(t, dropped)
 }
