@@ -104,20 +104,7 @@ func TestIntegration(t *testing.T) {
 					} {
 						var rows, err = db.QueryContext(ctx, "SELECT id, [_meta/op] FROM "+task.Resource(t, table)+" ORDER BY id;")
 						require.NoError(t, err)
-						var got []string
-						for rows.Next() {
-							var id int64
-							var op *string
-							require.NoError(t, rows.Scan(&id, &op))
-							if op != nil && *op == "d" {
-								got = append(got, fmt.Sprint(id)+"d")
-							} else {
-								got = append(got, fmt.Sprint(id))
-							}
-						}
-						require.NoError(t, rows.Err())
-						require.NoError(t, rows.Close())
-						require.Equal(t, want, got, table)
+						require.Equal(t, want, sql.ScanInferredDeletesRows(t, rows), table)
 					}
 				})
 			}

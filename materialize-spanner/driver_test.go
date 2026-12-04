@@ -74,11 +74,11 @@ func TestIntegration(t *testing.T) {
 							if err := row.Columns(&id, &op); err != nil {
 								return err
 							}
-							if op.Valid && op.StringVal == "d" {
-								got = append(got, fmt.Sprint(id)+"d")
-							} else {
-								got = append(got, fmt.Sprint(id))
+							var opStr *string
+							if op.Valid {
+								opStr = &op.StringVal
 							}
+							got = append(got, sql.InferredDeletesRow(id, opStr))
 							return nil
 						}))
 						require.Equal(t, want, got, table)
