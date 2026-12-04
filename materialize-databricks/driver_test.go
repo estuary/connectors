@@ -5,9 +5,13 @@ import (
 	stdsql "database/sql"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"testing"
 	"time"
+
+	"github.com/databricks/databricks-sql-go/driverctx"
 
 	m "github.com/estuary/connectors/go/materialize"
 	testutil "github.com/estuary/connectors/materialize-boilerplate/testutil"
@@ -42,25 +46,25 @@ func TestIntegration(t *testing.T) {
 		sql.RunMaterializationTest(t, NewDriver(), "testdata/materialize.flow.yaml", makeResourceFn, sanitizers,
 			sql.RuntimeConfig{Shards: 2, Fidelity: m.FidelityExact})
 	})
-	t.Run("truncate", func(t *testing.T) {
+	t.Run("inferred-deletes", func(t *testing.T) {
 		if testutil.RuntimeV1() {
 			t.Skip("backfill signals require runtime-next")
 		}
-		testutil.RunTestAllTasks(t, "testdata/truncate.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
+		testutil.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			var ctx = context.Background()
-			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn)
+			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn, sql.RuntimeConfig{})
 			uri, err := cfg.ToURI(taskName)
 			require.NoError(t, err)
 			db, err := stdsql.Open("databricks", uri)
 			require.NoError(t, err)
 			defer db.Close()
 
-			// Two shards, so that the primary truncates after applying a peer's
-			// staged stores.
+			// Two shards, so that the primary applies the inferred deletes after
+			// applying a peer's staged stores.
 			testutil.RunFlowctl(t, "raw", "preview-next",
 				"--name", task.Name,
 				"--source", task.SourcePath,
-				"--fixture", "testdata/truncate.fixture.json",
+				"--fixture", "testdata/inferred-deletes.fixture.json",
 				"--shards", "2",
 				"--timeout", "10m",
 			)
@@ -69,9 +73,9 @@ func TestIntegration(t *testing.T) {
 			// backfill. Only the standard table with a flow_published_at column
 			// loses the rows published before the backfill.
 			for table, want := range map[string][]int64{
-				"truncate_standard":        {1},
-				"truncate_delta":           {1, 1, 2, 3},
-				"truncate_no_published_at": {1, 2, 3},
+				"inferred_deletes_standard":        {1},
+				"inferred_deletes_delta":           {1, 1, 2, 3},
+				"inferred_deletes_no_published_at": {1, 2, 3},
 			} {
 				var identifier = fmt.Sprintf("`%s`.`%s`.`%s`", cfg.CatalogName, cfg.SchemaName, task.Resource(t, table))
 				rows, err := db.QueryContext(ctx, "SELECT id FROM "+identifier+" ORDER BY id;")
@@ -98,16 +102,17 @@ func TestIntegration(t *testing.T) {
 			res := makeResourceFn(tableName, false).WithDefaults(cfg)
 
 			seedPending := func(t *testing.T, appliedSpec *pf.MaterializationSpec) json.RawMessage {
-				// A staged transaction is a set of queries persisted in the
-				// connector state under the binding's state key and the
-				// staging shard's key range.
-				query := sql.DrainSeedInsertQuery(t, NewDriver(), cfg, appliedSpec, "'{}'")
+				// A staged transaction is a directory of files in the staging
+				// volume, named by an entry persisted in the connector state
+				// under the binding's state key and the staging shard's key
+				// range.
+				var b = appliedSpec.Bindings[0]
+				var dir = "applydrain-" + uuid.NewString()
+				stageDrainSeed(t, cfg, b, dir)
+
 				state, err := json.Marshal(map[string]any{
-					appliedSpec.Bindings[0].StateKey: map[string]any{
-						"00000000-ffffffff": map[string]any{
-							"Queries":  []string{query},
-							"ToDelete": []string{},
-						},
+					b.StateKey: map[string]any{
+						"00000000-ffffffff": map[string]any{"Directory": dir},
 					},
 				})
 				require.NoError(t, err)
@@ -127,4 +132,58 @@ func TestIntegration(t *testing.T) {
 	t.Run("key-change-migrate", func(t *testing.T) {
 		sql.RunKeyChangeMigrationTest(t, NewDriver(), "testdata/key-change.flow.yaml", makeResourceFn, sanitizers)
 	})
+}
+
+// stageDrainSeed uploads a staged file holding one row of the testutil drain
+// fixture's binding to dir in the binding's staging volume.
+func stageDrainSeed(t *testing.T, cfg config, b *pf.MaterializationSpec_Binding, dir string) {
+	t.Helper()
+	var ctx = context.Background()
+
+	var values = map[string]any{
+		"key":                  "k1",
+		"flow_published_at":    time.Now().UTC().Format(time.RFC3339),
+		"_meta/flow_truncated": false,
+		"optionalBoolean":      true,
+		"requiredBoolean":      true,
+		"optionalInteger":      2,
+		"requiredInteger":      1,
+		"optionalString":       "opt",
+		"requiredString":       "req",
+		"optionalObject":       "{}",
+		"requiredObject":       "{}",
+		"second_root":          "{}",
+		"flow_document":        "{}",
+	}
+	var fields = append(append([]string{}, b.FieldSelection.Keys...), b.FieldSelection.Values...)
+	if b.FieldSelection.Document != "" {
+		fields = append(fields, b.FieldSelection.Document)
+	}
+	var row = map[string]any{"_flow_delete": false}
+	for _, f := range fields {
+		var v, ok = values[f]
+		require.True(t, ok, "no seed value for selected field %q", f)
+		row[translateFlowField(f)] = v
+	}
+	rowJSON, err := json.Marshal(row)
+	require.NoError(t, err)
+
+	var local = t.TempDir()
+	var file = filepath.Join(local, "seed.json")
+	require.NoError(t, os.WriteFile(file, rowJSON, 0o600))
+
+	uri, err := cfg.ToURI("apply-drain-seed")
+	require.NoError(t, err)
+	db, err := stdsql.Open("databricks", uri)
+	require.NoError(t, err)
+	defer db.Close()
+
+	var schema = b.ResourcePath[0]
+	_, err = db.ExecContext(ctx, fmt.Sprintf("CREATE VOLUME IF NOT EXISTS `%s`.`%s`.`%s`", cfg.CatalogName, schema, volumeName))
+	require.NoError(t, err)
+
+	var remote = fmt.Sprintf("/Volumes/%s/%s/%s/flow_temp_tables/%s/seed.json", cfg.CatalogName, schema, volumeName, dir)
+	_, err = db.ExecContext(driverctx.NewContextWithStagingInfo(ctx, []string{local}),
+		fmt.Sprintf("PUT %s INTO %s OVERWRITE", quoteLiteral(file), quoteLiteral(remote)))
+	require.NoError(t, err)
 }

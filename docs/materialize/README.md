@@ -374,7 +374,7 @@ Much more complexity for the client.
 Aside from internal usage, only very sophisticated users would successfully use
 this.
 
-### Backfill truncation
+### Inferred deletes
 
 `Request.Flush` also carries the backfill signals of the transaction.
 `m.RunTransactions` decodes them and calls the required `Transactor.Flush`
@@ -385,7 +385,7 @@ method once per transaction, after `Load` returns and before the first
 Flush(ctx context.Context, completes map[int]time.Time) error
 ```
 
-`completes` maps a binding index to its truncation boundary, which is the
+`completes` maps a binding index to its inferred deletes boundary, which is the
 publication time of the backfill's begin signal. Once a binding appears there,
 the connector may delete its rows whose `flow_published_at` is earlier than the
 boundary, because the backfill has re-sent every document that still exists. A
@@ -393,7 +393,7 @@ complete may arrive a transaction or more late, which is safe because the
 boundary travels with it.
 
 A connector that cannot delete keeps a no-op `Flush`. A connector that
-truncates owns three concerns:
+supports inferred deletes owns three concerns:
 
 - **Shards.** With more than one shard, one shard's delete can remove rows that
   another shard is about to update but hasn't committed yet. A connector that
@@ -403,12 +403,12 @@ truncates owns three concerns:
   transaction's stores. The connector must still delete after those stores, in
   the same destination transaction. If it deleted first, a store that updates an
   existing row would find the row already gone, and the update would be lost.
-- **Crash safety.** A pending truncation belongs in the state returned from
+- **Crash safety.** A pending delete belongs in the state returned from
   `StartCommit`, because that state commits atomically with the transaction's
   checkpoint. State returned from `Acknowledge` commits after the transaction,
   and a crash before it persists causes `Acknowledge` to run again.
 
-Two rules apply to every truncating connector:
+Two rules apply to every connector that supports inferred deletes:
 
 - **Delta-updates bindings are exempt.** A backfill re-sends only the current
   version of each document, so deleting a delta table's older rows would drop
@@ -417,9 +417,9 @@ Two rules apply to every truncating connector:
   destination whose timestamp columns are coarser than the boundary floors the
   boundary first, so that a live row never rounds below it.
 
-A binding that excludes `flow_published_at` cannot be truncated. The connector
+A binding that excludes `flow_published_at` cannot use inferred deletes. The connector
 skips it and reports the reason with `BindingEvents.Warn`, which surfaces it on
-the task page (see [Connector status](#connector-status)). Rows deleted by truncation are reported on the
+the task page (see [Connector status](#connector-status)). Rows deleted or marked as deleted by inferred deletes are reported on the
 transaction health line as `truncated` (see [Transaction health](#transaction-health)).
 
 ## Request.Store + Request.StartCommit + Request.Acknowledge
@@ -811,8 +811,8 @@ its client to report matched rather than changed rows where those differ
 (MySQL's `clientFoundRows`). Optional `.WithStaged(n)` carries rows written to
 a staging area, for connectors that already have them. `.WithTruncated(n)` carries the rows deleted because they
 were published before a completed backfill. It is never checked, and it is
-kept out of `deleted` and `total` so that a truncation cannot fail the
-comparison. A connector that truncates in a round with no stores for the
+kept out of `deleted` and `total` so that inferred deletes cannot fail the
+comparison. A connector that applies inferred deletes in a round with no stores for the
 binding still reports, with `m.TotalRowStats(0).WithTruncated(n)`.
 
 ## Verdicts

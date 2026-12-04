@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -28,19 +29,20 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
 )
 
 var featureFlagDefaults = map[string]common.FlagDefault{
 	"retain_existing_data_on_backfill": common.FlagDisabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
-// truncateAfterBackfill reports whether flags permit deleting the rows
+// inferredDeletesEnabled reports whether flags permit deleting the rows
 // published before a completed backfill. Retaining existing data on backfill
 // forbids it, since those rows are exactly the data being retained.
-func truncateAfterBackfill(flags map[string]bool) bool {
-	return flags["truncate_after_backfill"] && !flags["retain_existing_data_on_backfill"]
+func inferredDeletesEnabled(flags map[string]bool) bool {
+	return flags["inferred_deletes"] && !flags["retain_existing_data_on_backfill"]
 }
 
 type AuthType string
@@ -164,6 +166,11 @@ func (c config) dataClient(ctx context.Context) (*bigtable.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Fail RPCs on dead connections so they're retried.
+	opts = append(opts, option.WithGRPCDialOption(grpc.WithKeepaliveParams(keepalive.ClientParameters{
+		Time:    30 * time.Second,
+		Timeout: 10 * time.Second,
+	})))
 
 	// AppProfile applies only to data operations; the admin client has no
 	// equivalent concept and routes through the instance directly.
@@ -266,9 +273,9 @@ type materialization struct {
 	cfg         config
 	adminClient *bigtable.AdminClient
 	dataClient  *bigtable.Client
-	// truncateAfterBackfill permits deleting rows published before a
+	// inferredDeletesEnabled permits deleting rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
+	inferredDeletesEnabled bool
 }
 
 var _ boilerplate.Materializer[config, fieldConfig, resource, mappedType] = &materialization{}
@@ -286,10 +293,10 @@ func NewMaterializer(ctx context.Context, materializationName string, cfg config
 	}
 
 	return &materialization{
-		cfg:                   cfg,
-		adminClient:           admin,
-		dataClient:            data,
-		truncateAfterBackfill: truncateAfterBackfill(featureFlags),
+		cfg:                    cfg,
+		adminClient:            admin,
+		dataClient:             data,
+		inferredDeletesEnabled: inferredDeletesEnabled(featureFlags),
 	}, nil
 }
 
@@ -452,10 +459,10 @@ func (d *materialization) NewTransactor(
 	}
 
 	return &transactor{
-		bindings:              bindings,
-		hardDelete:            d.cfg.HardDelete,
-		be:                    be,
-		truncateAfterBackfill: d.truncateAfterBackfill,
+		bindings:               bindings,
+		hardDelete:             d.cfg.HardDelete,
+		be:                     be,
+		inferredDeletesEnabled: d.inferredDeletesEnabled,
 	}, nil
 }
 

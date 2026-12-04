@@ -2,6 +2,7 @@ package testutil
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 
 	m "github.com/estuary/connectors/go/materialize"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
+	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -136,7 +138,9 @@ func (tt TestTask) Resource(t *testing.T, name string) string {
 
 // PrepareTestTask gives taskName and its bindings' resources unique per-run
 // names, so that concurrent runs of a test sharing a destination don't
-// interfere, and removes them when the test ends.
+// interfere, and removes them when the test ends. The ExtraFeatureFlags and
+// ConfigOverrides of runtime are applied to the endpoint config of the task,
+// which then replaces cfg.
 func PrepareTestTask[EC boilerplate.EndpointConfiger, FC boilerplate.FieldConfiger, RC boilerplate.Resourcer[RC, EC], MT boilerplate.MappedTyper](
 	t *testing.T,
 	newMaterializer boilerplate.NewMaterializerFn[EC, FC, RC, MT],
@@ -144,8 +148,14 @@ func PrepareTestTask[EC boilerplate.EndpointConfiger, FC boilerplate.FieldConfig
 	taskName string,
 	cfg EC,
 	makeResourceFn func(finalResourcePathPart string, deltaUpdates bool) RC,
+	runtime RuntimeConfig,
 ) TestTask {
 	t.Helper()
+
+	if len(runtime.ExtraFeatureFlags) > 0 || len(runtime.ConfigOverrides) > 0 {
+		bundled = applyConfigOverrides(t, bundled, taskName, runtime)
+		cfg = decryptConfig[EC](t, bundled, taskName)
+	}
 
 	ctx := context.Background()
 	tsSuffix := testItemIdentifier + fmt.Sprintf("%d", time.Now().Unix())
@@ -197,6 +207,72 @@ type RuntimeConfig struct {
 	// carry exactly this fidelity, so a connector that stops reporting fails
 	// its own suite. Zero means the connector reports nothing (FidelityNone).
 	Fidelity m.Fidelity
+	// IndirectSpecs runs the task with the indirect-specs shard flag and
+	// requires that the connector was opened with a deduplicating indirect spec.
+	IndirectSpecs bool
+}
+
+// withIndirectSpecs returns bundled with taskName flagged to build an indirect
+// spec, and its connector command wrapped to record each request stream it is
+// sent to its own file in the returned directory.
+func withIndirectSpecs(t *testing.T, bundled []byte, taskName string) ([]byte, string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	task := "materializations." + taskName
+	command := gjson.GetBytes(bundled, task+".endpoint.local.command")
+	require.True(t, command.IsArray(), "indirect specs require a local connector command")
+
+	wrapped := []string{"sh", "-c", `tee "$(mktemp "$0/XXXXXX")" | "$@"`, dir}
+	for _, arg := range command.Array() {
+		wrapped = append(wrapped, arg.String())
+	}
+
+	bundled, err := sjson.SetBytes(bundled, task+".endpoint.local.command", wrapped)
+	require.NoError(t, err)
+	bundled, err = sjson.SetBytes(bundled, task+".shards.flags.indirect-specs", "true")
+	require.NoError(t, err)
+
+	return bundled, dir
+}
+
+// requireIndirectOpen requires that the request streams recorded in dir hold
+// an Open, and that every Open's spec is indirect with fewer linked
+// collections than bindings, so that at least two bindings share one.
+func requireIndirectOpen(t *testing.T, dir string) {
+	t.Helper()
+
+	files, err := os.ReadDir(dir)
+	require.NoError(t, err)
+
+	var opens int
+	for _, file := range files {
+		raw, err := os.ReadFile(filepath.Join(dir, file.Name()))
+		require.NoError(t, err)
+
+		for len(raw) != 0 {
+			require.GreaterOrEqual(t, len(raw), 4, "truncated request length in %s", file.Name())
+			size := int(binary.LittleEndian.Uint32(raw))
+			require.GreaterOrEqual(t, len(raw)-4, size, "truncated request in %s", file.Name())
+
+			var req pm.Request
+			require.NoError(t, req.Unmarshal(raw[4:4+size]), "decoding request in %s", file.Name())
+			raw = raw[4+size:]
+
+			if req.Open == nil {
+				continue
+			}
+			opens++
+
+			spec := req.Open.Materialization
+			require.NotEmpty(t, spec.LinkedCollections, "Open spec is not indirect")
+			require.Less(t, len(spec.LinkedCollections), len(spec.Bindings), "no two bindings share a linked collection")
+			for _, b := range spec.Bindings {
+				require.Empty(t, b.Collection.Name, "binding %v inlines its collection", b.ResourcePath)
+			}
+		}
+	}
+	require.NotZero(t, opens, "the connector was never sent an Open")
 }
 
 // applyConfigOverrides returns bundled with runtime's ExtraFeatureFlags and
@@ -262,6 +338,10 @@ func runMaterializationTestForTask[EC boilerplate.EndpointConfiger, FC boilerpla
 	}
 
 	bundled = applyConfigOverrides(t, bundled, taskName, runtime)
+	var requestsDir string
+	if runtime.IndirectSpecs {
+		bundled, requestsDir = withIndirectSpecs(t, bundled, taskName)
+	}
 
 	cfg := decryptConfig[EC](t, bundled, taskName)
 	rt := rewriteTaskForTest[EC, RC](t, bundled, taskName, tsSuffix, cfg, makeResourceFn)
@@ -337,6 +417,9 @@ func runMaterializationTestForTask[EC boilerplate.EndpointConfiger, FC boilerpla
 		var stderr []byte
 		actionDescription, stderr = runFlowctl(t, args...)
 		AssertTransactionHealth(t, ParseHealthLines(stderr), shards, runtime.Fidelity)
+	}
+	if runtime.IndirectSpecs {
+		requireIndirectOpen(t, requestsDir)
 	}
 	for _, sanitize := range actionDescSanitizers {
 		actionDescription = []byte(sanitize(string(actionDescription)))

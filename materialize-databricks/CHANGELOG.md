@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-07
+
+### Added
+- Support for materialization specs that list each source collection once and refer to it from each binding.
+
+## 2026-11-30
+
+### Changed
+- The `truncate_after_backfill` feature flag is now named `inferred_deletes`.
+
 ## 2026-11-07
 ### Added
 - The first slow query of each table in a run also logs, on its query

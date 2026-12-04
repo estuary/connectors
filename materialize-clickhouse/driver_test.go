@@ -41,13 +41,13 @@ func TestIntegration(t *testing.T) {
 		sql.RunApplyTest(t, NewDriver().sqlDriver, "testdata/apply.flow.yaml", makeResourceFn)
 	})
 
-	t.Run("truncate", func(t *testing.T) {
+	t.Run("inferred-deletes", func(t *testing.T) {
 		if testutil.RuntimeV1() {
 			t.Skip("backfill signals require runtime-next")
 		}
-		testutil.RunTestAllTasks(t, "testdata/truncate.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
+		testutil.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			var ctx = t.Context()
-			var task = sql.PrepareTestTask(t, NewDriver().sqlDriver, bundled, taskName, cfg, makeResourceFn)
+			var task = sql.PrepareTestTask(t, NewDriver().sqlDriver, bundled, taskName, cfg, makeResourceFn, sql.RuntimeConfig{})
 			conn, err := clickhouse.Open(cfg.newClickhouseOptions())
 			require.NoError(t, err)
 			defer conn.Close()
@@ -55,7 +55,7 @@ func TestIntegration(t *testing.T) {
 			testutil.RunFlowctl(t, "raw", "preview-next",
 				"--name", task.Name,
 				"--source", task.SourcePath,
-				"--fixture", "testdata/truncate.fixture.json",
+				"--fixture", "testdata/inferred-deletes.fixture.json",
 				"--shards", "1",
 				"--timeout", "5m",
 				"--network", "flow-test",
@@ -67,8 +67,8 @@ func TestIntegration(t *testing.T) {
 			// because it is the ReplacingMergeTree version column. Rows are read
 			// without FINAL so that deduplication cannot stand in for deletion.
 			for table, want := range map[string][]int64{
-				"truncate_standard": {1},
-				"truncate_delta":    {1, 1, 2, 3},
+				"inferred_deletes_standard": {1},
+				"inferred_deletes_delta":    {1, 1, 2, 3},
 			} {
 				rows, err := conn.Query(ctx, fmt.Sprintf("SELECT id FROM `%s` ORDER BY id;", task.Resource(t, table)))
 				require.NoError(t, err)

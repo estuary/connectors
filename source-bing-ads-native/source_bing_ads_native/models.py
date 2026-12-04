@@ -122,7 +122,7 @@ class EndpointConfig(BaseModel):
         title="Authentication",
     )
     start_date: AwareDatetime = Field(
-        description="UTC date and time in the format YYYY-MM-DDTHH:MM:SSZ. Any data generated before this date will not be replicated. If left blank, the start date will be set to 30 days before the present.",
+        description="UTC date and time in the format YYYY-MM-DDTHH:MM:SSZ. Any data generated before this date will not be replicated. If left blank, the start date will be set to 30 days before the present. Reports start no earlier than Microsoft keeps them: 36 months, or 24 for the budget summary report.",
         title="Start Date",
         default_factory=default_start_date,
         ge=EPOCH,
@@ -137,7 +137,7 @@ class EndpointConfig(BaseModel):
         lookback_window_days: int = Field(
             default=DEFAULT_LOOKBACK_WINDOW_DAYS,
             title="Lookback Window Days",
-            description="Number of days of report data to re-fetch on each sync, to pick up late conversions and invalid-traffic credits.",
+            description="Number of days of report data to re-fetch once a day, to pick up late conversions and invalid-traffic credits. 0 turns re-fetching off, so later changes to past days are never captured.",
             ge=0,
             le=MAX_LOOKBACK_WINDOW_DAYS,
         )

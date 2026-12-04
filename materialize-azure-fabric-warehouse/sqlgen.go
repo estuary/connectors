@@ -154,9 +154,14 @@ type queryParams struct {
 	Bounds            []sql.MergeBound
 }
 
-type truncateParams struct {
+// inferredDeletesParams renders the statement that removes the rows published
+// before Boundary: deleting them, or with soft deletes setting their _meta/op
+// to 'd'. Rows already marked 'd' are left alone, so they aren't rewritten or
+// counted again by later backfills.
+type inferredDeletesParams struct {
 	sql.Table
-	PublishedAtColumn string
+	PublishedAtColumn *sql.Column
+	OpColumn          *sql.Column
 	Boundary          string
 }
 
@@ -184,7 +189,7 @@ type templates struct {
 	storeInsertQuery         *template.Template
 	dropStoreTable           *template.Template
 	storeCopyIntoDirectQuery *template.Template
-	truncateQuery            *template.Template
+	inferredDeletesQuery     *template.Template
 	updateFence              *template.Template
 }
 
@@ -203,7 +208,7 @@ func renderTemplates(dialect sql.Dialect) *templates {
 		storeInsertQuery:         tplAll.Lookup("storeInsertQuery"),
 		dropStoreTable:           tplAll.Lookup("dropStoreTable"),
 		storeCopyIntoDirectQuery: tplAll.Lookup("storeCopyIntoDirectQuery"),
-		truncateQuery:            tplAll.Lookup("truncateQuery"),
+		inferredDeletesQuery:     tplAll.Lookup("inferredDeletesQuery"),
 		updateFence:              tplAll.Lookup("updateFence"),
 	}
 }
@@ -386,8 +391,12 @@ WITH (
 );
 {{ end }}
 
-{{ define "truncateQuery" }}
-DELETE FROM {{ $.Identifier }} WHERE {{ $.PublishedAtColumn }} < {{ Literal $.Boundary }};
+{{ define "inferredDeletesQuery" }}
+{{- if $.OpColumn }}
+UPDATE {{ $.Identifier }} SET {{ $.OpColumn.Identifier }} = 'd' WHERE {{ $.PublishedAtColumn.Identifier }} < {{ Literal $.Boundary }} AND ({{ $.OpColumn.Identifier }} IS NULL OR {{ $.OpColumn.Identifier }} <> 'd');
+{{- else }}
+DELETE FROM {{ $.Identifier }} WHERE {{ $.PublishedAtColumn.Identifier }} < {{ Literal $.Boundary }};
+{{- end }}
 {{ end }}
 
 {{ define "updateFence" }}

@@ -16,10 +16,10 @@ import (
 	m "github.com/estuary/connectors/go/materialize"
 	schemagen "github.com/estuary/connectors/go/schema-gen"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	log "github.com/sirupsen/logrus"
-	"go.gazette.dev/core/consumer/protocol"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -143,8 +143,13 @@ func (d FileDriver[T, R]) Validate(ctx context.Context, req *pm.Request_Validate
 			return nil, fmt.Errorf("parsing resource config: %w", err)
 		}
 
+		collection := req.BindingCollection(b)
+		if collection == nil {
+			return nil, fmt.Errorf("binding %q: cannot resolve collection", res.Path)
+		}
+
 		var constraints []*pm.Response_Validated_ProjectionConstraint
-		for _, p := range b.Collection.Projections {
+		for _, p := range collection.Projections {
 			constraints = append(constraints, &pm.Response_Validated_ProjectionConstraint{
 				Field:      p.Field,
 				Constraint: d.NewConstraints(&p),
@@ -185,11 +190,19 @@ func (d FileDriver[T, R]) NewTransactor(ctx context.Context, open pm.Request_Ope
 
 	bindings := make([]binding, 0, len(open.Materialization.Bindings))
 
-	for _, b := range open.Materialization.Bindings {
+	for _, spec := range open.Materialization.Bindings {
 		var res Resource
-		if err := pf.UnmarshalStrict(b.ResourceConfigJson, &res); err != nil {
+		if err := pf.UnmarshalStrict(spec.ResourceConfigJson, &res); err != nil {
 			return nil, nil, nil, err
 		}
+
+		resolved := open.Materialization.BindingCollection(spec)
+		if resolved == nil {
+			return nil, nil, nil, fmt.Errorf("binding %q: cannot resolve collection", res.Path)
+		}
+		b := *spec
+		b.Collection = *resolved
+		b.CollectionIndex = 0
 
 		bindings = append(bindings, binding{
 			stateKey:   b.StateKey,
@@ -199,7 +212,7 @@ func (d FileDriver[T, R]) NewTransactor(ctx context.Context, open pm.Request_Ope
 			newWriter: func(w io.WriteCloser) (StreamWriter, error) {
 				// Partial application of the driver's arguments to the FileDriver's NewWriter
 				// function, for convenience.
-				return d.NewWriter(driverCfg, parsedFlags, b, w)
+				return d.NewWriter(driverCfg, parsedFlags, &b, w)
 			},
 		})
 	}

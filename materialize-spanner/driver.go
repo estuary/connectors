@@ -21,17 +21,17 @@ import (
 	m "github.com/estuary/connectors/go/materialize"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	sql "github.com/estuary/connectors/materialize-sql"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	log "github.com/sirupsen/logrus"
-	"go.gazette.dev/core/consumer/protocol"
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
 )
 
 var featureFlagDefaults = map[string]common.FlagDefault{
 	"datetimes_as_string":              common.FlagEnabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 	"retain_existing_data_on_backfill": common.FlagDisabled,
 }
 
@@ -281,12 +281,12 @@ type transactor struct {
 	be            *m.BindingEvents
 	numPartitions int // Number of partitions for key distribution (nodes × 10)
 
-	// truncateAfterBackfill permits deleting rows published before a
+	// inferredDeletesEnabled permits deleting rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a completed
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a completed
 	// backfill, for deletion in this transaction's commit.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 }
 
 // spannerBinding represents a materialized binding with its configuration
@@ -299,7 +299,11 @@ type spannerBinding struct {
 	columnNames        []string // Column names in order for mutations
 	columnTypes        []string // DDL types for each column (e.g., "TIMESTAMP", "DATE", "INT64")
 	keyColumnIdxs      []int    // Indexes of key columns within columnNames
-	truncateSQL        string   // Deletes rows published before a backfill's boundary. Empty if the binding excludes flow_published_at.
+	// inferredDeletesSQL deletes the rows published before a boundary, or with
+	// soft deletes marks them deleted. It is empty when inferredDeletesReason
+	// states why inferred deletes cannot be applied to the table.
+	inferredDeletesSQL    string
+	inferredDeletesReason error
 }
 
 // hashSingleValue computes FNV-1a 64-bit hash of a single value.
@@ -489,15 +493,15 @@ func newTransactor(
 	}).Info("calculated partitions for parallel flushing")
 
 	t := &transactor{
-		client:                clients.dataClient,
-		adminClient:           clients.adminClient,
-		dbPath:                clients.dbPath,
-		cfg:                   cfg,
-		templates:             templates,
-		fence:                 fence,
-		be:                    be,
-		numPartitions:         numPartitions,
-		truncateAfterBackfill: sql.TruncateAfterBackfill(featureFlags),
+		client:                 clients.dataClient,
+		adminClient:            clients.adminClient,
+		dbPath:                 clients.dbPath,
+		cfg:                    cfg,
+		templates:              templates,
+		fence:                  fence,
+		be:                     be,
+		numPartitions:          numPartitions,
+		inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
 	}
 
 	// Setup bindings first to get the createLoadTableSQL for each
@@ -589,9 +593,7 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table) error {
 	}
 	b.dropLoadTableSQL = dropLoadTableSQL
 
-	if col, err := target.PublishedAtColumn(); err == nil {
-		b.truncateSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < @boundary", target.Identifier, col.Identifier)
-	}
+	b.inferredDeletesSQL, b.inferredDeletesReason = setupInferredDeletes(target, t.cfg.HardDelete)
 
 	// Build column names and types list for mutations
 	// Order: [flow_key_hash (optional)], keys, values, flow_document
@@ -618,27 +620,47 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table) error {
 	return nil
 }
 
+// setupInferredDeletes returns the statement that removes the rows of target
+// published before the @boundary parameter: deleting them, or with soft
+// deletes setting their _meta/op to 'd'. Rows already marked 'd' are left
+// alone, so they aren't rewritten or counted again by later backfills. If
+// target can't apply inferred deletes, it returns the reason instead.
+func setupInferredDeletes(target sql.Table, hardDelete bool) (string, error) {
+	published, err := target.PublishedAtColumn()
+	if err != nil {
+		return "", err
+	}
+	if hardDelete {
+		return fmt.Sprintf("DELETE FROM %s WHERE %s < @boundary", target.Identifier, published.Identifier), nil
+	}
+	op, err := target.MetaOpColumn()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s < @boundary AND (%s IS NULL OR %s != 'd')",
+		target.Identifier, op.Identifier, published.Identifier, op.Identifier, op.Identifier), nil
+}
+
 func (t *transactor) UnmarshalState(state json.RawMessage) error { return nil }
 
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.truncations = make(map[int]time.Time, len(completes))
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
 	for binding, boundary := range completes {
 		var b = t.bindings[binding]
 		if b.target.DeltaUpdates {
 			continue
-		} else if !t.truncateAfterBackfill {
+		} else if !t.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
-		if b.truncateSQL == "" {
-			var _, reason = b.target.PublishedAtColumn()
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, reason))
+		if b.inferredDeletesSQL == "" {
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, b.inferredDeletesReason))
 			continue
 		}
-		t.truncations[binding] = boundary
+		t.inferredDeletes[binding] = boundary
 	}
 	return nil
 }
@@ -1099,25 +1121,24 @@ func (t *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 			return nil, m.FinishedOperation(fmt.Errorf("flushing data mutations: %w", err))
 		}
 
-		// Truncations run after the stores, because a store of an existing
-		// row is an InsertOrUpdate that would re-insert a fresh row if its
-		// old row were already deleted.
-		truncated := make(map[int]int64, len(t.truncations))
-		for binding, boundary := range t.truncations {
+		// Inferred deletes run after the stores, because a store of an
+		// existing row is an InsertOrUpdate that would re-insert a fresh row
+		// if its old row were already deleted.
+		inferredDeleted := make(map[int]int64, len(t.inferredDeletes))
+		for binding, boundary := range t.inferredDeletes {
 			b := t.bindings[binding]
 			rowCount, err := t.client.PartitionedUpdate(ctx, spanner.Statement{
-				SQL:    b.truncateSQL,
+				SQL:    b.inferredDeletesSQL,
 				Params: map[string]interface{}{"boundary": boundary},
 			})
 			if err != nil {
-				return nil, m.FinishedOperation(fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err))
+				return nil, m.FinishedOperation(fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err))
 			}
-			truncated[binding] = rowCount
-			log.WithFields(log.Fields{
+			inferredDeleted[binding] = rowCount
+			boilerplate.LogInferredDeletes(map[string]any{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-				"deleted":  rowCount,
-			}).Info("truncated rows published before the backfill")
+			}, rowCount, t.cfg.HardDelete)
 		}
 
 		// Apply fence mutation separately after all data succeeds
@@ -1128,7 +1149,7 @@ func (t *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 
 		for i, b := range t.bindings {
 			stats := m.TotalRowStats(stored[i])
-			if n, ok := truncated[i]; ok {
+			if n, ok := inferredDeleted[i]; ok {
 				stats = stats.WithTruncated(n)
 			} else if stored[i] == 0 {
 				continue

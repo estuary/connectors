@@ -1,5 +1,35 @@
 # Changelog
 
+## 2026-12-07
+
+### Added
+- Support for materialization specs that list each source collection once and refer to it from each binding.
+
+## 2026-12-04
+
+### Changed
+- With EMR Serverless, only jobs that run for at least two minutes are logged
+  as `query profile` lines.
+- A slow merge job's committed snapshots are read from the catalog and logged
+  under `commits`, so merge jobs no longer read them back on every run.
+- Query profiles log a job run's wait before starting as `queuedMs`, snapshot
+  summary counts under camelCase keys, and the EMR application under
+  `warehouse` on each table's first slow job.
+
+## 2026-12-02
+
+### Added
+- Load and merge jobs that run for at least five seconds are logged as
+  `query profile` lines with what the job measured, such as each table's
+  merge time, retries and committed snapshot summary, the EMR Serverless job
+  run's wait, run time and billed resources, and each table's partitioning,
+  sort order and current snapshot on its first slow job.
+
+## 2026-11-30
+
+### Changed
+- The `truncate_after_backfill` feature flag is now named `inferred_deletes`.
+
 ## 2026-11-25
 
 ### Changed

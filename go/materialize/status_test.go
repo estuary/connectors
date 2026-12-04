@@ -221,6 +221,30 @@ func TestStatusUnknownBinding(t *testing.T) {
 	require.Panics(t, func() { h.st.event(readLoad, -1) })
 }
 
+func TestStatusIndirectSpec(t *testing.T) {
+	inline := newStatusHarness(t, nil).st
+
+	open := openRequest([]testBinding{
+		{path: []string{"schema", "alpha"}},
+		{path: []string{"schema", "beta"}},
+		{path: []string{"schema", "gamma"}},
+	}, nil)
+	spec := open.Materialization
+	one, two := spec.Bindings[0].Collection, spec.Bindings[0].Collection
+	one.Name, two.Name = "acme/one", "acme/two"
+	spec.LinkedCollections = []pf.CollectionSpec{one, two}
+	for i, idx := range []uint32{0, 0, 1} {
+		spec.Bindings[i].Collection = pf.CollectionSpec{}
+		spec.Bindings[i].CollectionIndex = idx
+	}
+	indirect := newStatusTracker(open)
+
+	require.Equal(t, []int{0, 0, 1}, indirect.bindingCollection)
+	require.Equal(t, inline.bindingCollection, indirect.bindingCollection)
+	require.Equal(t, 2, indirect.numCollections)
+	require.Equal(t, inline.numCollections, indirect.numCollections)
+}
+
 func TestStatusFormatting(t *testing.T) {
 	for n, want := range map[int]string{0: "0", 999: "999", 1000: "1,000", 120000: "120,000", 999999: "999,999", 1000000: "1M", 1_234_567: "1.2M", 25_000_000: "25M", 3_400_000_000: "3.4B"} {
 		require.Equal(t, want, formatCount(n), n)

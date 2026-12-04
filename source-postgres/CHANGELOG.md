@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-01
+
+### Fixed
+- With AWS IAM authentication, the connector creates a new authentication
+  token for each database connection it opens.
+
+## 2026-11-30
+
+### Added
+- Discovery rules can include or exclude tables and map multiple tables
+  to a shared collection. Configure them with `discoveryFilters.rules`.
+
 ## 2026-11-23
 
 ### Added

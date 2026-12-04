@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"io"
 
+	pc "github.com/estuary/flow/go/gazette/consumer/protocol"
 	"github.com/estuary/flow/go/protocols/fdb/tuple"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
-	pc "go.gazette.dev/core/consumer/protocol"
 )
 
 // LoadIterator is an iterator over Load requests.

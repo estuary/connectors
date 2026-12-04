@@ -18,7 +18,7 @@ func TestFlushFeatureFlags(t *testing.T) {
 		want  map[int]time.Time
 	}{
 		{flags: "", want: map[int]time.Time{0: boundary}},
-		{flags: "no_truncate_after_backfill", want: map[int]time.Time{}},
+		{flags: "no_inferred_deletes", want: map[int]time.Time{}},
 		{flags: "retain_existing_data_on_backfill", want: map[int]time.Time{}},
 	} {
 		t.Run(tc.flags, func(t *testing.T) {
@@ -30,10 +30,10 @@ func TestFlushFeatureFlags(t *testing.T) {
 						Mapped: mapped{Name: "flow_published_at"},
 					},
 				}},
-				truncateAfterBackfill: sql.TruncateAfterBackfill(flags),
+				inferredDeletesEnabled: sql.InferredDeletesEnabled(flags),
 			}
 			require.NoError(t, tr.Flush(t.Context(), map[int]time.Time{0: boundary}))
-			require.Equal(t, tc.want, tr.truncations)
+			require.Equal(t, tc.want, tr.inferredDeletes)
 		})
 	}
 }

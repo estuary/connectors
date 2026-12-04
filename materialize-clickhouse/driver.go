@@ -23,11 +23,11 @@ import (
 	schemagen "github.com/estuary/connectors/go/schema-gen"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	sql "github.com/estuary/connectors/materialize-sql"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/invopop/jsonschema"
 	log "github.com/sirupsen/logrus"
-	"go.gazette.dev/core/consumer/protocol"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -123,7 +123,7 @@ func (c config) DefaultNamespace() string {
 }
 
 var featureFlagDefaults = map[string]common.FlagDefault{
-	"truncate_after_backfill": common.FlagEnabled,
+	"inferred_deletes": common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
 func (c config) FeatureFlags() (string, map[string]common.FlagDefault) {
@@ -282,6 +282,7 @@ type transactor struct {
 	}
 	bindings []*binding
 	be       *m.BindingEvents
+	profiler *boilerplate.QueryProfiler
 	_range   *pf.RangeSpec
 
 	// recovery is set when the Open request carried prior connector state,
@@ -303,12 +304,12 @@ type transactor struct {
 	state             connectorState
 	runtimeCheckpoint m.RuntimeCheckpoint
 
-	// truncateAfterBackfill permits deleting the rows published before a
+	// inferredDeletesEnabled permits deleting the rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a completed
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a completed
 	// backfill, for deletion once this transaction's staged rows are moved.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 }
 
 func (t *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSpec, _ pf.RangeSpec) (m.RuntimeCheckpoint, error) {
@@ -348,11 +349,11 @@ type stateItem struct {
 	// from the stage table entirely) from rows that were never staged (present,
 	// but short) -- a distinction a single total cannot make.
 	MovePartitions []stagedPartition
-	// TruncateBefore is the boundary of a backfill that completed in the
+	// InferredDeletesBefore is the boundary of a backfill that completed in the
 	// transaction. The commit deletes the target's rows published before it,
 	// after the partition moves. It is omitted when unset, so that the entry
 	// stays readable by a connector build without it.
-	TruncateBefore *time.Time `json:",omitempty"`
+	InferredDeletesBefore *time.Time `json:"TruncateBefore,omitempty"`
 }
 
 type connectorState map[string]*stateItem
@@ -391,7 +392,7 @@ func newTransactor(
 		state:             make(connectorState, len(bindings)),
 		runtimeCheckpoint: fence.Checkpoint,
 
-		truncateAfterBackfill: sql.TruncateAfterBackfill(featureFlags),
+		inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
 	}
 
 	var err error
@@ -410,6 +411,7 @@ func newTransactor(
 			return nil, fmt.Errorf("addBinding of %s: %w", target.Path, err)
 		}
 	}
+	t.profiler = newQueryProfiler(t.store.conn, t.bindings)
 
 	if err = t.requireSortingKeysMatchBindings(ctx); err != nil {
 		return nil, err
@@ -532,10 +534,11 @@ type binding struct {
 		movePartitionSQL string
 		dropTableSQL     string
 	}
-	// truncate deletes the target rows published before a boundary, after
-	// counting them, because a lightweight DELETE reports no affected rows.
-	// Both are empty when the binding has no usable flow_published_at column.
-	truncate struct {
+	// inferredDeletes deletes the target rows published before a boundary,
+	// after counting them, because a lightweight DELETE reports no affected
+	// rows. Both are empty when the binding has no usable flow_published_at
+	// column.
+	inferredDeletes struct {
 		countSQL  string
 		deleteSQL string
 	}
@@ -593,8 +596,8 @@ func (t *transactor) addBinding(_ context.Context, target sql.Table) error {
 		// The boundary is bound as a string, because the driver formats a
 		// time.Time parameter without its fractional seconds.
 		var where = fmt.Sprintf("WHERE %s < toDateTime64(?, 6, 'UTC')", col.Identifier)
-		b.truncate.countSQL = fmt.Sprintf("SELECT count() FROM %s %s SETTINGS select_sequential_consistency = 1;", target.Identifier, where)
-		b.truncate.deleteSQL = fmt.Sprintf("DELETE FROM %s %s;", target.Identifier, where)
+		b.inferredDeletes.countSQL = fmt.Sprintf("SELECT count() FROM %s %s SETTINGS select_sequential_consistency = 1;", target.Identifier, where)
+		b.inferredDeletes.deleteSQL = fmt.Sprintf("DELETE FROM %s %s;", target.Identifier, where)
 	}
 
 	t.bindings = append(t.bindings, b)
@@ -635,6 +638,7 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	activeBindings := make(map[int]int64, len(t.bindings))
 	batch := make([]batchItem, 0, maxBatchSize)
 	batchBytes := 0
+	var profile = t.profiler.NewProfile()
 
 	flushBindings := func() error {
 		if len(batch) == 0 {
@@ -657,8 +661,9 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 			// PrepareBatch fails before any rows have been sent, so retrying a
 			// transient connection drop is a clean no-op on the ClickHouse side.
 			var chBatch chdriver.Batch
+			var trace *boilerplate.QueryTrace
 			if err := idempotentRetry.Do(ctx, "preparing load batch", func(ctx context.Context) (err error) {
-				chBatch, err = t.load.conn.PrepareBatch(ctx, t.bindings[lastBinding].load.insertSQL)
+				chBatch, trace, err = t.prepareBatchTraced(ctx, t.load.conn, lastBinding, "loadKeys", t.bindings[lastBinding].load.insertSQL, len(items))
 				return err
 			}); err != nil {
 				return fmt.Errorf("preparing load batch for %s: %w", t.bindings[lastBinding].target.Identifier, err)
@@ -671,7 +676,9 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 				}
 			}
 
-			if err = chBatch.Send(); err != nil {
+			err = chBatch.Send()
+			trace.Finish(err)
+			if err != nil {
 				chBatch.Close()
 				return fmt.Errorf("flushing load batch for %s: %w", t.bindings[lastBinding].target.Identifier, err)
 			}
@@ -704,7 +711,7 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 				continue
 			}
 			if err = idempotentRetry.Do(ctx, "truncating load table after load", func(ctx context.Context) error {
-				return t.load.conn.Exec(ctx, b.load.truncateSQL)
+				return t.execTraced(ctx, t.load.conn, b, b.load.truncateSQL)
 			}); err != nil {
 				err = fmt.Errorf("truncating load table for %s after load: %w", b.target.Identifier, err)
 			}
@@ -718,7 +725,7 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 			// clears any keys left over from a previous round. TRUNCATE is
 			// idempotent, so a transient connection drop is simply retried.
 			if err = idempotentRetry.Do(ctx, "truncating load stage table", func(ctx context.Context) error {
-				return t.load.conn.Exec(ctx, b.load.truncateSQL)
+				return t.execTraced(ctx, t.load.conn, b, b.load.truncateSQL)
 			}); err != nil {
 				return fmt.Errorf("truncating load stage table for %s: %w", b.target.Identifier, err)
 			}
@@ -733,6 +740,7 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		batch = append(batch, batchItem{Binding: it.Binding, Record: converted})
 		batchBytes += len(it.PackedKey)
 		activeBindings[it.Binding]++
+		profile.AddKeys(it.Binding, 1)
 
 		if len(batch) >= maxBatchSize || batchBytes >= batchBytesLimit {
 			if err = flushBindings(); err != nil {
@@ -758,7 +766,10 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	for i, inserted := range activeBindings {
 		b := t.bindings[i]
 		var counted uint64
-		if err = t.load.conn.QueryRow(ctx, b.load.countKeysSQL).Scan(&counted); err != nil {
+		var queryCtx, trace = profile.Trace(ctx, i, "countKeys")
+		err = t.load.conn.QueryRow(queryCtx, b.load.countKeysSQL).Scan(&counted)
+		trace.Finish(err)
+		if err != nil {
 			return fmt.Errorf("counting load table keys for %s: %w", b.target.Identifier, err)
 		}
 		if int64(counted) != inserted {
@@ -785,11 +796,15 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 			return classify(err)
 		}
 		return policy.Do(ctx, "querying Load documents",
-			func(ctx context.Context) error {
-				rows, err := t.load.conn.Query(ctx, b.load.querySQL)
+			func(ctx context.Context) (err error) {
+				var queryCtx, trace = profile.Trace(ctx, i, "load")
+				defer func() { trace.Finish(err) }()
+
+				rows, err := t.load.conn.Query(queryCtx, b.load.querySQL)
 				if err != nil {
 					return fmt.Errorf("querying Load documents for %s: %w", b.target.Identifier, err)
 				}
+				trace.Executed()
 				defer rows.Close()
 
 				for rows.Next() {
@@ -797,6 +812,7 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 					if err = rows.Scan(&doc); err != nil {
 						return fmt.Errorf("scanning Load document for %s: %w", b.target.Identifier, err)
 					}
+					trace.AddDocument(len(doc))
 					if len(b.nullFieldsToStrip) > 0 {
 						if doc, err = sql.StripNullFields(doc, b.nullFieldsToStrip); err != nil {
 							return fmt.Errorf("stripping null fields for %s: %w", b.target.Identifier, err)
@@ -842,8 +858,9 @@ func (t *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 		// As with the load batch, PrepareBatch fails before any rows have been
 		// sent and is safe to retry.
 		var chBatch chdriver.Batch
+		var trace *boilerplate.QueryTrace
 		if err := idempotentRetry.Do(ctx, "preparing store batch", func(ctx context.Context) (err error) {
-			chBatch, err = t.store.conn.PrepareBatch(ctx, t.bindings[lastBinding].store.insertSQL)
+			chBatch, trace, err = t.prepareBatchTraced(ctx, t.store.conn, lastBinding, "insert", t.bindings[lastBinding].store.insertSQL, len(batch))
 			return err
 		}); err != nil {
 			return fmt.Errorf("preparing store batch for %s: %w", t.bindings[lastBinding].target.Identifier, err)
@@ -856,7 +873,9 @@ func (t *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 		}
 		batch = batch[:0]
 		batchBytes = 0
-		if err = chBatch.Send(); err != nil {
+		err = chBatch.Send()
+		trace.Finish(err)
+		if err != nil {
 			return fmt.Errorf("flushing store batch for %s: %w", t.bindings[lastBinding].target.Identifier, err)
 		}
 		return nil
@@ -909,17 +928,18 @@ func (t *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 		return nil, err
 	}
 
-	// A truncation travels in the binding's state item so that it survives
-	// a restart, and so that a binding which stored nothing still has one.
-	for binding, boundary := range t.truncations {
+	// Inferred deletes travel in the binding's state item so that they
+	// survive a restart, and so that a binding which stored nothing still has
+	// one.
+	for binding, boundary := range t.inferredDeletes {
 		stateKey := t.bindings[binding].target.StateKey
 		if _, found := t.state[stateKey]; !found {
 			t.state[stateKey] = &stateItem{Round: it.Round}
 			storedKeys = append(storedKeys, stateKey)
 		}
-		t.state[stateKey].TruncateBefore = &boundary
+		t.state[stateKey].InferredDeletesBefore = &boundary
 	}
-	t.truncations = nil
+	t.inferredDeletes = nil
 
 	return func(ctx context.Context, runtimeCheckpoint *protocol.Checkpoint) (*pf.ConnectorState, m.OpFuture) {
 		// Returning a pre-resolved error here makes the runtime fail without
@@ -948,24 +968,24 @@ func (t *transactor) bindingForStateKey(stateKey string) (*binding, bool) {
 }
 
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.truncations = make(map[int]time.Time, len(completes))
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
 	for binding, boundary := range completes {
 		var b = t.bindings[binding]
 		if b.target.DeltaUpdates {
 			continue
-		} else if !t.truncateAfterBackfill {
+		} else if !t.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
-		if b.truncate.deleteSQL == "" {
+		if b.inferredDeletes.deleteSQL == "" {
 			var _, reason = b.target.PublishedAtColumn()
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, reason))
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
 			continue
 		}
-		t.truncations[binding] = boundary
+		t.inferredDeletes[binding] = boundary
 	}
 	return nil
 }
@@ -1130,7 +1150,9 @@ func (t *transactor) queryStoreParts(ctx context.Context, b *binding) (parts []s
 	err = idempotentRetry.Do(ctx, "querying store table partitions", func(ctx context.Context) error {
 		parts, totalRows = nil, 0
 
-		rows, err := t.store.conn.Query(ctx, b.store.queryPartsSQL)
+		var queryCtx, trace = t.profiler.Trace(ctx, b.target.Binding, "storeParts")
+		rows, err := t.store.conn.Query(queryCtx, b.store.queryPartsSQL)
+		trace.Finish(err)
 		if err != nil {
 			return fmt.Errorf("querying store table partitions: %w", err)
 		}
@@ -1258,7 +1280,11 @@ func (t *transactor) moveStorePartitionsToTarget(ctx context.Context, b *binding
 		// empty-stage check below still catch any genuinely stuck or partial
 		// move as a hard error.
 		if err = idempotentRetry.Do(ctx, "moving store table partition", func(ctx context.Context) error {
-			return t.store.conn.Exec(ctx, b.store.movePartitionSQL, partitionID)
+			var queryCtx, trace = t.profiler.Trace(ctx, b.target.Binding, "movePartition")
+			trace.Set("partition", partitionID)
+			var err = t.store.conn.Exec(queryCtx, b.store.movePartitionSQL, partitionID)
+			trace.Finish(err)
+			return err
 		}); err != nil {
 			// Never truncate or drop here: unmoved staged rows must survive
 			// for a retry (or operator intervention, e.g. if the stage table
@@ -1286,13 +1312,13 @@ func (t *transactor) moveStorePartitionsToTarget(ctx context.Context, b *binding
 		stats = stats.WithStaged(si.StoredRows)
 	}
 
-	// The truncation follows the moves, so that it keeps the rows they just
-	// carried in, which were published after the boundary.
-	if si.TruncateBefore != nil {
-		if truncated, err := t.truncateTarget(ctx, b, *si.TruncateBefore); err != nil {
+	// The inferred deletes follow the moves, so that they keep the rows the
+	// moves just carried in, which were published after the boundary.
+	if si.InferredDeletesBefore != nil {
+		if inferredDeleted, err := t.applyInferredDeletes(ctx, b, *si.InferredDeletesBefore); err != nil {
 			return err
-		} else if truncated != nil {
-			stats = stats.WithTruncated(*truncated)
+		} else if inferredDeleted != nil {
+			stats = stats.WithTruncated(*inferredDeleted)
 		}
 	}
 	t.be.ReportRowStats(si.Round, b.target.Path, stats)
@@ -1300,17 +1326,17 @@ func (t *transactor) moveStorePartitionsToTarget(ctx context.Context, b *binding
 	return nil
 }
 
-// truncateTarget deletes the binding's target rows published before boundary
-// and returns how many there were, or nil when the binding no longer has a
-// usable flow_published_at column.
-func (t *transactor) truncateTarget(ctx context.Context, b *binding, boundary time.Time) (*int64, error) {
-	if b.truncate.deleteSQL == "" {
+// applyInferredDeletes deletes the binding's target rows published before
+// boundary and returns how many there were, or nil when the binding no longer
+// has a usable flow_published_at column.
+func (t *transactor) applyInferredDeletes(ctx context.Context, b *binding, boundary time.Time) (*int64, error) {
+	if b.inferredDeletes.deleteSQL == "" {
 		var _, reason = b.target.PublishedAtColumn()
 		log.WithFields(log.Fields{
 			"table":    b.target.Identifier,
 			"boundary": boundary,
 			"reason":   reason.Error(),
-		}).Warn("skipping staged truncation because the binding no longer supports it")
+		}).Warn("skipping staged inferred deletes because the binding no longer supports them")
 		return nil, nil
 	}
 
@@ -1322,22 +1348,25 @@ func (t *transactor) truncateTarget(ctx context.Context, b *binding, boundary ti
 	// restarts the pair: rows deleted by a first attempt are absent from the
 	// second count.
 	var count uint64
-	if err := idempotentRetry.Do(ctx, "truncating target table", func(ctx context.Context) error {
-		if err := t.store.conn.QueryRow(ctx, b.truncate.countSQL, before).Scan(&count); err != nil {
-			return fmt.Errorf("counting rows to truncate: %w", err)
+	if err := idempotentRetry.Do(ctx, "applying inferred deletes", func(ctx context.Context) error {
+		var queryCtx, trace = t.profiler.Trace(ctx, b.target.Binding, "deleteCount")
+		var err = t.store.conn.QueryRow(queryCtx, b.inferredDeletes.countSQL, before).Scan(&count)
+		trace.Finish(err)
+		if err != nil {
+			return fmt.Errorf("counting rows to delete: %w", err)
 		}
-		return t.store.conn.Exec(ctx, b.truncate.deleteSQL, before)
+		return t.execTraced(ctx, t.store.conn, b, b.inferredDeletes.deleteSQL, before)
 	}); err != nil {
-		return nil, fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err)
+		return nil, fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
 	}
 
-	var truncated = int64(count)
+	var inferredDeleted = int64(count)
 	log.WithFields(log.Fields{
 		"table":    b.target.Identifier,
 		"boundary": boundary,
-		"deleted":  truncated,
-	}).Info("truncated rows published before the backfill")
-	return &truncated, nil
+		"deleted":  inferredDeleted,
+	}).Info("applied inferred deletes")
+	return &inferredDeleted, nil
 }
 
 // reconcileStagedPartitions returns the partition IDs to move, or an error when
@@ -1463,7 +1492,7 @@ func (t *transactor) ensureTempTables(ctx context.Context, b *binding) error {
 
 // ensureTempTable is one pass of ensureTempTables for a single temp table.
 func (t *transactor) ensureTempTable(ctx context.Context, b *binding, createSQL, truncateSQL, dropSQL string, tableName string) error {
-	if err := t.store.conn.Exec(ctx, createSQL); err != nil {
+	if err := t.execTraced(ctx, t.store.conn, b, createSQL); err != nil {
 		return fmt.Errorf("creating temp table: %w", err)
 	}
 	matches, err := t.tempTableMatchesTarget(ctx, tableName, b)
@@ -1471,15 +1500,15 @@ func (t *transactor) ensureTempTable(ctx context.Context, b *binding, createSQL,
 		return err
 	}
 	if !matches {
-		if err := t.store.conn.Exec(ctx, dropSQL); err != nil {
+		if err := t.execTraced(ctx, t.store.conn, b, dropSQL); err != nil {
 			return fmt.Errorf("dropping schema-drifted temp table: %w", err)
 		}
-		if err := t.store.conn.Exec(ctx, createSQL); err != nil {
+		if err := t.execTraced(ctx, t.store.conn, b, createSQL); err != nil {
 			return fmt.Errorf("re-creating temp table: %w", err)
 		}
 		return nil
 	}
-	if err := t.store.conn.Exec(ctx, truncateSQL); err != nil {
+	if err := t.execTraced(ctx, t.store.conn, b, truncateSQL); err != nil {
 		return fmt.Errorf("truncating temp table: %w", err)
 	}
 	return nil
@@ -1619,6 +1648,7 @@ func (t *transactor) Destroy() {
 	// data. Load tables are dropped the same way for symmetry: both kinds are
 	// persistent, and are dropped + re-created only by the ensure pass when
 	// their schema has drifted from the target's.
+	t.profiler.Stop()
 	_ = t.store.conn.Close()
 	_ = t.load.conn.Close()
 }

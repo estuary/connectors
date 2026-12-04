@@ -26,13 +26,13 @@ import (
 	networkTunnel "github.com/estuary/connectors/go/network-tunnel"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	sql "github.com/estuary/connectors/materialize-sql"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	log "github.com/sirupsen/logrus"
-	"go.gazette.dev/core/consumer/protocol"
 
 	// Imported for side-effects (registers the required stdsql driver)
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -64,7 +64,7 @@ var featureFlagDefaults = map[string]common.FlagDefault{
 	"s3_use_dualstack_endpoints":       common.FlagDisabled,
 	"retain_existing_data_on_backfill": common.FlagDisabled,
 	"native_binary_column_type":        common.FlagEnabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
 type advancedConfig struct {
@@ -304,6 +304,7 @@ type transactor struct {
 	templates                      templates
 	bindings                       []*binding
 	be                             *m.BindingEvents
+	profiler                       *boilerplate.QueryProfiler
 	cfg                            config
 	store                          *s3Store
 	caseSensitiveIdentifierEnabled bool
@@ -318,12 +319,12 @@ type transactor struct {
 	committedTokens map[string]bool
 	// The whole state: staged transactions not yet applied, from every shard.
 	state connectorState
-	// truncateAfterBackfill permits deleting the rows published before a
+	// inferredDeletesEnabled permits deleting the rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a backfill that
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a backfill that
 	// completed in the current transaction, for staging by Store.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 	// Set only for a task crossing over from the old format, whose row still
 	// holds the runtime checkpoint and whose state has nothing staged.
 	runtimeCheckpoint m.RuntimeCheckpoint
@@ -383,9 +384,9 @@ func prepareNewTransactor(
 				keyBegin:        fence.KeyBegin,
 				keyEnd:          fence.KeyEnd,
 			},
-			committedTokens:       make(map[string]bool),
-			state:                 make(connectorState),
-			truncateAfterBackfill: sql.TruncateAfterBackfill(featureFlags),
+			committedTokens:        make(map[string]bool),
+			state:                  make(connectorState),
+			inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
 		}
 
 		client, err := d.cfg.toS3Client(ctx, featureFlags)
@@ -399,6 +400,7 @@ func prepareNewTransactor(
 				return nil, fmt.Errorf("addBinding of %s: %w", target.Path, err)
 			}
 		}
+		d.profiler = newQueryProfiler(cfg, d.bindings)
 
 		// The crossover decision below needs the state before the runtime
 		// hands it over separately.
@@ -453,7 +455,7 @@ type binding struct {
 	mergeIntoSQL              string
 	deleteQuerySQL            string
 	loadQuerySQL              string
-	truncateSQL               string
+	inferredDeletesSQL        string
 
 	// The transaction being staged, if any.
 	staged *stateItem
@@ -501,7 +503,7 @@ func (t *transactor) addBinding(target sql.Table, is *boilerplate.InfoSchema) er
 	}
 
 	if col, err := target.PublishedAtColumn(); err == nil {
-		b.truncateSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < $1;", target.Identifier, col.Identifier)
+		b.inferredDeletesSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < $1;", target.Identifier, col.Identifier)
 	}
 
 	// The load/store/delete tables template are re-evaluated every transaction
@@ -602,9 +604,10 @@ func (t *transactor) mergePeerStatePatches(patches []json.RawMessage) error {
 	return nil
 }
 
-func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) error) error {
+func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) error) (returnErr error) {
 	var ctx = it.Context()
 	gotLoads := false
+	var profile = d.profiler.NewProfile()
 
 	// Keep track of the maximum length of any string values encountered so the temporary load table
 	// can be created with long enough string columns.
@@ -612,6 +615,7 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 
 	for it.Next() {
 		gotLoads = true
+		profile.AddKeys(it.Binding, 1)
 
 		var b = d.bindings[it.Binding]
 		b.loadFile.start()
@@ -700,7 +704,7 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 
 		if copySQL, err := d.copyFromS3(fmt.Sprintf("flow_temp_table_%d", b.target.Binding), manifest, false); err != nil {
 			return err
-		} else if _, err := txn.Exec(ctx, copySQL); err != nil {
+		} else if _, err := d.execTraced(ctx, txn, idx, copySQL); err != nil {
 			return handleCopyIntoErr(ctx, txn, d.dialect, d.cfg.Bucket, files, b.target.Identifier, err)
 		}
 	}
@@ -709,6 +713,8 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	// and send results to the |loaded| callback.
 	loadAllSQL := strings.Join(subqueries, "\nUNION ALL\n") + ";"
 	d.be.StartedEvaluatingLoads()
+	var _, trace = profile.TraceAll(ctx, "load")
+	defer func() { trace.Finish(returnErr) }()
 	rows, err := txn.Query(ctx, loadAllSQL)
 	if err != nil {
 		return fmt.Errorf("querying load documents: %w", err)
@@ -717,6 +723,8 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	d.be.FinishedEvaluatingLoads()
 
 	for rows.Next() {
+		// pgx returns from Query before the results begin to arrive.
+		trace.Executed()
 		var binding int
 		var document json.RawMessage
 
@@ -725,6 +733,7 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		}
 
 		doc := json.RawMessage(document)
+		trace.AddDocument(len(doc))
 		if b := d.bindings[binding]; len(b.nullFieldsToStrip) > 0 {
 			if doc, err = sql.StripNullFields(doc, b.nullFieldsToStrip); err != nil {
 				return fmt.Errorf("stripping null fields: %w", err)
@@ -737,6 +746,8 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	if err = rows.Err(); err != nil {
 		return fmt.Errorf("querying Loads: %w", err)
 	}
+	trace.Executed()
+	setQueryID(ctx, txn, trace)
 
 	if err := txn.Commit(ctx); err != nil {
 		return fmt.Errorf("committing load transaction: %w", err)
@@ -861,14 +872,14 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		}
 	}
 
-	for binding, boundary := range d.truncations {
+	for binding, boundary := range d.inferredDeletes {
 		var b = d.bindings[binding]
 		if b.staged == nil {
 			b.staged = &stateItem{ID: uuid.NewString(), Round: it.Round}
 		}
-		b.staged.TruncateBefore = &boundary
+		b.staged.InferredDeletesBefore = &boundary
 	}
-	d.truncations = nil
+	d.inferredDeletes = nil
 
 	return func(ctx context.Context, checkpoint *protocol.Checkpoint) (*pf.ConnectorState, m.OpFuture) {
 		if checkpoint != nil {
@@ -909,24 +920,24 @@ func (d *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 	if !d.primary {
 		return nil
 	}
-	d.truncations = make(map[int]time.Time, len(completes))
+	d.inferredDeletes = make(map[int]time.Time, len(completes))
 	for binding, boundary := range completes {
 		var b = d.bindings[binding]
 		if b.target.DeltaUpdates {
 			continue
-		} else if !d.truncateAfterBackfill {
+		} else if !d.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
-		if b.truncateSQL == "" {
+		if b.inferredDeletesSQL == "" {
 			var _, reason = b.target.PublishedAtColumn()
-			d.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, reason))
+			d.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
 			continue
 		}
-		d.truncations[binding] = boundary
+		d.inferredDeletes[binding] = boundary
 	}
 	return nil
 }
@@ -1010,9 +1021,9 @@ type commitGroup struct {
 	// first merged entry's; a multi-shard commit is unchecked anyway.
 	round    int
 	hasRound bool
-	// truncated is the number of rows the group's truncation deleted, once
-	// it has run.
-	truncated *int64
+	// inferredDeleted is the number of rows the group's inferred deletes
+	// deleted, once they have run.
+	inferredDeleted *int64
 }
 
 // commit runs the staged transactions of pending as one Redshift
@@ -1040,8 +1051,8 @@ func (d *transactor) commit(ctx context.Context, pending connectorState, legacyC
 			g.merged.DeleteFiles = append(g.merged.DeleteFiles, e.DeleteFiles...)
 			g.merged.MustMerge = g.merged.MustMerge || e.MustMerge
 			g.merged.Rows += e.Rows
-			if e.TruncateBefore != nil && (g.merged.TruncateBefore == nil || e.TruncateBefore.After(*g.merged.TruncateBefore)) {
-				g.merged.TruncateBefore = e.TruncateBefore
+			if e.InferredDeletesBefore != nil && (g.merged.InferredDeletesBefore == nil || e.InferredDeletesBefore.After(*g.merged.InferredDeletesBefore)) {
+				g.merged.InferredDeletesBefore = e.InferredDeletesBefore
 			}
 			if rk == d.rangeKey || !g.hasRound {
 				g.round, g.hasRound = e.Round, true
@@ -1053,7 +1064,7 @@ func (d *transactor) commit(ctx context.Context, pending connectorState, legacyC
 			}
 			tokensMap.add(b.target.StateKey, rk, e.ID)
 		}
-		if len(g.merged.StoreFiles) > 0 || len(g.merged.DeleteFiles) > 0 || g.merged.TruncateBefore != nil {
+		if len(g.merged.StoreFiles) > 0 || len(g.merged.DeleteFiles) > 0 || g.merged.InferredDeletesBefore != nil {
 			groups = append(groups, g)
 		}
 	}
@@ -1142,8 +1153,8 @@ func (d *transactor) commit(ctx context.Context, pending connectorState, legacyC
 		if g.merged.Rows > 0 {
 			stats = stats.WithStaged(g.merged.Rows)
 		}
-		if g.truncated != nil {
-			stats = stats.WithTruncated(*g.truncated)
+		if g.inferredDeleted != nil {
+			stats = stats.WithTruncated(*g.inferredDeleted)
 		}
 		d.be.ReportRowStats(g.round, g.binding.target.Path, stats)
 	}
@@ -1190,9 +1201,9 @@ func (d *transactor) applyStaged(ctx context.Context, conn *pgx.Conn, groups []*
 
 			if copySQL, err := d.copyFromS3(fmt.Sprintf("flow_temp_table_%d_deleted", b.target.Binding), g.deleteManifest, false); err != nil {
 				return nil, err
-			} else if _, err := txn.Exec(ctx, copySQL); err != nil {
+			} else if _, err := d.execTraced(ctx, txn, b.target.Binding, copySQL); err != nil {
 				return nil, handleCopyIntoErr(ctx, txn, d.dialect, d.cfg.Bucket, g.merged.DeleteFiles, b.target.Identifier, err)
-			} else if tag, err := txn.Exec(ctx, b.deleteQuerySQL); err != nil {
+			} else if tag, err := d.execTraced(ctx, txn, b.target.Binding, b.deleteQuerySQL); err != nil {
 				return nil, fmt.Errorf("deleting from table '%s': %w", b.target.Identifier, err)
 			} else {
 				affected[g] += tag.RowsAffected()
@@ -1217,11 +1228,11 @@ func (d *transactor) applyStaged(ctx context.Context, conn *pgx.Conn, groups []*
 
 			if copySQL, err := d.copyFromS3(fmt.Sprintf("flow_temp_table_%d", b.target.Binding), g.storeManifest, true); err != nil {
 				return nil, err
-			} else if _, err := txn.Exec(ctx, copySQL); err != nil {
+			} else if _, err := d.execTraced(ctx, txn, b.target.Binding, copySQL); err != nil {
 				return nil, handleCopyIntoErr(ctx, txn, d.dialect, d.cfg.Bucket, g.merged.StoreFiles, b.target.Identifier, err)
 			} else if n, err := lastCopyCount(ctx, txn); err != nil {
 				return nil, fmt.Errorf("reading rows staged for table '%s': %w", b.target.Identifier, err)
-			} else if _, err := txn.Exec(ctx, b.mergeIntoSQL); err != nil {
+			} else if _, err := d.execTraced(ctx, txn, b.target.Binding, b.mergeIntoSQL); err != nil {
 				return nil, fmt.Errorf("merging to table '%s': %w", b.target.Identifier, err)
 			} else {
 				// MERGE's command tag counts only the rows it inserted, so
@@ -1233,7 +1244,7 @@ func (d *transactor) applyStaged(ctx context.Context, conn *pgx.Conn, groups []*
 			// Can copy directly into the target table since all values are new.
 			if copySQL, err := d.copyFromS3(b.target.Identifier, g.storeManifest, true); err != nil {
 				return nil, err
-			} else if _, err := txn.Exec(ctx, copySQL); err != nil {
+			} else if _, err := d.execTraced(ctx, txn, b.target.Binding, copySQL); err != nil {
 				return nil, handleCopyIntoErr(ctx, txn, d.dialect, d.cfg.Bucket, g.merged.StoreFiles, b.target.Identifier, err)
 			} else if n, err := lastCopyCount(ctx, txn); err != nil {
 				return nil, fmt.Errorf("reading rows loaded into table '%s': %w", b.target.Identifier, err)
@@ -1242,24 +1253,24 @@ func (d *transactor) applyStaged(ctx context.Context, conn *pgx.Conn, groups []*
 			}
 		}
 
-		// The truncation runs after the stores, so that it keeps the rows
-		// they just wrote, which were published after the boundary.
-		if g.merged.TruncateBefore == nil {
+		// The inferred deletes run after the stores, so that they keep the
+		// rows the stores just wrote, which were published after the boundary.
+		if g.merged.InferredDeletesBefore == nil {
 			// Pass.
-		} else if b.truncateSQL == "" {
+		} else if b.inferredDeletesSQL == "" {
 			var _, reason = b.target.PublishedAtColumn()
-			return nil, fmt.Errorf("unable to apply truncation boundary %s for table %s: %w",
-				g.merged.TruncateBefore.Format(time.RFC3339), b.target.Identifier, reason)
-		} else if tag, err := txn.Exec(ctx, b.truncateSQL, *g.merged.TruncateBefore); err != nil {
-			return nil, fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err)
+			return nil, fmt.Errorf("unable to apply inferred deletes before %s to table %s: %w",
+				g.merged.InferredDeletesBefore.Format(time.RFC3339), b.target.Identifier, reason)
+		} else if tag, err := d.execTraced(ctx, txn, b.target.Binding, b.inferredDeletesSQL, *g.merged.InferredDeletesBefore); err != nil {
+			return nil, fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
 		} else {
 			var n = tag.RowsAffected()
-			g.truncated = &n
+			g.inferredDeleted = &n
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
-				"boundary": *g.merged.TruncateBefore,
+				"boundary": *g.merged.InferredDeletesBefore,
 				"deleted":  n,
-			}).Info("truncated rows published before the backfill")
+			}).Info("applied inferred deletes")
 		}
 
 		d.be.FinishedResourceCommit(b.target.Path)
@@ -1374,4 +1385,6 @@ func handleCopyIntoErr(ctx context.Context, txn pgx.Tx, dialect sql.Dialect, buc
 	}
 }
 
-func (d *transactor) Destroy() {}
+func (d *transactor) Destroy() {
+	d.profiler.Stop()
+}

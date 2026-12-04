@@ -12,12 +12,12 @@ import (
 	cerrors "github.com/estuary/connectors/go/connector-errors"
 	m "github.com/estuary/connectors/go/materialize"
 	networkTunnel "github.com/estuary/connectors/go/network-tunnel"
+	pb "github.com/estuary/flow/go/gazette/broker/protocol"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	"github.com/estuary/flow/go/protocols/fdb/tuple"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	log "github.com/sirupsen/logrus"
-	pb "go.gazette.dev/core/broker/protocol"
-	"go.gazette.dev/core/consumer/protocol"
 )
 
 // MaterializeCfg represents common configuration options for how a
@@ -49,8 +49,12 @@ type MaterializeCfg struct {
 
 	// MaxFieldLength is used to produce "forbidden" constraints on field names
 	// that are too long. If maxFieldLength is 0, no constraints are enforced.
-	// The length of a field name is in terms of characters, not bytes.
+	// The length of a field name is in terms of characters, not bytes, unless
+	// FieldLengthInBytes is set.
 	MaxFieldLength int
+	// FieldLengthInBytes measures field names against MaxFieldLength in UTF-8
+	// bytes rather than characters.
+	FieldLengthInBytes bool
 
 	// CaseInsensitiveFields indicates if fields that differ only in
 	// capitalization will conflict in the materialized resource. This value
@@ -405,11 +409,12 @@ func RunValidate[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT
 	}
 
 	validator := NewValidator(&constrainterAdapter[EC, FC, RC, MT]{m: materializer}, is, mCfg.MaxFieldLength, mCfg.CaseInsensitiveFields, parsedFlags)
+	validator.fieldLengthInBytes = mCfg.FieldLengthInBytes
 	var out []*pm.Response_Validated_Binding
 	for idx, b := range req.Bindings {
 		path := paths[idx]
 		delta := deltaUpdates[idx]
-		if constraints, err := validator.ValidateBinding(path, delta, b.Backfill, b.Collection, b.FieldConfigJsonMap, req.LastMaterialization); err != nil {
+		if constraints, err := validator.ValidateBinding(path, delta, b.Backfill, *req.BindingCollection(b), b.FieldConfigJsonMap, req.LastMaterialization); err != nil {
 			return nil, fmt.Errorf("validating binding: %w", err)
 		} else {
 			out = append(out, &pm.Response_Validated_Binding{
@@ -576,6 +581,7 @@ func RunApply[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT Ma
 	}
 
 	validator := NewValidator(&constrainterAdapter[EC, FC, RC, MT]{m: materializer}, is, mCfg.MaxFieldLength, mCfg.CaseInsensitiveFields, parsedFlags)
+	validator.fieldLengthInBytes = mCfg.FieldLengthInBytes
 	for _, bindingIdx := range updates.backfillBindings {
 		mapped, err := buildMappedBinding(endpointCfg, materializer, *req.Materialization, bindingIdx)
 		if err != nil {
@@ -597,13 +603,18 @@ func RunApply[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT Ma
 		// truncated rather than fully dropping and re-creating the table.
 		var doTruncate bool
 		thisBinding := req.Materialization.Bindings[bindingIdx]
+		thisCollection := req.Materialization.BindingCollection(thisBinding)
 		lastBinding := FindLastBinding(thisBinding.ResourcePath, req.LastMaterialization)
+		lastCollection := req.LastMaterialization.BindingCollection(lastBinding)
+		if lastCollection == nil {
+			return nil, fmt.Errorf("resolving last collection of binding %q", thisBinding.ResourcePath)
+		}
 		existing := is.GetResource(thisBinding.ResourcePath)
 		if _, err := validator.ValidateBinding(
 			thisBinding.ResourcePath,
 			thisBinding.DeltaUpdates,
 			lastBinding.Backfill, // validate against the last binding's backfill counter
-			thisBinding.Collection,
+			*thisCollection,
 			thisBinding.FieldSelection.FieldConfigJsonMap,
 			req.LastMaterialization,
 		); err == nil {
@@ -618,7 +629,7 @@ func RunApply[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT Ma
 
 			// A changed collection key requires re-creating the resource,
 			// unless the endpoint doesn't enforce keys.
-			if !mCfg.KeyChangeInPlace && !slices.Equal(lastBinding.Collection.Key, thisBinding.Collection.Key) {
+			if !mCfg.KeyChangeInPlace && !slices.Equal(lastCollection.Key, thisCollection.Key) {
 				doTruncate = false
 			}
 
@@ -649,7 +660,7 @@ func RunApply[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT Ma
 			}
 
 			// A resource may be truncated, but require other updates as well.
-			upd, err := computeBindingUpdate(is, existing, lastBinding, thisBinding)
+			upd, err := computeBindingUpdate(is, existing, lastBinding, thisBinding, thisCollection)
 			if err != nil {
 				return nil, err
 			}
@@ -988,6 +999,12 @@ func buildMappedBinding[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, 
 	idx int,
 ) (*MappedBinding[EC, RC, MT], error) {
 	binding := *spec.Bindings[idx]
+	resolved := spec.BindingCollection(spec.Bindings[idx])
+	if resolved == nil {
+		return nil, fmt.Errorf("resolving collection of binding %d", idx)
+	}
+	binding.Collection = *resolved
+	binding.CollectionIndex = 0
 
 	var resCfg RC
 	if err := UnmarshalStrict(binding.ResourceConfigJson, &resCfg); err != nil {

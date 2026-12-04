@@ -20,31 +20,31 @@ func TestFlushFeatureFlags(t *testing.T) {
 		want  map[int]time.Time
 	}{
 		{flags: "", want: map[int]time.Time{0: boundary}},
-		{flags: "no_truncate_after_backfill", want: map[int]time.Time{}},
+		{flags: "no_inferred_deletes", want: map[int]time.Time{}},
 		{flags: "retain_existing_data_on_backfill", want: map[int]time.Time{}},
 	} {
 		t.Run(tc.flags, func(t *testing.T) {
 			var flags = common.ResolveFlags(tc.flags, featureFlagDefaults, common.CreatedAt{})
 			var d = &transactor{
-				bindings:              []*binding{{target: sql.Table{}, truncateSQL: "DELETE"}},
-				truncateAfterBackfill: sql.TruncateAfterBackfill(flags),
+				bindings:               []*binding{{target: sql.Table{}, inferredDeletesSQL: "DELETE"}},
+				inferredDeletesEnabled: sql.InferredDeletesEnabled(flags),
 			}
 			require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: boundary}))
-			require.Equal(t, tc.want, d.truncations)
+			require.Equal(t, tc.want, d.inferredDeletes)
 		})
 	}
 }
 
 func TestFlushDeltaUpdatesExempt(t *testing.T) {
 	var d = &transactor{
-		bindings:              []*binding{{target: sql.Table{TableShape: sql.TableShape{DeltaUpdates: true}}, truncateSQL: "DELETE"}},
-		truncateAfterBackfill: true,
+		bindings:               []*binding{{target: sql.Table{TableShape: sql.TableShape{DeltaUpdates: true}}, inferredDeletesSQL: "DELETE"}},
+		inferredDeletesEnabled: true,
 	}
 	require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: time.Now()}))
-	require.Equal(t, map[int]time.Time{}, d.truncations)
+	require.Equal(t, map[int]time.Time{}, d.inferredDeletes)
 }
 
-func TestCheckpointCarriesTruncation(t *testing.T) {
+func TestCheckpointCarriesInferredDeletes(t *testing.T) {
 	var boundary = time.Date(2026, 9, 29, 0, 0, 0, 100, time.UTC)
 	var newBinding = func(stateKey string) *binding {
 		var b = &binding{target: sql.Table{StateKey: stateKey, Identifier: stateKey}}
@@ -53,22 +53,22 @@ func TestCheckpointCarriesTruncation(t *testing.T) {
 		return b
 	}
 	var d = &transactor{
-		bindings:    []*binding{newBinding("truncated"), newBinding("untouched")},
-		cp:          make(checkpoint),
-		truncations: map[int]time.Time{0: boundary},
+		bindings:        []*binding{newBinding("deleted"), newBinding("untouched")},
+		cp:              make(checkpoint),
+		inferredDeletes: map[int]time.Time{0: boundary},
 	}
 
 	cpJSON, err := d.buildDriverCheckpoint(t.Context(), nil, 7)
 	require.NoError(t, err)
-	require.Nil(t, d.truncations)
+	require.Nil(t, d.inferredDeletes)
 
 	// A binding that stored nothing still gets an item carrying the boundary,
 	// and an item without one stays readable by builds that predate it.
 	var got map[string]map[string]any
 	require.NoError(t, json.Unmarshal(cpJSON, &got))
 	require.Equal(t, map[string]map[string]any{
-		"truncated": {
-			"Table": "truncated", "Query": "", "StagedDir": "", "StreamBlobs": nil,
+		"deleted": {
+			"Table": "deleted", "Query": "", "StagedDir": "", "StreamBlobs": nil,
 			"PipeName": "", "PipeFiles": nil, "Version": "", "EncryptionKey": "",
 			"Round": float64(7), "Rows": float64(0),
 			"TruncateBefore": "2026-09-29T00:00:00.0000001Z",

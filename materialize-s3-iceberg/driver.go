@@ -496,7 +496,7 @@ func (driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Respo
 	var validator = boilerplate.NewValidator(constrainter{materializer: materializer}, is, materializeCfg.MaxFieldLength, materializeCfg.CaseInsensitiveFields, featureFlags)
 	var out = make([]*pm.Response_Validated_Binding, 0, len(req.Bindings))
 	for idx, b := range req.Bindings {
-		constraints, err := validator.ValidateBinding(paths[idx], deltaUpdates[idx], b.Backfill, b.Collection, b.FieldConfigJsonMap, req.LastMaterialization)
+		constraints, err := validator.ValidateBinding(paths[idx], deltaUpdates[idx], b.Backfill, *req.BindingCollection(b), b.FieldConfigJsonMap, req.LastMaterialization)
 		if err != nil {
 			return nil, fmt.Errorf("validating binding: %w", err)
 		}
@@ -952,7 +952,7 @@ func (d *materialization) CreateNamespace(ctx context.Context, ns string) (strin
 }
 
 func (d *materialization) CreateResource(ctx context.Context, res boilerplate.MappedBinding[config, resource, mappedType]) (string, boilerplate.ActionApplyFn, error) {
-	return d.catalog.CreateResource(ctx, &res.MaterializationSpec_Binding, res.Config)
+	return d.catalog.CreateResource(ctx, &res.MaterializationSpec_Binding, res.Collection, res.Config)
 }
 
 func (d *materialization) DeleteResource(ctx context.Context, resourcePath []string) (string, boilerplate.ActionApplyFn, error) {

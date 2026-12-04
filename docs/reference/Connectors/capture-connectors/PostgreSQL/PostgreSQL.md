@@ -54,11 +54,11 @@ You'll need a PostgreSQL database setup with the following:
 - [Logical replication enabled](https://www.postgresql.org/docs/current/runtime-config-wal.html) — `wal_level=logical`
 - [User role](https://www.postgresql.org/docs/current/sql-createrole.html) with `REPLICATION` attribute
 - A [replication slot](https://www.postgresql.org/docs/current/warm-standby.html#STREAMING-REPLICATION-SLOTS). This represents a “cursor” into the PostgreSQL write-ahead log from which change events can be read.
-  - Optional; if none exist, one will be created by the connector.
+  - Optional; if none exists, the connector creates one. Whenever the capture starts without a saved position (on its first run, or after a full backfill), the connector drops and recreates the slot, including one you created yourself. To create and manage the slot yourself, set the `no_create_replication_slot` [feature flag](/guides/advanced-usage/feature-flags).
   - If you wish to run multiple captures from the same database, each must have its own slot.
     You can create these slots yourself, or by specifying a name other than the default in the advanced [configuration](#configuration).
 - A [publication](https://www.postgresql.org/docs/current/sql-createpublication.html). This represents the set of tables for which change events will be reported.
-  - In more restricted setups, this must be created manually, but can be created automatically if the connector has suitable permissions.
+  - This must be created manually; the connector doesn't create it.
 - A watermarks table. The watermarks table is a small “scratch space” to which the connector occasionally writes a small amount of data to ensure accuracy when backfilling preexisting table contents.
   - In more restricted setups, this must be created manually, but can be created automatically if the connector has suitable permissions.
   - **For read-only environments**, the capture can operate in read-only mode which does not require a watermarks table. See [Read-Only Captures](#read-only-captures) for details.
@@ -394,6 +394,71 @@ However, due to the event-driven nature of certain tasks in Estuary, it's still 
 - When you materialize the captured data to another system using a connector that requires [delta updates](/concepts/materialization/#delta-updates)
 - When you perform a [derivation](/concepts/derivations.md) that uses TOASTed values
 
+## Restricting which data the connector reads
+
+To keep specific columns, such as sensitive fields, out of a capture, use [redaction](/features/redaction/) rather than database-side column grants. If a value must never leave the source database, capture a table that contains only the permitted columns. See [Keeping a column out of a capture](#keeping-a-column-out-of-a-capture).
+
+The rest of this section explains why the database-side controls customers reach for first, such as row-level security and column-level privileges, do not cover the whole capture.
+
+The connector reads data by two different mechanisms, and database-side access controls do not apply to both of them equally:
+
+- **Backfill**, the initial scan of an existing table, runs an ordinary `SELECT *` query as the capture user.
+- **Replication**, the ongoing stream of changes, decodes PostgreSQL's write-ahead log (WAL) through a publication.
+
+Any control you apply at the database must account for both.
+
+### Row-level security does not restrict replication
+
+[Row-level security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html) (RLS) policies apply to the backfill query, but **they do not restrict the change events the connector receives through logical replication.** A policy that hides rows from the capture user during backfill will not stop those same rows from being streamed once replication begins.
+
+:::warning
+Do not rely on RLS alone to keep rows out of a capture. The capture will succeed, and the restricted rows will still arrive through replication.
+:::
+
+This holds even when the capture user is not the table owner and holds neither `SUPERUSER` nor `BYPASSRLS`. There is no RLS evaluation on the sending side of PostgreSQL logical replication.
+
+To restrict rows at the database, use **both** mechanisms together:
+
+- An RLS policy, which constrains the backfill.
+- A publication [row filter](https://www.postgresql.org/docs/current/logical-replication-row-filter.html), which constrains replication.
+
+```sql
+ALTER PUBLICATION flow_publication ADD TABLE public.orders WHERE (region = 'EU');
+```
+
+A row filter used with `UPDATE` or `DELETE` may only reference columns covered by the table's [replica identity](https://www.postgresql.org/docs/current/sql-altertable.html#SQL-ALTERTABLE-REPLICA-IDENTITY).
+
+Publication row filters require PostgreSQL 15 or later. On earlier versions there is no way to restrict which rows reach replication, so rows must be separated on the database side instead, for example by capturing a table that contains only the permitted rows.
+
+If RLS is already enabled on a table you capture, note that a policy which admits no rows to the capture user produces an empty or partial backfill with no error. Compare `SELECT count(*)` as the table owner and as the capture user to confirm what the connector can see.
+
+### Column-level privileges are not supported
+
+The backfill query is `SELECT *`, so the capture user needs table-level `SELECT` on every captured table. Granting `SELECT` on a subset of columns instead does not narrow the capture; it fails outright:
+
+```
+ERROR:  permission denied for table customers
+```
+
+Use table-level grants, as shown in the [setup instructions](#setup):
+
+```sql
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO flow_capture;
+```
+
+### Keeping a column out of a capture
+
+A publication [column list](https://www.postgresql.org/docs/current/logical-replication-col-lists.html) (PostgreSQL 15 and later) limits which columns are sent through replication, but it has no effect on the backfill, which still reads every column. PostgreSQL also states that column lists should not be relied on as a security control.
+
+To remove a sensitive field from a capture, use one of the following:
+
+- [Redaction](/features/redaction/) with the `block` strategy, which removes the value in the Estuary runtime before any document is written to disk. This is the recommended option in most cases.
+- A database-side table containing only the permitted columns, captured in place of the base table. Use this when the value must never leave the source database. The connector discovers ordinary and partitioned tables only, so a view cannot be captured.
+
+:::info
+Redaction applies only to documents captured after the rule is in place. Ensure any fields you redact are also redacted under `_meta/before`. See [Redacting CDC before-images](/features/redaction/#redacting-cdc-before-images).
+:::
+
 ## Configuration
 
 You configure connectors either in the Estuary dashboard, or by directly editing the catalog specification file.
@@ -466,6 +531,7 @@ these filters exclude will be deactivated the next time discovery runs.
 | `/discoveryFilters/exclude_schemas` | Exclude Schemas | Tables in the listed schemas are excluded from discovery. | string array | |
 | `/discoveryFilters/table_patterns` | Table Patterns | If specified, only tables matching at least one of these glob patterns are discovered. A pattern containing a `.` matches against the qualified `schema.table` name. A pattern without a `.` matches the unqualified table name in any schema. Use `*` or `?` as wildcards. | string array | |
 | `/discoveryFilters/discover_unpublished_tables` | Discover Unpublished Tables | When set, the capture discovers all tables, including those not currently in the publication. Combined as a union with the equivalent setting under Advanced Options. | boolean | |
+| `/discoveryFilters/rules` | Discovery Rules | [Ordered rules](../sql-discovery-rules.md) that include or exclude tables or set their destination collections. | array of objects | |
 
 ##### Advanced options
 

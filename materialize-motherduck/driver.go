@@ -14,13 +14,13 @@ import (
 	"github.com/estuary/connectors/go/writer"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	sql "github.com/estuary/connectors/materialize-sql"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/google/uuid"
 	"github.com/klauspost/compress/gzip"
 	"github.com/segmentio/encoding/json"
 	log "github.com/sirupsen/logrus"
-	"go.gazette.dev/core/consumer/protocol"
 )
 
 func NewDriver() *sql.Driver[config, tableConfig] {
@@ -76,13 +76,14 @@ type transactor struct {
 	bindings   []*binding
 	be         *m.BindingEvents
 	templates  *templates
+	profiler   *boilerplate.QueryProfiler
 
-	// truncateAfterBackfill permits deleting the rows published before a
+	// inferredDeletesEnabled permits deleting the rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a completed
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a completed
 	// backfill, for deletion in this transaction's commit.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 }
 
 var _ m.Transactor = (*transactor)(nil)
@@ -134,7 +135,7 @@ func newTransactor(
 		storeFiles: boilerplate.NewStagedFiles(stagedFileClient{}, bucket, writer.DefaultJsonFileSizeLimit, bucketPath, true, false),
 		templates:  renderTemplates(ep.Dialect),
 
-		truncateAfterBackfill: sql.TruncateAfterBackfill(featureFlags),
+		inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
 	}
 
 	for idx, target := range bindings {
@@ -148,13 +149,10 @@ func newTransactor(
 		if cfg.Advanced.NoFlowDocument {
 			b.nullFieldsToStrip = target.NullablePropertiesToStrip()
 		}
-		if col, err := target.PublishedAtColumn(); err != nil {
-			b.truncateReason = err
-		} else {
-			b.truncateReason = addTruncation(b, col, is)
-		}
+		b.inferredDeletesSQL, b.inferredDeletesReason = setupInferredDeletes(target, is, cfg.HardDelete)
 		t.bindings = append(t.bindings, b)
 	}
+	t.profiler = newQueryProfiler(db, ep.Dialect.Literal(cfg.Database), t.bindings)
 
 	return t, nil
 }
@@ -170,53 +168,69 @@ type binding struct {
 	loadMergeBounds  *sql.MergeBoundsBuilder
 	storeMergeBounds *sql.MergeBoundsBuilder
 
-	// truncateSQL deletes the rows published before a boundary. It is empty
-	// when truncateReason states why the table cannot be truncated.
-	truncateSQL    string
-	truncateReason error
+	// inferredDeletesSQL deletes the rows published before a boundary, or with
+	// soft deletes marks them deleted. It is empty when inferredDeletesReason
+	// states why inferred deletes cannot be applied to the table.
+	inferredDeletesSQL    string
+	inferredDeletesReason error
 }
 
-// addTruncation prepares b to delete the rows whose col is earlier than a
-// boundary. It returns why b cannot be truncated, as a clause suited for an
-// operator.
-func addTruncation(b *binding, col *sql.Column, is *boilerplate.InfoSchema) error {
-	var res = is.GetResource(b.target.Path)
-	if res == nil {
-		return fmt.Errorf("table %s was not found in the database", b.target.Identifier)
+// setupInferredDeletes returns the statement that removes the rows of target
+// published before the boundary bound as ?: deleting them, or with soft
+// deletes setting their _meta/op to 'd'. Rows already marked 'd' are left
+// alone, so they aren't rewritten or counted again by later backfills. If
+// target can't apply inferred deletes, it returns the reason instead, as a
+// clause suited for an operator.
+func setupInferredDeletes(target sql.Table, is *boilerplate.InfoSchema, hardDelete bool) (string, error) {
+	published, err := target.PublishedAtColumn()
+	if err != nil {
+		return "", err
 	}
-	var existing = res.GetField(col.Field)
+	var res = is.GetResource(target.Path)
+	if res == nil {
+		return "", fmt.Errorf("table %s was not found in the database", target.Identifier)
+	}
+	var existing = res.GetField(published.Field)
 	if existing == nil {
-		return fmt.Errorf("column %s was not found in the table", col.Identifier)
+		return "", fmt.Errorf("column %s was not found in the table", published.Identifier)
 	} else if !strings.EqualFold(existing.Type, "timestamp with time zone") {
-		return fmt.Errorf("column %s is not a TIMESTAMP WITH TIME ZONE", col.Identifier)
+		return "", fmt.Errorf("column %s is not a TIMESTAMP WITH TIME ZONE", published.Identifier)
 	}
 
-	// Stored values reach col by a cast of their RFC3339 string to TIMESTAMP
-	// WITH TIME ZONE, so the boundary takes the same cast.
-	b.truncateSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < CAST(? AS TIMESTAMP WITH TIME ZONE);", b.target.Identifier, col.Identifier)
-	return nil
+	// Stored values reach the column by a cast of their RFC3339 string to
+	// TIMESTAMP WITH TIME ZONE, so the boundary takes the same cast.
+	var where = fmt.Sprintf("%s < CAST(? AS TIMESTAMP WITH TIME ZONE)", published.Identifier)
+	if hardDelete {
+		return fmt.Sprintf("DELETE FROM %s WHERE %s;", target.Identifier, where), nil
+	}
+	op, err := target.MetaOpColumn()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s AND %s IS DISTINCT FROM 'd';",
+		target.Identifier, op.Identifier, where, op.Identifier), nil
 }
 
 func (t *transactor) UnmarshalState(state json.RawMessage) error { return nil }
 
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.truncations = make(map[int]time.Time, len(completes))
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
 	for binding, boundary := range completes {
 		var b = t.bindings[binding]
 		if b.target.DeltaUpdates {
 			continue
-		} else if !t.truncateAfterBackfill {
+		} else if !t.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
-		if b.truncateSQL == "" {
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, b.truncateReason))
+		if b.inferredDeletesSQL == "" {
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, b.inferredDeletesReason))
 			continue
 		}
-		t.truncations[binding] = boundary
+		t.inferredDeletes[binding] = boundary
 	}
 	return nil
 }
@@ -225,11 +239,13 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 	return nil, nil
 }
 
-func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) error) error {
+func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) error) (returnErr error) {
 	var ctx = it.Context()
 
+	var profile = d.profiler.NewProfile()
 	for it.Next() {
 		b := d.bindings[it.Binding]
+		profile.AddKeys(it.Binding, 1)
 
 		if converted, err := b.target.ConvertKey(it.Key); err != nil {
 			return fmt.Errorf("converting Load key: %w", err)
@@ -260,9 +276,11 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 				loadTemplate = d.templates.loadQueryNoFlowDocument
 			}
 
+			var bounds = b.loadMergeBounds.Build()
+			profile.SetBounds(idx, bounds)
 			if err := loadTemplate.Execute(&loadQuery, &queryParams{
 				Table:  b.target,
-				Bounds: b.loadMergeBounds.Build(),
+				Bounds: bounds,
 				Files:  uris,
 			}); err != nil {
 				return fmt.Errorf("rendering load query: %w", err)
@@ -304,8 +322,11 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	// timeout.
 	queryCtx, cancel := context.WithTimeout(ctx, 4*time.Hour)
 	defer cancel()
+	var _, trace = profile.TraceAll(queryCtx, "load")
+	defer func() { trace.Finish(returnErr) }()
 	rows, err := d.conn.QueryContext(queryCtx, fmt.Sprintf("COPY (%s) to '%s';", loadAllSql, loadResURI))
 	if err != nil {
+		setQueryID(ctx, d.conn, trace)
 		return fmt.Errorf("querying Load documents: %w", err)
 	}
 	defer rows.Close()
@@ -320,6 +341,8 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	if err = rows.Err(); err != nil {
 		return fmt.Errorf("querying Loads: %w", err)
 	}
+	trace.Executed()
+	setQueryID(ctx, d.conn, trace)
 
 	// Now read these results back from the s3 file.
 	//
@@ -351,6 +374,7 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 			return fmt.Errorf("scanning loaded document from file: %w", err)
 		}
 		loadDoc := doc.Doc
+		trace.AddDocument(len(loadDoc))
 		if b := d.bindings[doc.Binding]; len(b.nullFieldsToStrip) > 0 {
 			var err error
 			if loadDoc, err = sql.StripNullFields(loadDoc, b.nullFieldsToStrip); err != nil {
@@ -409,7 +433,7 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 	}
 
 	round := it.Round
-	var truncations = d.truncations
+	var inferredDeletes = d.inferredDeletes
 
 	return func(ctx context.Context, runtimeCheckpoint *protocol.Checkpoint) (*pf.ConnectorState, m.OpFuture) {
 		var err error
@@ -422,7 +446,7 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 			return nil, m.FinishedOperation(fmt.Errorf("evaluating fence template: %w", err))
 		}
 
-		if err := d.commit(ctx, fenceUpdate.String(), round, truncations); err != nil {
+		if err := d.commit(ctx, fenceUpdate.String(), round, inferredDeletes); err != nil {
 			return nil, m.FinishedOperation(err)
 		}
 
@@ -431,6 +455,7 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 }
 
 type bindingCommit struct {
+	binding int
 	path    []string
 	queries []string
 	// expectedInserts is the number of rows we expect the final query
@@ -438,26 +463,27 @@ type bindingCommit struct {
 	// row drops in the read_json → INSERT pipeline.
 	expectedInserts int
 	updates         int64
-	// truncateSQL, when set, follows the queries and deletes the rows
-	// published before truncateBefore.
-	truncateSQL    string
-	truncateBefore string
+	// inferredDeletesSQL, when set, follows the queries and deletes the rows
+	// published before inferredDeletesBefore.
+	inferredDeletesSQL    string
+	inferredDeletesBefore string
 }
 
-func (d *transactor) commit(ctx context.Context, fenceUpdate string, round int, truncations map[int]time.Time) error {
+func (d *transactor) commit(ctx context.Context, fenceUpdate string, round int, inferredDeletes map[int]time.Time) error {
 	defer d.storeFiles.CleanupCurrentTransaction(ctx)
 
+	var profile = d.profiler.NewProfile()
 	var commits []bindingCommit
 	for idx, b := range d.bindings {
-		var commit = bindingCommit{path: b.target.Path}
-		if boundary, ok := truncations[idx]; ok {
+		var commit = bindingCommit{binding: idx, path: b.target.Path}
+		if boundary, ok := inferredDeletes[idx]; ok {
 			// The boundary is floored to microsecond precision to match
 			// DuckDB type TIMESTAMP WITH TIME ZONE.
-			commit.truncateSQL = b.truncateSQL
-			commit.truncateBefore = boundary.Truncate(time.Microsecond).UTC().Format(time.RFC3339Nano)
+			commit.inferredDeletesSQL = b.inferredDeletesSQL
+			commit.inferredDeletesBefore = boundary.Truncate(time.Microsecond).UTC().Format(time.RFC3339Nano)
 		}
 		if !d.storeFiles.Started(idx) {
-			if commit.truncateSQL != "" {
+			if commit.inferredDeletesSQL != "" {
 				commits = append(commits, commit)
 			}
 			continue
@@ -469,9 +495,11 @@ func (d *transactor) commit(ctx context.Context, fenceUpdate string, round int, 
 		}
 
 		var queries []string
-		params := &queryParams{Table: b.target, Files: uris, Bounds: b.storeMergeBounds.Build()}
+		var bounds = b.storeMergeBounds.Build()
+		params := &queryParams{Table: b.target, Files: uris, Bounds: bounds}
 
 		if b.mustMerge {
+			profile.SetBounds(idx, bounds)
 			// In-place updates are accomplished by deleting the
 			// existing row and inserting the updated row.
 			var storeDeleteQuery strings.Builder
@@ -497,7 +525,7 @@ func (d *transactor) commit(ctx context.Context, fenceUpdate string, round int, 
 	}
 
 	if err := commitRetry.Do(ctx, "store commit", func(ctx context.Context) error {
-		return d.commitBindings(ctx, commits, fenceUpdate, round)
+		return d.commitBindings(ctx, profile, commits, fenceUpdate, round)
 	}); err != nil {
 		return err
 	}
@@ -509,7 +537,7 @@ func (d *transactor) commit(ctx context.Context, fenceUpdate string, round int, 
 	return nil
 }
 
-func (d *transactor) commitBindings(ctx context.Context, bindings []bindingCommit, fenceUpdate string, round int) error {
+func (d *transactor) commitBindings(ctx context.Context, profile *boilerplate.QueryProfile, bindings []bindingCommit, fenceUpdate string, round int) error {
 	// TODO(whb): Motherduck has occasional issues where queries hang forever,
 	// never completing but also never erroring out. A 4 hour timeout is quite
 	// generous but should allow the connector to restart rather than getting
@@ -528,11 +556,11 @@ func (d *transactor) commitBindings(ctx context.Context, bindings []bindingCommi
 	// Target rows affected per binding, reported only once the transaction
 	// commits so that a retried attempt is not counted twice.
 	affected := make([]int64, len(bindings))
-	truncated := make([]int64, len(bindings))
+	inferredDeleted := make([]int64, len(bindings))
 	for idx, b := range bindings {
 		d.be.StartedResourceCommit(b.path)
 		for i, query := range b.queries {
-			res, err := txn.ExecContext(txnCtx, query)
+			res, err := execTraced(txnCtx, txn, profile, b.binding, query)
 			if err != nil {
 				return fmt.Errorf("executing store query for %s: %w", b.path, err)
 			}
@@ -556,13 +584,13 @@ func (d *transactor) commitBindings(ctx context.Context, bindings []bindingCommi
 			}
 		}
 
-		// The truncation follows the binding's stores, so it removes only the
-		// rows they did not rewrite.
-		if b.truncateSQL != "" {
-			if res, err := txn.ExecContext(txnCtx, b.truncateSQL, b.truncateBefore); err != nil {
-				return fmt.Errorf("truncating %s after backfill: %w", b.path, err)
-			} else if truncated[idx], err = res.RowsAffected(); err != nil {
-				return fmt.Errorf("truncating %s after backfill (rows affected): %w", b.path, err)
+		// The inferred deletes follow the binding's stores, so they remove only
+		// the rows the stores did not rewrite.
+		if b.inferredDeletesSQL != "" {
+			if res, err := execTraced(txnCtx, txn, d.profiler.NewProfile(), b.binding, b.inferredDeletesSQL, b.inferredDeletesBefore); err != nil {
+				return fmt.Errorf("applying inferred deletes to %s: %w", b.path, err)
+			} else if inferredDeleted[idx], err = res.RowsAffected(); err != nil {
+				return fmt.Errorf("applying inferred deletes to %s (rows affected): %w", b.path, err)
 			}
 		}
 		d.be.FinishedResourceCommit(b.path)
@@ -574,7 +602,7 @@ func (d *transactor) commitBindings(ctx context.Context, bindings []bindingCommi
 		return fmt.Errorf("getting fence update rows affected: %w", err)
 	} else if rows != 1 {
 		return fmt.Errorf("this instance was fenced off by another")
-	} else if err := txn.Commit(); err != nil {
+	} else if err := commitTraced(txnCtx, txn, d.profiler); err != nil {
 		return fmt.Errorf("committing store transaction: %w", &commitError{err})
 	}
 
@@ -582,13 +610,12 @@ func (d *transactor) commitBindings(ctx context.Context, bindings []bindingCommi
 		// An update is a DELETE of the old row plus an INSERT of the new one,
 		// so it counts twice; subtract it once so the total counts documents.
 		var stats = m.TotalRowStats(affected[idx] - b.updates)
-		if b.truncateSQL != "" {
-			stats = stats.WithTruncated(truncated[idx])
-			log.WithFields(log.Fields{
-				"table":   b.path,
-				"before":  b.truncateBefore,
-				"deleted": truncated[idx],
-			}).Info("truncated rows published before the backfill")
+		if b.inferredDeletesSQL != "" {
+			stats = stats.WithTruncated(inferredDeleted[idx])
+			boilerplate.LogInferredDeletes(map[string]any{
+				"table":  b.path,
+				"before": b.inferredDeletesBefore,
+			}, inferredDeleted[idx], d.cfg.HardDelete)
 		}
 		d.be.ReportRowStats(round, b.path, stats)
 	}
@@ -596,4 +623,6 @@ func (d *transactor) commitBindings(ctx context.Context, bindings []bindingCommi
 	return nil
 }
 
-func (d *transactor) Destroy() {}
+func (d *transactor) Destroy() {
+	d.profiler.Stop()
+}

@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
+	pc "github.com/estuary/flow/go/gazette/consumer/protocol"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/gogo/protobuf/types"
 	log "github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
-	pc "go.gazette.dev/core/consumer/protocol"
 )
 
 func TestStateKeyFilter(t *testing.T) {

@@ -33,7 +33,7 @@ var featureFlagDefaults = map[string]common.FlagDefault{
 	"datetime_keys_as_string":          common.FlagEnabled,
 	"retain_existing_data_on_backfill": common.FlagDisabled,
 	"native_binary_column_type":        common.FlagEnabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
 // snowflakeTimestampType specifies how timestamp columns should be handled in Snowflake.
@@ -139,6 +139,8 @@ func (c config) toURI(includeSchema bool, materializationName string) (string, e
 	// bumps that up quite a bit, to continue attempting retryable errors for
 	// about 10 minutes before crashing.
 	queryParams.Add("maxRetryCount", "35")
+	// A login gives up after loginTimeout seconds. The driver's default is 5 minutes.
+	queryParams.Add("loginTimeout", "60")
 	// jwtClientTimeout controls the HTTP client timeout in seconds for each
 	// attempt to authenticate when using the JWT authentication.  The default
 	// values is 10s.

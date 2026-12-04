@@ -1,5 +1,34 @@
 # materialize-snowflake
 
+## 2026-12-07
+
+### Added
+- Support for materialization specs that list each source collection once and refer to it from each binding.
+
+## 2026-12-02
+
+### Added
+- The first slow query of each table in a run also logs, on its query profile
+  line, the table's rows, size, clustering key and micro-partition overlap on
+  its key columns, and the warehouse's size, type, cluster counts and scaling
+  policy.
+
+### Fixed
+- The partition counts logged with a slow merge query no longer count the
+  table's partitions twice. A merge that scanned every partition of a table
+  could be logged as scanning half of them.
+
+## 2026-12-01
+
+### Changed
+- Logging in to Snowflake now gives up after a minute instead of 5, so an
+  unreachable account is reported sooner.
+
+## 2026-11-30
+
+### Changed
+- The `truncate_after_backfill` feature flag is now named `inferred_deletes`.
+
 ## 2026-11-23
 
 ### Fixed

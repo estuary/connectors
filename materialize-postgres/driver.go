@@ -22,12 +22,12 @@ import (
 	schemagen "github.com/estuary/connectors/go/schema-gen"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	sql "github.com/estuary/connectors/materialize-sql"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/invopop/jsonschema"
 	"github.com/jackc/pgx/v5"
 	log "github.com/sirupsen/logrus"
-	"go.gazette.dev/core/consumer/protocol"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
@@ -56,7 +56,7 @@ var featureFlagDefaults = map[string]common.FlagDefault{
 	"native_binary_column_type":        common.FlagEnabled,
 	"enum":                             common.FlagEnabled,
 	"jsonb":                            common.FlagEnabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
 func ctxWithQueryTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -354,6 +354,7 @@ type transactor struct {
 	load struct {
 		conn     *pgx.Conn
 		unionSQL string
+		tableSQL []string // Creates each binding's temporary table.
 	}
 	// Variables exclusively used by Store.
 	store struct {
@@ -362,12 +363,12 @@ type transactor struct {
 	}
 	bindings []*binding
 	be       *m.BindingEvents
-	// truncateAfterBackfill permits deleting the rows published before a
+	// inferredDeletesEnabled permits deleting the rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a completed
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a completed
 	// backfill, for deletion in this transaction's commit.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 }
 
 func newTransactor(
@@ -391,10 +392,10 @@ func newTransactor(
 	templates := renderTemplates(ep.Dialect)
 
 	var d = &transactor{
-		cfg:                   cfg,
-		templates:             templates,
-		be:                    be,
-		truncateAfterBackfill: sql.TruncateAfterBackfill(featureFlags),
+		cfg:                    cfg,
+		templates:              templates,
+		be:                     be,
+		inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
 	}
 	d.store.fence = fence
 
@@ -443,7 +444,11 @@ type binding struct {
 	storeInsertSQL    string
 	deleteQuerySQL    string
 	loadQuerySQL      string
-	truncateSQL       string
+	// inferredDeletesSQL deletes the rows published before a boundary, or with
+	// soft deletes marks them deleted. It is empty when inferredDeletesReason
+	// says why the binding can't apply inferred deletes.
+	inferredDeletesSQL    string
+	inferredDeletesReason error
 }
 
 func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boilerplate.InfoSchema) error {
@@ -477,9 +482,7 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boile
 		}
 	}
 
-	if col, err := target.PublishedAtColumn(); err == nil {
-		b.truncateSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < $1;", target.Identifier, col.Identifier)
-	}
+	b.inferredDeletesSQL, b.inferredDeletesReason = setupInferredDeletes(target, t.cfg.HardDelete)
 
 	t.bindings = append(t.bindings, b)
 
@@ -499,8 +502,34 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boile
 	} else if _, err := t.load.conn.Exec(ctx, w.String()); err != nil {
 		return fmt.Errorf("Exec(%s): %w", w.String(), err)
 	}
+	t.load.tableSQL = append(t.load.tableSQL, w.String())
 
 	return nil
+}
+
+// setupInferredDeletes returns the statement that removes the rows of target
+// published before the boundary bound as $1: deleting them, or with soft
+// deletes setting their _meta/op to 'd'. Rows already marked 'd' are left
+// alone, so they aren't rewritten or counted again by later backfills. If
+// target can't apply inferred deletes, it returns the reason instead.
+func setupInferredDeletes(target sql.Table, hardDelete bool) (string, error) {
+	published, err := target.PublishedAtColumn()
+	if err != nil {
+		return "", err
+	}
+	// With castToString the column holds text.
+	if published.BareDDL != timestampDDL {
+		return "", fmt.Errorf("column %s is not a %s", published.Identifier, timestampDDL)
+	}
+	if hardDelete {
+		return fmt.Sprintf("DELETE FROM %s WHERE %s < $1;", target.Identifier, published.Identifier), nil
+	}
+	op, err := target.MetaOpColumn()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s < $1 AND %s IS DISTINCT FROM 'd';",
+		target.Identifier, op.Identifier, published.Identifier, op.Identifier), nil
 }
 
 func (t *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSpec, _ pf.RangeSpec) (m.RuntimeCheckpoint, error) {
@@ -510,24 +539,23 @@ func (t *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSp
 func (t *transactor) UnmarshalState(state json.RawMessage) error { return nil }
 
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.truncations = make(map[int]time.Time, len(completes))
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
 	for binding, boundary := range completes {
 		var b = t.bindings[binding]
 		if b.target.DeltaUpdates {
 			continue
-		} else if !t.truncateAfterBackfill {
+		} else if !t.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
-		if b.truncateSQL == "" {
-			var _, reason = b.target.PublishedAtColumn()
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, reason))
+		if b.inferredDeletesSQL == "" {
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, b.inferredDeletesReason))
 			continue
 		}
-		t.truncations[binding] = boundary
+		t.inferredDeletes[binding] = boundary
 	}
 	return nil
 }
@@ -548,6 +576,9 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		if txn == nil {
 			// Use a read-only "load" transaction, which will automatically
 			// truncate the temporary key staging tables on commit.
+			if err := d.reconnect(ctx, &d.load.conn, d.load.tableSQL...); err != nil {
+				return err
+			}
 			var err error
 			txn, err = d.load.conn.BeginTx(ctx, pgx.TxOptions{})
 			if err != nil {
@@ -656,6 +687,9 @@ func (t *TxDefuser) Defuse() {
 
 func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error) {
 	ctx := it.Context()
+	if err := d.reconnect(ctx, &d.store.conn); err != nil {
+		return nil, err
+	}
 	txn, err := d.store.conn.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("DB.BeginTx: %w", err)
@@ -670,7 +704,7 @@ func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 	batchBytes := 0
 
 	var round = it.Round
-	var truncations = d.truncations
+	var inferredDeletes = d.inferredDeletes
 	var rowsAffected = make([]int64, len(d.bindings))
 	var stored = make([]bool, len(d.bindings))
 	countRows := func(rows []int64) {
@@ -759,27 +793,26 @@ func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 			return nil, m.FinishedOperation(fmt.Errorf("results.Close(): %w", err))
 		}
 
-		// Truncations run after the stores, because a store of an existing row
-		// is an UPDATE that would match nothing if its row were already
+		// Inferred deletes run after the stores, because a store of an existing
+		// row is an UPDATE that would match nothing if its row were already
 		// deleted.
-		var truncated = make(map[int]int64, len(truncations))
-		for binding, boundary := range truncations {
+		var inferredDeleted = make(map[int]int64, len(inferredDeletes))
+		for binding, boundary := range inferredDeletes {
 			var b = d.bindings[binding]
-			if tag, err := txn.Exec(ctx, b.truncateSQL, boundary); err != nil {
-				return nil, m.FinishedOperation(fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err))
+			if tag, err := txn.Exec(ctx, b.inferredDeletesSQL, boundary); err != nil {
+				return nil, m.FinishedOperation(fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err))
 			} else {
-				truncated[binding] = tag.RowsAffected()
-				log.WithFields(log.Fields{
+				inferredDeleted[binding] = tag.RowsAffected()
+				boilerplate.LogInferredDeletes(map[string]any{
 					"table":    b.target.Identifier,
 					"boundary": boundary,
-					"deleted":  tag.RowsAffected(),
-				}).Info("truncated rows published before the backfill")
+				}, tag.RowsAffected(), d.cfg.HardDelete)
 			}
 		}
 
 		for i, b := range d.bindings {
 			var stats = m.TotalRowStats(rowsAffected[i])
-			if n, ok := truncated[i]; ok {
+			if n, ok := inferredDeleted[i]; ok {
 				stats = stats.WithTruncated(n)
 			} else if !stored[i] {
 				continue
@@ -809,6 +842,35 @@ func fenceUpdateArgs(fence sql.Fence) []any {
 		fence.KeyEnd,
 		fence.Fence,
 	}
+}
+
+// reconnect replaces *conn when the server no longer answers on it, and runs
+// setup on the new connection.
+func (d *transactor) reconnect(ctx context.Context, conn **pgx.Conn, setup ...string) error {
+	var pingErr = (*conn).Ping(ctx)
+	if pingErr == nil {
+		return nil
+	}
+	log.WithError(pingErr).Info("reconnecting because the connection to the database was lost")
+
+	// The URI is built anew because IAM tokens expire.
+	uri, err := d.cfg.ToURI(ctx)
+	if err != nil {
+		return fmt.Errorf("building connection URI: %w", err)
+	}
+	newConn, err := pgx.Connect(ctx, uri)
+	if err != nil {
+		return fmt.Errorf("reconnecting after %q: %w", pingErr, err)
+	}
+	for _, stmt := range append([]string{"set statement_timeout = 0;"}, setup...) {
+		if _, err := newConn.Exec(ctx, stmt); err != nil {
+			newConn.Close(ctx)
+			return fmt.Errorf("Exec(%s): %w", stmt, err)
+		}
+	}
+	(*conn).Close(ctx)
+	*conn = newConn
+	return nil
 }
 
 func (d *transactor) Destroy() {
