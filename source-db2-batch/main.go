@@ -165,6 +165,14 @@ func selectQueryTemplate(res *Resource) (string, error) {
 	return tableQueryTemplateCursor, nil
 }
 
+// The default template sorts rows with a NULL cursor value first. Db2 sorts NULL
+// last by default, and a query resumed from a saved cursor compares with `>`,
+// which is never true for NULL, so it would never reach those rows. The
+// partial-progress checkpoints in poll rely on this order.
+//
+// A CASE sort key does this rather than NULLS FIRST. Db2 drops the CASE for a NOT
+// NULL column and can still read an index in order, where NULLS FIRST always
+// sorts. Db2 for z/OS also doesn't list NULLS FIRST as an ORDER BY option.
 const tableQueryTemplateCursor = `
 {{- if not .CursorFields -}}
   SELECT * FROM {{quoteTableName .SchemaName .TableName}};
@@ -180,7 +188,7 @@ const tableQueryTemplateCursor = `
       {{- end -}}
       {{quoteIdentifier $k}} > @flow_cursor_value[{{$i}}]
     {{- end -}})
-  {{- end}} ORDER BY {{range $i, $k := $.CursorFields}}{{if gt $i 0}}, {{end}}{{quoteIdentifier $k}}{{end -}};
+  {{- end}} ORDER BY {{range $i, $k := $.CursorFields}}{{if gt $i 0}}, {{end}}CASE WHEN {{quoteIdentifier $k}} IS NULL THEN 0 ELSE 1 END, {{quoteIdentifier $k}}{{end -}};
 {{- end -}}
 `
 
