@@ -113,7 +113,7 @@ func TestIntegration(t *testing.T) {
 			// assertion depends on.
 			var task = sql.PrepareTestTask(t, NewDriver().sqlDriver, bundled, taskName, cfg, func(table string, delta bool) tableConfig {
 				return tableConfig{Table: table, Delta: delta}
-			})
+			}, sql.RuntimeConfig{})
 			var bq = bqTestClient(t, cfg)
 
 			// Two shards, so that the primary applies the inferred deletes after

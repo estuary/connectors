@@ -391,7 +391,7 @@ func testInferredDeletes(t *testing.T, flowYAML string, makeResourceFn func(stri
 				}
 				userBundled, err := user.withBundleCredentials(bundled)
 				require.NoError(t, err)
-				var task = boilerplate.PrepareTestTask(t, NewMaterializer, userBundled, taskName, user.withCredentials(cfg), makeResourceFn)
+				var task = boilerplate.PrepareTestTask(t, NewMaterializer, userBundled, taskName, user.withCredentials(cfg), makeResourceFn, boilerplate.RuntimeConfig{})
 
 				// Each index starts with a document lacking a publication
 				// time. The index is created first with the test config's

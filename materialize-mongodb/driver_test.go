@@ -71,7 +71,7 @@ func TestIntegration(t *testing.T) {
 		}
 		boilerplate.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			var ctx = context.Background()
-			var task = boilerplate.PrepareTestTask(t, NewMaterializer, bundled, taskName, cfg, makeResourceFn)
+			var task = boilerplate.PrepareTestTask(t, NewMaterializer, bundled, taskName, cfg, makeResourceFn, boilerplate.RuntimeConfig{})
 			client, err := connect(ctx, cfg)
 			require.NoError(t, err)
 			defer client.Disconnect(ctx)

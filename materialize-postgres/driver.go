@@ -803,11 +803,10 @@ func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 				return nil, m.FinishedOperation(fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err))
 			} else {
 				inferredDeleted[binding] = tag.RowsAffected()
-				log.WithFields(log.Fields{
+				boilerplate.LogInferredDeletes(map[string]any{
 					"table":    b.target.Identifier,
 					"boundary": boundary,
-					"deleted":  tag.RowsAffected(),
-				}).Info("applied inferred deletes")
+				}, tag.RowsAffected(), d.cfg.HardDelete)
 			}
 		}
 

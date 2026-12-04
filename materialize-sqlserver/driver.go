@@ -471,9 +471,9 @@ type binding struct {
 	mergeInto           string
 	directCopy          string
 
-	// inferredDeletesSQL deletes the rows published before a boundary. It is
-	// empty when inferredDeletesReason states why inferred deletes cannot be
-	// applied to the table.
+	// inferredDeletesSQL deletes the rows published before a boundary, or with
+	// soft deletes marks them deleted. It is empty when inferredDeletesReason
+	// states why inferred deletes cannot be applied to the table.
 	inferredDeletesSQL    string
 	inferredDeletesReason error
 }
@@ -512,11 +512,7 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boile
 		}
 	}
 
-	if col, err := target.PublishedAtColumn(); err != nil {
-		b.inferredDeletesReason = err
-	} else {
-		b.inferredDeletesReason = addInferredDeletes(b, col, is)
-	}
+	b.inferredDeletesSQL, b.inferredDeletesReason = setupInferredDeletes(target, is, t.cfg.HardDelete)
 
 	t.bindings = append(t.bindings, b)
 
@@ -544,28 +540,44 @@ func (t *transactor) tempTables(stmt func(*binding) string) []string {
 	return out
 }
 
-// addInferredDeletes prepares b to delete the rows whose col is earlier than a
-// boundary, compared in the type that col has in the table. It returns why
-// inferred deletes cannot be applied to b, as a clause suited for an operator.
-func addInferredDeletes(b *binding, col *sql.Column, is *boilerplate.InfoSchema) error {
-	var res = is.GetResource(b.target.Path)
-	if res == nil {
-		return fmt.Errorf("table %s was not found in the database", b.target.Identifier)
+// setupInferredDeletes returns the statement that removes the rows of target
+// published before the boundary bound as @p1, compared in the type that the
+// published column has in the table: deleting them, or with soft deletes
+// setting their _meta/op to 'd'. Rows already marked 'd' are left alone, so
+// they aren't rewritten or counted again by later backfills. If target can't
+// apply inferred deletes, it returns the reason instead, as a clause suited
+// for an operator.
+func setupInferredDeletes(target sql.Table, is *boilerplate.InfoSchema, hardDelete bool) (string, error) {
+	published, err := target.PublishedAtColumn()
+	if err != nil {
+		return "", err
 	}
-	var existing = res.GetField(col.Field)
+	var res = is.GetResource(target.Path)
+	if res == nil {
+		return "", fmt.Errorf("table %s was not found in the database", target.Identifier)
+	}
+	var existing = res.GetField(published.Field)
 	if existing == nil {
-		return fmt.Errorf("column %s was not found in the table", col.Identifier)
+		return "", fmt.Errorf("column %s was not found in the table", published.Identifier)
 	}
 	meta, ok := existing.Meta.(datetimeFieldMeta)
 	if !ok {
-		return fmt.Errorf("column %s is not a DATETIME, DATETIME2 or SMALLDATETIME", col.Identifier)
+		return "", fmt.Errorf("column %s is not a DATETIME, DATETIME2 or SMALLDATETIME", published.Identifier)
 	}
 
-	// Stored values reach col by conversion from a DATETIME2(7), so the
+	// Stored values reach the column by conversion from a DATETIME2(7), so the
 	// boundary takes the same conversion. It rounds monotonically, so a row
 	// published at or after the boundary never compares below it.
-	b.inferredDeletesSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < CAST(CAST(@p1 AS DATETIME2(7)) AS %s);", b.target.Identifier, col.Identifier, meta.ddl)
-	return nil
+	var where = fmt.Sprintf("%s < CAST(CAST(@p1 AS DATETIME2(7)) AS %s)", published.Identifier, meta.ddl)
+	if hardDelete {
+		return fmt.Sprintf("DELETE FROM %s WHERE %s;", target.Identifier, where), nil
+	}
+	op, err := target.MetaOpColumn()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s AND (%s IS NULL OR %s <> 'd');",
+		target.Identifier, op.Identifier, where, op.Identifier, op.Identifier), nil
 }
 
 func (t *transactor) UnmarshalState(state json.RawMessage) error { return nil }
@@ -846,11 +858,10 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 					return nil, m.FinishedOperation(fmt.Errorf("applying inferred deletes to %s (rows affected): %w", b.target.Identifier, err))
 				}
 				stats = stats.WithTruncated(n)
-				log.WithFields(log.Fields{
+				boilerplate.LogInferredDeletes(map[string]any{
 					"table":    b.target.Identifier,
 					"boundary": boundary,
-					"deleted":  n,
-				}).Info("applied inferred deletes")
+				}, n, d.cfg.HardDelete)
 			}
 			if report {
 				d.be.ReportRowStats(round, b.target.Path, stats)

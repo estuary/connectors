@@ -47,7 +47,7 @@ func TestIntegration(t *testing.T) {
 		}
 		testutil.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			var ctx = t.Context()
-			var task = sql.PrepareTestTask(t, NewDriver().sqlDriver, bundled, taskName, cfg, makeResourceFn)
+			var task = sql.PrepareTestTask(t, NewDriver().sqlDriver, bundled, taskName, cfg, makeResourceFn, sql.RuntimeConfig{})
 			conn, err := clickhouse.Open(cfg.newClickhouseOptions())
 			require.NoError(t, err)
 			defer conn.Close()

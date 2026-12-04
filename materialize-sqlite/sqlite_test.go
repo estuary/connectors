@@ -49,23 +49,20 @@ func TestIntegration(t *testing.T) {
 		defer db.Close()
 
 		// The fixture stores ids 1-3, then re-stores only id 1 during a
-		// backfill. Only the table with a flow_published_at column loses the
-		// rows published before the backfill.
-		for table, want := range map[string][]int64{
-			"inferred_deletes_standard":        {1},
-			"inferred_deletes_no_published_at": {1, 2, 3},
+		// backfill. Only the table with both flow_published_at and _meta/op
+		// columns has the rows published before the backfill marked deleted
+		// ("d").
+		for _, tc := range []struct {
+			table, op string
+			want      []string
+		}{
+			{"inferred_deletes_standard", `"_meta/op"`, []string{"1", "2d", "3d"}},
+			{"inferred_deletes_no_published_at", `"_meta/op"`, []string{"1", "2", "3"}},
+			{"inferred_deletes_no_op", "NULL", []string{"1", "2", "3"}},
 		} {
-			var rows, err = db.QueryContext(ctx, "SELECT id FROM "+table+" ORDER BY id;")
+			var rows, err = db.QueryContext(ctx, "SELECT id, "+tc.op+" FROM "+tc.table+" ORDER BY id;")
 			require.NoError(t, err)
-			var ids []int64
-			for rows.Next() {
-				var id int64
-				require.NoError(t, rows.Scan(&id))
-				ids = append(ids, id)
-			}
-			require.NoError(t, rows.Err())
-			require.NoError(t, rows.Close())
-			require.Equal(t, want, ids, table)
+			require.Equal(t, tc.want, sql.ScanInferredDeletesRows(t, rows), tc.table)
 		}
 	})
 }
@@ -119,6 +116,14 @@ func TestInferredDeletesBoundaryPrecision(t *testing.T) {
 			Exists:  pf.Inference_MUST,
 			String_: &pf.Inference_String{Format: "date-time", ContentEncoding: "uuid"},
 		},
+	}}, sql.Projection{Projection: pf.Projection{
+		Field: "_meta/op",
+		Ptr:   "/_meta/op",
+		Inference: pf.Inference{
+			Types:   []string{"string"},
+			Exists:  pf.Inference_MUST,
+			String_: &pf.Inference_String{},
+		},
 	}})
 	table, err := sql.ResolveTable(shape, sqliteDialect)
 	require.NoError(t, err)
@@ -148,7 +153,7 @@ func TestInferredDeletesBoundaryPrecision(t *testing.T) {
 		2: "2026-09-29T12:00:00.000000500Z",
 		3: "2026-09-29T12:00:00.000000501Z",
 	} {
-		_, err = db.ExecContext(ctx, insertSQL, id, "canary", publishedAt, "{}")
+		_, err = db.ExecContext(ctx, insertSQL, id, "canary", publishedAt, "c", "{}")
 		require.NoError(t, err)
 	}
 
@@ -158,10 +163,19 @@ func TestInferredDeletesBoundaryPrecision(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), n)
 
+	// Only the row published before the boundary is marked deleted.
 	var byID = readTableByID(t, ctx, db, table.Identifier)
-	require.Len(t, byID, 2)
-	require.Contains(t, byID, int64(2))
-	require.Contains(t, byID, int64(3))
+	require.Len(t, byID, 3)
+	require.Equal(t, "d", byID[1]["_meta/op"])
+	require.Equal(t, "c", byID[2]["_meta/op"])
+	require.Equal(t, "c", byID[3]["_meta/op"])
+
+	// A row already marked deleted isn't marked again.
+	res, err = db.ExecContext(ctx, inferredDeletesSQL, boundary.Format(publishedAtLayout))
+	require.NoError(t, err)
+	n, err = res.RowsAffected()
+	require.NoError(t, err)
+	require.Equal(t, int64(0), n)
 }
 
 func TestStoreUpdateWithoutValues(t *testing.T) {

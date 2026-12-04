@@ -299,7 +299,11 @@ type spannerBinding struct {
 	columnNames        []string // Column names in order for mutations
 	columnTypes        []string // DDL types for each column (e.g., "TIMESTAMP", "DATE", "INT64")
 	keyColumnIdxs      []int    // Indexes of key columns within columnNames
-	inferredDeletesSQL string   // Deletes rows published before a backfill's boundary. Empty if the binding excludes flow_published_at.
+	// inferredDeletesSQL deletes the rows published before a boundary, or with
+	// soft deletes marks them deleted. It is empty when inferredDeletesReason
+	// states why inferred deletes cannot be applied to the table.
+	inferredDeletesSQL    string
+	inferredDeletesReason error
 }
 
 // hashSingleValue computes FNV-1a 64-bit hash of a single value.
@@ -589,9 +593,7 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table) error {
 	}
 	b.dropLoadTableSQL = dropLoadTableSQL
 
-	if col, err := target.PublishedAtColumn(); err == nil {
-		b.inferredDeletesSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < @boundary", target.Identifier, col.Identifier)
-	}
+	b.inferredDeletesSQL, b.inferredDeletesReason = setupInferredDeletes(target, t.cfg.HardDelete)
 
 	// Build column names and types list for mutations
 	// Order: [flow_key_hash (optional)], keys, values, flow_document
@@ -618,6 +620,27 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table) error {
 	return nil
 }
 
+// setupInferredDeletes returns the statement that removes the rows of target
+// published before the @boundary parameter: deleting them, or with soft
+// deletes setting their _meta/op to 'd'. Rows already marked 'd' are left
+// alone, so they aren't rewritten or counted again by later backfills. If
+// target can't apply inferred deletes, it returns the reason instead.
+func setupInferredDeletes(target sql.Table, hardDelete bool) (string, error) {
+	published, err := target.PublishedAtColumn()
+	if err != nil {
+		return "", err
+	}
+	if hardDelete {
+		return fmt.Sprintf("DELETE FROM %s WHERE %s < @boundary", target.Identifier, published.Identifier), nil
+	}
+	op, err := target.MetaOpColumn()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s < @boundary AND (%s IS NULL OR %s != 'd')",
+		target.Identifier, op.Identifier, published.Identifier, op.Identifier, op.Identifier), nil
+}
+
 func (t *transactor) UnmarshalState(state json.RawMessage) error { return nil }
 
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
@@ -634,8 +657,7 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			continue
 		}
 		if b.inferredDeletesSQL == "" {
-			var _, reason = b.target.PublishedAtColumn()
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, b.inferredDeletesReason))
 			continue
 		}
 		t.inferredDeletes[binding] = boundary
@@ -1113,11 +1135,10 @@ func (t *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 				return nil, m.FinishedOperation(fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err))
 			}
 			inferredDeleted[binding] = rowCount
-			log.WithFields(log.Fields{
+			boilerplate.LogInferredDeletes(map[string]any{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-				"deleted":  rowCount,
-			}).Info("applied inferred deletes")
+			}, rowCount, t.cfg.HardDelete)
 		}
 
 		// Apply fence mutation separately after all data succeeds

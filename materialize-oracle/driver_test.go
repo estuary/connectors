@@ -61,7 +61,7 @@ func TestIntegration(t *testing.T) {
 		}
 		testutil.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			var ctx = context.Background()
-			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn)
+			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn, sql.RuntimeConfig{})
 			var db = cfg.openDB()
 			defer db.Close()
 
@@ -89,20 +89,7 @@ func TestIntegration(t *testing.T) {
 			for table, want := range tables {
 				var rows, err = db.QueryContext(ctx, `SELECT id, "_meta/op" FROM `+task.Resource(t, table)+" ORDER BY id")
 				require.NoError(t, err)
-				var got []string
-				for rows.Next() {
-					var id int64
-					var op *string
-					require.NoError(t, rows.Scan(&id, &op))
-					if op != nil && *op == "d" {
-						got = append(got, fmt.Sprint(id)+"d")
-					} else {
-						got = append(got, fmt.Sprint(id))
-					}
-				}
-				require.NoError(t, rows.Err())
-				require.NoError(t, rows.Close())
-				require.Equal(t, want, got, table)
+				require.Equal(t, want, sql.ScanInferredDeletesRows(t, rows), table)
 			}
 		})
 	})
@@ -141,7 +128,7 @@ func TestIntegration(t *testing.T) {
 
 		testutil.RunTestAllTasks(t, "testdata/large.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			var ctx = context.Background()
-			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn)
+			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn, sql.RuntimeConfig{})
 			var db = cfg.openDB()
 			defer db.Close()
 

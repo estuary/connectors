@@ -62,15 +62,13 @@ func TestSQLGeneration(t *testing.T) {
 			schema = stagedSchemaDDL(tbl.KeyPtrs(), false)
 		}
 		for _, tc := range []struct {
-			name        string
-			dirs, files []string
+			name string
+			dirs []string
 		}{
-			{"directory", []string{"test-staging-path/txn-1"}, nil},
-			{"directories", []string{"test-staging-path/txn-1", "test-staging-path/txn-2"}, nil},
-			{"root files", nil, []string{"test-staging-path/file1.json.gz", "test-staging-path/file2.json.gz"}},
-			{"directory and root files", []string{"test-staging-path/txn-1"}, []string{"test-staging-path/file1.json.gz"}},
+			{"directory", []string{"test-staging-path/txn-1"}},
+			{"directories", []string{"test-staging-path/txn-1", "test-staging-path/txn-2"}},
 		} {
-			var rendered, err = RenderTableWithStaged(tbl, tc.dirs, tc.files, schema, tpl, bounds)
+			var rendered, err = RenderTableWithStaged(tbl, tc.dirs, schema, tpl, bounds)
 			require.NoError(t, err)
 			snap.WriteString("--- Begin " + testcase + " " + tc.name + " ---")
 			snap.WriteString(rendered)
@@ -86,20 +84,11 @@ func TestSQLGeneration(t *testing.T) {
 
 		var testcase = tbl.Identifier + " " + tpl.Name()
 
-		for _, tc := range []struct {
-			name  string
-			files []string
-			path  string
-		}{
-			{"directory", nil, "test-staging-path/txn-1"},
-			{"root files", []string{"file1.json.gz", "file2.json.gz"}, "test-staging-path"},
-		} {
-			var rendered, err = RenderTableWithFiles(tbl, tc.files, tc.path, tpl, nil)
-			require.NoError(t, err)
-			snap.WriteString("--- Begin " + testcase + " " + tc.name + " ---")
-			snap.WriteString(rendered)
-			snap.WriteString("--- End " + testcase + " ---\n\n")
-		}
+		var rendered, err = RenderTableWithFiles(tbl, "test-staging-path/txn-1", tpl, nil)
+		require.NoError(t, err)
+		snap.WriteString("--- Begin " + testcase + " directory ---")
+		snap.WriteString(rendered)
+		snap.WriteString("--- End " + testcase + " ---\n\n")
 	}
 
 	for _, tpl := range []*template.Template{
@@ -111,20 +100,11 @@ func TestSQLGeneration(t *testing.T) {
 
 		var testcase = tbl.Identifier + " " + tpl.Name()
 
-		for _, tc := range []struct {
-			name  string
-			files []string
-			path  string
-		}{
-			{"directory", nil, "test-staging-path/txn-1"},
-			{"root files", []string{"file1.json.gz", "file2.json.gz"}, "test-staging-path"},
-		} {
-			var rendered, err = RenderTableWithFiles(tbl, tc.files, tc.path, tpl, nil)
-			require.NoError(t, err)
-			snap.WriteString("--- Begin " + testcase + " " + tc.name + " ---")
-			snap.WriteString(rendered)
-			snap.WriteString("--- End " + testcase + " ---\n\n")
-		}
+		var rendered, err = RenderTableWithFiles(tbl, "test-staging-path/txn-1", tpl, nil)
+		require.NoError(t, err)
+		snap.WriteString("--- Begin " + testcase + " directory ---")
+		snap.WriteString(rendered)
+		snap.WriteString("--- End " + testcase + " ---\n\n")
 	}
 
 	{
@@ -211,7 +191,7 @@ func TestSQLGeneration(t *testing.T) {
 			if tpl == testTemplates.mergeInto {
 				schema = stagedSchemaDDL(tbl.Columns(), true)
 			}
-			var rendered, err = RenderTableWithStaged(tbl, []string{"test-staging-path/txn-1"}, nil, schema, tpl, bounds)
+			var rendered, err = RenderTableWithStaged(tbl, []string{"test-staging-path/txn-1"}, schema, tpl, bounds)
 			require.NoError(t, err)
 			snap.WriteString("--- Begin " + tbl.Identifier + " " + tpl.Name() + " ranges ---")
 			snap.WriteString(rendered)
@@ -270,7 +250,7 @@ func TestDatetimeKeyRanges(t *testing.T) {
 				builder.NextKey(converted)
 			}
 
-			query, err := RenderTableWithStaged(table, []string{"dir"}, nil, stagedSchemaDDL(table.KeyPtrs(), false), renderTemplates(dialect).loadQuery, builder.Build())
+			query, err := RenderTableWithStaged(table, []string{"dir"}, stagedSchemaDDL(table.KeyPtrs(), false), renderTemplates(dialect).loadQuery, builder.Build())
 			require.NoError(t, err)
 			require.Contains(t, query, tc.wantBounds)
 			require.Contains(t, query, "schema.events.id = r.id AND schema.events.id >= 'a' AND schema.events.id <= 'd'")
@@ -330,7 +310,7 @@ func TestDatetimeKeyBounds(t *testing.T) {
 			}
 			var bounds = builder.Build()
 
-			query, err := RenderTableWithStaged(table, []string{"dir"}, nil, stagedSchemaDDL(table.KeyPtrs(), false), renderTemplates(dialect).loadQuery, bounds)
+			query, err := RenderTableWithStaged(table, []string{"dir"}, stagedSchemaDDL(table.KeyPtrs(), false), renderTemplates(dialect).loadQuery, bounds)
 			require.NoError(t, err)
 			require.Contains(t, query, "schema.events.created_at = r.created_at")
 			require.Contains(t, query, "schema.events.id = r.id AND schema.events.id >= 'a' AND schema.events.id <= 'd'")

@@ -283,9 +283,13 @@ type binding struct {
 	}
 	// Variables accessed by Prepare, Store, and Commit.
 	store struct {
-		insertSQL          string
-		updateSQL          string
-		inferredDeletesSQL string
+		insertSQL string
+		updateSQL string
+		// inferredDeletesSQL marks the rows published before a boundary
+		// deleted. It is empty when inferredDeletesReason states why inferred
+		// deletes cannot be applied to the table.
+		inferredDeletesSQL    string
+		inferredDeletesReason error
 	}
 }
 
@@ -317,9 +321,7 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table) error {
 		return fmt.Errorf("storeUpdate template: %w", err)
 	}
 
-	if col, err := target.PublishedAtColumn(); err == nil {
-		b.store.inferredDeletesSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < ?1;", target.Identifier, col.Identifier)
-	}
+	b.store.inferredDeletesSQL, b.store.inferredDeletesReason = setupInferredDeletes(target)
 
 	// Create a binding-scoped temporary table for staged keys to load.
 	if _, err = t.load.conn.ExecContext(ctx, keyCreateSQL); err != nil {
@@ -328,6 +330,25 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table) error {
 
 	t.bindings = append(t.bindings, b)
 	return nil
+}
+
+// setupInferredDeletes returns the statement that sets _meta/op to 'd' on the
+// rows of target published before the boundary bound as ?1. Deletions are
+// always stored as rows marked 'd', so inferred deletes mark rows the same
+// way. Rows already marked 'd' are left alone, so they aren't rewritten or
+// counted again by later backfills. If target can't apply inferred deletes,
+// it returns the reason instead.
+func setupInferredDeletes(target sql.Table) (string, error) {
+	published, err := target.PublishedAtColumn()
+	if err != nil {
+		return "", err
+	}
+	op, err := target.MetaOpColumn()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s < ?1 AND %s IS NOT 'd';",
+		target.Identifier, op.Identifier, published.Identifier, op.Identifier), nil
 }
 
 func (t *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSpec, _ pf.RangeSpec) (m.RuntimeCheckpoint, error) {
@@ -353,8 +374,7 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			continue
 		}
 		if b.store.inferredDeletesSQL == "" {
-			var _, reason = b.target.PublishedAtColumn()
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, b.store.inferredDeletesReason))
 			continue
 		}
 		t.inferredDeletes[binding] = boundary
@@ -456,9 +476,8 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		}
 	}
 
-	// Inferred deletes run after the stores, because a store of an existing
-	// row is an UPDATE that would match nothing if its row were already
-	// deleted.
+	// Inferred deletes run after the stores, so they mark only the rows the
+	// stores did not rewrite.
 	var inferredDeleted = make(map[int]int64, len(inferredDeletes))
 	for binding, boundary := range inferredDeletes {
 		var b = d.bindings[binding]
@@ -468,11 +487,10 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		}
 		var n, _ = res.RowsAffected()
 		inferredDeleted[binding] = n
-		log.WithFields(log.Fields{
+		boilerplate.LogInferredDeletes(map[string]any{
 			"table":    b.target.Identifier,
 			"boundary": boundary,
-			"deleted":  n,
-		}).Info("applied inferred deletes")
+		}, n, false)
 	}
 
 	if err := txn.Commit(); err != nil {
