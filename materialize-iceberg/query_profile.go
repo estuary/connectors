@@ -331,13 +331,13 @@ func jobRunFields(run *emrTypes.JobRun) log.Fields {
 		out["releaseLabel"] = *run.ReleaseLabel
 	}
 	if run.CreatedAt != nil && run.StartedAt != nil {
-		out["pendingMs"] = run.StartedAt.Sub(*run.CreatedAt).Milliseconds()
+		out["queuedMs"] = run.StartedAt.Sub(*run.CreatedAt).Milliseconds()
 	}
 	if run.StartedAt != nil && run.EndedAt != nil {
 		out["executionMs"] = run.EndedAt.Sub(*run.StartedAt).Milliseconds()
 	}
 	if queued := aws.ToInt64(run.QueuedDurationMilliseconds); queued > 0 {
-		out["queuedMs"] = queued
+		out["concurrencyQueuedMs"] = queued
 	}
 	if attempt := aws.ToInt32(run.Attempt); attempt > 1 {
 		out["attempt"] = attempt

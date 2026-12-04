@@ -139,7 +139,7 @@ func TestJobRunFields(t *testing.T) {
 	var created = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	require.Equal(t, log.Fields{
 		"status": emrTypes.JobRunStateSuccess, "releaseLabel": "emr-7.7.0",
-		"pendingMs": int64(40000), "executionMs": int64(90000), "queuedMs": int64(1500), "attempt": int32(2),
+		"queuedMs": int64(40000), "executionMs": int64(90000), "concurrencyQueuedMs": int64(1500), "attempt": int32(2),
 	}, jobRunFields(&emrTypes.JobRun{
 		State:                      emrTypes.JobRunStateSuccess,
 		ReleaseLabel:               aws.String("emr-7.7.0"),
