@@ -69,7 +69,7 @@ func TestIntegration(t *testing.T) {
 		boilerplate.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			t.Run(taskName, func(t *testing.T) {
 				var ctx = context.Background()
-				var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn)
+				var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn, sql.RuntimeConfig{})
 				db, err := stdsql.Open("mysql", cfg.ToURI())
 				require.NoError(t, err)
 				defer db.Close()

@@ -59,9 +59,10 @@ func PrepareTestTask[EC boilerplate.EndpointConfiger, RC boilerplate.Resourcer[R
 	taskName string,
 	cfg EC,
 	makeResourceFn func(string, bool) RC,
+	runtime RuntimeConfig,
 ) testutil.TestTask {
 	t.Helper()
-	return testutil.PrepareTestTask(t, driver.NewMaterializer, bundled, taskName, cfg, makeResourceFn)
+	return testutil.PrepareTestTask(t, driver.NewMaterializer, bundled, taskName, cfg, makeResourceFn, runtime)
 }
 
 func RunApplyTest[EC boilerplate.EndpointConfiger, RC boilerplate.Resourcer[RC, EC]](

@@ -99,7 +99,7 @@ func TestIntegration(t *testing.T) {
 		testutil.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			t.Run(taskName, func(t *testing.T) {
 				var ctx = context.Background()
-				var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeTestResource)
+				var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeTestResource, sql.RuntimeConfig{})
 				db, err := cfg.db(ctx)
 				require.NoError(t, err)
 				defer db.Close()

@@ -242,7 +242,7 @@ func TestIntegration(t *testing.T) {
 				cfg.AWSAccessKeyID = tc.keys.accessKeyID
 				cfg.AWSSecretAccessKey = tc.keys.secretAccessKey
 				task := boilerplate.PrepareTestTask(t, newMaterializer, withKeys(t, "testdata/inferred-deletes.flow.yaml", tc.keys),
-					"acmeCo/tests/materialize-dynamodb-inferred-deletes", cfg, makeResourceFn)
+					"acmeCo/tests/materialize-dynamodb-inferred-deletes", cfg, makeResourceFn, boilerplate.RuntimeConfig{})
 
 				boilerplate.RunFlowctl(t, "raw", "preview-next",
 					"--name", task.Name,
