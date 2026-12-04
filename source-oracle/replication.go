@@ -209,6 +209,10 @@ type redoFile struct {
 
 var MaxReplicationLogFilesSize = 2 * 1024 * 1024 * 1024
 
+// addLogFiles adds the redo logs covering startSCN through maxSCN to the
+// LogMiner session, oldest first. Each log is added once, as either its online
+// file or an archived copy. It stops early once the logs add up to
+// MaxReplicationLogFilesSize, and returns the SCN the added logs cover through.
 func (s *replicationStream) addLogFiles(ctx context.Context, conn *sql.Conn, startSCN, maxSCN SCN) (SCN, error) {
 	logrus.WithFields(logrus.Fields{
 		"startSCN": startSCN,
