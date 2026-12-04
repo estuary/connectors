@@ -157,7 +157,7 @@ func (q historyRow) fields() log.Fields {
 		"spillToDiskBytes": q.spilled.Int64,
 	}
 	if q.wait.Int64 > 0 {
-		out["waitMs"] = q.wait.Int64
+		out["queuedMs"] = q.wait.Int64
 	}
 	if q.errorType.String != "" {
 		out["errorType"] = q.errorType.String
