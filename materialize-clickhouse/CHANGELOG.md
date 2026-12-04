@@ -5,10 +5,16 @@
 ### Changed
 - Query profiles read only the local query log after three failed reads in a
   row of every replica's log, and log a warning when they switch.
+- When using soft deletes, inferred deletes now set `_meta/op` to `d` on the
+  rows published before a completed backfill instead of deleting them.
+- When using soft deletes, inferred deletes are no longer applied to bindings
+  that exclude the `_meta/op` field.
 
 ### Fixed
 - A load query that fails is no longer profiled as one that ran and returned
   no documents.
+- The number of rows reported as removed by inferred deletes no longer
+  includes superseded versions and earlier deletes.
 
 ## 2026-12-02
 
