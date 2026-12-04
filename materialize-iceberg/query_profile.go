@@ -34,6 +34,9 @@ const (
 	// profiled. Every EMR Serverless job runs longer than the default
 	// threshold, so a higher one keeps only the slow tail.
 	emrProfileMinDuration = 2 * time.Minute
+	// profileCommitsTimeout bounds reading the snapshots a slow merge job
+	// committed from the catalog.
+	profileCommitsTimeout = 30 * time.Second
 )
 
 // computeDescriber is implemented by compute backends that can describe what
@@ -96,9 +99,42 @@ type mergedBinding struct {
 	*pendingMerge
 }
 
+// commitReader reads the snapshots that a merge job committed to the table at
+// path at or after sinceMs. It returns nil if they can't be read.
+type commitReader func(path []string, sinceMs int64) []log.Fields
+
+// readCommits reads the snapshots that the Spark application appID committed,
+// from the catalog.
+func (t *transactor) readCommits(ctx context.Context, appID string) commitReader {
+	return func(path []string, sinceMs int64) []log.Fields {
+		tbl, err := t.catalog.GetTable(ctx, path[0], path[1])
+		if err != nil {
+			log.WithError(err).WithField("table", path).Debug("reading committed snapshots for a query profile failed")
+			return nil
+		}
+		return committedSnapshots(tbl.Metadata, appID, sinceMs)
+	}
+}
+
+// committedSnapshots are the operation and summary of each snapshot the Spark
+// application committed to the table at or after sinceMs, oldest first.
+func committedSnapshots(md table.Metadata, appID string, sinceMs int64) []log.Fields {
+	var out []log.Fields
+	for _, s := range md.Snapshots() {
+		if s.Summary == nil || s.TimestampMs < sinceMs || s.Summary.Properties["spark.app.id"] != appID {
+			continue
+		}
+		var fields = summaryFields(s.Summary.Properties)
+		fields["operation"] = string(s.Summary.Operation)
+		out = append(out, fields)
+	}
+	return out
+}
+
 // profileMerges adds the bindings a merge job ran to its profile, with what
-// the job measured of each.
-func profileMerges(profile *boilerplate.QueryProfile, trace *boilerplate.QueryTrace, merged []mergedBinding, stats []python.BindingStats) {
+// the job measured of each and, if commits is not nil, the snapshots it
+// committed.
+func profileMerges(profile *boilerplate.QueryProfile, trace *boilerplate.QueryTrace, merged []mergedBinding, stats []python.BindingStats, commits commitReader) {
 	var byBinding = make(map[int]python.BindingStats, len(stats))
 	for _, s := range stats {
 		byBinding[s.Binding] = s
@@ -116,6 +152,11 @@ func profileMerges(profile *boilerplate.QueryProfile, trace *boilerplate.QueryTr
 		}
 		for k, v := range mergeFields(m, byBinding) {
 			profile.Set(m.idx, k, v)
+		}
+		if s, ok := byBinding[m.Binding]; ok && commits != nil && s.StartedMs > 0 {
+			if c := commits(m.path, s.StartedMs); len(c) > 0 {
+				profile.Set(m.idx, "commits", c)
+			}
 		}
 	}
 }
@@ -153,9 +194,6 @@ func mergeFields(m mergedBinding, stats map[int]python.BindingStats) log.Fields 
 	}
 	if s.Retries > 0 {
 		out["retries"] = s.Retries
-	}
-	if len(s.Commit) > 0 {
-		out["commit"] = summaryFields(s.Commit)
 	}
 	return out
 }

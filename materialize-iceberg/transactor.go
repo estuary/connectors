@@ -15,6 +15,7 @@ import (
 	"github.com/estuary/connectors/go/blob"
 	m "github.com/estuary/connectors/go/materialize"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
+	"github.com/estuary/connectors/materialize-iceberg/catalog"
 	"github.com/estuary/connectors/materialize-iceberg/python"
 	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
@@ -78,6 +79,7 @@ type transactor struct {
 	cfg      config
 	bucket   blob.Bucket
 	compute  computeRunner
+	catalog  *catalog.Catalog
 	profiler *boilerplate.QueryProfiler
 
 	templates  templates
@@ -377,7 +379,6 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 			}
 
 			mergeBinding := pyMergeBinding.MergeBinding
-			mergeBinding.Table = tableFQN(b.Mapped.ResourcePath)
 			mergeInput.Bindings = append(mergeInput.Bindings, mergeBinding)
 			allFileUris = append(allFileUris, pyMergeBinding.Files...)
 			merged = append(merged, mergedBinding{b.Idx, b.Mapped.ResourcePath, pyMergeBinding})
@@ -405,7 +406,13 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 			SparkJobProperties: t.cfg.Compute.SparkJobProperties,
 		})
 		traceJob(trace, res)
-		profileMerges(profile, trace, merged, res.stats.Bindings)
+		var commits commitReader
+		var commitsCtx, cancelCommits = context.WithTimeout(ctx, profileCommitsTimeout)
+		if trace.Slow() && res.stats.AppID != "" {
+			commits = t.readCommits(commitsCtx, res.stats.AppID)
+		}
+		profileMerges(profile, trace, merged, res.stats.Bindings, commits)
+		cancelCommits()
 		trace.Finish(err)
 		if err != nil {
 			return nil, fmt.Errorf("store merge job failed: %w", err)
