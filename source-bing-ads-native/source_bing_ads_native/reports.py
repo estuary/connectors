@@ -1,7 +1,7 @@
 import asyncio
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from logging import DEBUG, Logger
+from logging import DEBUG, INFO, Logger
 from typing import Any, AsyncGenerator, Literal
 
 import aiohttp
@@ -41,11 +41,17 @@ _report_jobs = asyncio.Semaphore(MAX_CONCURRENT_REPORT_JOBS)
 FIRST_POLL_INTERVAL = timedelta(seconds=1)
 MAX_POLL_INTERVAL = timedelta(minutes=1)
 MAX_POLL_WAIT = timedelta(hours=1)
-# A large report can take longer to download than aiohttp's default
+# A large report might take longer to download than aiohttp's default
 # 5-minute total, and a download that fails is submitted again on restart,
-# so it could fail the same way forever. The total is raised for downloads
-# only, and a read timeout catches a download that stalls midway.
+# so it could fail the same way forever. No download that slow has been
+# seen; the hour is a guess that matches MAX_POLL_WAIT. The total also runs
+# while rows wait to be emitted, since the body is read as they are. It is
+# raised for downloads only, and the read timeout is what catches a
+# download that stalls midway.
 DOWNLOAD_TIMEOUT = aiohttp.ClientTimeout(total=60 * 60, sock_connect=30, sock_read=5 * 60)
+# A download slower than this is logged at info, so the task logs show how
+# close real downloads come to DOWNLOAD_TIMEOUT before it is ever lowered.
+SLOW_DOWNLOAD = timedelta(minutes=1)
 
 # How often a job that is still pending is logged, so a slow report shows
 # up in the task logs before it hits MAX_POLL_WAIT.
@@ -296,6 +302,7 @@ async def fetch_report_rows(
 
         # The URL lasts about five minutes after the poll that returned it,
         # so it's fetched straight away.
+        download_started = datetime.now(tz=UTC)
         try:
             _, body = await http.request_stream(
                 log, status.ReportDownloadUrl, with_token=False, timeout=DOWNLOAD_TIMEOUT
@@ -316,9 +323,11 @@ async def fetch_report_rows(
         seen_keys: set[tuple[Any, ...]] | None = set() if log.isEnabledFor(DEBUG) else None
         key_fields = [k.lstrip("/") for k in definition.key()]
 
+        rows = 0
         async for row in IncrementalCSVProcessor(
             unzipped(), row_model, CSVConfig(encoding="utf-8-sig")
         ):
+            rows += 1
             if seen_keys is not None:
                 key = tuple(getattr(row, f) for f in key_fields)
                 if key in seen_keys:
@@ -327,6 +336,13 @@ async def fetch_report_rows(
                     log.debug("duplicate report key", fields | {"key": key})
                 seen_keys.add(key)
             yield row
+
+        took = datetime.now(tz=UTC) - download_started
+        log.log(
+            INFO if took >= SLOW_DOWNLOAD else DEBUG,
+            "report downloaded",
+            fields | {"rows": rows, "took": str(took)},
+        )
 
 
 def earliest_day(definition: ReportDefinition, start_date: datetime, today: date) -> date:
