@@ -19,7 +19,7 @@ materializations:
         command: ["go", "run", "./cmd/connector"]
         protobuf: true
         config: config.local.yaml
-    bindings:
+    bindings: &bindings
     - resource:
         table: large_values
       source: tests/large
@@ -27,3 +27,11 @@ materializations:
         recommended: true
         include:
           bin: {}
+
+  acmeCo/tests/materialize-oracle-large-21c:
+    endpoint:
+      local:
+        command: ["go", "run", "./cmd/connector"]
+        protobuf: true
+        config: config.21c.yaml
+    bindings: *bindings

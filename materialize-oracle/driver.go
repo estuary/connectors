@@ -288,6 +288,11 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				return nil, cerrors.NewUserError(err, "unable to connect to database: "+connectError(err, cfg).Error())
 			}
 
+			_, majorVersion, err := queryMajorVersion(ctx, db)
+			if err != nil {
+				return nil, err
+			}
+
 			var schema = cfg.Schema
 			if schema == "" {
 				if err := db.QueryRowContext(ctx, "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM SYS.DUAL").Scan(&schema); err != nil {
@@ -302,15 +307,15 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				metaBase = append(metaBase, cfg.Schema)
 			}
 
-			var dialect = newOracleDialect(schema, maxStringBytes)
-			var templates = renderTemplates(dialect, defaultTempTablePrefix)
+			var native = majorVersion >= nativeMajorVersion
+			var dialect = newOracleDialect(schema, maxStringBytes, native)
 
 			return &sql.Endpoint[config]{
 				Config:              cfg,
 				Dialect:             dialect,
 				MetaCheckpoints:     sql.FlowCheckpointsTable(metaBase),
 				NewClient:           newClient,
-				CreateTableTemplate: templates.createTargetTable,
+				CreateTableTemplate: createTableTemplate(dialect, native),
 				NewTransactor:       newTransactor,
 				ConcurrentApply:     false,
 			}, nil
