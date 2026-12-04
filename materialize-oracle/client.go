@@ -26,13 +26,13 @@ import (
 const minimumMajorVersion = 19
 
 // nativeMajorVersion is Oracle Database 23ai, the first release with the
-// BOOLEAN type, CREATE TABLE IF NOT EXISTS, and JSON_SCALAR (21c). Before it,
-// booleans are a NUMBER(1,0) of 1 or 0, and an existing table is detected by
-// ORA-00955. See hasNativeFeatures.
+// BOOLEAN type and CREATE TABLE IF NOT EXISTS. Before it, booleans are a
+// NUMBER(1,0) of 1 or 0, and an existing table is detected by ORA-00955. See
+// hasNativeFeatures.
 const nativeMajorVersion = 23
 
 // hasNativeFeatures is whether a database of major version uses the BOOLEAN
-// type, CREATE TABLE IF NOT EXISTS and JSON_SCALAR.
+// type and CREATE TABLE IF NOT EXISTS.
 func hasNativeFeatures(major int) bool { return major >= nativeMajorVersion }
 
 // queryMajorVersion returns the database's full version, and its major version.
