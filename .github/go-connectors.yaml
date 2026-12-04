@@ -63,4 +63,5 @@
 - name: materialize-spanner
 - name: materialize-sqlite
 - name: materialize-sqlserver
+- name: materialize-weaviate
 - name: materialize-webhook

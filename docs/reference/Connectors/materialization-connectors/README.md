@@ -46,6 +46,7 @@ In the future, other open-source materialization connectors from third parties c
 * [SQL Server](./SQLServer/)
 * [Supabase](./PostgreSQL/supabase.md)
 * [TimescaleDB](./timescaledb.md)
+* [Weaviate](./weaviate.md)
 
 ### Lakehouse connectors
 
