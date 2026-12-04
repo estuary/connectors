@@ -297,9 +297,9 @@ func TestIntegration(t *testing.T) {
 		// Before 23ai, a boolean is a NUMBER(1,0) of 1 or 0.
 		_, major, err := queryMajorVersion(ctx, db)
 		require.NoError(t, err)
-		var flagDDL, flagValue, flagBinds = "BOOLEAN", "TO_BOOLEAN(MOD(level, 2))", []any{true, false, true}
+		var flagDDL, flagValue = "BOOLEAN", "TO_BOOLEAN(MOD(level, 2))"
 		if !hasNativeFeatures(major) {
-			flagDDL, flagValue, flagBinds = boolNumberDDL, "MOD(level, 2)", []any{"1", "0", "1"}
+			flagDDL, flagValue = boolNumberDDL, "MOD(level, 2)"
 		}
 
 		var name = fmt.Sprintf("load_plan_%d", time.Now().UnixNano())
@@ -333,7 +333,7 @@ func TestIntegration(t *testing.T) {
 		require.NoError(t, err)
 		_, err = conn.ExecContext(ctx, loadInsert,
 			[]any{"7", "254", "100001"},
-			flagBinds,
+			[]any{true, false, true},
 			[]any{[]byte{0, 0, 0, 7}, []byte{0, 0, 0, 254}, []byte{0, 1, 0x86, 0xA1}},
 			[]any{"name-7", "name-254", "name-100001"},
 		)

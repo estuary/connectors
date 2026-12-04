@@ -128,24 +128,8 @@ var timestampConverter sql.ElementConverter = sql.StringCastConverter(func(str s
 	return parsed.Format(goTimestampFormat), nil
 })
 
-// boolNumberConverter renders a boolean as the text of a NUMBER(1,0), for
-// databases without the BOOLEAN type.
-var boolNumberConverter sql.ElementConverter = func(te tuple.TupleElement) (any, error) {
-	switch v := te.(type) {
-	case nil:
-		return nil, nil
-	case bool:
-		if v {
-			return "1", nil
-		}
-		return "0", nil
-	default:
-		return nil, fmt.Errorf("could not convert %#v (%T) to a boolean", te, te)
-	}
-}
-
 // boolNumberDDL is the column type of a boolean before 23ai, as
-// PopulateInfoSchema reports it.
+// PopulateInfoSchema reports it. The driver binds a bool as the number 1 or 0.
 const boolNumberDDL = "NUMBER(1,0)"
 
 // newOracleDialect is the dialect of a database of major version majorVersion.
@@ -154,7 +138,7 @@ func newOracleDialect(defaultSchema string, maxStringBytes int, majorVersion int
 
 	boolMapping := sql.MapStatic("BOOLEAN")
 	if !native {
-		boolMapping = sql.MapStatic(boolNumberDDL, sql.UsingConverter(boolNumberConverter))
+		boolMapping = sql.MapStatic(boolNumberDDL)
 	}
 	jsonMapping := sql.MapStatic("CLOB", sql.UsingConverter(sql.ToJsonString))
 	floatMapping := sql.MapStatic("BINARY_DOUBLE", sql.UsingConverter(floatConverter))
