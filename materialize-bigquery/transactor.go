@@ -281,9 +281,7 @@ func (t *transactor) addBinding(target sql.Table, fieldSchemas map[string]*bigqu
 		b.nullFieldsToStrip = target.NullablePropertiesToStrip()
 	}
 
-	if col, err := target.PublishedAtColumn(); err == nil {
-		b.inferredDeletesSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < %%s;", target.Identifier, col.Identifier)
-	}
+	b.inferredDeletesSQL, b.inferredDeletesReason = setupInferredDeletes(target, t.cfg.HardDelete)
 
 	for _, m := range []struct {
 		sql *string
@@ -311,6 +309,28 @@ func (t *transactor) addBinding(target sql.Table, fieldSchemas map[string]*bigqu
 
 	t.bindings = append(t.bindings, b)
 	return nil
+}
+
+// setupInferredDeletes returns the statement that removes the rows of target
+// published before a boundary, with %s for the boundary literal: deleting
+// them, or with soft deletes setting their _meta/op to 'd'. Rows already marked
+// 'd' are left alone, so they aren't rewritten or counted again by later
+// backfills. If target can't apply inferred deletes, it returns the reason
+// instead.
+func setupInferredDeletes(target sql.Table, hardDelete bool) (string, error) {
+	published, err := target.PublishedAtColumn()
+	if err != nil {
+		return "", err
+	}
+	if hardDelete {
+		return fmt.Sprintf("DELETE FROM %s WHERE %s < %%s;", target.Identifier, published.Identifier), nil
+	}
+	op, err := target.MetaOpColumn()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s < %%s AND %s IS DISTINCT FROM 'd';",
+		target.Identifier, op.Identifier, published.Identifier, op.Identifier), nil
 }
 
 // fieldSchemasByName indexes a table's field schemas by lowercased column
@@ -688,8 +708,7 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			continue
 		}
 		if b.inferredDeletesSQL == "" {
-			var _, reason = b.target.PublishedAtColumn()
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, b.inferredDeletesReason))
 			continue
 		}
 		t.inferredDeletes[binding] = boundary
@@ -828,22 +847,20 @@ func (t *transactor) acknowledgeApply(ctx context.Context, shouldProcess func(st
 			if inferredDeletesBefore == nil {
 				// Pass.
 			} else if b.inferredDeletesSQL == "" {
-				var _, reason = b.target.PublishedAtColumn()
 				log.WithFields(log.Fields{
 					"table":    b.target.Identifier,
 					"boundary": *inferredDeletesBefore,
-					"reason":   reason.Error(),
+					"reason":   b.inferredDeletesReason.Error(),
 				}).Warn("skipping staged inferred deletes because the binding no longer supports them")
 			} else if stat, err := t.commitQuery(groupCtx, t.profiler.NewProfile(), b, nil, fmt.Sprintf(b.inferredDeletesSQL, timestampLiteral(*inferredDeletesBefore)), inferredDeletesJobPrefix+"-truncate", nil, ""); err != nil {
 				return fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
 			} else {
-				var n = dmlRowStats(stat).Deleted
+				var n = dmlRowStats(stat).Total
 				stats = stats.WithTruncated(n)
-				log.WithFields(log.Fields{
+				boilerplate.LogInferredDeletes(map[string]any{
 					"table":    b.target.Identifier,
 					"boundary": *inferredDeletesBefore,
-					"deleted":  n,
-				}).Info("applied inferred deletes")
+				}, n, t.cfg.HardDelete)
 			}
 			if len(coalescedURIs) > 0 || stats.Truncated != nil {
 				t.be.ReportRowStats(round, b.target.Path, stats)
