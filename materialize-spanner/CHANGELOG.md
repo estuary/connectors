@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-03
+
+### Changed
+- When using soft deletes, inferred deletes now set `_meta/op` to `d` on the
+  rows published before a completed backfill instead of deleting them.
+
 ## 2026-11-30
 
 ### Changed
