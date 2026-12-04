@@ -159,8 +159,8 @@ type transactor struct {
 	runtimeCheckpoint m.RuntimeCheckpoint
 	cfg               config
 	// Every shard's pending entries; non-primary shards hold only their own.
-	cp                  connectorState
-	cpRecovery          bool // is this checkpoint a recovered checkpoint?
+	state               connectorState
+	stateRecovery       bool // is the state recovered from a prior session?
 	primary             bool // does this shard's range begin at key 0?
 	rangeKey            string
 	wsClient            *databricks.WorkspaceClient
@@ -204,7 +204,7 @@ func (d *transactor) UnmarshalState(state json.RawMessage) error {
 	if err := d.absorbState(state, false); err != nil {
 		return err
 	}
-	d.cpRecovery = true
+	d.stateRecovery = true
 
 	return nil
 }
@@ -222,10 +222,10 @@ func (d *transactor) absorbState(doc json.RawMessage, skipOwnRange bool) error {
 		for rangeKey, itemRaw := range bucket {
 			if skipOwnRange && rangeKey == d.rangeKey {
 				continue
-			} else if item, err := parseCheckpointItem(itemRaw); err != nil {
-				return fmt.Errorf("parsing checkpoint entry %q of %q: %w", rangeKey, stateKey, err)
+			} else if item, err := parseStateItem(itemRaw); err != nil {
+				return fmt.Errorf("parsing state entry %q of %q: %w", rangeKey, stateKey, err)
 			} else {
-				d.cp.add(stateKey, rangeKey, item)
+				d.state.add(stateKey, rangeKey, item)
 			}
 		}
 	}
@@ -288,7 +288,7 @@ func newTransactor(
 	var d = &transactor{
 		runtimeCheckpoint: fence.Checkpoint,
 		cfg:               cfg,
-		cp:                make(connectorState),
+		state:             make(connectorState),
 
 		primary:                keyBegin == 0,
 		rangeKey:               fmt.Sprintf("%08x-%08x", keyBegin, keyEnd),
@@ -678,10 +678,10 @@ func (d *transactor) sendLoaded(docs <-chan loadedDoc, loaded func(int, json.Raw
 	return nil
 }
 
-// checkpointItem is one binding's staged-but-not-yet-committed work: the files
+// stateItem is one binding's staged-but-not-yet-committed work: the files
 // uploaded to the staging volume and everything needed to commit them into the
 // target table.
-type checkpointItem struct {
+type stateItem struct {
 	// Directory is the transaction's staging directory, relative to the
 	// binding's staging root.
 	Directory string `json:",omitempty"`
@@ -733,9 +733,9 @@ func boundsLiterals(bounds []sql.MergeBound) []mergeBoundLiterals {
 	return out
 }
 
-type checkpoint map[string]*checkpointItem
+type bindingState map[string]*stateItem
 
-func (c *checkpoint) Validate() error {
+func (c *bindingState) Validate() error {
 	return nil
 }
 
@@ -743,11 +743,11 @@ func (c *checkpoint) Validate() error {
 // by the range key ("%08x-%08x" of key_begin-key_end) of the shard that staged
 // them. Range keys are disjoint across shards, so their StartedCommit merge
 // patches commute when the runtime consolidates connector state.
-type connectorState map[string]checkpoint
+type connectorState map[string]bindingState
 
-func (s connectorState) add(stateKey, rangeKey string, item *checkpointItem) {
+func (s connectorState) add(stateKey, rangeKey string, item *stateItem) {
 	if s[stateKey] == nil {
-		s[stateKey] = make(checkpoint)
+		s[stateKey] = make(bindingState)
 	}
 	s[stateKey][rangeKey] = item
 }
@@ -762,8 +762,8 @@ func isJSONNull(data json.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(data), []byte("null"))
 }
 
-func parseCheckpointItem(data json.RawMessage) (*checkpointItem, error) {
-	var item checkpointItem
+func parseStateItem(data json.RawMessage) (*stateItem, error) {
+	var item stateItem
 	if err := unmarshalStrict(data, &item); err != nil {
 		return nil, err
 	}
@@ -836,8 +836,8 @@ func (d *transactor) cleanUp(ctx context.Context, dirs []string) {
 // Younger ones may belong to other shards' transactions still being staged.
 func (d *transactor) sweepStaging(ctx context.Context) {
 	var referenced = make(map[string]bool)
-	for _, cp := range d.cp {
-		for _, item := range cp {
+	for _, bucket := range d.state {
+		for _, item := range bucket {
 			if item != nil {
 				referenced[item.Directory], referenced[item.StagingTable] = true, true
 			}
@@ -941,7 +941,7 @@ func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 		copyIntoStaging(lastBinding, true)
 	}
 
-	// Upload the staged files and record in the checkpoint everything needed to commit them into
+	// Upload the staged files and record in the state everything needed to commit them into
 	// the destination tables: if the connector is restarted in the middle of a commit it can run
 	// the same commit on the next startup. This is the pattern for recovery log being
 	// authoritative and the connector idempotently applies a commit. These are keyed on the
@@ -960,7 +960,7 @@ func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 		// given that COPY INTO is idempotent by default: files that have already been loaded into a table will
 		// not be loaded again
 		// see https://docs.databricks.com/en/sql/language-manual/delta-copy-into.html
-		d.cp.add(b.target.StateKey, d.rangeKey, &checkpointItem{
+		d.state.add(b.target.StateKey, d.rangeKey, &stateItem{
 			Directory:    b.storeFile.txnDir,
 			StagingTable: b.stagingTable,
 			Bounds:       boundsLiterals(b.storeMergeBounds.Build()),
@@ -972,10 +972,10 @@ func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 
 	for binding, boundary := range d.inferredDeletes {
 		var b = d.bindings[binding]
-		var item = d.cp[b.target.StateKey][d.rangeKey]
+		var item = d.state[b.target.StateKey][d.rangeKey]
 		if item == nil {
-			item = &checkpointItem{round: it.Round}
-			d.cp.add(b.target.StateKey, d.rangeKey, item)
+			item = &stateItem{round: it.Round}
+			d.state.add(b.target.StateKey, d.rangeKey, item)
 		}
 		item.InferredDeletesBefore = &boundary
 	}
@@ -1038,7 +1038,7 @@ func (d *transactor) startCommitState() (*pf.ConnectorState, error) {
 	// runtime consolidates connector state. A single-shard task uses the same
 	// format, with one entry covering the full key range.
 	var own = make(connectorState)
-	for stateKey, bucket := range d.cp {
+	for stateKey, bucket := range d.state {
 		if item := bucket[d.rangeKey]; item != nil {
 			own.add(stateKey, d.rangeKey, item)
 		}
@@ -1046,7 +1046,7 @@ func (d *transactor) startCommitState() (*pf.ConnectorState, error) {
 
 	var patch, err = json.Marshal(own)
 	if err != nil {
-		return nil, fmt.Errorf("creating checkpoint patch json: %w", err)
+		return nil, fmt.Errorf("creating state patch json: %w", err)
 	}
 
 	return &pf.ConnectorState{UpdatedJson: patch, MergePatch: true}, nil
@@ -1097,10 +1097,10 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 		// clearing the primary emits.
 		for _, b := range d.bindings {
 			if shouldProcess(b.target.StateKey) {
-				delete(d.cp, b.target.StateKey)
+				delete(d.state, b.target.StateKey)
 			}
 		}
-		d.cpRecovery = false
+		d.stateRecovery = false
 		return nil, nil
 	}
 
@@ -1121,7 +1121,7 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 	return state, err
 }
 
-// acknowledgeApply executes pending checkpoint entries — this shard's own, and as the primary
+// acknowledgeApply executes pending state entries — this shard's own, and as the primary
 // those of peers and prior sessions — and returns the state update clearing them, or nil if
 // nothing was executed.
 //
@@ -1131,7 +1131,7 @@ func (d *transactor) acknowledgeApply(ctx context.Context, db *stdsql.DB, should
 	// The clearing state update, nulling each executed entry at the state-
 	// document path it occupies. Clearing is a best-effort attempt to spare a
 	// restart from running the same queries again; there is no guarantee this
-	// checkpoint update can actually be committed.
+	// state update can actually be committed.
 	var clear = make(map[string]map[string]any)
 
 	// Everything else pending — entries of other state keys, and entries whose
@@ -1149,9 +1149,9 @@ func (d *transactor) acknowledgeApply(ctx context.Context, db *stdsql.DB, should
 		}
 
 		// The binding's pending entries, of every shard.
-		var items []*checkpointItem
-		for _, rk := range slices.Sorted(maps.Keys(d.cp[sk])) {
-			items = append(items, d.cp[sk][rk])
+		var items []*stateItem
+		for _, rk := range slices.Sorted(maps.Keys(d.state[sk])) {
+			items = append(items, d.state[sk][rk])
 		}
 		if len(items) == 0 {
 			continue
@@ -1159,7 +1159,7 @@ func (d *transactor) acknowledgeApply(ctx context.Context, db *stdsql.DB, should
 
 		committed = append(committed, sk)
 		group.Go(func() error {
-			return d.commitBindingCheckpointItems(groupCtx, db, idx, b, items)
+			return d.commitBindingStateItems(groupCtx, db, idx, b, items)
 		})
 	}
 	if err := group.Wait(); err != nil {
@@ -1168,35 +1168,35 @@ func (d *transactor) acknowledgeApply(ctx context.Context, db *stdsql.DB, should
 
 	for _, sk := range committed {
 		clear[sk] = make(map[string]any)
-		for rk := range d.cp[sk] {
+		for rk := range d.state[sk] {
 			clear[sk][rk] = nil
 		}
-		delete(d.cp, sk)
+		delete(d.state, sk)
 	}
 
-	d.cpRecovery = false
+	d.stateRecovery = false
 
 	if len(clear) == 0 {
 		return nil, nil
 	}
 
-	checkpointJSON, err := json.Marshal(clear)
+	stateJSON, err := json.Marshal(clear)
 	if err != nil {
-		return nil, fmt.Errorf("creating checkpoint clearing json: %w", err)
+		return nil, fmt.Errorf("creating state clearing json: %w", err)
 	}
 
-	return &pf.ConnectorState{UpdatedJson: json.RawMessage(checkpointJSON), MergePatch: true}, nil
+	return &pf.ConnectorState{UpdatedJson: json.RawMessage(stateJSON), MergePatch: true}, nil
 }
 
-// commitBindingCheckpointItems commits one binding's entries, coalesced into a single set of
+// commitBindingStateItems commits one binding's entries, coalesced into a single set of
 // queries.
 //
 // Acknowledge fans-in by the runtime: the runtime waits for all Acknowledged responses from all
 // shards before a new transaction begins, and files are already cleaned up once all queries have
 // run. Thus a missing file means the whole query has already run, and during recovery that is
-// acceptable: we may have run the query but not have been able to clear the checkpoint.
-func (d *transactor) commitBindingCheckpointItems(ctx context.Context, db *stdsql.DB, idx int, b *binding, items []*checkpointItem) error {
-	var coalesce []*checkpointItem
+// acceptable: we may have run the query but not have been able to clear the state.
+func (d *transactor) commitBindingStateItems(ctx context.Context, db *stdsql.DB, idx int, b *binding, items []*stateItem) error {
+	var coalesce []*stateItem
 	d.be.StartedResourceCommit(b.target.Path)
 	// items[0] is this shard's own entry when it has one.
 	var report = func(stats m.RowStats) {
@@ -1228,7 +1228,7 @@ func (d *transactor) commitBindingCheckpointItems(ctx context.Context, db *stdsq
 		if needsMerge {
 			profile.SetBounds(idx, bounds)
 		}
-		if err := d.execQueries(ctx, db, profile, idx, queries, d.cpRecovery, report); err != nil {
+		if err := d.execQueries(ctx, db, profile, idx, queries, d.stateRecovery, report); err != nil {
 			return err
 		}
 	}
@@ -1359,9 +1359,9 @@ func scanRowStats(rows *stdsql.Rows) m.RowStats {
 }
 
 // renderCommitQueries renders the queries which commit the staged files of
-// checkpoint entries into the binding's target table: MERGE when any of the
+// state entries into the binding's target table: MERGE when any of the
 // staged rows update existing documents, and a direct COPY INTO otherwise.
-func (d *transactor) renderCommitQueries(b *binding, items []*checkpointItem, bounds []sql.MergeBound, needsMerge bool) ([]string, error) {
+func (d *transactor) renderCommitQueries(b *binding, items []*stateItem, bounds []sql.MergeBound, needsMerge bool) ([]string, error) {
 	var dirs, tables []string
 	for _, item := range items {
 		if item.StagingTable != "" && needsMerge {
@@ -1390,14 +1390,14 @@ func (d *transactor) renderCommitQueries(b *binding, items []*checkpointItem, bo
 	return queries, nil
 }
 
-// combineBounds unions the per-key-column merge bounds of coalesced checkpoint
+// combineBounds unions the per-key-column merge bounds of coalesced state
 // entries. A column keeps a bound only when every entry carries one, and
 // differing literals combine with LEAST/GREATEST cast to the column's type:
 // those functions compare in their operands' type, and comparing e.g.
 // timestamp literals as strings can pick the wrong extremum. When any entry's
 // bound splits into ranges, the combined bound is the union of every entry's
 // ranges, taking an unsplit bound as a single range.
-func combineBounds(keys []sql.Column, items []*checkpointItem) sql.MergeBounds {
+func combineBounds(keys []sql.Column, items []*stateItem) sql.MergeBounds {
 	var out = make([]sql.MergeBound, len(keys))
 	for i, key := range keys {
 		out[i] = sql.MergeBound{Column: key}
