@@ -74,7 +74,7 @@ func TestIntegration(t *testing.T) {
 
 		bundled := boilerplate.RunFlowctl(t, "raw", "bundle", "--source", "testdata/inferred-deletes.flow.yaml")
 		task := boilerplate.PrepareTestTask(t, NewMaterializer, bundled,
-			"acmeCo/tests/materialize-bigtable-inferred-deletes", cfg, makeResourceFn)
+			"acmeCo/tests/materialize-bigtable-inferred-deletes", cfg, makeResourceFn, boilerplate.RuntimeConfig{})
 
 		boilerplate.RunFlowctl(t, "raw", "preview-next",
 			"--name", task.Name,

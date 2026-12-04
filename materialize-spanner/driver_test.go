@@ -35,7 +35,7 @@ func TestIntegration(t *testing.T) {
 		}
 		testutil.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			var ctx = context.Background()
-			var task = sql.PrepareTestTask(t, sqlDriver, bundled, taskName, cfg, makeResourceFn)
+			var task = sql.PrepareTestTask(t, sqlDriver, bundled, taskName, cfg, makeResourceFn, sql.RuntimeConfig{})
 
 			clients, err := newSpannerClients(ctx, cfg)
 			require.NoError(t, err)

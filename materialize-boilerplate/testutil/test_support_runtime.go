@@ -138,7 +138,9 @@ func (tt TestTask) Resource(t *testing.T, name string) string {
 
 // PrepareTestTask gives taskName and its bindings' resources unique per-run
 // names, so that concurrent runs of a test sharing a destination don't
-// interfere, and removes them when the test ends.
+// interfere, and removes them when the test ends. The ExtraFeatureFlags and
+// ConfigOverrides of runtime are applied to the endpoint config of the task,
+// which then replaces cfg.
 func PrepareTestTask[EC boilerplate.EndpointConfiger, FC boilerplate.FieldConfiger, RC boilerplate.Resourcer[RC, EC], MT boilerplate.MappedTyper](
 	t *testing.T,
 	newMaterializer boilerplate.NewMaterializerFn[EC, FC, RC, MT],
@@ -146,8 +148,14 @@ func PrepareTestTask[EC boilerplate.EndpointConfiger, FC boilerplate.FieldConfig
 	taskName string,
 	cfg EC,
 	makeResourceFn func(finalResourcePathPart string, deltaUpdates bool) RC,
+	runtime RuntimeConfig,
 ) TestTask {
 	t.Helper()
+
+	if len(runtime.ExtraFeatureFlags) > 0 || len(runtime.ConfigOverrides) > 0 {
+		bundled = applyConfigOverrides(t, bundled, taskName, runtime)
+		cfg = decryptConfig[EC](t, bundled, taskName)
+	}
 
 	ctx := context.Background()
 	tsSuffix := testItemIdentifier + fmt.Sprintf("%d", time.Now().Unix())
