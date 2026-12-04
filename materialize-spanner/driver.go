@@ -1135,11 +1135,10 @@ func (t *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 				return nil, m.FinishedOperation(fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err))
 			}
 			inferredDeleted[binding] = rowCount
-			log.WithFields(log.Fields{
+			boilerplate.LogInferredDeletes(map[string]any{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-				"deleted":  rowCount,
-			}).Info("applied inferred deletes")
+			}, rowCount, t.cfg.HardDelete)
 		}
 
 		// Apply fence mutation separately after all data succeeds
