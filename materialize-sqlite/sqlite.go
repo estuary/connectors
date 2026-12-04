@@ -487,11 +487,10 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		}
 		var n, _ = res.RowsAffected()
 		inferredDeleted[binding] = n
-		log.WithFields(log.Fields{
+		boilerplate.LogInferredDeletes(map[string]any{
 			"table":    b.target.Identifier,
 			"boundary": boundary,
-			"deleted":  n,
-		}).Info("applied inferred deletes")
+		}, n, false)
 	}
 
 	if err := txn.Commit(); err != nil {

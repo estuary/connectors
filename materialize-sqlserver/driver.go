@@ -858,11 +858,10 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 					return nil, m.FinishedOperation(fmt.Errorf("applying inferred deletes to %s (rows affected): %w", b.target.Identifier, err))
 				}
 				stats = stats.WithTruncated(n)
-				log.WithFields(log.Fields{
+				boilerplate.LogInferredDeletes(map[string]any{
 					"table":    b.target.Identifier,
 					"boundary": boundary,
-					"deleted":  n,
-				}).Info("applied inferred deletes")
+				}, n, d.cfg.HardDelete)
 			}
 			if report {
 				d.be.ReportRowStats(round, b.target.Path, stats)

@@ -507,11 +507,10 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		for binding, boundary := range t.inferredDeletes {
 			b := t.bindings[binding]
 			deleted := inferredDeleted[binding]
-			log.WithFields(log.Fields{
+			boilerplate.LogInferredDeletes(map[string]any{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-				"deleted":  deleted,
-			}).Info("applied inferred deletes")
+			}, deleted, t.cfg.HardDelete)
 			t.be.ReportRowStats(round, b.target.Path, m.TotalRowStats(0).WithTruncated(deleted))
 		}
 

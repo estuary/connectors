@@ -596,11 +596,10 @@ func (d *transactor) commitBindings(ctx context.Context, bindings []bindingCommi
 		var stats = m.TotalRowStats(affected[idx] - b.updates)
 		if b.inferredDeletesSQL != "" {
 			stats = stats.WithTruncated(inferredDeleted[idx])
-			log.WithFields(log.Fields{
-				"table":   b.path,
-				"before":  b.inferredDeletesBefore,
-				"deleted": inferredDeleted[idx],
-			}).Info("applied inferred deletes")
+			boilerplate.LogInferredDeletes(map[string]any{
+				"table":  b.path,
+				"before": b.inferredDeletesBefore,
+			}, inferredDeleted[idx], d.cfg.HardDelete)
 		}
 		d.be.ReportRowStats(round, b.path, stats)
 	}
