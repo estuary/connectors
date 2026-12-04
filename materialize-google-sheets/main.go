@@ -162,6 +162,16 @@ func (driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Respo
 		return nil, fmt.Errorf("verifying credentials: %w", err)
 	}
 
+	out, err := validateBindings(req)
+	if err != nil {
+		return nil, err
+	}
+
+	return &pm.Response_Validated{Bindings: out}, nil
+}
+
+// validateBindings returns the validated binding for each of req's bindings.
+func validateBindings(req *pm.Request_Validate) ([]*pm.Response_Validated_Binding, error) {
 	var out []*pm.Response_Validated_Binding
 	for _, binding := range req.Bindings {
 
@@ -171,7 +181,7 @@ func (driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Respo
 		}
 
 		var constraints []*pm.Response_Validated_ProjectionConstraint
-		for _, projection := range binding.Collection.Projections {
+		for _, projection := range req.BindingCollection(binding).Projections {
 			var constraint = new(pm.Response_Validated_Constraint)
 			switch {
 			case projection.IsRootDocumentProjection():
@@ -204,7 +214,7 @@ func (driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Respo
 		})
 	}
 
-	return &pm.Response_Validated{Bindings: out}, nil
+	return out, nil
 }
 
 func (driver) Apply(ctx context.Context, req *pm.Request_Apply) (*pm.Response_Applied, error) {
@@ -296,7 +306,7 @@ func (driver) NewTransactor(ctx context.Context, open pm.Request_Open, be *m.Bin
 	}
 
 	bindings, err := buildTransactorBindings(
-		open.Materialization.Bindings,
+		open.Materialization,
 		checkpoint.Round,
 		states,
 	)

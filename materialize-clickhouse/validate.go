@@ -40,7 +40,8 @@ func (d *driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Re
 	}
 
 	for i, rb := range req.Bindings {
-		if resp.Bindings[i].ProjectionConstraints, err = forbidUnwritableFields(&rb.Collection, resp.Bindings[i].ProjectionConstraints); err != nil {
+		var collection = req.BindingCollection(rb)
+		if resp.Bindings[i].ProjectionConstraints, err = forbidUnwritableFields(collection, resp.Bindings[i].ProjectionConstraints); err != nil {
 			return nil, err
 		}
 
@@ -61,7 +62,7 @@ func (d *driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Re
 		// names can name it more than once. The sorting key holds each column
 		// once, so a repeat would read as a mismatch.
 		var keys = slices.Compact(slices.Sorted(slices.Values(
-			synthesizeFieldSelection(rb, resp.Bindings[i], rc.Delta || cfg.Advanced.NoFlowDocument).Keys)))
+			synthesizeFieldSelection(rb, collection, resp.Bindings[i], rc.Delta || cfg.Advanced.NoFlowDocument).Keys)))
 		if warning, err := checkSortingKey(dialect.Identifier(rc.Table), keys, meta, exists); err != nil {
 			return nil, err
 		} else if warning != "" {
@@ -89,7 +90,7 @@ func (d *driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Re
 		// fields entirely. Constraining every projection guarantees at least
 		// one lands on a selected field, which is what blocks the publication.
 		if last != nil && rb.Backfill == last.Backfill && newExpr != lastExpr {
-			for _, p := range rb.Collection.Projections {
+			for _, p := range collection.Projections {
 				resp.Bindings[i].ProjectionConstraints = append(resp.Bindings[i].ProjectionConstraints, &pm.Response_Validated_ProjectionConstraint{
 					Field: p.Field,
 					Constraint: &pm.Response_Validated_Constraint{
@@ -111,7 +112,7 @@ func (d *driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Re
 		if newExpr == "" || (last != nil && newExpr == lastExpr) {
 			continue
 		}
-		if err := dryRunPartitionBy(ctx, db, dialect, tpls, cfg, req.Name.String(), i, rb, resp.Bindings[i], rc); err != nil {
+		if err := dryRunPartitionBy(ctx, db, dialect, tpls, cfg, req.Name.String(), i, rb, collection, resp.Bindings[i], rc); err != nil {
 			return nil, cerrors.NewUserError(err, fmt.Sprintf("'partition_by' expression %q is not valid for table %q", rc.PartitionBy, rc.Table))
 		}
 	}
@@ -170,11 +171,11 @@ func forbidUnwritableFields(collection *pf.CollectionSpec, constraints []*pm.Res
 // too open-ended to evaluate statically, so the server is the only authority
 // on whether it works: this surfaces its errors (bad syntax, missing columns,
 // non-deterministic functions) at Validate time rather than at Apply.
-func dryRunPartitionBy(ctx context.Context, db *stdsql.DB, dialect sql.Dialect, tpls templates, cfg config, materializationName string, bindingIdx int, rb *pm.Request_Validate_Binding, vb *pm.Response_Validated_Binding, rc tableConfig) error {
+func dryRunPartitionBy(ctx context.Context, db *stdsql.DB, dialect sql.Dialect, tpls templates, cfg config, materializationName string, bindingIdx int, rb *pm.Request_Validate_Binding, collection *pf.CollectionSpec, vb *pm.Response_Validated_Binding, rc tableConfig) error {
 	var synth = &pf.MaterializationSpec_Binding{
 		ResourceConfigJson: rb.ResourceConfigJson,
-		Collection:         rb.Collection,
-		FieldSelection:     synthesizeFieldSelection(rb, vb, rc.Delta || cfg.Advanced.NoFlowDocument),
+		Collection:         *collection,
+		FieldSelection:     synthesizeFieldSelection(rb, collection, vb, rc.Delta || cfg.Advanced.NoFlowDocument),
 	}
 
 	var nonce [8]byte
@@ -206,7 +207,7 @@ func dryRunPartitionBy(ctx context.Context, db *stdsql.DB, dialect sql.Dialect, 
 // out becomes a column, so an expression referencing any selectable field
 // passes the dry-run. The inverse error -- a false failure for a field that
 // would be selected -- cannot happen.
-func synthesizeFieldSelection(rb *pm.Request_Validate_Binding, vb *pm.Response_Validated_Binding, excludeDocument bool) pf.FieldSelection {
+func synthesizeFieldSelection(rb *pm.Request_Validate_Binding, collection *pf.CollectionSpec, vb *pm.Response_Validated_Binding, excludeDocument bool) pf.FieldSelection {
 	var selectable = make(map[string]bool)
 	for _, pc := range vb.ProjectionConstraints {
 		switch pc.Constraint.Type {
@@ -225,7 +226,7 @@ func synthesizeFieldSelection(rb *pm.Request_Validate_Binding, vb *pm.Response_V
 	var out pf.FieldSelection
 	out.Keys = append(out.Keys, rb.GroupBy...)
 	if len(out.Keys) == 0 {
-		for _, p := range rb.Collection.Projections {
+		for _, p := range collection.Projections {
 			if p.IsPrimaryKey && included(p.Field) {
 				out.Keys = append(out.Keys, p.Field)
 			}
@@ -236,7 +237,7 @@ func synthesizeFieldSelection(rb *pm.Request_Validate_Binding, vb *pm.Response_V
 	for _, k := range out.Keys {
 		seen[k] = true
 	}
-	for _, p := range rb.Collection.Projections {
+	for _, p := range collection.Projections {
 		if seen[p.Field] || !included(p.Field) {
 			continue
 		}

@@ -11,6 +11,7 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/bradleyjkemp/cupaloy"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
+	"github.com/estuary/connectors/materialize-boilerplate/testutil"
 	sql "github.com/estuary/connectors/materialize-sql"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
@@ -202,6 +203,22 @@ func TestValidatePartitionBy(t *testing.T) {
 		require.Zero(t, countDryRunTables(t, ctx, cfg), "dry-run scratch tables must be dropped")
 	})
 
+	t.Run("dry-run accepts a valid expression of an indirect request", func(t *testing.T) {
+		var req = testutil.IndirectValidateReq(t,
+			validatePartitionByReq(t, cfg, tableName, "toYYYYMM(flow_published_at)", 0, nil),
+			mustMarshal(t, tableConfig{Table: tableName + "_b", PartitionBy: "toYYYYMM(flow_published_at)"}),
+		)
+		resp, err := NewDriver().Validate(ctx, req)
+		require.NoError(t, err)
+		require.Len(t, resp.Bindings, 2)
+		for i, b := range resp.Bindings {
+			for _, pc := range b.ProjectionConstraints {
+				require.NotEqual(t, pm.Response_Validated_Constraint_INCOMPATIBLE, pc.Constraint.Type, "binding %d", i)
+			}
+		}
+		require.Zero(t, countDryRunTables(t, ctx, cfg), "dry-run scratch tables must be dropped")
+	})
+
 	t.Run("dry-run rejects a bad expression", func(t *testing.T) {
 		_, err := NewDriver().Validate(ctx, validatePartitionByReq(t, cfg, tableName, "toYYYYMM(no_such_column)", 0, nil))
 		require.ErrorContains(t, err, "no_such_column")
@@ -228,6 +245,31 @@ func TestValidatePartitionBy(t *testing.T) {
 		require.Contains(t, incompatible, "key")
 		require.Contains(t, incompatible, "requiredString")
 		require.Contains(t, incompatible, "flow_document")
+	})
+
+	t.Run("change without backfill is INCOMPATIBLE for an indirect request", func(t *testing.T) {
+		var lastSpec = specWithPartitionBy(t, cfg, tableName, "", 0)
+		lastSpec.Bindings = append(lastSpec.Bindings, specWithPartitionBy(t, cfg, tableName+"_b", "", 0).Bindings[0])
+		var req = testutil.IndirectValidateReq(t,
+			validatePartitionByReq(t, cfg, tableName, "toYYYYMM(flow_published_at)", 0, lastSpec),
+			mustMarshal(t, tableConfig{Table: tableName + "_b", PartitionBy: "toYYYYMM(flow_published_at)"}),
+		)
+		resp, err := NewDriver().Validate(ctx, req)
+		require.NoError(t, err)
+		require.Len(t, resp.Bindings, 2)
+
+		for i, b := range resp.Bindings {
+			var incompatible []string
+			for _, pc := range b.ProjectionConstraints {
+				if pc.Constraint.Type == pm.Response_Validated_Constraint_INCOMPATIBLE {
+					require.Contains(t, pc.Constraint.Reason, "partition_by")
+					incompatible = append(incompatible, pc.Field)
+				}
+			}
+			require.Contains(t, incompatible, "key", "binding %d", i)
+			require.Contains(t, incompatible, "requiredString", "binding %d", i)
+			require.Contains(t, incompatible, "flow_document", "binding %d", i)
+		}
 	})
 
 	t.Run("change with a backfill bump is allowed", func(t *testing.T) {

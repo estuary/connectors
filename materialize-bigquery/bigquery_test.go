@@ -103,6 +103,14 @@ func TestIntegration(t *testing.T) {
 				ConfigOverrides: map[string]any{"advanced.no_flow_document": true}})
 	})
 
+	t.Run("materialize-indirect", func(t *testing.T) {
+		partitionedResourceFn := func(table string, delta bool) tableConfig {
+			return tableConfig{Table: table, Delta: delta, PartitionBy: "DATE(flow_published_at)"}
+		}
+		sql.RunMaterializationTest(t, NewDriver().sqlDriver, "testdata/materialize-indirect.flow.yaml", partitionedResourceFn, actionDescSanitizers,
+			sql.RuntimeConfig{Shards: 1, Fidelity: m.FidelityExact, IndirectSpecs: true})
+	})
+
 	t.Run("inferred-deletes", func(t *testing.T) {
 		if testutil.RuntimeV1() {
 			t.Skip("backfill signals require runtime-next")

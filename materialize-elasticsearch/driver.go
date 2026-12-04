@@ -433,7 +433,7 @@ func (driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Respo
 	// changes, although that would technically be necessary for correctness.
 	for _, b := range req.Bindings {
 		var routingField string
-		for _, p := range b.Collection.Projections {
+		for _, p := range req.BindingCollection(b).Projections {
 			var fc fieldConfig
 			if raw := b.FieldConfigJsonMap[p.Field]; raw != nil {
 				if err := pf.UnmarshalStrict(b.FieldConfigJsonMap[p.Field], &fc); err != nil {
