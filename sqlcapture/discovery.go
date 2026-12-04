@@ -366,6 +366,15 @@ func catalogNameComponent(name string) string {
 	if LowercaseRecommendedNames {
 		name = strings.ToLower(name)
 	}
+	return sanitizeCatalogNameComponent(name)
+}
+
+// caseSensitiveCatalogName is recommendedCatalogName without lowercasing.
+func caseSensitiveCatalogName(schema, table string) string {
+	return sanitizeCatalogNameComponent(schema) + "/" + sanitizeCatalogNameComponent(table)
+}
+
+func sanitizeCatalogNameComponent(name string) string {
 	name = catalogNameSanitizerRe.ReplaceAllString(name, "_")
 	if name == "." || name == ".." {
 		return strings.ReplaceAll(name, ".", "_")
