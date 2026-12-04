@@ -556,9 +556,9 @@ type binding struct {
 	loadDeleteSQL     string
 	deleteTruncateSQL string
 
-	// inferredDeletesSQL deletes the rows published before a boundary. It is
-	// empty when inferredDeletesReason states why inferred deletes cannot be
-	// applied to the table.
+	// inferredDeletesSQL deletes the rows published before a boundary, or with
+	// soft deletes marks them deleted. It is empty when inferredDeletesReason
+	// states why inferred deletes cannot be applied to the table.
 	inferredDeletesSQL    string
 	inferredDeletesReason error
 	// inferredDeletesPrecision is the resolution of the flow_published_at
@@ -644,11 +644,7 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boile
 	}
 	b.varcharColumnMetas = columnMetas
 
-	if col, err := target.PublishedAtColumn(); err != nil {
-		b.inferredDeletesReason = err
-	} else {
-		b.inferredDeletesReason = addInferredDeletes(b, col, is)
-	}
+	b.inferredDeletesReason = setupInferredDeletes(b, is, t.cfg.HardDelete)
 
 	t.bindings = append(t.bindings, b)
 
@@ -680,25 +676,40 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boile
 	return nil
 }
 
-// addInferredDeletes prepares b to delete the rows whose col is earlier than a
-// boundary, at the fractional-seconds precision that col has in the table. It
-// returns why inferred deletes cannot be applied to b, as a clause suited for
-// an operator.
-func addInferredDeletes(b *binding, col *sql.Column, is *boilerplate.InfoSchema) error {
+// setupInferredDeletes prepares b to remove the rows published before a
+// boundary, compared at the fractional-seconds precision that the published
+// column has in the table: deleting them, or with soft deletes setting their
+// _meta/op to 'd'. Rows already marked 'd' are left alone, so they aren't
+// rewritten or counted again by later backfills. It returns why inferred
+// deletes cannot be applied to b, as a clause suited for an operator.
+func setupInferredDeletes(b *binding, is *boilerplate.InfoSchema, hardDelete bool) error {
+	published, err := b.target.PublishedAtColumn()
+	if err != nil {
+		return err
+	}
 	var res = is.GetResource(b.target.Path)
 	if res == nil {
 		return fmt.Errorf("table %s was not found in the database", b.target.Identifier)
 	}
-	var existing = res.GetField(col.Field)
+	var existing = res.GetField(published.Field)
 	if existing == nil {
-		return fmt.Errorf("column %s was not found in the table", col.Identifier)
+		return fmt.Errorf("column %s was not found in the table", published.Identifier)
 	}
 	meta, ok := existing.Meta.(datetimeFieldMeta)
 	if !ok {
-		return fmt.Errorf("column %s is not a DATETIME", col.Identifier)
+		return fmt.Errorf("column %s is not a DATETIME", published.Identifier)
 	}
 
-	b.inferredDeletesSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < ?;", b.target.Identifier, col.Identifier)
+	if hardDelete {
+		b.inferredDeletesSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < ?;", b.target.Identifier, published.Identifier)
+	} else {
+		op, err := b.target.MetaOpColumn()
+		if err != nil {
+			return err
+		}
+		b.inferredDeletesSQL = fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s < ? AND (%s IS NULL OR %s <> 'd');",
+			b.target.Identifier, op.Identifier, published.Identifier, op.Identifier, op.Identifier)
+	}
 	b.inferredDeletesPrecision = time.Second
 	for range meta.precision {
 		b.inferredDeletesPrecision /= 10
