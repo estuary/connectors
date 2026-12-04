@@ -52,7 +52,7 @@ func newQueryProfiler(conn chdriver.Conn, bindings []*binding) *boilerplate.Quer
 	var tables = make([]string, len(bindings))
 	for i, b := range bindings {
 		paths[i] = b.target.Path
-		tables[i] = b.target.Path[0]
+		tables[i] = b.target.InfoLocation.TableName
 	}
 	return boilerplate.NewQueryProfiler(&queryHistory{conn: conn, cluster: historyCluster}, profileInterval, reportQueryID, paths,
 		newTableContext(conn, tables))
