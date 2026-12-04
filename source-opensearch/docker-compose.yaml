@@ -1,0 +1,27 @@
+# Local test fixture with demo TLS/security and a made-up admin password.
+services:
+  db:
+    image: opensearchproject/opensearch:3.10.0
+    environment:
+      discovery.type: single-node
+      plugins.security.disabled: "false"
+      indices.id_field_data.enabled: "true"
+      plugins.security.audit.type: noop
+      OPENSEARCH_INITIAL_ADMIN_PASSWORD: "Canary-Only-7Qv!9mR#2xL"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ulimits:
+      nofile: {soft: 65536, hard: 65536}
+    ports: ["9207:9200"]
+    networks:
+      flow-test:
+        aliases: [opensearch.flow-test]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fkSs --max-time 5 -u \"admin:$${OPENSEARCH_INITIAL_ADMIN_PASSWORD}\" 'https://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=3s' | grep -Eq '\"status\"[[:space:]]*:[[:space:]]*\"(yellow|green)\"'"]
+      interval: 5s
+      timeout: 6s
+      start_period: 30s
+      retries: 60
+networks:
+  flow-test:
+    name: flow-test
+    external: true
