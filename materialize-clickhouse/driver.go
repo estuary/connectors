@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	chproto "github.com/ClickHouse/ch-go/proto"
@@ -1045,6 +1046,10 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 		}
 		close(t.ensured)
 	case <-t.ensured: // ensured channel is closed
+		// Each binding moves partitions between its own tables, so bindings
+		// commit concurrently.
+		var group, groupCtx = errgroup.WithContext(ctx)
+		group.SetLimit(maxConcurrentCommits)
 		for stateKey, si := range t.state {
 			if !shouldProcess(stateKey) {
 				continue
@@ -1058,10 +1063,16 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 			if !found {
 				continue
 			}
-			if err := t.moveStorePartitionsToTarget(ctx, b, si, false); err != nil {
-				return nil, fmt.Errorf("moving stage to target %s: %w", b.target.Identifier, err)
-			}
 			drained = append(drained, stateKey)
+			group.Go(func() error {
+				if err := t.moveStorePartitionsToTarget(groupCtx, b, si, false); err != nil {
+					return fmt.Errorf("moving stage to target %s: %w", b.target.Identifier, err)
+				}
+				return nil
+			})
+		}
+		if err := group.Wait(); err != nil {
+			return nil, err
 		}
 	}
 	t.recovery = false
@@ -1091,6 +1102,10 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 
 	return &pf.ConnectorState{UpdatedJson: checkpointJSON, MergePatch: true}, nil
 }
+
+// maxConcurrentCommits bounds how many bindings verify or move their staged
+// partitions at once.
+const maxConcurrentCommits = 5
 
 // sessionStartConcurrency bounds how many bindings are prepared at once when
 // a session starts. It stays under maxOpenConns so that no worker queues on
@@ -1215,6 +1230,9 @@ func (t *transactor) queryStoreParts(ctx context.Context, b *binding) (parts []s
 // checkpoint has no way to tell those missing rows from ones a prior process had
 // legitimately already moved.
 func (t *transactor) verifyStagedRows(ctx context.Context, stateKeys []string) error {
+	var short atomic.Bool
+	var group, groupCtx = errgroup.WithContext(ctx)
+	group.SetLimit(maxConcurrentCommits)
 	for _, stateKey := range stateKeys {
 		si, ok := t.state[stateKey]
 		if !ok {
@@ -1225,23 +1243,30 @@ func (t *transactor) verifyStagedRows(ctx context.Context, stateKeys []string) e
 			continue
 		}
 
-		parts, totalRows, err := t.queryStoreParts(ctx, b)
-		if err != nil {
-			return fmt.Errorf("verifying staged rows of %s: %w", b.target.Identifier, err)
-		}
-		if totalRows != si.StoredRows {
-			t.discardFailedTransactionRows(ctx, stateKeys)
-			return fmt.Errorf(
-				"refusing to commit store table of %s: it contains %d staged rows but %d rows were "+
-					"stored; not committing so the transaction can be retried. This means the rows "+
-					"inserted during the transaction are not all present in the stage table -- either "+
-					"they are not visible to this connection, or the table's engine destroyed them "+
-					"because its sorting key does not cover the binding's key fields",
-				b.target.Identifier, totalRows, si.StoredRows)
-		}
-		si.MovePartitions, si.Verified = parts, true
+		group.Go(func() error {
+			parts, totalRows, err := t.queryStoreParts(groupCtx, b)
+			if err != nil {
+				return fmt.Errorf("verifying staged rows of %s: %w", b.target.Identifier, err)
+			}
+			if totalRows != si.StoredRows {
+				short.Store(true)
+				return fmt.Errorf(
+					"refusing to commit store table of %s: it contains %d staged rows but %d rows were "+
+						"stored; not committing so the transaction can be retried. This means the rows "+
+						"inserted during the transaction are not all present in the stage table -- either "+
+						"they are not visible to this connection, or the table's engine destroyed them "+
+						"because its sorting key does not cover the binding's key fields",
+					b.target.Identifier, totalRows, si.StoredRows)
+			}
+			si.MovePartitions, si.Verified = parts, true
+			return nil
+		})
 	}
-	return nil
+	var err = group.Wait()
+	if short.Load() {
+		t.discardFailedTransactionRows(ctx, stateKeys)
+	}
+	return err
 }
 
 // discardFailedTransactionRows empties the stage tables of a transaction that is
