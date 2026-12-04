@@ -32,9 +32,7 @@ type MergeBinding struct {
 	// backfill's boundary. Empty if the binding has no inferred deletes
 	// pending.
 	InferredDeletesQuery string `json:"truncate_query,omitempty"`
-	// Table identifies the table to the job, for reading back the snapshot
-	// its merge committed. It's set when the job is run, not checkpointed.
-	Table string `json:"table,omitempty"`
+	Table                string `json:"table,omitempty"`
 }
 
 type MergeInput struct {

@@ -51,8 +51,9 @@ func (d *transactor) execTraced(ctx context.Context, txn pgx.Tx, binding int, qu
 }
 
 // setQueryID asks for the ID of the query the transaction just ran, if it was
-// slow. The query must have run on the compute nodes: the ID of one that ran
-// on the leader alone is that of an earlier query.
+// slow. Only use it after a query that reads or writes table data:
+// pg_last_query_id() ignores queries that run on the leader node alone, and
+// would return the ID of an earlier query instead.
 func setQueryID(ctx context.Context, txn pgx.Tx, trace *boilerplate.QueryTrace) {
 	if !trace.Slow() {
 		return
@@ -200,8 +201,8 @@ GROUP BY query_id`,
 	return out, nil
 }
 
-// historyErr marks an error of reading a system view the user isn't permitted
-// to as such.
+// historyErr checks if the user is not permitted to read the system views, and if so
+// marks the error with a human-friendly message.
 func historyErr(doing string, err error) error {
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "42501" {
 		return fmt.Errorf("%s: %w: %w", doing, boilerplate.ErrQueryHistoryDenied, err)
@@ -236,7 +237,7 @@ func newTableContext(uri string, locations []sql.InfoTableLocation) boilerplate.
 }
 
 // describeTable reads the table's row of SVV_TABLE_INFO, which only shows
-// tables that have rows, to users granted it.
+// tables that have rows.
 func describeTable(ctx context.Context, conn *pgx.Conn, loc sql.InfoTableLocation) (log.Fields, error) {
 	var distStyle, sortKey, encoded *string
 	var sortKeys, size, rows, visibleRows *int64

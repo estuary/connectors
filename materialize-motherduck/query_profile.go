@@ -21,14 +21,13 @@ const profileInterval = 15 * time.Second
 // queryHistory reads MotherDuck's record of finished queries: time spent
 // waiting on resources and executing, the bytes moved between the connector
 // and the duckling, the bytes spilled to disk, and the duckling's size.
-// Reading it takes the "view query history" permission.
+// Reading it requires the "view query history" permission.
 type queryHistory struct {
 	db *stdsql.DB
 }
 
 // newQueryProfiler profiles the queries of bindings of the database, given as
-// a SQL literal. db serves the history and table context their own
-// connections, apart from the one the transactor runs its queries on.
+// a SQL literal.
 func newQueryProfiler(db *stdsql.DB, database string, bindings []*binding) *boilerplate.QueryProfiler {
 	var paths = make([][]string, len(bindings))
 	var locations = make([]sql.InfoTableLocation, len(bindings))
@@ -45,7 +44,7 @@ type queryRower interface {
 }
 
 // lastQueryID is the ID of the query the connection just ran. Every query has
-// an ID, this one too, so it must be the next query on the connection.
+// an ID, including this one.
 func lastQueryID(ctx context.Context, conn queryRower) (string, error) {
 	var id string
 	var err = conn.QueryRowContext(ctx, "SELECT CAST(md_last_query_id() AS VARCHAR)").Scan(&id)
@@ -73,7 +72,7 @@ func execTraced(ctx context.Context, txn *stdsql.Tx, profile *boilerplate.QueryP
 	return res, err
 }
 
-// commitTraced commits the transaction, profiled as a query of no binding.
+// commitTraced commits the transaction, profiled as a query across all bindings.
 func commitTraced(ctx context.Context, txn *stdsql.Tx, profiler *boilerplate.QueryProfiler) error {
 	var _, trace = profiler.Trace(ctx, -1, "commit")
 	var err = txn.Commit()
@@ -130,8 +129,8 @@ func (h *queryHistory) Fetch(ctx context.Context, ids []string) (map[string]log.
 	return out, nil
 }
 
-// historyErr marks the error of a user who may not view query history as
-// such.
+// historyErr checks if the user is not permitted to read query history, and if so
+// marks the error with a human-friendly message.
 func historyErr(err error) error {
 	if strings.Contains(err.Error(), "Missing permission for query history") {
 		return fmt.Errorf("%w: %w", boilerplate.ErrQueryHistoryDenied, err)
@@ -234,8 +233,8 @@ WHERE database_name = `+database+` AND lower(schema_name) = lower(?) AND lower(t
 }
 
 // describeDuckLakeTable reads the table's data files, and the delete files
-// its queries must apply to them. ducklake_table_info doesn't name a table's
-// schema, so a table whose name another schema shares is left out.
+// its queries must apply to them. ducklake_table_info doesn't include a table's
+// schema, so a table whose name is shared with another schema is left out.
 func describeDuckLakeTable(ctx context.Context, db *stdsql.DB, database string, loc sql.InfoTableLocation) (log.Fields, error) {
 	rows, err := db.QueryContext(ctx, `
 SELECT CAST(file_count AS BIGINT), CAST(file_size_bytes AS BIGINT), CAST(delete_file_count AS BIGINT), CAST(delete_file_size_bytes AS BIGINT)

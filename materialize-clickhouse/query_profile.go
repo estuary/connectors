@@ -32,10 +32,12 @@ var historyWindow = boilerplate.QueryProfileMaxWait + time.Minute
 // explain a slow one.
 type queryHistory struct {
 	conn chdriver.Conn
-	// cluster is the cluster whose replicas' logs are all read, since a query
-	// is only in the log of the replica that ran it. It's emptied if the
-	// cluster can't be read, and the log of whichever replica a connection
-	// lands on is read instead.
+	// a query needs to be found in the log of the replica that ran it.
+	// we query for the logs across all replicas of the cluster to guarantee
+	// we can find it. If the cluster cannot be queried, this field is empty
+	// and we look for the logs on the replica that is currently answering
+	// our queries, which may or may not have the logs for the query
+	// we are looking for.
 	cluster string
 }
 
@@ -157,8 +159,7 @@ SETTINGS skip_unavailable_shards = 1`,
 	return out, nil
 }
 
-// historyEvents are the profile events logged of a query that counted them,
-// by the field each is logged as. Microseconds are logged as milliseconds.
+// historyEvents are the profile events of a query. Microseconds are logged as milliseconds.
 var historyEvents = map[string]string{
 	"ConcurrentQueryWaitMicroseconds": "queuedMs",
 	"OSCPUVirtualTimeMicroseconds":    "cpuMs",
@@ -202,7 +203,7 @@ func isException(err error, codes ...chproto.Error) bool {
 
 // newTableContext reads a table's engine, keys, size and parts, and the
 // server's version and size. Where the server requires grants to read system
-// tables, the user may only have those of system.tables.
+// tables, the user may only read details of system.tables.
 func newTableContext(conn chdriver.Conn, tables []string) boilerplate.TableContext {
 	return func(ctx context.Context, binding int) (log.Fields, error) {
 		table, tableErr := describeTable(ctx, conn, tables[binding])
@@ -237,7 +238,7 @@ FROM system.tables WHERE database = currentDatabase() AND name = ?`, table,
 	}
 
 	// A query of a ReplacingMergeTree merges the parts of each partition it
-	// reads, so many parts in one make it slow.
+	// reads. Having many parts make it slow.
 	var partitions, parts, maxPartitionParts, uncompressed uint64
 	if err := conn.QueryRow(ctx, `
 SELECT count(), sum(parts), max(parts), sum(uncompressed) FROM (

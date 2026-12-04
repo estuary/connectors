@@ -73,7 +73,6 @@ func newQueryProfiler(cat *catalog.Catalog, compute computeRunner, bindings []bo
 	})
 }
 
-// traceJob adds what the compute backend reports of a job to its profile.
 func traceJob(trace *boilerplate.QueryTrace, res jobResult) {
 	if res.id != "" {
 		trace.SetID(res.id)
@@ -118,9 +117,8 @@ func profileMerges(profile *boilerplate.QueryProfile, trace *boilerplate.QueryTr
 	}
 }
 
-// slowestMerges are the bindings to log of a merge job and how many are left
-// out: all of them, or the ones the job took the longest over if it measured
-// more than a profile logs.
+// slowestMerges are the bindings that the job took longest processing,
+// along with the count of the bindings which are not included as slowest.
 func slowestMerges(merged []mergedBinding, stats map[int]python.BindingStats) ([]mergedBinding, int) {
 	if len(stats) == 0 || len(merged) <= profileMaxBindings {
 		return merged, 0
@@ -134,9 +132,7 @@ func slowestMerges(merged []mergedBinding, stats map[int]python.BindingStats) ([
 	return merged[:profileMaxBindings], len(merged) - profileMaxBindings
 }
 
-// mergeFields are the rows staged for a binding's merge and, if the job
-// reported them, how long its merge and inferred deletes took and what the
-// merge committed.
+// mergeFields are the rows staged for a binding's merge and their statistics.
 func mergeFields(m mergedBinding, stats map[int]python.BindingStats) log.Fields {
 	var out = make(log.Fields)
 	if m.Rows > 0 {
@@ -183,10 +179,11 @@ func hasAnyPrefix(s string, prefixes ...string) bool {
 }
 
 // loggedPropertyPrefixes are the namespaces of Iceberg's own table
-// properties. Other properties are the user's, and may say anything.
+// properties. Other properties are the user's, and may include
+// sensitive data so we only log iceberg properties.
 var loggedPropertyPrefixes = []string{"write.", "read.", "commit.", "history."}
 
-// tableFields are what of a table's metadata explains a slow load or merge:
+// tableFields include
 // its format version, partitioning and sort order, how rows are deleted and
 // updated, and the files, deletes and records of its current snapshot.
 func tableFields(md table.Metadata) log.Fields {
@@ -245,7 +242,7 @@ func tableFields(md table.Metadata) log.Fields {
 }
 
 // describe reads the application's release, capacity limits, and workers
-// kept initialized, which the execution role may not be allowed to.
+// kept initialized.
 func (e *emrClient) describe(ctx context.Context) (log.Fields, error) {
 	out, err := e.c.GetApplication(ctx, &emr.GetApplicationInput{ApplicationId: aws.String(e.cfg.ApplicationId)})
 	if err != nil {
@@ -292,8 +289,7 @@ func resourceFields(cpu, memory, disk *string) log.Fields {
 	return out
 }
 
-// Fetch reads the resources the workers of finished job runs used and were
-// billed for, which a job run reports a while after it ends.
+// Fetch reads the resources used and billed for a job.
 func (e *emrClient) Fetch(ctx context.Context, ids []string) (map[string]log.Fields, error) {
 	var out = make(map[string]log.Fields)
 	for _, id := range ids {
@@ -311,8 +307,7 @@ func (e *emrClient) Fetch(ctx context.Context, ids []string) (map[string]log.Fie
 	return out, nil
 }
 
-// utilizationFields are the resources a job run's workers used and were
-// billed for, or nil until the job run reports both.
+// utilizationFields are the resources used and billed for a job.
 func utilizationFields(run *emrTypes.JobRun) log.Fields {
 	var total, billed = run.TotalResourceUtilization, run.BilledResourceUtilization
 	if total == nil || billed == nil {
