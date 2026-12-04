@@ -23,10 +23,13 @@ type binding struct {
 	nullFieldsToStrip []string
 	hasBinaryColumns  bool
 
-	// publishedAtColumn is the column that holds each document's publication
-	// time, used to delete rows published before a completed backfill. Nil
-	// if the binding excludes flow_published_at.
-	publishedAtColumn *sql.Column
+	// publishedAtColumn and opColumn are the columns that inferred deletes
+	// use. opColumn is nil when the rows are deleted rather than marked
+	// deleted. Both are nil when inferredDeletesReason states why inferred
+	// deletes cannot be applied to the table.
+	publishedAtColumn     *sql.Column
+	opColumn              *sql.Column
+	inferredDeletesReason error
 
 	load struct {
 		mergeBounds *sql.MergeBoundsBuilder
@@ -113,9 +116,7 @@ func newTransactor(
 			target:           target,
 			hasBinaryColumns: hasBinaryColumns,
 		}
-		if col, err := target.PublishedAtColumn(); err == nil {
-			b.publishedAtColumn = col
-		}
+		b.publishedAtColumn, b.opColumn, b.inferredDeletesReason = setupInferredDeletes(target, cfg.HardDelete)
 		if ep.Config.Advanced.NoFlowDocument {
 			b.nullFieldsToStrip = target.NullablePropertiesToStrip()
 		}
@@ -125,6 +126,22 @@ func newTransactor(
 	}
 
 	return t, nil
+}
+
+// setupInferredDeletes returns the columns that inferred deletes of target
+// use: flow_published_at, plus _meta/op unless hardDelete is set. If target
+// can't apply inferred deletes, it returns the reason instead.
+func setupInferredDeletes(target sql.Table, hardDelete bool) (published, op *sql.Column, err error) {
+	if published, err = target.PublishedAtColumn(); err != nil {
+		return nil, nil, err
+	}
+	if hardDelete {
+		return published, nil, nil
+	}
+	if op, err = target.MetaOpColumn(); err != nil {
+		return nil, nil, err
+	}
+	return published, op, nil
 }
 
 func (t *transactor) UnmarshalState(state json.RawMessage) error { return nil }
@@ -142,9 +159,8 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
-		if b.publishedAtColumn == nil {
-			var _, reason = b.target.PublishedAtColumn()
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
+		if b.inferredDeletesReason != nil {
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, b.inferredDeletesReason))
 			continue
 		}
 		t.inferredDeletes[binding] = boundary
@@ -447,7 +463,8 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 				var query strings.Builder
 				if err := t.templates.inferredDeletesQuery.Execute(&query, inferredDeletesParams{
 					Table:             b.target,
-					PublishedAtColumn: b.publishedAtColumn.Identifier,
+					PublishedAtColumn: b.publishedAtColumn,
+					OpColumn:          b.opColumn,
 					Boundary:          boundary.UTC().Format("2006-01-02T15:04:05.999999"),
 				}); err != nil {
 					return fmt.Errorf("evaluating inferred deletes query for %s: %w", b.target.Identifier, err)
