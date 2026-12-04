@@ -128,20 +128,7 @@ func testInferredDeletes(t *testing.T, bundled []byte, taskName string, cfg conf
 		identifier := testDialect.Identifier(cfg.Warehouse, cfg.Schema, task.Resource(t, table))
 		rows, err := db.QueryContext(ctx, "SELECT id, "+testDialect.Identifier("_meta/op")+" FROM "+identifier+" ORDER BY id;")
 		require.NoError(t, err)
-		var got []string
-		for rows.Next() {
-			var id int64
-			var op *string
-			require.NoError(t, rows.Scan(&id, &op))
-			if op != nil && *op == "d" {
-				got = append(got, fmt.Sprint(id)+"d")
-			} else {
-				got = append(got, fmt.Sprint(id))
-			}
-		}
-		require.NoError(t, rows.Err())
-		require.NoError(t, rows.Close())
-		require.Equal(t, want, got, table)
+		require.Equal(t, want, sql.ScanInferredDeletesRows(t, rows), table)
 	}
 }
 

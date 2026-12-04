@@ -5,7 +5,6 @@ import (
 	stdsql "database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -63,20 +62,7 @@ func TestIntegration(t *testing.T) {
 		} {
 			var rows, err = db.QueryContext(ctx, "SELECT id, "+tc.op+" FROM "+tc.table+" ORDER BY id;")
 			require.NoError(t, err)
-			var got []string
-			for rows.Next() {
-				var id int64
-				var op *string
-				require.NoError(t, rows.Scan(&id, &op))
-				if op != nil && *op == "d" {
-					got = append(got, fmt.Sprint(id)+"d")
-				} else {
-					got = append(got, fmt.Sprint(id))
-				}
-			}
-			require.NoError(t, rows.Err())
-			require.NoError(t, rows.Close())
-			require.Equal(t, tc.want, got, tc.table)
+			require.Equal(t, tc.want, sql.ScanInferredDeletesRows(t, rows), tc.table)
 		}
 	})
 }

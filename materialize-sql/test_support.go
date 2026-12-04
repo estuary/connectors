@@ -669,3 +669,29 @@ func compareValues(a, b any) int {
 
 	return cmp.Compare(fmtValue(a), fmtValue(b))
 }
+
+// InferredDeletesRow formats a row of an inferred deletes test as its id,
+// suffixed with "d" when its _meta/op marks it deleted.
+func InferredDeletesRow(id int64, op *string) string {
+	if op != nil && *op == "d" {
+		return fmt.Sprintf("%dd", id)
+	}
+	return fmt.Sprint(id)
+}
+
+// ScanInferredDeletesRows reads rows that select an id and _meta/op, formats
+// each with InferredDeletesRow, and closes rows.
+func ScanInferredDeletesRows(t *testing.T, rows *stdsql.Rows) []string {
+	t.Helper()
+	defer rows.Close()
+
+	var got []string
+	for rows.Next() {
+		var id int64
+		var op *string
+		require.NoError(t, rows.Scan(&id, &op))
+		got = append(got, InferredDeletesRow(id, op))
+	}
+	require.NoError(t, rows.Err())
+	return got
+}
