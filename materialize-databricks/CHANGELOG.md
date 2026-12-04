@@ -10,6 +10,12 @@
   holds an entry left by a binding that was since removed, moved to another
   table or backfilled.
 
+### Changed
+- When using soft deletes, inferred deletes now set `_meta/op` to `d` on the
+  rows published before a completed backfill instead of deleting them.
+- When using soft deletes, inferred deletes are no longer applied to bindings
+  that exclude the `_meta/op` field.
+
 ## 2026-11-30
 
 ### Changed
