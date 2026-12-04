@@ -1,14 +1,12 @@
 package connector
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	stdsql "database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -156,13 +154,10 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 var _ m.Transactor = (*transactor)(nil)
 
 type transactor struct {
-	runtimeCheckpoint m.RuntimeCheckpoint
-	cfg               config
-	// Every shard's pending entries; non-primary shards hold only their own.
-	state               connectorState
+	runtimeCheckpoint   m.RuntimeCheckpoint
+	cfg                 config
+	state               *boilerplate.ShardedState[*stateItem]
 	stateRecovery       bool // is the state recovered from a prior session?
-	primary             bool // does this shard's range begin at key 0?
-	rangeKey            string
 	wsClient            *databricks.WorkspaceClient
 	files               files.FilesInterface
 	localStagingPath    string
@@ -192,72 +187,9 @@ func (d *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSp
 }
 
 func (d *transactor) UnmarshalState(state json.RawMessage) error {
-	if !d.primary {
-		// Non-primary shards recover nothing: the primary replays the entire
-		// consolidated state document. If a non-primary shard retained and
-		// later re-emitted recovered entries, the primary would re-execute
-		// them after their staged files were already deleted, outside of the
-		// recovery tolerance for missing files.
-		return nil
-	}
-
-	if err := d.absorbState(state, false); err != nil {
-		return err
-	}
-	d.stateRecovery = true
-
-	return nil
-}
-
-// absorbState folds a state document into the pending entries. skipOwnRange
-// drops this shard's own entries, which the runtime echoes back in peer
-// patches.
-func (d *transactor) absorbState(doc json.RawMessage, skipOwnRange bool) error {
-	var raw map[string]map[string]json.RawMessage
-	if err := json.Unmarshal(doc, &raw); err != nil {
-		return err
-	}
-
-	for stateKey, bucket := range raw {
-		for rangeKey, itemRaw := range bucket {
-			if skipOwnRange && rangeKey == d.rangeKey {
-				continue
-			} else if item, err := parseStateItem(itemRaw); err != nil {
-				return fmt.Errorf("parsing state entry %q of %q: %w", rangeKey, stateKey, err)
-			} else {
-				d.state.add(stateKey, rangeKey, item)
-			}
-		}
-	}
-
-	return nil
-}
-
-// mergePeerStatePatches folds the aggregated StartedCommit state patches of
-// all task shards into the primary's bookkeeping, so that Acknowledge
-// executes the queries staged by every shard of the just-committed
-// transaction. Under the v1 runtime `patches` is always empty.
-func (d *transactor) mergePeerStatePatches(patches []json.RawMessage) error {
-	if !d.primary {
-		return nil
-	}
-
-	for _, patch := range patches {
-		if isJSONNull(patch) {
-			// The runtime encodes a full-replace (non-merge-patch) state
-			// update as a literal null reset patch followed by the new state
-			// document. No shard emits full replacements, so a reset means a
-			// peer (e.g. one running an older connector image) just clobbered
-			// the consolidated state.
-			return fmt.Errorf("unexpected state reset patch in aggregated shard state")
-		}
-
-		if err := d.absorbState(patch, true); err != nil {
-			return fmt.Errorf("parsing aggregated state patch: %w", err)
-		}
-	}
-
-	return nil
+	// Only the primary keeps recovered entries.
+	d.stateRecovery = d.state.Primary()
+	return d.state.Recover(state)
 }
 
 func newTransactor(
@@ -285,13 +217,15 @@ func newTransactor(
 		keyBegin, keyEnd = open.Range.KeyBegin, open.Range.KeyEnd
 	}
 
-	var d = &transactor{
-		runtimeCheckpoint: fence.Checkpoint,
-		cfg:               cfg,
-		state:             make(connectorState),
+	var stateKeys []string
+	for _, b := range bindings {
+		stateKeys = append(stateKeys, b.StateKey)
+	}
 
-		primary:                keyBegin == 0,
-		rangeKey:               fmt.Sprintf("%08x-%08x", keyBegin, keyEnd),
+	var d = &transactor{
+		runtimeCheckpoint:      fence.Checkpoint,
+		cfg:                    cfg,
+		state:                  boilerplate.NewShardedState[*stateItem](keyBegin, keyEnd, stateKeys),
 		wsClient:               wsClient,
 		files:                  wsClient.Files,
 		be:                     be,
@@ -733,43 +667,6 @@ func boundsLiterals(bounds []sql.MergeBound) []mergeBoundLiterals {
 	return out
 }
 
-type bindingState map[string]*stateItem
-
-func (c *bindingState) Validate() error {
-	return nil
-}
-
-// connectorState is the persisted layout: entries by binding state key, then
-// by the range key ("%08x-%08x" of key_begin-key_end) of the shard that staged
-// them. Range keys are disjoint across shards, so their StartedCommit merge
-// patches commute when the runtime consolidates connector state.
-type connectorState map[string]bindingState
-
-func (s connectorState) add(stateKey, rangeKey string, item *stateItem) {
-	if s[stateKey] == nil {
-		s[stateKey] = make(bindingState)
-	}
-	s[stateKey][rangeKey] = item
-}
-
-func unmarshalStrict(data json.RawMessage, v any) error {
-	var dec = json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	return dec.Decode(v)
-}
-
-func isJSONNull(data json.RawMessage) bool {
-	return bytes.Equal(bytes.TrimSpace(data), []byte("null"))
-}
-
-func parseStateItem(data json.RawMessage) (*stateItem, error) {
-	var item stateItem
-	if err := unmarshalStrict(data, &item); err != nil {
-		return nil, err
-	}
-	return &item, nil
-}
-
 // deleteDirectory deletes a staging directory and its contents. The Files API
 // deletes one file per request and only deletes empty directories, so the
 // tree is listed first, then its files are deleted concurrently, then its
@@ -836,11 +733,9 @@ func (d *transactor) cleanUp(ctx context.Context, dirs []string) {
 // Younger ones may belong to other shards' transactions still being staged.
 func (d *transactor) sweepStaging(ctx context.Context) {
 	var referenced = make(map[string]bool)
-	for _, bucket := range d.state {
-		for _, item := range bucket {
-			if item != nil {
-				referenced[item.Directory], referenced[item.StagingTable] = true, true
-			}
+	for _, entries := range d.state.Pending() {
+		for _, item := range entries {
+			referenced[item.Directory], referenced[item.StagingTable] = true, true
 		}
 	}
 
@@ -947,6 +842,7 @@ func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 	// authoritative and the connector idempotently applies a commit. These are keyed on the
 	// binding stateKey so that in case of a recovery being necessary we don't run queries
 	// belonging to bindings that have been removed.
+	var staged = make(map[string]*stateItem)
 	for idx, b := range d.bindings {
 		var done, ok = stagingTableCopies[idx]
 		if !ok {
@@ -960,29 +856,29 @@ func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 		// given that COPY INTO is idempotent by default: files that have already been loaded into a table will
 		// not be loaded again
 		// see https://docs.databricks.com/en/sql/language-manual/delta-copy-into.html
-		d.state.add(b.target.StateKey, d.rangeKey, &stateItem{
+		staged[b.target.StateKey] = &stateItem{
 			Directory:    b.storeFile.txnDir,
 			StagingTable: b.stagingTable,
 			Bounds:       boundsLiterals(b.storeMergeBounds.Build()),
 			NeedsMerge:   !b.target.DeltaUpdates && b.needsMerge,
 			round:        it.Round,
-		})
+		}
 		b.needsMerge, b.stagingTable = false, "" // reset for next round
 	}
 
 	for binding, boundary := range d.inferredDeletes {
 		var b = d.bindings[binding]
-		var item = d.state[b.target.StateKey][d.rangeKey]
+		var item = staged[b.target.StateKey]
 		if item == nil {
 			item = &stateItem{round: it.Round}
-			d.state.add(b.target.StateKey, d.rangeKey, item)
+			staged[b.target.StateKey] = item
 		}
 		item.InferredDeletesBefore = &boundary
 	}
 	d.inferredDeletes = nil
 
 	return func(ctx context.Context, runtimeCheckpoint *protocol.Checkpoint) (*pf.ConnectorState, m.OpFuture) {
-		if state, err := d.startCommitState(); err != nil {
+		if state, err := d.state.StartCommit(staged); err != nil {
 			return nil, m.FinishedOperation(err)
 		} else {
 			return state, nil
@@ -1032,30 +928,10 @@ func stagingIdentifier(b *binding, name string) string {
 	return "delta." + quoteIdentifier(filepath.Join(b.rootStagingPath, name))
 }
 
-func (d *transactor) startCommitState() (*pf.ConnectorState, error) {
-	// Emit only this shard's own entries as a merge patch: range keys are
-	// disjoint across shards, so concurrent patches never clobber when the
-	// runtime consolidates connector state. A single-shard task uses the same
-	// format, with one entry covering the full key range.
-	var own = make(connectorState)
-	for stateKey, bucket := range d.state {
-		if item := bucket[d.rangeKey]; item != nil {
-			own.add(stateKey, d.rangeKey, item)
-		}
-	}
-
-	var patch, err = json.Marshal(own)
-	if err != nil {
-		return nil, fmt.Errorf("creating state patch json: %w", err)
-	}
-
-	return &pf.ConnectorState{UpdatedJson: patch, MergePatch: true}, nil
-}
-
 // Flush records completed backfills on the primary only, since every shard
 // receives the same completions and only the primary applies staged work.
 func (d *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	if !d.primary {
+	if !d.state.Primary() {
 		return nil
 	}
 
@@ -1084,23 +960,8 @@ func (d *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 
 // Acknowledge merges data from temporary table to main table
 func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMessage, stateKeys []string) (*pf.ConnectorState, error) {
-	if err := d.mergePeerStatePatches(statePatches); err != nil {
-		return nil, err
-	}
-
-	shouldProcess := m.StateKeyFilter(stateKeys)
-
-	if !d.primary {
-		// Non-primary shards only stage files: their committed entries are
-		// executed by the primary, which observed them via the aggregated
-		// state patches. Drop them from local bookkeeping, mirroring the
-		// clearing the primary emits.
-		for _, b := range d.bindings {
-			if shouldProcess(b.target.StateKey) {
-				delete(d.state, b.target.StateKey)
-			}
-		}
-		d.stateRecovery = false
+	if !d.state.Primary() {
+		// Non-primary shards only stage files, which the primary commits.
 		return nil, nil
 	}
 
@@ -1112,7 +973,7 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 	}
 	defer db.Close()
 
-	state, err := d.acknowledgeApply(ctx, db, shouldProcess)
+	state, err := d.acknowledgeApply(ctx, db, statePatches, stateKeys)
 	if err == nil {
 		// Recovered entries are committed by now, so staging directories that no
 		// pending entry references can be swept.
@@ -1121,71 +982,33 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 	return state, err
 }
 
-// acknowledgeApply executes pending state entries — this shard's own, and as the primary
-// those of peers and prior sessions — and returns the state update clearing them, or nil if
-// nothing was executed.
+// acknowledgeApply commits the pending entries of the selected state keys: this shard's own,
+// its peers' and those of prior sessions. It returns the state update clearing them, or nil if
+// there were none. Clearing only spares a restart from running the same queries again; there is
+// no guarantee the update is committed.
 //
 // Grouped by state key, because one query over every shard's staged files takes a fraction of
 // the time those per-shard queries take back to back.
-func (d *transactor) acknowledgeApply(ctx context.Context, db *stdsql.DB, shouldProcess func(string) bool) (*pf.ConnectorState, error) {
-	// The clearing state update, nulling each executed entry at the state-
-	// document path it occupies. Clearing is a best-effort attempt to spare a
-	// restart from running the same queries again; there is no guarantee this
-	// state update can actually be committed.
-	var clear = make(map[string]map[string]any)
-
-	// Everything else pending — entries of other state keys, and entries whose
-	// table no longer has a binding (it might be deleted already) — is left
-	// untouched, remaining pending in the persisted state.
-	//
-	// Bindings commit concurrently, since each operates on its own table.
-	var group, groupCtx = errgroup.WithContext(ctx)
-	group.SetLimit(maxConcurrentCommits)
-	var committed []string
-	for idx, b := range d.bindings {
-		var sk = b.target.StateKey
-		if !shouldProcess(sk) {
-			continue
+func (d *transactor) acknowledgeApply(ctx context.Context, db *stdsql.DB, statePatches []json.RawMessage, stateKeys []string) (*pf.ConnectorState, error) {
+	state, err := d.state.Acknowledge(statePatches, stateKeys, func(pending boilerplate.ShardedEntries[*stateItem]) error {
+		// Bindings commit concurrently, since each operates on its own table.
+		var group, groupCtx = errgroup.WithContext(ctx)
+		group.SetLimit(maxConcurrentCommits)
+		for idx, b := range d.bindings {
+			var items = pending.Sorted(b.target.StateKey)
+			if len(items) == 0 {
+				continue
+			}
+			group.Go(func() error {
+				return d.commitBindingStateItems(groupCtx, db, idx, b, items)
+			})
 		}
-
-		// The binding's pending entries, of every shard.
-		var items []*stateItem
-		for _, rk := range slices.Sorted(maps.Keys(d.state[sk])) {
-			items = append(items, d.state[sk][rk])
-		}
-		if len(items) == 0 {
-			continue
-		}
-
-		committed = append(committed, sk)
-		group.Go(func() error {
-			return d.commitBindingStateItems(groupCtx, db, idx, b, items)
-		})
+		return group.Wait()
+	})
+	if err == nil {
+		d.stateRecovery = false
 	}
-	if err := group.Wait(); err != nil {
-		return nil, err
-	}
-
-	for _, sk := range committed {
-		clear[sk] = make(map[string]any)
-		for rk := range d.state[sk] {
-			clear[sk][rk] = nil
-		}
-		delete(d.state, sk)
-	}
-
-	d.stateRecovery = false
-
-	if len(clear) == 0 {
-		return nil, nil
-	}
-
-	stateJSON, err := json.Marshal(clear)
-	if err != nil {
-		return nil, fmt.Errorf("creating state clearing json: %w", err)
-	}
-
-	return &pf.ConnectorState{UpdatedJson: json.RawMessage(stateJSON), MergePatch: true}, nil
+	return state, err
 }
 
 // commitBindingStateItems commits one binding's entries, coalesced into a single set of
