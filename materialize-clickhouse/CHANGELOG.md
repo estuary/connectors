@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-08
+
+### Changed
+- Each transaction now checks and commits its tables' staged rows up to
+  eight tables at a time instead of one after another, which shortens commits
+  for materializations with many tables.
+
 ## 2026-12-07
 
 ### Added
