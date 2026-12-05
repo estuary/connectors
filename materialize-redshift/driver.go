@@ -11,6 +11,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"text/template"
 	"time"
 
@@ -33,6 +34,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/sync/errgroup"
 
 	// Imported for side-effects (registers the required stdsql driver)
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -659,92 +661,137 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		return nil
 	}
 
+	var active []int
+	for idx, b := range d.bindings {
+		if b.loadFile.started {
+			active = append(active, idx)
+		}
+	}
+
+	// Temporary tables are scoped to a session, so each binding loads on a
+	// connection of its own. Documents funnel through one goroutine, since
+	// loaded is not safe for concurrent use.
+	var objects []string
+	var objectsMu sync.Mutex
+	defer func() { d.store.deleteObjects(ctx, objects) }()
+
+	var docs = make(chan loadDoc)
+	var group, groupCtx = errgroup.WithContext(ctx)
+	var queries, queriesCtx = errgroup.WithContext(groupCtx)
+	queries.SetLimit(maxConcurrentLoads)
+
+	d.be.StartedEvaluatingLoads()
+	group.Go(func() error {
+		for _, idx := range active {
+			queries.Go(func() error {
+				return d.loadBinding(queriesCtx, profile, idx, maxStringLengths[idx], docs, func(keys []string) {
+					objectsMu.Lock()
+					objects = append(objects, keys...)
+					objectsMu.Unlock()
+				})
+			})
+		}
+		defer close(docs)
+		return queries.Wait()
+	})
+	group.Go(func() error {
+		for doc := range docs {
+			if b := d.bindings[doc.binding]; len(b.nullFieldsToStrip) > 0 {
+				var err error
+				if doc.document, err = sql.StripNullFields(doc.document, b.nullFieldsToStrip); err != nil {
+					return fmt.Errorf("stripping null fields: %w", err)
+				}
+			}
+			if err := loaded(doc.binding, doc.document); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err := group.Wait(); err != nil {
+		return err
+	}
+	d.be.FinishedEvaluatingLoads()
+
+	return nil
+}
+
+// maxConcurrentLoads is how many bindings' load queries run at once.
+const maxConcurrentLoads = 5
+
+type loadDoc struct {
+	binding  int
+	document json.RawMessage
+}
+
+// loadBinding stages the binding's load keys into a temporary table on a
+// connection of its own and sends the documents they match to docs.
+func (d *transactor) loadBinding(ctx context.Context, profile *boilerplate.QueryProfile, idx int, maxStringLength int, docs chan<- loadDoc, staged func([]string)) (returnErr error) {
+	var b = d.bindings[idx]
+
+	files, err := b.loadFile.flush()
+	if err != nil {
+		return fmt.Errorf("flushing load file for binding[%d]: %w", idx, err)
+	}
+	staged(files)
+	manifest, err := d.putManifest(ctx, files)
+	if err != nil {
+		return err
+	}
+	staged([]string{manifest})
+
 	conn, err := pgx.Connect(ctx, d.cfg.toURI())
 	if err != nil {
 		return fmt.Errorf("load pgx.Connect: %w", err)
 	}
-	defer conn.Close(ctx)
+	defer conn.Close(context.Background())
 
-	// Transaction for processing the loads.
 	txn, err := conn.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("load BeginTx: %w", err)
 	}
-	defer txn.Rollback(ctx)
+	defer txn.Rollback(context.Background())
 
-	var subqueries []string
-	for idx, b := range d.bindings {
-		if !b.loadFile.started {
-			// No loads for this binding.
-			continue
-		}
-
-		subqueries = append(subqueries, b.loadQuerySQL)
-
-		var createLoadTableSQL strings.Builder
-		if err := b.createLoadTableTemplate.Execute(&createLoadTableSQL, loadTableParams{
-			Target:        b.target,
-			VarCharLength: maxStringLengths[idx],
-		}); err != nil {
-			return fmt.Errorf("evaluating create load table template: %w", err)
-		} else if _, err := txn.Exec(ctx, createLoadTableSQL.String()); err != nil {
-			return fmt.Errorf("creating load table for target table '%s': %w", b.target.Identifier, err)
-		}
-
-		files, err := b.loadFile.flush()
-		if err != nil {
-			return fmt.Errorf("flushing load file for binding[%d]: %w", idx, err)
-		}
-		manifest, err := d.putManifest(ctx, files)
-		if err != nil {
-			return err
-		}
-		var objects = append(slices.Clone(files), manifest)
-		defer d.store.deleteObjects(ctx, objects)
-
-		if copySQL, err := d.copyFromS3(fmt.Sprintf("flow_temp_table_%d", b.target.Binding), manifest, false); err != nil {
-			return err
-		} else if _, err := d.execTraced(ctx, txn, idx, copySQL); err != nil {
-			return handleCopyIntoErr(ctx, txn, d.dialect, d.cfg.Bucket, files, b.target.Identifier, err)
-		}
+	var createLoadTableSQL strings.Builder
+	if err := b.createLoadTableTemplate.Execute(&createLoadTableSQL, loadTableParams{
+		Target:        b.target,
+		VarCharLength: maxStringLength,
+	}); err != nil {
+		return fmt.Errorf("evaluating create load table template: %w", err)
+	} else if _, err := txn.Exec(ctx, createLoadTableSQL.String()); err != nil {
+		return fmt.Errorf("creating load table for target table '%s': %w", b.target.Identifier, err)
 	}
 
-	// Issue a union join of the target tables and their (now staged) load keys,
-	// and send results to the |loaded| callback.
-	loadAllSQL := strings.Join(subqueries, "\nUNION ALL\n") + ";"
-	d.be.StartedEvaluatingLoads()
-	var _, trace = profile.TraceAll(ctx, "load")
+	if copySQL, err := d.copyFromS3(fmt.Sprintf("flow_temp_table_%d", b.target.Binding), manifest, false); err != nil {
+		return err
+	} else if _, err := d.execTraced(ctx, txn, idx, copySQL); err != nil {
+		return handleCopyIntoErr(ctx, txn, d.dialect, d.cfg.Bucket, files, b.target.Identifier, err)
+	}
+
+	var _, trace = profile.Trace(ctx, idx, "load")
 	defer func() { trace.Finish(returnErr) }()
-	rows, err := txn.Query(ctx, loadAllSQL)
+	rows, err := txn.Query(ctx, b.loadQuerySQL)
 	if err != nil {
-		return fmt.Errorf("querying load documents: %w", err)
+		return fmt.Errorf("querying load documents for '%s': %w", b.target.Identifier, err)
 	}
 	defer rows.Close()
-	d.be.FinishedEvaluatingLoads()
 
 	for rows.Next() {
 		// pgx returns from Query before the results begin to arrive.
 		trace.Executed()
-		var binding int
-		var document json.RawMessage
-
-		if err = rows.Scan(&binding, &document); err != nil {
+		var doc loadDoc
+		if err = rows.Scan(&doc.binding, &doc.document); err != nil {
 			return fmt.Errorf("scanning load document: %w", err)
 		}
-
-		doc := json.RawMessage(document)
-		trace.AddDocument(len(doc))
-		if b := d.bindings[binding]; len(b.nullFieldsToStrip) > 0 {
-			if doc, err = sql.StripNullFields(doc, b.nullFieldsToStrip); err != nil {
-				return fmt.Errorf("stripping null fields: %w", err)
-			}
-		}
-		if err = loaded(binding, doc); err != nil {
-			return err
+		trace.AddDocument(len(doc.document))
+		select {
+		case docs <- doc:
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
 	if err = rows.Err(); err != nil {
-		return fmt.Errorf("querying Loads: %w", err)
+		return fmt.Errorf("querying Loads for '%s': %w", b.target.Identifier, err)
 	}
 	trace.Executed()
 	setQueryID(ctx, txn, trace)
@@ -752,7 +799,6 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	if err := txn.Commit(ctx); err != nil {
 		return fmt.Errorf("committing load transaction: %w", err)
 	}
-
 	return nil
 }
 
