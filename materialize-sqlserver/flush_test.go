@@ -44,7 +44,14 @@ func TestSetupInferredDeletes(t *testing.T) {
 			Inference: pf.Inference{String_: &pf.Inference_String{Format: "date-time", ContentEncoding: "uuid"}},
 		}},
 	}
-	var op = sql.Column{Identifier: "[_meta/op]", Projection: sql.Projection{Projection: pf.Projection{Field: "_meta/op", Ptr: "/_meta/op"}}}
+	var op = sql.Column{
+		Identifier: "[_meta/op]",
+		Projection: sql.Projection{Projection: pf.Projection{
+			Field:     "_meta/op",
+			Ptr:       "/_meta/op",
+			Inference: pf.Inference{Types: []string{"string"}},
+		}},
+	}
 	var datetime2 = &boilerplate.ExistingField{Name: "flow_published_at", Meta: datetimeFieldMeta{ddl: "DATETIME2(7)"}}
 
 	for _, tc := range []struct {
