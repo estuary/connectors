@@ -5,6 +5,10 @@
 ### Added
 - Support for materialization specs that list each source collection once and refer to it from each binding.
 
+### Changed
+- Each transaction now loads existing documents from up to five tables at a
+  time, each on its own connection, instead of one table after another.
+
 ## 2026-12-02
 
 ### Added
