@@ -455,7 +455,11 @@ type binding struct {
 	mergeIntoSQL              string
 	deleteQuerySQL            string
 	loadQuerySQL              string
-	inferredDeletesSQL        string
+	// inferredDeletesSQL deletes the rows published before a boundary, or with
+	// soft deletes marks them deleted. It is empty when inferredDeletesReason
+	// says why the binding can't apply inferred deletes.
+	inferredDeletesSQL    string
+	inferredDeletesReason error
 
 	// The transaction being staged, if any.
 	staged *stateItem
@@ -502,9 +506,7 @@ func (t *transactor) addBinding(target sql.Table, is *boilerplate.InfoSchema) er
 		}
 	}
 
-	if col, err := target.PublishedAtColumn(); err == nil {
-		b.inferredDeletesSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < $1;", target.Identifier, col.Identifier)
-	}
+	b.inferredDeletesSQL, b.inferredDeletesReason = setupInferredDeletes(target, t.cfg.HardDelete)
 
 	// The load/store/delete tables template are re-evaluated every transaction
 	// to account for the specific string lengths observed for string keys.
@@ -540,6 +542,28 @@ func (t *transactor) addBinding(target sql.Table, is *boilerplate.InfoSchema) er
 
 	t.bindings = append(t.bindings, b)
 	return nil
+}
+
+// setupInferredDeletes returns the statement that removes the rows of target
+// published before the boundary bound as $1: deleting them, or with soft
+// deletes setting their _meta/op to 'd'. Rows already marked 'd' are left
+// alone, so they aren't rewritten or counted again by later backfills. If
+// target can't apply inferred deletes, it returns the reason instead.
+func setupInferredDeletes(target sql.Table, hardDelete bool) (string, error) {
+	published, err := target.PublishedAtColumn()
+	if err != nil {
+		return "", err
+	}
+	if hardDelete {
+		return fmt.Sprintf("DELETE FROM %s WHERE %s < $1;", target.Identifier, published.Identifier), nil
+	}
+	op, err := target.MetaOpColumn()
+	if err != nil {
+		return "", err
+	}
+	// Redshift has no IS DISTINCT FROM.
+	return fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s < $1 AND (%s IS NULL OR %s <> 'd');",
+		target.Identifier, op.Identifier, published.Identifier, op.Identifier, op.Identifier), nil
 }
 
 // copyFromS3 renders the COPY of a staged manifest into target.
@@ -933,8 +957,7 @@ func (d *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			continue
 		}
 		if b.inferredDeletesSQL == "" {
-			var _, reason = b.target.PublishedAtColumn()
-			d.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
+			d.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, b.inferredDeletesReason))
 			continue
 		}
 		d.inferredDeletes[binding] = boundary
@@ -1258,19 +1281,20 @@ func (d *transactor) applyStaged(ctx context.Context, conn *pgx.Conn, groups []*
 		if g.merged.InferredDeletesBefore == nil {
 			// Pass.
 		} else if b.inferredDeletesSQL == "" {
-			var _, reason = b.target.PublishedAtColumn()
-			return nil, fmt.Errorf("unable to apply inferred deletes before %s to table %s: %w",
-				g.merged.InferredDeletesBefore.Format(time.RFC3339), b.target.Identifier, reason)
+			log.WithFields(log.Fields{
+				"table":    b.target.Identifier,
+				"boundary": *g.merged.InferredDeletesBefore,
+				"reason":   b.inferredDeletesReason.Error(),
+			}).Warn("skipping staged inferred deletes because the binding no longer supports them")
 		} else if tag, err := d.execTraced(ctx, txn, b.target.Binding, b.inferredDeletesSQL, *g.merged.InferredDeletesBefore); err != nil {
 			return nil, fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
 		} else {
 			var n = tag.RowsAffected()
 			g.inferredDeleted = &n
-			log.WithFields(log.Fields{
+			boilerplate.LogInferredDeletes(map[string]any{
 				"table":    b.target.Identifier,
 				"boundary": *g.merged.InferredDeletesBefore,
-				"deleted":  n,
-			}).Info("applied inferred deletes")
+			}, n, d.cfg.HardDelete)
 		}
 
 		d.be.FinishedResourceCommit(b.target.Path)

@@ -369,10 +369,11 @@ type binding struct {
 	target            sql.Table
 	nullFieldsToStrip []string
 
-	// inferredDeletesSQL deletes rows published before a backfill's boundary,
-	// with %s for the boundary literal. Empty if the binding excludes
-	// flow_published_at and so cannot have inferred deletes.
-	inferredDeletesSQL string
+	// inferredDeletesSQL deletes the rows published before a backfill's
+	// boundary, or with soft deletes marks them deleted. It is empty when
+	// inferredDeletesReason says why the binding can't apply inferred deletes.
+	inferredDeletesSQL    string
+	inferredDeletesReason error
 
 	// path to where we store staging files
 	rootStagingPath string
@@ -430,13 +431,32 @@ func (t *transactor) addBinding(target sql.Table) error {
 	b.loadMergeBounds = sql.NewMergeBoundsBuilder(target.Keys, t.ep.Dialect.Literal, sql.WithExactDatetimeBounds(isTimestampColumn), sql.WithDatetimeRanges())
 	b.storeMergeBounds = sql.NewMergeBoundsBuilder(target.Keys, t.ep.Dialect.Literal, sql.WithExactDatetimeBounds(isTimestampColumn), sql.WithDatetimeRanges())
 
-	if col, err := target.PublishedAtColumn(); err == nil {
-		b.inferredDeletesSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < ?;", target.Identifier, col.Identifier)
-	}
+	b.inferredDeletesSQL, b.inferredDeletesReason = setupInferredDeletes(target, t.cfg.HardDelete)
 
 	t.bindings = append(t.bindings, b)
 
 	return nil
+}
+
+// setupInferredDeletes returns the statement that removes the rows of target
+// published before the boundary bound as its parameter: deleting them, or with
+// soft deletes setting their _meta/op to 'd'. Rows already marked 'd' are left
+// alone, so they aren't rewritten or counted again by later backfills. If
+// target can't apply inferred deletes, it returns the reason instead.
+func setupInferredDeletes(target sql.Table, hardDelete bool) (string, error) {
+	published, err := target.PublishedAtColumn()
+	if err != nil {
+		return "", err
+	}
+	if hardDelete {
+		return fmt.Sprintf("DELETE FROM %s WHERE %s < ?;", target.Identifier, published.Identifier), nil
+	}
+	op, err := target.MetaOpColumn()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s < ? AND %s IS DISTINCT FROM 'd';",
+		target.Identifier, op.Identifier, published.Identifier, op.Identifier), nil
 }
 
 func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) error) error {
@@ -1073,8 +1093,7 @@ func (d *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			continue
 		}
 		if b.inferredDeletesSQL == "" {
-			var _, reason = b.target.PublishedAtColumn()
-			d.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
+			d.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, b.inferredDeletesReason))
 			continue
 		}
 		d.inferredDeletes[binding] = boundary
@@ -1238,18 +1257,19 @@ func (d *transactor) commitBindingStateItems(ctx context.Context, db *stdsql.DB,
 	if inferredDeletesBefore == nil {
 		// Pass.
 	} else if b.inferredDeletesSQL == "" {
-		var _, reason = b.target.PublishedAtColumn()
-		return fmt.Errorf("unable to apply inferred deletes before %s to table %s: %w",
-			inferredDeletesBefore.Format(time.RFC3339), b.target.Identifier, reason)
+		log.WithFields(log.Fields{
+			"table":    b.target.Identifier,
+			"boundary": *inferredDeletesBefore,
+			"reason":   b.inferredDeletesReason.Error(),
+		}).Warn("skipping staged inferred deletes because the binding no longer supports them")
 	} else if stats, err := d.execQuery(ctx, db, d.profiler.NewProfile(), idx, b.inferredDeletesSQL, inferredDeletesBefore.UTC().Truncate(time.Microsecond)); err != nil {
 		return fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
 	} else {
 		report(m.ExactRowStats(0, 0, 0).WithTruncated(stats.Total))
-		log.WithFields(log.Fields{
+		boilerplate.LogInferredDeletes(map[string]any{
 			"table":    b.target.Identifier,
 			"boundary": *inferredDeletesBefore,
-			"deleted":  stats.Total,
-		}).Info("applied inferred deletes")
+		}, stats.Total, d.cfg.HardDelete)
 	}
 
 	d.be.FinishedResourceCommit(b.target.Path)

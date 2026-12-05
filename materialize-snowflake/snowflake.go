@@ -421,10 +421,12 @@ type binding struct {
 	// clusteringExpr is the parenthesized CLUSTER BY expression for this
 	// binding, or empty if clustering is not configured.
 	clusteringExpr string
-	// inferredDeletesSQL deletes rows published before a backfill's boundary,
-	// which it binds as an RFC3339 string. Empty if the binding has no usable
-	// flow_published_at column.
-	inferredDeletesSQL string
+	// inferredDeletesSQL deletes the rows published before a backfill's
+	// boundary, or with soft deletes marks them deleted. It binds the boundary
+	// as an RFC3339 string. It is empty when inferredDeletesReason says why
+	// the binding can't apply inferred deletes.
+	inferredDeletesSQL    string
+	inferredDeletesReason error
 	// Variables exclusively used by Load.
 	load struct {
 		loadQuery   string
@@ -482,9 +484,7 @@ func mergeBoundsOptions(target sql.Table, is *boilerplate.InfoSchema) []sql.Merg
 func (d *transactor) addBinding(ctx context.Context, target sql.Table, cp checkpointItem, is *boilerplate.InfoSchema) error {
 	var b = new(binding)
 	b.target = target
-	if col, err := target.PublishedAtColumn(); err == nil {
-		b.inferredDeletesSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < ?;", target.Identifier, col.Identifier)
-	}
+	b.inferredDeletesSQL, b.inferredDeletesReason = setupInferredDeletes(target, d.cfg.HardDelete)
 	b.nullFieldsToStrip = target.NullablePropertiesToStrip()
 	var boundsOpts = mergeBoundsOptions(target, is)
 	b.load.mergeBounds = sql.NewMergeBoundsBuilder(target.Keys, d.ep.Dialect.Literal, boundsOpts...)
@@ -568,6 +568,28 @@ func (d *transactor) addBinding(ctx context.Context, target sql.Table, cp checkp
 
 	d.bindings = append(d.bindings, b)
 	return nil
+}
+
+// setupInferredDeletes returns the statement that removes the rows of target
+// published before the boundary bound as its parameter: deleting them, or with
+// soft deletes setting their _meta/op to 'd'. Rows already marked 'd' are left
+// alone, so they aren't rewritten or counted again by later backfills or by a
+// re-applied commit. If target can't apply inferred deletes, it returns the
+// reason instead.
+func setupInferredDeletes(target sql.Table, hardDelete bool) (string, error) {
+	published, err := target.PublishedAtColumn()
+	if err != nil {
+		return "", err
+	}
+	if hardDelete {
+		return fmt.Sprintf("DELETE FROM %s WHERE %s < ?;", target.Identifier, published.Identifier), nil
+	}
+	op, err := target.MetaOpColumn()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s < ? AND %s IS DISTINCT FROM 'd';",
+		target.Identifier, op.Identifier, published.Identifier, op.Identifier), nil
 }
 
 const MaxConcurrentQueries = 5
@@ -1125,8 +1147,7 @@ func (d *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		} else if b.inferredDeletesSQL == "" {
-			var _, reason = b.target.PublishedAtColumn()
-			d.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
+			d.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, b.inferredDeletesReason))
 			continue
 		}
 		d.inferredDeletes[idx] = boundary
@@ -1503,13 +1524,18 @@ func (d *transactor) runStoreQuery(ctx context.Context, item *checkpointItem, qu
 }
 
 // applyInferredDeletes deletes the rows of the item's table published before
-// its InferredDeletesBefore boundary, and reports how many it deleted.
+// its InferredDeletesBefore boundary, or with soft deletes marks them deleted,
+// and reports how many it deleted or marked. It skips them when the binding no
+// longer supports inferred deletes.
 func (d *transactor) applyInferredDeletes(ctx context.Context, item *checkpointItem, binding int, path []string) error {
 	var b = d.bindings[binding]
 	if b.inferredDeletesSQL == "" {
-		var _, reason = b.target.PublishedAtColumn()
-		return fmt.Errorf("unable to apply inferred deletes before %s to table %s: %w",
-			item.InferredDeletesBefore.Format(time.RFC3339Nano), b.target.Identifier, reason)
+		log.WithFields(log.Fields{
+			"table":    b.target.Identifier,
+			"boundary": *item.InferredDeletesBefore,
+			"reason":   b.inferredDeletesReason.Error(),
+		}).Warn("skipping staged inferred deletes because the binding no longer supports them")
+		return nil
 	}
 
 	var queryCtx, trace = d.profiler.Trace(ctx, binding, boilerplate.StatementKind(b.inferredDeletesSQL))
@@ -1518,17 +1544,16 @@ func (d *transactor) applyInferredDeletes(ctx context.Context, item *checkpointI
 	if err != nil {
 		return fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
 	}
-	deleted, err := result.RowsAffected()
+	affected, err := result.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("reading rows deleted from %s by inferred deletes: %w", b.target.Identifier, err)
+		return fmt.Errorf("reading rows affected in %s by inferred deletes: %w", b.target.Identifier, err)
 	}
 
-	d.be.ReportRowStats(item.Round, path, m.ExactRowStats(0, 0, 0).WithTruncated(deleted))
-	log.WithFields(log.Fields{
+	d.be.ReportRowStats(item.Round, path, m.ExactRowStats(0, 0, 0).WithTruncated(affected))
+	boilerplate.LogInferredDeletes(map[string]any{
 		"table":    b.target.Identifier,
 		"boundary": *item.InferredDeletesBefore,
-		"deleted":  deleted,
-	}).Info("applied inferred deletes")
+	}, affected, d.cfg.HardDelete)
 	return nil
 }
 

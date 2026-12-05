@@ -46,7 +46,14 @@ func TestSetupInferredDeletes(t *testing.T) {
 		}}
 		return sql.Column{Projection: p, Identifier: "flow_published_at", MappedType: testDialect.MapType(&p, fc)}
 	}
-	var op = sql.Column{Identifier: `"_meta/op"`, Projection: sql.Projection{Projection: pf.Projection{Field: "_meta/op", Ptr: "/_meta/op"}}}
+	var op = sql.Column{
+		Identifier: `"_meta/op"`,
+		Projection: sql.Projection{Projection: pf.Projection{
+			Field:     "_meta/op",
+			Ptr:       "/_meta/op",
+			Inference: pf.Inference{Types: []string{"string"}},
+		}},
+	}
 	var table = func(values ...sql.Column) sql.Table {
 		return sql.Table{Identifier: "the_table", Values: values}
 	}

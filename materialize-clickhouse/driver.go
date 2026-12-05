@@ -534,13 +534,14 @@ type binding struct {
 		movePartitionSQL string
 		dropTableSQL     string
 	}
-	// inferredDeletes deletes the target rows published before a boundary,
-	// after counting them, because a lightweight DELETE reports no affected
-	// rows. Both are empty when the binding has no usable flow_published_at
-	// column.
+	// inferredDeletes deletes the target rows published before a boundary, or
+	// with soft deletes marks them deleted, after counting them, because the
+	// statement that applies them reports no affected rows. Both statements
+	// are empty when reason says why the binding can't apply inferred deletes.
 	inferredDeletes struct {
-		countSQL  string
-		deleteSQL string
+		countSQL string
+		applySQL string
+		reason   error
 	}
 }
 
@@ -592,16 +593,42 @@ func (t *transactor) addBinding(_ context.Context, target sql.Table) error {
 		return fmt.Errorf("rendering dropStoreTable template: %w", err)
 	}
 
-	if col, err := target.PublishedAtColumn(); err == nil {
-		// The boundary is bound as a string, because the driver formats a
-		// time.Time parameter without its fractional seconds.
-		var where = fmt.Sprintf("WHERE %s < toDateTime64(?, 6, 'UTC')", col.Identifier)
-		b.inferredDeletes.countSQL = fmt.Sprintf("SELECT count() FROM %s %s SETTINGS select_sequential_consistency = 1;", target.Identifier, where)
-		b.inferredDeletes.deleteSQL = fmt.Sprintf("DELETE FROM %s %s;", target.Identifier, where)
-	}
+	b.inferredDeletes.countSQL, b.inferredDeletes.applySQL, b.inferredDeletes.reason = setupInferredDeletes(target, t.cfg.HardDelete)
 
 	t.bindings = append(t.bindings, b)
 	return nil
+}
+
+// setupInferredDeletes returns the statements that count and then remove the
+// rows of target published before the boundary bound as their parameter:
+// deleting them, or with soft deletes setting their _meta/op to 'd'. Rows
+// already marked 'd' are left alone, so they aren't rewritten or counted again
+// by later backfills. If target can't apply inferred deletes, it returns the
+// reason instead.
+func setupInferredDeletes(target sql.Table, hardDelete bool) (countSQL, applySQL string, err error) {
+	published, err := target.PublishedAtColumn()
+	if err != nil {
+		return "", "", err
+	}
+	// The boundary is bound as a string, because the driver formats a
+	// time.Time parameter without its fractional seconds.
+	var where = fmt.Sprintf("WHERE %s < toDateTime64(?, 6, 'UTC')", published.Identifier)
+	if hardDelete {
+		applySQL = fmt.Sprintf("DELETE FROM %s %s;", target.Identifier, where)
+	} else {
+		op, err := target.MetaOpColumn()
+		if err != nil {
+			return "", "", err
+		}
+		where += fmt.Sprintf(" AND (%s IS NULL OR %s != 'd')", op.Identifier, op.Identifier)
+		// An UPDATE mutation runs in the background like a merge, and
+		// mutations_sync = 1 blocks until it is applied.
+		applySQL = fmt.Sprintf("ALTER TABLE %s UPDATE %s = 'd' %s SETTINGS mutations_sync = 1;", target.Identifier, op.Identifier, where)
+	}
+	// Count is made with FINAL to only count the keys, not rows.  This ensures
+	// we report the number of collection documents.
+	countSQL = fmt.Sprintf("SELECT count() FROM %s FINAL %s SETTINGS select_sequential_consistency = 1;", target.Identifier, where)
+	return countSQL, applySQL, nil
 }
 
 const (
@@ -980,9 +1007,8 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
-		if b.inferredDeletes.deleteSQL == "" {
-			var _, reason = b.target.PublishedAtColumn()
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, reason))
+		if b.inferredDeletes.applySQL == "" {
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, b.inferredDeletes.reason))
 			continue
 		}
 		t.inferredDeletes[binding] = boundary
@@ -1327,15 +1353,14 @@ func (t *transactor) moveStorePartitionsToTarget(ctx context.Context, b *binding
 }
 
 // applyInferredDeletes deletes the binding's target rows published before
-// boundary and returns how many there were, or nil when the binding no longer
-// has a usable flow_published_at column.
+// boundary, or with soft deletes marks them deleted, and returns how many
+// there were, or nil when the binding no longer supports inferred deletes.
 func (t *transactor) applyInferredDeletes(ctx context.Context, b *binding, boundary time.Time) (*int64, error) {
-	if b.inferredDeletes.deleteSQL == "" {
-		var _, reason = b.target.PublishedAtColumn()
+	if b.inferredDeletes.applySQL == "" {
 		log.WithFields(log.Fields{
 			"table":    b.target.Identifier,
 			"boundary": boundary,
-			"reason":   reason.Error(),
+			"reason":   b.inferredDeletes.reason.Error(),
 		}).Warn("skipping staged inferred deletes because the binding no longer supports them")
 		return nil, nil
 	}
@@ -1344,9 +1369,9 @@ func (t *transactor) applyInferredDeletes(ctx context.Context, b *binding, bound
 	// that a live row never rounds below it.
 	var before = boundary.UTC().Truncate(time.Microsecond).Format("2006-01-02 15:04:05.000000")
 
-	// Counting then deleting is idempotent, so a transient connection drop
-	// restarts the pair: rows deleted by a first attempt are absent from the
-	// second count.
+	// Counting then applying is idempotent, so a transient connection drop
+	// restarts the pair: rows deleted or marked by a first attempt are absent
+	// from the second count.
 	var count uint64
 	if err := idempotentRetry.Do(ctx, "applying inferred deletes", func(ctx context.Context) error {
 		var queryCtx, trace = t.profiler.Trace(ctx, b.target.Binding, "deleteCount")
@@ -1355,17 +1380,16 @@ func (t *transactor) applyInferredDeletes(ctx context.Context, b *binding, bound
 		if err != nil {
 			return fmt.Errorf("counting rows to delete: %w", err)
 		}
-		return t.execTraced(ctx, t.store.conn, b, b.inferredDeletes.deleteSQL, before)
+		return t.execTraced(ctx, t.store.conn, b, b.inferredDeletes.applySQL, before)
 	}); err != nil {
 		return nil, fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
 	}
 
 	var inferredDeleted = int64(count)
-	log.WithFields(log.Fields{
+	boilerplate.LogInferredDeletes(map[string]any{
 		"table":    b.target.Identifier,
 		"boundary": boundary,
-		"deleted":  inferredDeleted,
-	}).Info("applied inferred deletes")
+	}, inferredDeleted, t.cfg.HardDelete)
 	return &inferredDeleted, nil
 }
 
