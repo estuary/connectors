@@ -1,5 +1,6 @@
 """Offline tests for custom reports: their config, keys, retention and rows."""
 
+import json
 import logging
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, AsyncGenerator, cast
@@ -8,10 +9,16 @@ import pytest
 from pydantic import ValidationError as PydanticValidationError
 from estuary_cdk.flow import ValidationError
 from source_bing_ads_native.api import AccountDirectory
+from estuary_cdk.http import HTTPError
 from source_bing_ads_native.custom_reports import (
+    RETENTION,
+    backfill_errors,
     custom_report_definitions,
+    last_custom_reports,
+    reports_to_check,
     retention,
 )
+from source_bing_ads_native.errors import ReportRequestRejected
 from source_bing_ads_native.http import BingAdsHTTPMixin
 from source_bing_ads_native.models import (
     CustomReport,
@@ -19,9 +26,21 @@ from source_bing_ads_native.models import (
     ReportAggregation,
     ReportType,
 )
-from source_bing_ads_native.reports import GRAIN_COLUMNS, fetch_report_rows
+from source_bing_ads_native.reports import (
+    GRAIN_COLUMNS,
+    fetch_report_rows,
+    report_request_rejection,
+)
 from source_bing_ads_native.builtin_reports import REPORTS
-from source_bing_ads_native.resources import report_resources
+from estuary_cdk.capture import request
+from estuary_cdk.capture.common import ResourceConfig, ResourceState
+from estuary_cdk.flow import CaptureBinding
+import source_bing_ads_native
+from source_bing_ads_native.resources import (
+    _warn_if_start_is_past_retention,  # pyright: ignore[reportPrivateUsage]
+    report_resources,
+    validate_custom_reports,
+)
 
 from .test_reports import CONTEXT, LOG, ReportStub, report_session, zipped_csv
 
@@ -35,6 +54,18 @@ def _report(**overrides: Any) -> CustomReport:
             **overrides,
         }
     )
+
+
+def _stored(**overrides: Any) -> dict[str, Any]:
+    """A custom report as an earlier publication stored it. Written out, not
+    made with `CustomReport`, so that a change to how the model writes a
+    report can't hide a stored config that no longer parses."""
+    return {
+        "name": "geo",
+        "report_type": "GeographicPerformance",
+        "columns": ["CampaignId", "Country", "Impressions", "Clicks"],
+        **overrides,
+    }
 
 
 def _definition(**overrides: Any):
@@ -91,8 +122,15 @@ def test_the_key_does_not_depend_on_the_column_order():
     [
         # A name is left out of the key when its ID separates the rows.
         ("CampaignPerformance", ["CampaignId", "CampaignName", "CampaignStatus", "Clicks"], ["CampaignId"]),
-        # Without the ID, the name is all that separates two campaigns.
-        ("CampaignPerformance", ["CampaignName", "Clicks"], ["CampaignName"]),
+        # A setting is left out only when the column that owns it is requested.
+        ("AdGroupPerformance", ["AdGroupId", "Status", "Clicks"], ["AdGroupId"]),
+        ("AdGroupPerformance", ["CampaignId", "Status", "Clicks"], ["CampaignId", "Status"]),
+        ("AudiencePerformance", ["AssociationId", "BidAdjustment", "AssociationStatus", "Clicks"], ["AssociationId"]),
+        ("AudiencePerformance", ["AudienceId", "BidAdjustment", "Clicks"], ["AudienceId", "BidAdjustment"]),
+        ("BidStrategy", ["PortfolioBidStrategyName", "TargetCPA", "Clicks"], ["PortfolioBidStrategyName"]),
+        # The campaign report has Goal but no GoalId, so the name is the key.
+        ("CampaignPerformance", ["CampaignId", "Goal", "Conversions"], ["CampaignId", "Goal"]),
+        ("ShareOfVoice", ["KeywordId", "QualityScore", "CurrentMaxCpc", "Impressions"], ["KeywordId"]),
         # Account attributes never need AccountId in the columns.
         ("CampaignPerformance", ["AccountName", "CurrencyCode", "CampaignId", "Clicks"], ["CampaignId"]),
         # QualityScore is the keyword's in a keyword report.
@@ -143,7 +181,7 @@ def test_every_mistake_in_every_report_is_reported_at_once():
 
     errors = "\n".join(raised.value.errors)
     assert "names must be unique" in errors and ": a." in errors
-    assert "more than once: Clicks" in errors
+    assert "more than one time: Clicks" in errors
     assert "does not know these columns: NotAColumn" in errors
     assert "no performance statistic column" in errors
     assert "fine" not in errors
@@ -164,13 +202,6 @@ def test_every_mistake_in_every_report_is_reported_at_once():
 def test_the_config_schema_rejects_malformed_reports(overrides: dict[str, Any]):
     with pytest.raises(PydanticValidationError):
         _report(**overrides)
-
-
-def test_every_report_type_and_aggregation_has_a_retention():
-    for report_type in ReportType:
-        for aggregation in ReportAggregation:
-            months, days = retention(report_type, aggregation)
-            assert 1 <= months <= 36 and (days is None or days > 0)
 
 
 @pytest.mark.parametrize(
@@ -305,9 +336,18 @@ def test_custom_reports_are_streams_after_the_built_in_ones():
     ]
     weekly, hourly = resources[-2:]
     assert weekly.key == ["/AccountId", "/TimePeriod", "/CampaignId", "/Country"]
-    # A weekly report runs once a day by default; an hourly one every hour.
+    # A weekly report runs one time a day by default; an hourly one every hour.
     assert weekly.initial_config.interval == timedelta(hours=24)
     assert hourly.initial_config.interval == timedelta(hours=1)
+
+
+def test_a_config_saved_before_custom_reports_parses():
+    # Configs published before custom reports have no `reports` key.
+    config = _config([]).model_dump(mode="json")
+    del config["reports"]
+
+    assert EndpointConfig.model_validate(config).reports == []
+    assert last_custom_reports(LOG, config) == {}
 
 
 def test_a_config_without_custom_reports_has_only_the_built_in_reports():
@@ -315,3 +355,316 @@ def test_a_config_without_custom_reports_has_only_the_built_in_reports():
     resources = report_resources(AccountDirectory(http, False, []), http, _config([]))
 
     assert [r.name for r in resources] == [r.name for r in REPORTS]
+
+
+def _fault(code: int, error_code: str, details: str | None = None) -> HTTPError:
+    body = {"OperationErrors": [{"Code": code, "ErrorCode": error_code, "Message": "m", "Details": details}]}
+    return HTTPError("rejected", 400, json.dumps(body).encode())
+
+
+class RejectingStub(ReportStub):
+    """Fails every submit with the given error."""
+
+    def __init__(self, error: Exception):
+        super().__init__()
+        self.error = error
+
+    async def request(
+        self,
+        log: Any,
+        url: str,
+        method: str = "GET",
+        json: Any = None,
+        headers: dict[str, str] | None = None,
+        **kwargs: Any,
+    ) -> bytes:
+        raise self.error
+
+
+YESTERDAY = date(2026, 10, 1)
+
+
+@pytest.mark.asyncio
+async def test_an_accepted_request_is_submitted_for_one_day_and_not_polled():
+    stub = ReportStub()
+
+    reason = await report_request_rejection(LOG, report_session(stub), CONTEXT, _definition(), YESTERDAY)
+
+    assert reason is None
+    [request] = stub.submitted
+    time = request["ReportRequest"]["Time"]
+    assert time["CustomDateRangeStart"] == time["CustomDateRangeEnd"] == {"Day": 1, "Month": 10, "Year": 2026}
+    assert stub.downloads == []
+
+
+@pytest.mark.asyncio
+async def test_a_column_of_another_report_type_is_named():
+    # Position 2 of the requested columns: TimePeriod, CampaignId, Country, ...
+    stub = RejectingStub(_fault(100, "NullRequest", "Invalid JSON at line 0 position 9. Path: $.Columns[2]"))
+
+    reason = await report_request_rejection(LOG, report_session(stub), CONTEXT, _definition(), YESTERDAY)
+
+    assert reason == (
+        "the GeographicPerformance report type has no column named Country. "
+        "Remove it from the report's columns"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_column_rejected_at_run_time_is_named():
+    definition = _definition()
+    stub = RejectingStub(_fault(100, "NullRequest", "Invalid JSON at line 0 position 9. Path: $.Columns[2]"))
+
+    with pytest.raises(ReportRequestRejected, match="has no column named Country. Remove it"):
+        async for _ in fetch_report_rows(
+            LOG, report_session(stub), CONTEXT, definition, definition.row_model(),
+            date(2026, 10, 1), date(2026, 10, 1),
+        ):
+            pass
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _fault(105, "InvalidCredentials"),
+        _fault(100, "NullRequest", "Invalid JSON at line 0 position 9. Path: $.Scope"),
+        HTTPError("bad gateway", 502, b"<html>"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_run_time_failure_that_is_not_about_the_request_is_raised_as_is(error: HTTPError):
+    definition = _definition()
+
+    with pytest.raises(HTTPError):
+        async for _ in fetch_report_rows(
+            LOG, report_session(RejectingStub(error)), CONTEXT, definition, definition.row_model(),
+            date(2026, 10, 1), date(2026, 10, 1),
+        ):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_a_reporting_fault_is_quoted():
+    stub = RejectingStub(_fault(2064, "RestrictedColumnCombinations"))
+
+    reason = await report_request_rejection(LOG, report_session(stub), CONTEXT, _definition(), YESTERDAY)
+
+    assert reason is not None and "2064 RestrictedColumnCombinations" in reason
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _fault(105, "InvalidCredentials"),
+        # A parse failure that is not about a column says nothing about the report.
+        _fault(100, "NullRequest", "Invalid JSON at line 0 position 9. Path: $.Scope"),
+        HTTPError("bad gateway", 502, b"<html>"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_failure_that_is_not_about_the_request_is_raised(error: HTTPError):
+    with pytest.raises(HTTPError):
+        await report_request_rejection(LOG, report_session(RejectingStub(error)), CONTEXT, _definition(), YESTERDAY)
+
+
+def test_only_new_changed_or_newly_enabled_reports_are_checked():
+    same = _report(name="same")
+    reordered = _report(name="reordered", columns=["Clicks", "Impressions", "Country", "CampaignId"])
+    changed = _report(name="changed", columns=["CampaignId", "Country", "Clicks"])
+    reports = [same, reordered, changed, _report(name="new"), _report(name="enabled"), _report(name="disabled")]
+    last = last_custom_reports(
+        LOG,
+        {"reports": [_stored(name=n) for n in ("same", "reordered", "changed", "enabled")]},
+    )
+    enabled = {f"custom_report_{n}": 0 for n in ("same", "reordered", "changed", "new", "enabled")}
+    last_enabled = {f"custom_report_{n}": 0 for n in ("same", "reordered", "changed")}
+
+    checked = reports_to_check(reports, last, enabled, last_enabled)
+
+    assert [r.name for r in checked] == ["changed", "new", "enabled"]
+
+
+def test_every_report_of_a_first_publication_is_checked():
+    reports = [_report(name="a"), _report(name="b")]
+
+    checked = reports_to_check(reports, last_custom_reports(LOG, None), {"custom_report_a": 0, "custom_report_b": 0}, {})
+
+    assert checked == reports
+
+
+def test_a_last_report_that_no_longer_parses_counts_as_new():
+    assert last_custom_reports(LOG, {"reports": [{"name": "old", "columns": []}, "junk"]}) == {}
+
+
+@pytest.mark.parametrize(
+    "change, needs_backfill",
+    [
+        ({"report_type": "UserLocationPerformance"}, True),
+        ({"aggregation": "Weekly"}, True),
+        ({"columns": ["CampaignId", "Country", "State", "Clicks"]}, True),
+        # A new statistic, or a name beside its ID, leaves the key as it was.
+        ({"columns": ["CampaignId", "Country", "Impressions", "Clicks", "Spend"]}, False),
+        ({"columns": ["CampaignId", "CampaignName", "Country", "Impressions", "Clicks"]}, False),
+    ],
+)
+def test_a_change_to_what_a_row_means_needs_a_backfill(change: dict[str, Any], needs_backfill: bool):
+    last = last_custom_reports(LOG, {"reports": [_stored()]})
+    reports = [_report(**change)]
+    stream = "custom_report_geo"
+
+    errors = backfill_errors(reports, last, {stream: 3}, {stream: 3})
+
+    assert bool(errors) == needs_backfill
+    assert all("Reset the collection of the custom_report_geo binding" in e for e in errors)
+    # Raising the backfill counter, or a disabled binding, satisfies it.
+    assert backfill_errors(reports, last, {stream: 4}, {stream: 3}) == []
+    assert backfill_errors(reports, last, {}, {stream: 3}) == []
+    assert backfill_errors(reports, last, {stream: 0}, {}) == []
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_config_is_validated_without_a_request():
+    report = {"name": "geo", "report_type": "GeographicPerformance", "columns": ["CampaignId", "Country", "Clicks"]}
+    config = _config([report])
+    last_config = {"reports": [report]}
+    stream = {"custom_report_geo": 0}
+
+    # No session is given, so any request would fail.
+    await validate_custom_reports(LOG, cast(BingAdsHTTPMixin, None), config, [CONTEXT], stream, last_config, stream)
+
+
+@pytest.mark.asyncio
+async def test_validation_reports_the_backfill_and_microsofts_answer_together():
+    report = {"name": "geo", "report_type": "GeographicPerformance", "columns": ["CampaignId", "Country", "Clicks"]}
+    broken = {"name": "broken", "report_type": "CampaignPerformance", "columns": ["CampaignId"]}
+    config = _config([{**report, "aggregation": "Monthly"}, broken])
+    stream = {"custom_report_geo": 0, "custom_report_broken": 0}
+    stub = RejectingStub(_fault(2064, "RestrictedColumnCombinations"))
+
+    with pytest.raises(ValidationError) as raised:
+        await validate_custom_reports(
+            LOG, cast(BingAdsHTTPMixin, stub), config, [CONTEXT], stream, {"reports": [report]}, stream
+        )
+
+    malformed, backfill, rejected = raised.value.errors
+    assert malformed.startswith("Custom report broken: it has no performance statistic column")
+    assert "Reset the collection of the custom_report_geo binding" in backfill
+    assert rejected.startswith("Custom report geo: Microsoft rejected its request: 2064")
+
+
+@pytest.mark.asyncio
+async def test_validation_passes_a_report_that_microsoft_accepts():
+    config = _config(
+        [{"name": "geo", "report_type": "GeographicPerformance", "columns": ["CampaignId", "Country", "Clicks"]}]
+    )
+    stub = ReportStub()
+
+    await validate_custom_reports(
+        LOG, cast(BingAdsHTTPMixin, stub), config, [CONTEXT], {"custom_report_geo": 0}, None, {}
+    )
+
+    assert len(stub.submitted) == 1
+
+
+def test_the_id_column_of_a_name_or_status_is_added_and_keyed():
+    definition = _definition(
+        report_type="KeywordPerformance", columns=["Keyword", "KeywordStatus", "CampaignName", "Clicks"]
+    )
+
+    assert definition.columns == (
+        "TimePeriod", "Keyword", "KeywordStatus", "CampaignName", "Clicks", "CampaignId", "KeywordId",
+    )
+    assert definition.key() == ["/AccountId", "/TimePeriod", "/CampaignId", "/KeywordId"]
+
+
+def test_no_id_column_is_added_where_the_report_type_has_none():
+    # The campaign report has Goal but no GoalId.
+    definition = _definition(report_type="CampaignPerformance", columns=["CampaignId", "Goal", "Conversions"])
+
+    assert definition.columns == ("TimePeriod", "CampaignId", "Goal", "Conversions")
+    assert definition.key() == ["/AccountId", "/TimePeriod", "/CampaignId", "/Goal"]
+
+
+@pytest.mark.asyncio
+async def test_validate_passes_the_backfill_counters_and_the_last_config(monkeypatch: pytest.MonkeyPatch):
+    report = {"name": "geo", "report_type": "GeographicPerformance", "columns": ["CampaignId", "Country", "Clicks"]}
+    config = _config([report]).model_dump(mode="json")
+    binding = {"resourceConfig": {"name": "custom_report_geo", "interval": "PT1H"}}
+    collections = [{"name": "acmeCo/geo", "key": ["/AccountId"], "writeSchema": {}}]
+    validate = request.Validate[EndpointConfig, ResourceConfig].model_validate(
+        {
+            "name": "acmeCo/capture",
+            "connectorType": "IMAGE",
+            "config": config,
+            "bindings": [{**binding, "backfill": 2}],
+            "linkedCollections": collections,
+            "lastCapture": {
+                "name": "acmeCo/capture",
+                "connectorType": "IMAGE",
+                "config": {"config": config},
+                "bindings": [{**binding, "backfill": 1}],
+                "linkedCollections": collections,
+            },
+        }
+    )
+    seen: list[Any] = []
+
+    async def credentials(log: Any, http: Any, config: Any):
+        return [CONTEXT]
+
+    async def custom_reports(log: Any, http: Any, config: Any, *args: Any):
+        seen.extend(args)
+
+    monkeypatch.setattr(source_bing_ads_native, "validate_credentials", credentials)
+    monkeypatch.setattr(source_bing_ads_native, "validate_custom_reports", custom_reports)
+
+    await source_bing_ads_native.Connector().validate(LOG, validate)
+
+    assert seen == [[CONTEXT], {"custom_report_geo": 2}, {**config, "reports": [report | {"aggregation": "Daily"}]}, {"custom_report_geo": 1}]
+
+
+def test_a_start_date_past_retention_is_warned_about_until_the_backfill_is_done(caplog: pytest.LogCaptureFixture):
+    # Microsoft keeps 14 days of hourly geographic data.
+    definition = _definition(aggregation="Hourly")
+    start_date = datetime.now(tz=UTC) - timedelta(days=30)
+    binding = cast(CaptureBinding[ResourceConfig], type("Binding", (), {"stateKey": "custom_report_geo"})())
+    task = cast(Any, type("Task", (), {"log": LOG})())
+    pending = ResourceState(
+        inc={}, backfill={"1": ResourceState.Backfill(cutoff=datetime.now(tz=UTC), next_page=None)}
+    )
+    done = ResourceState(inc={}, backfill={"1": None})
+
+    with caplog.at_level(logging.WARNING):
+        _warn_if_start_is_past_retention(definition, start_date, binding, done, task)
+        assert caplog.records == []
+        _warn_if_start_is_past_retention(definition, start_date, binding, pending, task)
+
+    [warning] = caplog.records
+    assert "starts later" in warning.getMessage()
+
+
+def test_every_report_type_has_its_own_retention_entry():
+    assert set(RETENTION) == set(ReportType)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        HTTPError("Encountered HTTP error status 502.\nResponse:\n<html>", 502, b"<html>"),
+        _fault(207, "ConcurrentRequestOverLimit"),
+        TimeoutError(),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_check_that_fails_for_another_reason_fails_validation(error: Exception):
+    config = _config(
+        [{"name": "geo", "report_type": "GeographicPerformance", "columns": ["CampaignId", "Country", "Clicks"]}]
+    )
+    stub = RejectingStub(error)
+
+    # Publishing a report Microsoft has not checked is worse than asking the
+    # user to publish again.
+    with pytest.raises(type(error)):
+        await validate_custom_reports(
+            LOG, cast(BingAdsHTTPMixin, stub), config, [CONTEXT], {"custom_report_geo": 0}, None, {}
+        )

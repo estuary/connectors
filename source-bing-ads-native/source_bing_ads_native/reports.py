@@ -1,4 +1,5 @@
 import asyncio
+import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from logging import DEBUG, INFO, Logger
@@ -13,7 +14,12 @@ from estuary_cdk.incremental_csv_processor import CSVConfig, IncrementalCSVProce
 from estuary_cdk.unzip_stream import UnzipStream
 
 from .api import AccountContext, reporting_url
-from .errors import fault_of
+from .errors import (
+    REPORT_REQUEST_FAULT_CODES,
+    UNPARSED_REQUEST,
+    ReportRequestRejected,
+    fault_of,
+)
 from .models import (
     MAX_LOOKBACK_WINDOW_DAYS,
     CustomReportRow,
@@ -206,6 +212,10 @@ class ReportDefinition:
         return model
 
 
+# Where Microsoft says a request stopped parsing, when that is a column.
+_UNPARSED_COLUMN = re.compile(r"\$\.Columns\[(\d+)\]")
+
+
 def _date(day: date) -> dict[str, int]:
     return {"Day": day.day, "Month": day.month, "Year": day.year}
 
@@ -259,6 +269,52 @@ async def _submit(
     return response.ReportRequestId
 
 
+async def report_request_rejection(
+    log: Logger,
+    http: HTTPSession,
+    context: AccountContext,
+    definition: ReportDefinition,
+    day: date,
+) -> str | None:
+    """Why Microsoft rejects the report's request, or None if it accepts it.
+
+    Submits the report for one day and does not wait for the job. Microsoft
+    checks the columns when a request is submitted, so the submit alone
+    answers the question. Any failure that is not about the request itself
+    is raised."""
+    try:
+        await _submit(log, http, context, _report_request(definition, context.id, day, day))
+    except HTTPError as err:
+        reason = _request_rejection(definition, err)
+        if reason is None:
+            raise
+        return reason
+    return None
+
+
+def _request_rejection(definition: ReportDefinition, err: HTTPError) -> str | None:
+    """Why Microsoft rejected a submit of the report's request, or None if
+    `err` is not about the request itself.
+
+    Microsoft gives only the position of a column the report type does not
+    have, so the column is named here."""
+    fault = fault_of(err)
+    if err.code != 400 or fault is None:
+        return None
+    for error in fault.errors:
+        column = _UNPARSED_COLUMN.search(error.Details or "")
+        if (error.Code, error.ErrorCode) == UNPARSED_REQUEST and column:
+            name = definition.columns[int(column.group(1))]
+            report_type = definition.request_type.removesuffix("ReportRequest")
+            return (
+                f"the {report_type} report type has no column named {name}. "
+                "Remove it from the report's columns"
+            )
+    if any(e.Code in REPORT_REQUEST_FAULT_CODES for e in fault.errors):
+        return f"Microsoft rejected its request: {fault.describe()}"
+    return None
+
+
 async def _poll(
     log: Logger,
     http: HTTPSession,
@@ -302,6 +358,7 @@ async def fetch_report_rows(
     }
 
     async with _report_jobs:
+        request_id: str | None = None
         try:
             request_id = await _submit(log, http, context, request)
             # Microsoft support asks for the request ID to trace a job.
@@ -330,7 +387,13 @@ async def fetch_report_rows(
             # say which job failed.
             fault = fault_of(err)
             log.error("report failed", fields | {"detail": fault.describe() if fault else err.message})
-            raise
+            # A rejected submit says the same at run time as at validation, as
+            # when Microsoft retires a column of a report that was not changed
+            # and so not checked again.
+            reason = _request_rejection(definition, err) if request_id is None else None
+            if reason is None:
+                raise
+            raise ReportRequestRejected(f"Report {job}: {reason}.") from err
 
         if status.Status != "Success":
             raise RuntimeError(f"{job} failed with status {status.Status}.")
