@@ -158,7 +158,7 @@ byte each, so a name that contains them has to be shorter than 128 characters.
 | --------------------------------------- | ----------------------------------------------------------------------------------- |
 | integer                                 | `NUMBER(38,0)`. If the schema allows values that don't fit in 64 bits, the column is a `VARCHAR2`, like a string. |
 | number, or string with `format: number` | `BINARY_DOUBLE`                                                                     |
-| boolean                                 | `BOOLEAN`. Before Oracle Database 23ai, `NUMBER(1,0)` holding `1` or `0`.           |
+| boolean                                 | `BOOLEAN`, or `NUMBER(1,0)` holding `1` or `0` (see [Booleans](#booleans)).         |
 | string                                  | `VARCHAR2` of the largest size the database allows. Converted to `CLOB` if a value is too long (see [Long strings](#long-strings)). |
 | string with `format: integer`           | `NUMBER(38,0)`. If the field's `maxLength` is more than 38, the column is a `VARCHAR2`, like a string. |
 | string with `format: date`              | `DATE`                                                                              |
@@ -200,6 +200,16 @@ bindings:
         region: { DDL: "VARCHAR2(500 CHAR)" }
         order_id: { DDL: "VARCHAR2(500 CHAR)" }
 ```
+
+### Booleans
+
+Oracle has the `BOOLEAN` column type from Oracle Database 23ai, and only when
+the database's `COMPATIBLE` setting is 23 or higher. Otherwise, the connector
+creates boolean columns as `NUMBER(1,0)`.
+
+A database that is upgraded to 23ai keeps its earlier `COMPATIBLE` setting
+until an administrator raises it. From then on, new columns are `BOOLEAN`, and
+the `NUMBER(1,0)` columns of existing tables stay as they are.
 
 ### Empty strings
 
