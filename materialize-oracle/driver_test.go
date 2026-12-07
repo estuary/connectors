@@ -21,6 +21,8 @@ import (
 	sql "github.com/estuary/connectors/materialize-sql"
 	go_ora "github.com/sijms/go-ora/v2"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 func testConfig() config {
@@ -193,6 +195,88 @@ func TestIntegration(t *testing.T) {
 				{1, int64(small(1)), 40_001, 3<<20 + 1, 50_001},
 				{2, int64(small(2)), 40_002, 3<<20 + 2, 50_002},
 			}, got)
+		})
+	})
+
+	// A table created before the database had the BOOLEAN type keeps its
+	// NUMBER(1,0) booleans, which 23ai stores, loads by and migrates to text.
+	t.Run("boolean-number", func(t *testing.T) {
+		if testutil.RuntimeV1() {
+			t.Skip("fixtures require runtime-next")
+		}
+		testutil.RunTestAllTasks(t, "testdata/bool-number.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
+			var ctx = context.Background()
+			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn, sql.RuntimeConfig{})
+			var db = cfg.openDB()
+			defer db.Close()
+			var table = task.Resource(t, "bool_number")
+
+			_, err := db.ExecContext(ctx, "CREATE TABLE "+table+" (id NUMBER(38,0) NOT NULL, flag_key "+boolNumberDDL+" NOT NULL, as_text "+boolNumberDDL+", flag "+boolNumberDDL+
+				", flow_published_at "+timestampDDL+" NOT NULL, flow_document CLOB, PRIMARY KEY (id, flag_key))")
+			require.NoError(t, err)
+
+			var preview = func(source string, fixture string) {
+				var path = filepath.Join(t.TempDir(), "fixture.json")
+				require.NoError(t, os.WriteFile(path, []byte(fixture), 0o644))
+				testutil.RunFlowctl(t, "raw", "preview-next",
+					"--name", task.Name,
+					"--source", source,
+					"--fixture", path,
+					"--shards", "1",
+					"--timeout", "5m",
+					"--network", "flow-test",
+				)
+			}
+			var rows = func(expr string) (got []string) {
+				rows, err := db.QueryContext(ctx, "SELECT "+expr+" FROM "+table+" ORDER BY id")
+				require.NoError(t, err)
+				defer rows.Close()
+				for rows.Next() {
+					var row string
+					require.NoError(t, rows.Scan(&row))
+					got = append(got, row)
+				}
+				require.NoError(t, rows.Err())
+				return got
+			}
+			var columnType = func(column string) (typ string) {
+				require.NoError(t, db.QueryRowContext(ctx, "SELECT data_type FROM user_tab_columns WHERE table_name = UPPER(:1) AND column_name = :2", table, column).Scan(&typ))
+				return typ
+			}
+
+			// The second transaction updates the rows of the first, which the
+			// load finds by their boolean key.
+			preview(task.SourcePath, `{"commit": true}
+["tests/bool-number",{"id":1,"flag_key":true,"flag":true,"as_text":false}]
+["tests/bool-number",{"id":2,"flag_key":false,"flag":false,"as_text":true}]
+{"commit": true}
+["tests/bool-number",{"id":1,"flag_key":true,"flag":false,"as_text":false}]
+["tests/bool-number",{"id":2,"flag_key":false,"flag":true,"as_text":true}]
+{"commit": true}
+`)
+			require.Equal(t, []string{"1 1 0 0", "2 0 1 1"}, rows("id || ' ' || flag_key || ' ' || flag || ' ' || as_text"))
+			for _, column := range []string{"FLAG_KEY", "FLAG", "AS_TEXT"} {
+				require.Equal(t, "NUMBER", columnType(column), column)
+			}
+
+			var asText = "collections.tests/bool-number.schema.properties.as_text.type"
+			spec, err := os.ReadFile(task.SourcePath)
+			require.NoError(t, err)
+			require.Equal(t, "boolean", gjson.GetBytes(spec, asText).String())
+			spec, err = sjson.SetBytes(spec, asText, "string")
+			require.NoError(t, err)
+			var migrated = filepath.Join(t.TempDir(), "migrated.flow.yaml")
+			require.NoError(t, os.WriteFile(migrated, spec, 0o600))
+
+			// A new preview starts over, from no checkpoint.
+			require.NoError(t, sql.DeleteCheckpointsEntry(ctx, db, "flow_checkpoints_v1", task.Name))
+			preview(migrated, `{"commit": true}
+["tests/bool-number",{"id":3,"flag_key":true,"flag":true,"as_text":"text"}]
+{"commit": true}
+`)
+			require.Equal(t, []string{"1 false", "2 true", "3 text"}, rows("id || ' ' || as_text"))
+			require.Equal(t, "VARCHAR2", columnType("AS_TEXT"))
+			require.Equal(t, "NUMBER", columnType("FLAG"))
 		})
 	})
 

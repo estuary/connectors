@@ -133,9 +133,11 @@ var timestampConverter sql.ElementConverter = sql.StringCastConverter(func(str s
 const boolNumberDDL = "NUMBER(1,0)"
 
 func newOracleDialect(defaultSchema string, maxStringBytes int, majorVersion int) sql.Dialect {
-	boolMapping, boolType, boolToText := sql.MapStatic("BOOLEAN"), "boolean", "LOWER(TO_CHAR(%s))"
+	// A table created before the database had the BOOLEAN type keeps its
+	// NUMBER(1,0) booleans.
+	boolMapping := sql.MapStatic("BOOLEAN", sql.AlsoCompatibleWith(boolNumberDDL))
 	if majorVersion < nativeMajorVersion {
-		boolMapping, boolType, boolToText = sql.MapStatic(boolNumberDDL), "number(1,0)", "CASE %s WHEN 1 THEN 'true' WHEN 0 THEN 'false' END"
+		boolMapping = sql.MapStatic(boolNumberDDL)
 	}
 	jsonMapping := sql.MapStatic("CLOB", sql.UsingConverter(sql.ToJsonString))
 	floatMapping := sql.MapStatic("BINARY_DOUBLE", sql.UsingConverter(floatConverter))
@@ -196,7 +198,8 @@ func newOracleDialect(defaultSchema string, maxStringBytes int, majorVersion int
 			"number(38,0)": append(toText("TO_CHAR(%s)"),
 				sql.NewMigrationSpec([]string{"BINARY_DOUBLE"}, sql.WithCastSQL(castTo("TO_BINARY_DOUBLE(%s)")))),
 			"binary_double":               toText(binaryDoubleToText),
-			boolType:                      toText(boolToText),
+			"boolean":                     toText("LOWER(TO_CHAR(%s))"),
+			"number(1,0)":                 toText("CASE %s WHEN 1 THEN 'true' WHEN 0 THEN 'false' END"),
 			"date":                        toText("TO_CHAR(%s, 'YYYY-MM-DD')"),
 			"timestamp(9) with time zone": toText(`TO_CHAR(SYS_EXTRACT_UTC(%s), 'YYYY-MM-DD"T"HH24:MI:SS.FF9"Z"')`),
 			"varchar2": {
