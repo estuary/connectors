@@ -426,7 +426,7 @@ func TestIntegration(t *testing.T) {
 			NewDriver(),
 			"testdata/fence.flow.yaml",
 			makeResourceFn,
-			createTableTemplate(testDialect, true),
+			createTableTemplate(testDialect, nativeMajorVersion),
 			func(ctx context.Context, c sql.Client, fence sql.Fence) error {
 				var fenceUpdate strings.Builder
 				if err := testTemplates.updateFence.Execute(&fenceUpdate, fence); err != nil {

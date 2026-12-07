@@ -307,15 +307,14 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				metaBase = append(metaBase, cfg.Schema)
 			}
 
-			var native = majorVersion >= nativeMajorVersion
-			var dialect = newOracleDialect(schema, maxStringBytes, native)
+			var dialect = newOracleDialect(schema, maxStringBytes, majorVersion)
 
 			return &sql.Endpoint[config]{
 				Config:              cfg,
 				Dialect:             dialect,
 				MetaCheckpoints:     sql.FlowCheckpointsTable(metaBase),
 				NewClient:           newClient,
-				CreateTableTemplate: createTableTemplate(dialect, native),
+				CreateTableTemplate: createTableTemplate(dialect, majorVersion),
 				NewTransactor:       newTransactor,
 				ConcurrentApply:     false,
 			}, nil

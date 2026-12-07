@@ -132,9 +132,9 @@ var timestampConverter sql.ElementConverter = sql.StringCastConverter(func(str s
 // PopulateInfoSchema reports it. The driver binds a bool as the number 1 or 0.
 const boolNumberDDL = "NUMBER(1,0)"
 
-func newOracleDialect(defaultSchema string, maxStringBytes int, hasBoolean bool) sql.Dialect {
+func newOracleDialect(defaultSchema string, maxStringBytes int, majorVersion int) sql.Dialect {
 	boolMapping, boolType, boolToText := sql.MapStatic("BOOLEAN"), "boolean", "LOWER(TO_CHAR(%s))"
-	if !hasBoolean {
+	if majorVersion < nativeMajorVersion {
 		boolMapping, boolType, boolToText = sql.MapStatic(boolNumberDDL), "number(1,0)", "CASE %s WHEN 1 THEN 'true' WHEN 0 THEN 'false' END"
 	}
 	jsonMapping := sql.MapStatic("CLOB", sql.UsingConverter(sql.ToJsonString))
@@ -333,9 +333,9 @@ type templates struct {
 
 // createTableTemplate renders a table's CREATE TABLE. Without IF NOT EXISTS,
 // client.CreateTable ignores the error of an existing table.
-func createTableTemplate(dialect sql.Dialect, ifNotExists bool) *template.Template {
+func createTableTemplate(dialect sql.Dialect, majorVersion int) *template.Template {
 	var create = "CREATE TABLE"
-	if ifNotExists {
+	if majorVersion >= nativeMajorVersion {
 		create += " IF NOT EXISTS"
 	}
 	return sql.MustParseTemplate(dialect, "createTargetTable", create+` {{$.Identifier}} (
