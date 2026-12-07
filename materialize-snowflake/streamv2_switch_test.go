@@ -1,12 +1,10 @@
 package connector
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	stdsql "database/sql"
-	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -21,57 +19,9 @@ import (
 	"github.com/estuary/connectors/go/common"
 	sql "github.com/estuary/connectors/materialize-sql"
 	pf "github.com/estuary/flow/go/protocols/flow"
-	jsonpatch "github.com/evanphx/json-patch/v5"
 	"github.com/stretchr/testify/require"
 	"resty.dev/v3"
 )
-
-// TestStreamV2StateDoesNotSurviveAnotherWritePath establishes what moving a
-// binding off the streaming v2 write path costs it, which is the whole reason
-// the move sweeps the binding's channels.
-//
-// Every other write path treats a state key's state item as pending work:
-// Acknowledge applies it and then patches the key to null, which takes the whole
-// item. The streaming v2 item is not pending work but durable per-binding
-// state, and it goes with it — while Snowflake keeps the channel and the
-// documents it has committed, neither of which any state is left to
-// account for.
-func TestStreamV2StateDoesNotSurviveAnotherWritePath(t *testing.T) {
-	const stateKey, channel = "switch.v1", "task_00000000_switch_v1"
-
-	var state, err = json.Marshal(stateItems{stateKey: &stateItem{
-		Table:    "TBL",
-		StreamV2: streamV2State{fullKeyRange: {ChannelName: channel, Routed: 3}},
-	}})
-	require.NoError(t, err)
-
-	// A transaction on another write path records that path's pending work for
-	// the state key. StreamV2 is omitted rather than nulled, so the reduce
-	// leaves the routed offset standing: the item survives the switch itself.
-	stored, err := json.Marshal(stateItems{stateKey: &stateItem{
-		Table:       "TBL",
-		StreamBlobs: []*blobMetadata{{Path: "blob"}},
-	}})
-	require.NoError(t, err)
-
-	state, err = jsonpatch.MergePatch(state, stored)
-	require.NoError(t, err)
-	require.Contains(t, string(state), channel)
-
-	// Acknowledging that transaction is what takes it. The state key is drained,
-	// and a drained key is patched to null, which removes the routed offset along with
-	// the pending work it was recorded beside.
-	cleared, err := json.Marshal(stateItems{stateKey: nil})
-	require.NoError(t, err)
-
-	state, err = jsonpatch.MergePatch(state, cleared)
-	require.NoError(t, err)
-
-	var items stateItems
-	require.NoError(t, json.Unmarshal(state, &items))
-	require.NotContains(t, items, stateKey)
-	require.NotContains(t, string(state), channel)
-}
 
 // TestStreamV2ReturningToTheWritePathSkipsNewDocuments is the consequence of
 // that loss, and the outcome this connector must never reach: a binding which
@@ -81,9 +31,9 @@ func TestStreamV2StateDoesNotSurviveAnotherWritePath(t *testing.T) {
 //
 // The channel name is derived from the binding's state key, so a return to the
 // path derives the same name and finds the channel exactly as the departure left
-// it. With no state item to contradict its token — and no item for any
-// other channel of the task either, the state key having been cleared whole —
-// the token reads as an interrupted first transaction of a fresh channel, which
+// it. With no channel state to contradict its token — and none for any other
+// channel of the binding either, the move having cleared the binding's channel
+// state — the token reads as an interrupted first transaction of a fresh channel, which
 // is a reading only a backfill can otherwise produce, and every document it
 // counts is skipped.
 func TestStreamV2ReturningToTheWritePathSkipsNewDocuments(t *testing.T) {
@@ -118,7 +68,7 @@ func TestStreamV2ReturningToTheWritePathSkipsNewDocuments(t *testing.T) {
 	require.Equal(t, int64(3), entries[0][fullKeyRange].Routed)
 
 	// The task materializes through another write path for a while, which
-	// clears this binding's state item, and is then moved back. Three
+	// clears this binding's channel state, and is then moved back. Three
 	// documents Snowflake never had are dropped.
 	var after = newSession(t, nil)
 	require.NoError(t, testWriteRow(ctx, after, 0, []any{"k", "new"}))
@@ -163,7 +113,7 @@ func openChannelServer(t *testing.T, status int) *streamManager {
 
 // TestStreamV2LeavingTheWritePathSweepsItsChannels covers the switch itself, which
 // is where the channels have to go: a binding that leaves this write path with its
-// channels standing is the binding the two tests above describe.
+// channels standing is the binding the test above describes.
 func TestStreamV2LeavingTheWritePathSweepsItsChannels(t *testing.T) {
 	var ctx = context.Background()
 	const task = "test/switch"
@@ -208,7 +158,8 @@ func TestStreamV2LeavingTheWritePathSweepsItsChannels(t *testing.T) {
 			ep:                  &sql.Endpoint[config]{Dialect: snowflakeDialect("SCH", timestampTypeLTZ, nil)},
 			_range:              &pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32},
 			version:             "v1",
-			state:               stateItems{stateKey: &stateItem{StreamV2: prior}},
+			rangeKey:            fullRangeKey,
+			state:               connectorState{Streaming: streamingSection{stateKey: {fullRangeKey: prior}}},
 			snowpipeStreamingV2: singleChannelLayout(newFakeStreamV2Manager(t, ctx, &cfg, task, &pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32})),
 		}
 		return d
@@ -221,7 +172,7 @@ func TestStreamV2LeavingTheWritePathSweepsItsChannels(t *testing.T) {
 	t.Run("a binding which has never streamed v2 is added as usual", func(t *testing.T) {
 		t.Setenv("FAKE_SNOWPIPE_STATE", filepath.Join(t.TempDir(), "channels.json"))
 		var d = newTransactor(t, "fresh.v1", nil)
-		require.NoError(t, d.addBinding(ctx, target("fresh.v1", false), *d.state["fresh.v1"], nil))
+		require.NoError(t, d.addBinding(ctx, target("fresh.v1", false), nil))
 	})
 
 	t.Run("staying on the write path keeps the channel", func(t *testing.T) {
@@ -231,7 +182,7 @@ func TestStreamV2LeavingTheWritePathSweepsItsChannels(t *testing.T) {
 		var d = newTransactor(t, stateKey, prior)
 		d.featureFlags = common.ResolveFlags("snowpipe_streaming_v2", featureFlagDefaults, common.CreatedAt{})
 
-		require.NoError(t, d.addBinding(ctx, target(stateKey, true), *d.state[stateKey], nil))
+		require.NoError(t, d.addBinding(ctx, target(stateKey, true), nil))
 		require.True(t, lastBinding(d).streamingV2)
 		require.Contains(t, fakeCommittedTokens(t, os.Getenv("FAKE_SNOWPIPE_STATE")), channel)
 	})
@@ -246,7 +197,7 @@ func TestStreamV2LeavingTheWritePathSweepsItsChannels(t *testing.T) {
 		d.featureFlags = common.ResolveFlags("", featureFlagDefaults, common.CreatedAt{})
 		d.snowpipeStreaming = openChannelServer(t, 0)
 
-		require.NoError(t, d.addBinding(ctx, target(stateKey, true), *d.state[stateKey], nil))
+		require.NoError(t, d.addBinding(ctx, target(stateKey, true), nil))
 		require.True(t, lastBinding(d).streaming)
 		require.NotContains(t, fakeCommittedTokens(t, os.Getenv("FAKE_SNOWPIPE_STATE")), channel)
 	})
@@ -259,7 +210,7 @@ func TestStreamV2LeavingTheWritePathSweepsItsChannels(t *testing.T) {
 		d.featureFlags = common.ResolveFlags("snowpipe_streaming", featureFlagDefaults, common.CreatedAt{})
 		d.snowpipeStreaming = openChannelServer(t, 6)
 
-		require.NoError(t, d.addBinding(ctx, target(stateKey, true), *d.state[stateKey], nil))
+		require.NoError(t, d.addBinding(ctx, target(stateKey, true), nil))
 		require.False(t, lastBinding(d).streaming)
 		require.NotNil(t, lastBinding(d).store.copyStage)
 		require.NotContains(t, fakeCommittedTokens(t, os.Getenv("FAKE_SNOWPIPE_STATE")), channel)
@@ -272,10 +223,17 @@ func TestStreamV2LeavingTheWritePathSweepsItsChannels(t *testing.T) {
 		var d = newTransactor(t, stateKey, prior)
 		d.featureFlags = common.ResolveFlags("snowpipe_streaming_v2", featureFlagDefaults, common.CreatedAt{})
 
-		require.NoError(t, d.addBinding(ctx, target(stateKey, false), *d.state[stateKey], nil))
+		require.NoError(t, d.addBinding(ctx, target(stateKey, false), nil))
 		require.False(t, lastBinding(d).streaming)
 		require.False(t, lastBinding(d).streamingV2)
 		require.NotContains(t, fakeCommittedTokens(t, os.Getenv("FAKE_SNOWPIPE_STATE")), channel)
+
+		// The next state update clears the swept channels' state, so a return
+		// to the path finds none to reconcile against.
+		patch, err := d.buildState(ctx, nil, 1)
+		require.NoError(t, err)
+		require.JSONEq(t, fmt.Sprintf(`{%q:{"00000000-ffffffff":{"streaming@v1":null}}}`, stateKey), string(patch))
+		require.Empty(t, d.state.Streaming)
 	})
 
 	t.Run("a binding which leaves and returns starts its channel afresh", func(t *testing.T) {
@@ -285,14 +243,14 @@ func TestStreamV2LeavingTheWritePathSweepsItsChannels(t *testing.T) {
 
 		var away = newTransactor(t, stateKey, prior)
 		away.featureFlags = common.ResolveFlags("snowpipe_streaming_v2", featureFlagDefaults, common.CreatedAt{})
-		require.NoError(t, away.addBinding(ctx, target(stateKey, false), *away.state[stateKey], nil))
+		require.NoError(t, away.addBinding(ctx, target(stateKey, false), nil))
 
 		// The return derives the same channel name and finds nothing under it, so
 		// the documents it is about to materialize are not skipped: compare
 		// TestStreamV2ReturningToTheWritePathSkipsNewDocuments.
 		var back = newTransactor(t, stateKey, nil)
 		back.featureFlags = common.ResolveFlags("snowpipe_streaming_v2", featureFlagDefaults, common.CreatedAt{})
-		require.NoError(t, back.addBinding(ctx, target(stateKey, true), *back.state[stateKey], nil))
+		require.NoError(t, back.addBinding(ctx, target(stateKey, true), nil))
 		require.NoError(t, testWriteRow(ctx, back.snowpipeStreamingV2, 0, []any{"k", "new"}))
 		var c = back.snowpipeStreamingV2.bindings[0].activeChannels[0]
 		require.Equal(t, channel, c.channelName)
@@ -306,7 +264,7 @@ func TestStreamV2LeavingTheWritePathSweepsItsChannels(t *testing.T) {
 		const stateKey = "dropped.v1"
 		var d = newTransactor(t, stateKey, streamV2State{streamV2Range{keyBegin: 0x80000000, keyEnd: math.MaxUint32}: nil})
 
-		require.NoError(t, d.addBinding(ctx, target(stateKey, false), *d.state[stateKey], nil))
+		require.NoError(t, d.addBinding(ctx, target(stateKey, false), nil))
 	})
 }
 
@@ -482,10 +440,10 @@ func TestStreamV2WritePathSwitch(t *testing.T) {
 			ep:                  &sql.Endpoint[config]{Dialect: testDialect},
 			_range:              fullRange,
 			version:             "v1",
-			state:               stateItems{tgt.StateKey: &stateItem{StreamV2: entries[0]}},
+			state:               stateOf(tgt.StateKey, &legacyStateItem{StreamV2: entries[0]}),
 			snowpipeStreamingV2: sv2,
 		}
-		require.NoError(t, d.addBinding(ctx, off, *d.state[tgt.StateKey], nil))
+		require.NoError(t, d.addBinding(ctx, off, nil))
 
 		var back = newV2(t, tgt, nil)
 		client = back.client
@@ -555,7 +513,7 @@ func TestStreamV2SwitchOntoTheWritePathWithPendingWorkIsRejected(t *testing.T) {
 		StateKey:   "sk.v1",
 	}
 
-	var newTransactor = func(t *testing.T, item *stateItem) *transactor {
+	var newTransactor = func(t *testing.T, item *legacyStateItem) *transactor {
 		var cfg = config{
 			Database:    "DB",
 			Schema:      "SCH",
@@ -569,7 +527,7 @@ func TestStreamV2SwitchOntoTheWritePathWithPendingWorkIsRejected(t *testing.T) {
 			ep:                  &sql.Endpoint[config]{Dialect: snowflakeDialect("SCH", timestampTypeLTZ, nil)},
 			_range:              rng,
 			version:             "v1",
-			state:               stateItems{target.StateKey: item},
+			state:               stateOf(target.StateKey, item),
 			snowpipeStreamingV2: newFakeStreamV2Manager(t, ctx, &cfg, "test/onto", rng),
 		}
 		return d
@@ -578,11 +536,11 @@ func TestStreamV2SwitchOntoTheWritePathWithPendingWorkIsRejected(t *testing.T) {
 	// The configuration enables the streaming v2 flag throughout, which is what
 	// routes the binding to the streaming v2 manager.
 	var addBinding = func(d *transactor) error {
-		return d.addBinding(ctx, target, *cmp.Or(d.state[target.StateKey], &stateItem{}), nil)
+		return d.addBinding(ctx, target, nil)
 	}
 
 	t.Run("pending blobs whose channel cannot be opened are rejected", func(t *testing.T) {
-		var d = newTransactor(t, &stateItem{
+		var d = newTransactor(t, &legacyStateItem{
 			Table:       "TBL",
 			StreamBlobs: []*blobMetadata{{Path: "one.bdec"}, {Path: "two.bdec"}},
 		})
@@ -597,7 +555,7 @@ func TestStreamV2SwitchOntoTheWritePathWithPendingWorkIsRejected(t *testing.T) {
 	// Neither of the next two needs anything of this binding to drain: the pipe
 	// client and the database connection both belong to the transactor.
 	t.Run("pending pipe files are added as usual", func(t *testing.T) {
-		var d = newTransactor(t, &stateItem{
+		var d = newTransactor(t, &legacyStateItem{
 			Table:     "TBL",
 			PipeName:  "PIPE",
 			PipeFiles: []fileRecord{{Path: "one.json"}},
@@ -607,7 +565,7 @@ func TestStreamV2SwitchOntoTheWritePathWithPendingWorkIsRejected(t *testing.T) {
 	})
 
 	t.Run("a pending staged-file query is added as usual", func(t *testing.T) {
-		var d = newTransactor(t, &stateItem{
+		var d = newTransactor(t, &legacyStateItem{
 			Table: "TBL",
 			Query: "\nMERGE INTO TBL",
 		})
@@ -616,7 +574,7 @@ func TestStreamV2SwitchOntoTheWritePathWithPendingWorkIsRejected(t *testing.T) {
 	})
 
 	t.Run("a state holding only streaming v2 state is added as usual", func(t *testing.T) {
-		var d = newTransactor(t, &stateItem{StreamV2: streamV2State{
+		var d = newTransactor(t, &legacyStateItem{StreamV2: streamV2State{
 			fullKeyRange: {ChannelName: "task_00000000_sk_v1", Routed: 7},
 		}})
 
@@ -624,13 +582,11 @@ func TestStreamV2SwitchOntoTheWritePathWithPendingWorkIsRejected(t *testing.T) {
 	})
 
 	t.Run("an empty state item is added as usual", func(t *testing.T) {
-		require.NoError(t, addBinding(newTransactor(t, &stateItem{})))
+		require.NoError(t, addBinding(newTransactor(t, &legacyStateItem{})))
 	})
 
 	t.Run("no state item at all is added as usual", func(t *testing.T) {
-		var d = newTransactor(t, nil)
-		delete(d.state, target.StateKey)
-		require.NoError(t, addBinding(d))
+		require.NoError(t, addBinding(newTransactor(t, nil)))
 	})
 }
 

@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,7 +32,7 @@ func TestStateSplitsExistingAndNewRows(t *testing.T) {
 		var b = &binding{target: sql.Table{StateKey: "a_table", Identifier: "a_table"}}
 		b.store.mergeStage, b.store.copyStage = merge, copy
 		b.store.mergeBounds = sql.NewMergeBoundsBuilder(nil, nil)
-		return &transactor{bindings: []*binding{b}, state: make(stateItems), templates: testTemplates}
+		return &transactor{bindings: []*binding{b}, rangeKey: fullRangeKey, templates: testTemplates}
 	}
 
 	t.Run("existing and new rows", func(t *testing.T) {
@@ -39,7 +40,7 @@ func TestStateSplitsExistingAndNewRows(t *testing.T) {
 		_, err := d.buildState(t.Context(), nil, 3)
 		require.NoError(t, err)
 
-		var item = d.state["a_table"]
+		var item = d.state.StagedFile["a_table"][fullRangeKey]
 		require.True(t, strings.HasPrefix(item.Query, "\nMERGE INTO"))
 		require.Contains(t, item.Query, "@flow_v1/merged")
 		require.Equal(t, "@flow_v1/merged", item.StagedDir)
@@ -50,14 +51,14 @@ func TestStateSplitsExistingAndNewRows(t *testing.T) {
 
 	t.Run("only new rows", func(t *testing.T) {
 		var d = newTransactor(newStagedFile("", nil), staged("copied"))
-		cpJSON, err := d.buildState(t.Context(), nil, 3)
+		stateJSON, err := d.buildState(t.Context(), nil, 3)
 		require.NoError(t, err)
 
-		var item = d.state["a_table"]
+		var item = d.state.StagedFile["a_table"][fullRangeKey]
 		require.True(t, strings.HasPrefix(item.Query, "\nCOPY INTO"))
 		require.Equal(t, "@flow_v1/copied", item.StagedDir)
-		require.NotContains(t, string(cpJSON), "CopyQuery")
-		require.NotContains(t, string(cpJSON), "CopyStagedDir")
+		require.NotContains(t, string(stateJSON), "CopyQuery")
+		require.NotContains(t, string(stateJSON), "CopyStagedDir")
 	})
 
 	t.Run("only existing rows", func(t *testing.T) {
@@ -65,7 +66,7 @@ func TestStateSplitsExistingAndNewRows(t *testing.T) {
 		_, err := d.buildState(t.Context(), nil, 3)
 		require.NoError(t, err)
 
-		var item = d.state["a_table"]
+		var item = d.state.StagedFile["a_table"][fullRangeKey]
 		require.True(t, strings.HasPrefix(item.Query, "\nMERGE INTO"))
 		require.Empty(t, item.CopyQuery)
 	})
@@ -73,9 +74,9 @@ func TestStateSplitsExistingAndNewRows(t *testing.T) {
 
 func TestAcknowledgeSubsetLeavesOtherKeysPending(t *testing.T) {
 	d := &transactor{
-		state: stateItems{
-			"a_table.v1": {Table: "a_table", Query: "MERGE INTO a", StagedDir: "dir"},
-		},
+		state: connectorState{StagedFile: shardedEntries[stateStagedFile]{
+			"a_table.v1": {fullRangeKey: {Table: "a_table", Query: "MERGE INTO a", StagedDir: "dir"}},
+		}},
 		bindings: []*binding{{target: sql.Table{StateKey: "a_table.v1"}}},
 	}
 
@@ -85,22 +86,20 @@ func TestAcknowledgeSubsetLeavesOtherKeysPending(t *testing.T) {
 	state, err := d.Acknowledge(context.Background(), nil, []string{"other_table.v1"})
 	require.NoError(t, err)
 	require.Nil(t, state)
-	require.NotNil(t, d.state["a_table.v1"])
+	require.NotNil(t, d.state.StagedFile["a_table.v1"][fullRangeKey])
 	require.True(t, d.didRecovery)
 }
 
-// The streaming v2 item is durable per-binding state, not a staged
+// Streaming v2 channel state is durable per-binding state, not a staged
 // transaction: the state-clearing pass of Acknowledge - which is also what
 // the Apply-time pending-transaction drain relies on - must leave it in place,
 // and must report no state update on its account, since an update which changes
 // nothing would burn an iteration of the runtime's bounded Apply loop.
 func TestAcknowledgeKeepsStreamV2Item(t *testing.T) {
 	d := &transactor{
-		state: stateItems{
-			"a_table.v1": {Table: "a_table", StreamV2: streamV2State{
-				fullKeyRange: {ChannelName: "chan", Routed: 42},
-			}},
-		},
+		state: connectorState{Streaming: streamingSection{
+			"a_table.v1": {fullRangeKey: {fullKeyRange: {ChannelName: "chan", Routed: 42}}},
+		}},
 		bindings: []*binding{{target: sql.Table{StateKey: "a_table.v1"}, streamingV2: true}},
 		be:       m.NewBindingEvents(),
 		// The rows the item accounts for were committed as the state was
@@ -112,7 +111,7 @@ func TestAcknowledgeKeepsStreamV2Item(t *testing.T) {
 	state, err := d.Acknowledge(context.Background(), nil, []string{"a_table.v1"})
 	require.NoError(t, err)
 	require.Nil(t, state)
-	require.Equal(t, int64(42), d.state["a_table.v1"].StreamV2[fullKeyRange].Routed)
+	require.Equal(t, int64(42), d.state.Streaming["a_table.v1"][fullRangeKey][fullKeyRange].Routed)
 }
 
 func TestSpecification(t *testing.T) {
@@ -145,33 +144,18 @@ func TestValidHost(t *testing.T) {
 	}
 }
 
-// A state item of staged work leaves a prior streaming v2 item's state in
-// place, because the runtime applies each state as an RFC 7396 merge patch
-// and the staged item omits StreamV2. Acknowledge drains such an item all the
-// same, and its clearing removes the streaming v2 state with it.
-func TestAcknowledgeDrainsStagedWorkBesideStreamV2(t *testing.T) {
-	var persisted, err = json.Marshal(stateItems{
-		"a_table.v1": {Table: "a_table", StreamV2: streamV2State{
-			fullKeyRange: {ChannelName: "chan", Routed: 42},
-		}},
-	})
-	require.NoError(t, err)
-
-	// The first flush of the snowpipe_streaming path after a downgrade.
+// A flat-layout item can hold a downgrade's streaming v1 blobs beside
+// streaming v2 channel state. Acknowledge drains the blobs, and its patch moves
+// the item into the sections, keeping the channel state.
+func TestAcknowledgeDrainsFlatLayoutStreamV1BesideStreamV2(t *testing.T) {
 	var token = "base:1"
-	patch, err := json.Marshal(stateItems{
-		"a_table.v1": {StreamBlobs: []*blobMetadata{{Path: "blob", Chunks: []uploadChunkMetadata{{
-			Database: "D", Schema: "S", Table: "T",
-			Channels: []uploadChunkChannelMetadata{{ChannelName: "C", OffsetToken: token}},
-		}}}}, EncryptionKey: "key"},
-	})
-	require.NoError(t, err)
-
-	var before, after any
-	require.NoError(t, json.Unmarshal(persisted, &before))
-	require.NoError(t, json.Unmarshal(patch, &after))
-	merged, err := json.Marshal(boilerplate.ApplyMergePatch(before, after))
-	require.NoError(t, err)
+	var persisted = []byte(`{"a_table.v1": {
+		"Table": "a_table",
+		"StreamV2": {"00000000-ffffffff": {"ChannelName": "chan", "Routed": 42}},
+		"StreamBlobs": [{"path": "blob", "chunks": [{"database": "D", "schema": "S", "table": "T",
+			"channels": [{"channel_name": "C", "offset_token": "base:1"}]}]}],
+		"EncryptionKey": "key"
+	}}`)
 
 	// The channel already holds the blob's token, so the drain registers nothing
 	// and only asks Snowflake whether that token is persisted.
@@ -188,6 +172,8 @@ func TestAcknowledgeDrainsStagedWorkBesideStreamV2(t *testing.T) {
 	var d = &transactor{
 		bindings: []*binding{{target: sql.Table{TableShape: sql.TableShape{Path: []string{"a_table"}}, StateKey: "a_table.v1"}, streaming: true}},
 		be:       m.NewBindingEvents(),
+		_range:   &pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32},
+		rangeKey: fullRangeKey,
 		snowpipeStreaming: &streamManager{
 			c: &streamClient{
 				r:        resty.New().SetBaseURL(ts.URL + "/v1/streaming").SetDisableWarn(true),
@@ -201,14 +187,67 @@ func TestAcknowledgeDrainsStagedWorkBesideStreamV2(t *testing.T) {
 			},
 		},
 	}
-	require.NoError(t, d.UnmarshalState(merged))
-	require.NotEmpty(t, d.state["a_table.v1"].StreamV2, "the recovered item carries both")
+	require.NoError(t, d.UnmarshalState(persisted))
+	require.NotEmpty(t, d.state.StreamingLegacy["a_table.v1"], "the recovered item carries both")
+	require.NotEmpty(t, d.state.Streaming.channels("a_table.v1"), "the recovered item carries both")
 
 	state, err := d.Acknowledge(context.Background(), nil, []string{"a_table.v1"})
 	require.NoError(t, err)
 	require.NotNil(t, state)
-	require.JSONEq(t, `{"a_table.v1":null}`, string(state.UpdatedJson))
-	require.Nil(t, d.state["a_table.v1"])
+	require.JSONEq(t, `{"a_table.v1": {
+		"Table": null, "StreamV2": null, "StreamBlobs": null, "EncryptionKey": null,
+		"00000000-ffffffff": {"streamingLegacy@v1": null,
+			"streaming@v1": {"00000000-ffffffff": {"ChannelName": "chan", "Routed": 42}}}
+	}}`, string(state.UpdatedJson))
+	require.Empty(t, d.state.StreamingLegacy)
+	require.Nil(t, d.legacyState)
+}
+
+// An Acknowledge that drains nothing returns no update, so a recovered flat
+// layout waits for the next state update to migrate it.
+func TestAcknowledgeWithoutWorkLeavesTheFlatLayout(t *testing.T) {
+	var d = &transactor{
+		bindings: []*binding{{target: sql.Table{StateKey: "v2.v1"}}},
+		_range:   &pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32},
+		rangeKey: fullRangeKey,
+	}
+	require.NoError(t, d.UnmarshalState([]byte(`{"v2.v1": {"Table": "V2",
+		"StreamV2": {"00000000-ffffffff": {"ChannelName": "chan", "Routed": 7}}}}`)))
+
+	state, err := d.Acknowledge(context.Background(), nil, nil)
+	require.NoError(t, err)
+	require.Nil(t, state)
+	require.NotNil(t, d.legacyState)
+}
+
+// The Apply-time drain selects state keys. Its update migrates the flat-layout
+// item of a state key it did not select into the sections, without applying
+// the item's work.
+func TestAcknowledgeMigratesUnselectedFlatLayoutItems(t *testing.T) {
+	var d = &transactor{
+		bindings: []*binding{
+			{target: sql.Table{StateKey: "selected.v1"}},
+			{target: sql.Table{StateKey: "other.v1"}},
+		},
+		_range:   &pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32},
+		rangeKey: fullRangeKey,
+	}
+	require.NoError(t, d.UnmarshalState([]byte(`{
+		"selected.v1": {"00000000-ffffffff": {"stagedFile@v1": {"Table": "SELECTED"}}},
+		"other.v1": {"Table": "OTHER", "Query": "MERGE"}
+	}`)))
+
+	// The nil database would panic if the unselected MERGE ran.
+	state, err := d.Acknowledge(context.Background(), nil, []string{"selected.v1"})
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	require.JSONEq(t, `{
+		"selected.v1": {"00000000-ffffffff": {"stagedFile@v1": null}},
+		"other.v1": {"Table": null, "Query": null,
+			"00000000-ffffffff": {"stagedFile@v1": {"Table": "OTHER", "Query": "MERGE"}}}
+	}`, string(state.UpdatedJson))
+	require.NotNil(t, d.state.StagedFile["other.v1"][fullRangeKey])
+	require.Nil(t, d.legacyState)
 }
 
 func TestStreamingChannelQuotesSchema(t *testing.T) {
@@ -254,7 +293,7 @@ func TestStreamingChannelQuotesSchema(t *testing.T) {
 				},
 			}
 			var target = sql.Table{TableShape: sql.TableShape{Path: []string{tc.schema, "my-table"}, DeltaUpdates: true}}
-			require.NoError(t, d.addBinding(context.Background(), target, stateItem{}, nil))
+			require.NoError(t, d.addBinding(context.Background(), target, nil))
 			require.Equal(t, tc.want, gotSchema)
 			require.Equal(t, `"my-table"`, gotTable)
 		})

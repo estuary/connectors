@@ -1,7 +1,6 @@
 package connector
 
 import (
-	"cmp"
 	"context"
 	stdsql "database/sql"
 	"encoding/json"
@@ -274,8 +273,18 @@ type transactor struct {
 	bindings  []*binding
 	uploads   *semaphore.Weighted
 	be        *m.BindingEvents
-	state     stateItems
-	profiler  *boilerplate.QueryProfiler
+	state     connectorState
+	// legacyState holds the items of a recovered flat-layout state, until a
+	// state update moves them into the sections.
+	//
+	// TODO(#5681): remove with the flat layout's readers.
+	legacyState map[string]*legacyStateItem
+	// rangeKey names this shard's range in the state's pending work.
+	rangeKey string
+	// streamV2Left are the state keys of bindings that left the streaming v2
+	// write path at open while their channel state was still recorded.
+	streamV2Left []string
+	profiler     *boilerplate.QueryProfiler
 	// commitProfile is the profile of the commit queries of the state
 	// last built, which Acknowledge runs.
 	commitProfile *boilerplate.QueryProfile
@@ -301,11 +310,9 @@ func (d *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSp
 }
 
 func (d *transactor) UnmarshalState(state json.RawMessage) error {
-	if err := json.Unmarshal(state, &d.state); err != nil {
-		return err
-	}
-
-	return nil
+	var err error
+	d.state, d.legacyState, err = decodeState(state, streamV2Range{keyBegin: d._range.KeyBegin, keyEnd: d._range.KeyEnd})
+	return err
 }
 
 func newTransactor(
@@ -360,7 +367,7 @@ func newTransactor(
 		_range:              open.Range,
 		version:             open.Version,
 		be:                  be,
-		state:               make(stateItems),
+		rangeKey:            stateRangeKey(open.Range.KeyBegin, open.Range.KeyEnd),
 		uploads:             newUploadLimiter(),
 
 		inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
@@ -390,7 +397,7 @@ func newTransactor(
 	}
 
 	for _, binding := range bindings {
-		if err = d.addBinding(ctx, binding, *cmp.Or(d.state[binding.StateKey], &stateItem{}), is); err != nil {
+		if err = d.addBinding(ctx, binding, is); err != nil {
 			return nil, fmt.Errorf("adding binding for %s: %w", binding.Path, err)
 		}
 	}
@@ -481,7 +488,7 @@ func mergeBoundsOptions(target sql.Table, is *boilerplate.InfoSchema) []sql.Merg
 	return []sql.MergeBoundsOption{sql.WithStringRanges()}
 }
 
-func (d *transactor) addBinding(ctx context.Context, target sql.Table, prior stateItem, is *boilerplate.InfoSchema) error {
+func (d *transactor) addBinding(ctx context.Context, target sql.Table, is *boilerplate.InfoSchema) error {
 	var b = new(binding)
 	b.target = target
 	b.inferredDeletesSQL, b.inferredDeletesReason = setupInferredDeletes(target, d.cfg.HardDelete)
@@ -491,30 +498,36 @@ func (d *transactor) addBinding(ctx context.Context, target sql.Table, prior sta
 	b.store.mergeBounds = sql.NewMergeBoundsBuilder(target.Keys, d.ep.Dialect.Literal, boundsOpts...)
 	var loc = d.ep.Dialect.TableLocator(b.target.Path)
 
+	var pendingBlobs int
+	for _, e := range d.state.StreamingLegacy[target.StateKey] {
+		pendingBlobs += len(e.StreamBlobs)
+	}
+	var streamV2 = d.state.Streaming.channels(target.StateKey)
+
 	if d.cfg.isStreamsV2(b.target.DeltaUpdates, d.featureFlags) {
-		if len(prior.StreamBlobs) > 0 {
+		if pendingBlobs > 0 {
 			// We're upgrading from streams v1, and the v1 path left behind some
 			// blobs that only it can drain.
 
 			if err := d.snowpipeStreaming.addBinding(ctx, d.ep.Identifier(loc.TableSchema), d.ep.Identifier(loc.TableName), b.target); err != nil {
 				return fmt.Errorf(
 					"opening the snowpipe_streaming channel on %s to finish %d staged blob(s): %w. Restore the snowpipe_streaming write path for one transaction before moving the binding onto snowpipe_streaming_v2, or backfill the binding, which discards those blobs and materializes their documents again",
-					b.target.Identifier, len(prior.StreamBlobs), err)
+					b.target.Identifier, pendingBlobs, err)
 			}
 
 			log.WithFields(log.Fields{
 				"table": b.target.Identifier,
-				"blobs": len(prior.StreamBlobs),
+				"blobs": pendingBlobs,
 			}).Info("opened a snowpipe_streaming channel to finish the blobs that path staged")
 		}
 
-		d.snowpipeStreamingV2.addBinding(d.cfg.Database, loc.TableSchema, d.ep.Identifier(loc.TableName), b.target, prior.StreamV2)
+		d.snowpipeStreamingV2.addBinding(d.cfg.Database, loc.TableSchema, d.ep.Identifier(loc.TableName), b.target, streamV2)
 		b.streamingV2 = true
 		d.bindings = append(d.bindings, b)
 		return nil
 	}
 
-	if len(prior.StreamV2.channelNames()) > 0 {
+	if len(streamV2.channelNames()) > 0 {
 		// We're switching away from streams v2, and the v2 path left behind
 		// some channels that only it can clean up.
 
@@ -523,8 +536,11 @@ func (d *transactor) addBinding(ctx context.Context, target sql.Table, prior sta
 		}
 		log.WithFields(log.Fields{
 			"table":    b.target.Identifier,
-			"channels": prior.StreamV2.channelNames(),
+			"channels": streamV2.channelNames(),
 		}).Warn("this binding is leaving the snowpipe_streaming_v2 write path; documents its channels committed beyond the connector state will be materialized again; with delta updates these duplicates would be permanent")
+	}
+	if len(streamV2) > 0 {
+		d.streamV2Left = append(d.streamV2Left, target.StateKey)
 	}
 
 	if d.cfg.isStreamsV1(b.target.DeltaUpdates, d.featureFlags) {
@@ -782,40 +798,6 @@ func (d *transactor) pipeExists(ctx context.Context, pipeName string) (bool, err
 	return rows.Next(), nil
 }
 
-type stateItem struct {
-	Table         string
-	Query         string
-	StagedDir     string
-	StreamBlobs   []*blobMetadata
-	StreamV2      streamV2State `json:",omitempty"`
-	PipeName      string
-	PipeFiles     []fileRecord
-	Version       string
-	EncryptionKey string
-	// CopyQuery and CopyStagedDir are a COPY INTO of the round's new rows and
-	// its staged files, applied after a Query that MERGEs the round's existing
-	// rows.
-	CopyQuery     string `json:",omitempty"`
-	CopyStagedDir string `json:",omitempty"`
-	// Round and Rows are the transaction round and number of rows staged,
-	// for reporting the commit's row stats when it runs in Acknowledge.
-	Round int
-	Rows  int64
-	// InferredDeletesBefore is the boundary of a backfill that completed in
-	// the transaction. Applying the item deletes the table's rows published
-	// before it, after the item's stores. It is omitted when unset, so that
-	// the item stays readable by a connector build without it.
-	InferredDeletesBefore *time.Time `json:"TruncateBefore,omitempty"`
-}
-
-type stateItems = map[string]*stateItem
-
-// streamV2Only reports whether the item holds streaming v2 channel state and no
-// staged work.
-func (item *stateItem) streamV2Only() bool {
-	return len(item.StreamV2) > 0 && len(item.Query) == 0 && len(item.StreamBlobs) == 0 && len(item.PipeFiles) == 0
-}
-
 func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 	var ctx = it.Context()
 	var round = it.Round
@@ -906,13 +888,31 @@ func (d *transactor) buildState(ctx context.Context, runtimeCheckpoint *protocol
 		}
 	}
 
+	// patch holds only this transaction's entries, because the state already
+	// holds every earlier one that is still pending.
+	var patch connectorState
+	for _, stateKey := range d.streamV2Left {
+		for rangeKey := range d.state.Streaming[stateKey] {
+			if rangeKey == legacyRangeKey {
+				continue
+			}
+			if patch.Streaming == nil {
+				patch.Streaming = make(streamingSection)
+			}
+			if patch.Streaming[stateKey] == nil {
+				patch.Streaming[stateKey] = make(map[string]streamV2State)
+			}
+			patch.Streaming[stateKey][rangeKey] = nil
+		}
+		delete(d.state.Streaming, stateKey)
+	}
+	d.streamV2Left = nil
+
 	for idx, b := range d.bindings {
+		var stateKey = b.target.StateKey
 		if b.streamingV2 {
 			if entries, ok := streamV2Entries[idx]; ok {
-				d.state[b.target.StateKey] = &stateItem{
-					Table:    b.target.Identifier,
-					StreamV2: entries,
-				}
+				d.state.putStreaming(&patch, stateKey, d.rangeKey, entries)
 			}
 			continue
 		}
@@ -922,17 +922,19 @@ func (d *transactor) buildState(ctx context.Context, runtimeCheckpoint *protocol
 
 		if b.streaming {
 			if blobs, ok := streamBlobs[idx]; ok {
-				d.state[b.target.StateKey] = &stateItem{
+				var e = &stateStreamingLegacy{
 					StreamBlobs:   blobs,
 					EncryptionKey: keys[idx],
 					Round:         round,
 					Rows:          rows,
 				}
+				patch.StreamingLegacy.put(stateKey, d.rangeKey, e)
+				d.state.StreamingLegacy.put(stateKey, d.rangeKey, e)
 			}
 			continue
 		}
 
-		var item *stateItem
+		var item *stateStagedFile
 		if b.store.mergeStage.started {
 			dir, err := b.store.mergeStage.wait()
 			if err != nil {
@@ -943,7 +945,7 @@ func (d *transactor) buildState(ctx context.Context, runtimeCheckpoint *protocol
 			if err != nil {
 				return nil, fmt.Errorf("mergeInto template: %w", err)
 			}
-			item = &stateItem{
+			item = &stateStagedFile{
 				Table:     b.target.Identifier,
 				Query:     mergeIntoQuery,
 				StagedDir: dir,
@@ -951,7 +953,8 @@ func (d *transactor) buildState(ctx context.Context, runtimeCheckpoint *protocol
 				Round:     round,
 				Rows:      rows,
 			}
-			d.state[b.target.StateKey] = item
+			patch.StagedFile.put(stateKey, d.rangeKey, item)
+			d.state.StagedFile.put(stateKey, d.rangeKey, item)
 			d.commitProfile.SetBounds(idx, bounds)
 		}
 
@@ -996,15 +999,16 @@ func (d *transactor) buildState(ctx context.Context, runtimeCheckpoint *protocol
 				}
 			}
 
-			d.state[b.target.StateKey] = &stateItem{
+			var e = &stateSnowpipeClassic{
 				Table:     b.target.Identifier,
+				PipeName:  b.pipeName,
 				StagedDir: dir,
 				PipeFiles: b.store.copyStage.uploaded,
-				PipeName:  b.pipeName,
-				Version:   d.version,
 				Round:     round,
 				Rows:      rows,
 			}
+			patch.SnowpipeClassic.put(stateKey, d.rangeKey, e)
+			d.state.SnowpipeClassic.put(stateKey, d.rangeKey, e)
 			continue
 		}
 
@@ -1014,33 +1018,51 @@ func (d *transactor) buildState(ctx context.Context, runtimeCheckpoint *protocol
 			item.CopyQuery = copyIntoQuery
 			item.CopyStagedDir = dir
 		} else {
-			d.state[b.target.StateKey] = &stateItem{
+			var e = &stateStagedFile{
 				Table:     b.target.Identifier,
 				Query:     copyIntoQuery,
 				StagedDir: dir,
+				Version:   d.version,
 				Round:     round,
 				Rows:      rows,
 			}
+			patch.StagedFile.put(stateKey, d.rangeKey, e)
+			d.state.StagedFile.put(stateKey, d.rangeKey, e)
 		}
 	}
 
 	for idx, boundary := range d.inferredDeletes {
 		var b = d.bindings[idx]
-		var item = d.state[b.target.StateKey]
+		var item = patch.StagedFile[b.target.StateKey][d.rangeKey]
 		if item == nil {
-			item = &stateItem{Table: b.target.Identifier, Round: round}
-			d.state[b.target.StateKey] = item
+			item = &stateStagedFile{Table: b.target.Identifier, Round: round}
+			patch.StagedFile.put(b.target.StateKey, d.rangeKey, item)
+			d.state.StagedFile.put(b.target.StateKey, d.rangeKey, item)
 		}
 		item.InferredDeletesBefore = &boundary
 	}
 	d.inferredDeletes = nil
 
-	var stateJSON, err = json.Marshal(d.state)
+	var stateJSON, err = encodeStatePatch(patch, d.migrateLegacyState(&patch))
 	if err != nil {
 		return nil, fmt.Errorf("creating connector state json: %w", err)
 	}
 
 	return stateJSON, nil
+}
+
+// migrateLegacyState adds the move of this shard's part of a recovered
+// flat-layout state to patch, and returns the patch of the flat-layout fields
+// it clears. It runs once.
+//
+// TODO(#5681): remove with the flat layout's readers.
+func (d *transactor) migrateLegacyState(patch *connectorState) map[string]map[string]any {
+	if d.legacyState == nil {
+		return nil
+	}
+	var clears = d.state.migrateLegacy(d.legacyState, streamV2Range{keyBegin: d._range.KeyBegin, keyEnd: d._range.KeyEnd}, patch)
+	d.legacyState = nil
+	return clears
 }
 
 type pipeRecord struct {
@@ -1167,32 +1189,30 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 
 	shouldProcess := m.StateKeyFilter(stateKeys)
 
-	var drained []string
+	// cleared is the merge patch of the entries this Acknowledge drains. An
+	// entry whose state key has no binding stays pending, so that a binding
+	// disabled right after a failed attempt to apply its work can apply it once
+	// it is enabled again.
+	var cleared connectorState
 	var pipes = make(map[string]*pipeRecord)
-	for stateKey, item := range d.state {
-		if item.streamV2Only() {
-			// The state item for this state key was written by the streaming
-			// v2 write path. The next Open reads this item, so it stays in the
-			// connector state.
-			continue
-		}
-
+	var bindingToApply = func(stateKey string) int {
 		if !shouldProcess(stateKey) {
-			continue
+			return -1
 		}
+		return d.bindingForStateKey(stateKey)
+	}
 
-		idx := d.bindingForStateKey(stateKey)
-		// we skip queries that belong to tables which do not have a binding anymore
-		// since these tables might be deleted already
+	for stateKey, entries := range d.state.StagedFile {
+		var idx = bindingToApply(stateKey)
 		if idx < 0 {
 			continue
 		}
-		path := d.bindings[idx].target.Path
-
-		drained = append(drained, stateKey)
-
-		if len(item.Query) > 0 || item.InferredDeletesBefore != nil {
-			item := item
+		var path = d.bindings[idx].target.Path
+		for rangeKey, item := range entries {
+			cleared.StagedFile.put(stateKey, rangeKey, nil)
+			if len(item.Query) == 0 && item.InferredDeletesBefore == nil {
+				continue
+			}
 			group.Go(func() error {
 				d.be.StartedResourceCommit(path)
 				// NB: Not using groupTx here since the Go Snowflake driver
@@ -1230,7 +1250,20 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 
 				return nil
 			})
-		} else if len(item.StreamBlobs) > 0 {
+		}
+	}
+
+	for stateKey, entries := range d.state.StreamingLegacy {
+		var idx = bindingToApply(stateKey)
+		if idx < 0 {
+			continue
+		}
+		var path = d.bindings[idx].target.Path
+		for rangeKey, item := range entries {
+			cleared.StreamingLegacy.put(stateKey, rangeKey, nil)
+			if len(item.StreamBlobs) == 0 {
+				continue
+			}
 			group.Go(func() error {
 				d.be.StartedResourceCommit(path)
 				if err := d.snowpipeStreaming.write(groupCtx, item.StreamBlobs, item.EncryptionKey, !d.didRecovery); err != nil {
@@ -1247,8 +1280,20 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 
 				return nil
 			})
+		}
+	}
 
-		} else if len(item.PipeFiles) > 0 {
+	for stateKey, entries := range d.state.SnowpipeClassic {
+		var idx = bindingToApply(stateKey)
+		if idx < 0 {
+			continue
+		}
+		var path = d.bindings[idx].target.Path
+		for rangeKey, item := range entries {
+			cleared.SnowpipeClassic.put(stateKey, rangeKey, nil)
+			if len(item.PipeFiles) == 0 {
+				continue
+			}
 			log.WithField("table", item.Table).Info("store: starting pipe requests")
 			var fileRequests = make([]FileRequest, len(item.PipeFiles))
 			for i, f := range item.PipeFiles {
@@ -1436,8 +1481,8 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 	// we also run this before cleaning up the state of active bindings to avoid
 	// deleting pipes which may be used for the next transaction of the same active bindings
 	var currentPipeNames []string
-	for stateKey, item := range d.state {
-		if item.PipeName != "" {
+	for stateKey, entries := range d.state.SnowpipeClassic {
+		for _, item := range entries {
 			var cpKey = strings.Split(stateKey, ".")[0]
 			var cleanedUp = false
 
@@ -1471,37 +1516,41 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 		}
 	}
 
-	if len(drained) == 0 {
+	if len(cleared.StagedFile)+len(cleared.StreamingLegacy)+len(cleared.SnowpipeClassic) == 0 {
 		return nil, nil
 	}
 
-	// After having applied the state, we try to clean it up in the ack response
-	// so that a restart of the connector does not need to run the same queries again
-	// Note that this is an best-effort "attempt" and there is no guarantee that this state update
-	// can actually be committed
-	// Important to note that in this case we do not reset the state for all bindings, but only the ones
-	// that have been committed in this transaction. The reason is that it may be the case that a binding
-	// which has been disabled right after a failed attempt to run its queries, must be able to recover by enabling
-	// the binding and running the queries that are pending for its last transaction.
-	var stateClear = make(stateItems)
-	for _, sk := range drained {
-		stateClear[sk] = nil
-		delete(d.state, sk)
+	// The clearing patch is best-effort, so a restart before it is committed
+	// applies the same entries again.
+	for stateKey, entries := range cleared.StagedFile {
+		for rangeKey := range entries {
+			d.state.StagedFile.remove(stateKey, rangeKey)
+		}
+	}
+	for stateKey, entries := range cleared.StreamingLegacy {
+		for rangeKey := range entries {
+			d.state.StreamingLegacy.remove(stateKey, rangeKey)
+		}
+	}
+	for stateKey, entries := range cleared.SnowpipeClassic {
+		for rangeKey := range entries {
+			d.state.SnowpipeClassic.remove(stateKey, rangeKey)
+		}
 	}
 
-	stateJSON, err := json.Marshal(stateClear)
+	stateJSON, err := encodeStatePatch(cleared, d.migrateLegacyState(&cleared))
 	if err != nil {
 		return nil, fmt.Errorf("creating state clearing json: %w", err)
 	}
 
-	return &pf.ConnectorState{UpdatedJson: json.RawMessage(stateJSON), MergePatch: true}, nil
+	return &pf.ConnectorState{UpdatedJson: stateJSON, MergePatch: true}, nil
 }
 
 // runStoreQuery runs one of a state item's MERGE INTO or COPY INTO
 // queries and reports the row counts from its result set, plus staged rows if
 // staged is positive. A result that can't be read is logged and skipped; only
 // the query itself can fail the commit.
-func (d *transactor) runStoreQuery(ctx context.Context, item *stateItem, query string, staged int64, binding int, path []string) error {
+func (d *transactor) runStoreQuery(ctx context.Context, item *stateStagedFile, query string, staged int64, binding int, path []string) error {
 	isMerge := strings.HasPrefix(query, "\nMERGE INTO")
 
 	var queryCtx, trace = d.commitProfile.Trace(ctx, binding, boilerplate.StatementKind(query))
@@ -1527,7 +1576,7 @@ func (d *transactor) runStoreQuery(ctx context.Context, item *stateItem, query s
 // its InferredDeletesBefore boundary, or with soft deletes marks them deleted,
 // and reports how many it deleted or marked. It skips them when the binding no
 // longer supports inferred deletes.
-func (d *transactor) applyInferredDeletes(ctx context.Context, item *stateItem, binding int, path []string) error {
+func (d *transactor) applyInferredDeletes(ctx context.Context, item *stateStagedFile, binding int, path []string) error {
 	var b = d.bindings[binding]
 	if b.inferredDeletesSQL == "" {
 		log.WithFields(log.Fields{

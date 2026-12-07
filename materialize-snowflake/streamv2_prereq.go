@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 
 	m "github.com/estuary/connectors/go/materialize"
@@ -77,17 +78,13 @@ func requireStreamingV2Runtime(spec *pf.MaterializationSpec, stateJson json.RawM
 	if len(stateJson) == 0 {
 		return nil
 	}
-	var items stateItems
-	if err := json.Unmarshal(stateJson, &items); err != nil {
+	state, _, err := decodeState(stateJson, streamV2Range{keyEnd: math.MaxUint32})
+	if err != nil {
 		return nil
 	}
 
 	for _, binding := range spec.Bindings {
-		var item = items[binding.StateKey]
-		if item == nil {
-			continue
-		}
-		var channels = item.StreamV2.channelNames()
+		var channels = state.Streaming.channels(binding.StateKey).channelNames()
 		if len(channels) == 0 {
 			continue
 		}
