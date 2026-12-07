@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-07
+
+### Added
+- New `reports` option captures custom reports with the report type, aggregation and columns you choose.
+
 ## 2026-12-03
 
 ### Changed
