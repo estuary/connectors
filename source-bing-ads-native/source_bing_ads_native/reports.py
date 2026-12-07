@@ -105,6 +105,33 @@ GRAIN_COLUMNS = frozenset(
     }
 )
 
+# Microsoft's aggregations whose rows cover more than one day, and the
+# weekday (Monday is 0) that starts a week. `Weekly` weeks start on Sunday.
+# https://learn.microsoft.com/en-us/advertising/reporting-service/reportaggregation?view=bingads-13
+WEEK_START = {"Weekly": 6, "WeeklyStartingMonday": 0}
+MONTHLY = "Monthly"
+
+
+def period_start(day: date, aggregation: str | None) -> date:
+    """The first day of the week or month that holds `day`. For every other
+    aggregation a period is one day."""
+    if aggregation in WEEK_START:
+        return day - ((day.weekday() - WEEK_START[aggregation]) % 7) * TICK
+    if aggregation == MONTHLY:
+        return day.replace(day=1)
+    return day
+
+
+def period_end(day: date, aggregation: str | None) -> date:
+    """The last day of the week or month that holds `day`."""
+    start = period_start(day, aggregation)
+    if aggregation in WEEK_START:
+        return start + 6 * TICK
+    if aggregation == MONTHLY:
+        return (start + 31 * TICK).replace(day=1) - TICK
+    return day
+
+
 def months_before(day: date, months: int) -> date:
     month_index = day.year * 12 + day.month - 1 - months
     year, month = divmod(month_index, 12)
@@ -132,6 +159,9 @@ class ReportDefinition:
     # How far back Microsoft keeps this report at this aggregation.
     # https://learn.microsoft.com/en-us/advertising/guides/reports?view=bingads-13#reportretention
     retention_months: int
+    # Set when Microsoft gives the retention in days. It then replaces
+    # `retention_months`.
+    retention_days: int | None = None
     time_column: Literal["TimePeriod", "Date"] = "TimePeriod"
     # None for reports that are always daily and take no Aggregation element.
     aggregation: str | None = "Daily"
@@ -347,14 +377,28 @@ async def fetch_report_rows(
 
 def earliest_day(definition: ReportDefinition, start_date: datetime, today: date) -> date:
     """The configured start date, clamped to Microsoft's retention for the report."""
-    return max(start_date.date(), months_before(today, definition.retention_months) + TICK)
+    if definition.retention_days is not None:
+        oldest_kept = today - definition.retention_days * TICK
+    else:
+        oldest_kept = months_before(today, definition.retention_months)
+    return max(start_date.date(), oldest_kept + TICK)
 
 
-def _windows(first_day: date, last_day: date, days: int) -> list[tuple[date, date]]:
+def _window_end(definition: ReportDefinition, window_start: date, days: int, last_day: date) -> date:
+    """The last day of a window of about `days` days. A window ends on the
+    last day of a period, or on `last_day`, so no request covers part of a
+    period that another request also covers. A part period would return a
+    row with the same key as the whole period and smaller numbers."""
+    return min(period_end(window_start + (days - 1) * TICK, definition.aggregation), last_day)
+
+
+def _windows(
+    definition: ReportDefinition, first_day: date, last_day: date, days: int
+) -> list[tuple[date, date]]:
     windows: list[tuple[date, date]] = []
     start = first_day
     while start <= last_day:
-        end = min(start + (days - 1) * TICK, last_day)
+        end = _window_end(definition, start, days, last_day)
         windows.append((start, end))
         start = end + TICK
     return windows
@@ -406,6 +450,13 @@ async def fetch_report(
     never later than the report's London day, so `today` is a valid range end.
     Re-fetched rows overwrite earlier ones by key, so emitting a partial day
     is safe: its final numbers arrive on a later run.
+
+    For a weekly or monthly report, RangeStart moves back to the first day
+    of its week or month. The period in progress is then always requested
+    from its first day through today, and its row is replaced on each run
+    until the period is over. Microsoft accepts a range that starts before
+    its retention, but not one that ends after today (bruno
+    `Seeding/submit daily past retention`).
     """
     assert isinstance(log_cursor, datetime)
 
@@ -414,9 +465,12 @@ async def fetch_report(
     cursor_day = log_cursor.date()
     first_day = cursor_day - lookback_window_days * TICK if cursor_day < today else today
     first_day = max(first_day, earliest_day(definition, start_date, today))
+    first_day = period_start(first_day, definition.aggregation)
 
     last_cursor = log_cursor
-    for window_start, window_end in _windows(first_day, today, INCREMENTAL_WINDOW_DAYS):
+    for window_start, window_end in _windows(
+        definition, first_day, today, INCREMENTAL_WINDOW_DAYS
+    ):
         async for row in fetch_report_rows(
             log, http, context, definition, row_model, window_start, window_end
         ):
@@ -443,7 +497,7 @@ async def backfill_report(
     page: PageCursor,
     cutoff: LogCursor,
 ) -> AsyncGenerator[ReportRow | PageCursor, None]:
-    """Fetch one window of up to BACKFILL_WINDOW_DAYS report days, starting
+    """Fetch one window of about BACKFILL_WINDOW_DAYS report days, starting
     at the page cursor (or the start date) and ending by the cutoff's day.
 
             page (or start_date)    window end         cutoff
@@ -463,23 +517,38 @@ async def backfill_report(
     yields the next window's first day as an ISO date and returns, so a
     resumed backfill starts at a window boundary. The last window returns
     without a cursor, which ends the backfill.
+
+    For a weekly or monthly report, every window is whole periods:
+    RangeStart is the first day of a period, each window ends on the last
+    day of one, and the backfill's last day is the end of the last period
+    that was over by the cutoff's day. The incremental task owns the period
+    that holds the day after the cutoff's day, from that period's first day.
     """
     assert isinstance(cutoff, datetime)
 
+    aggregation = definition.aggregation
     cutoff_day = cutoff.date()
-    window_start = (
-        date.fromisoformat(page)
-        if isinstance(page, str)
-        else earliest_day(definition, start_date, cutoff_day)
+    last_day = (
+        cutoff_day
+        if period_end(cutoff_day, aggregation) == cutoff_day
+        else period_start(cutoff_day, aggregation) - TICK
     )
-    if window_start > cutoff_day:
+    # Retention is counted from today, not from the cutoff. A backfill that
+    # resumes after a long pause must not request a range that now ends
+    # before the retention, because Microsoft rejects that range every time.
+    window_start = period_start(
+        earliest_day(definition, start_date, utc_now().date()), aggregation
+    )
+    if isinstance(page, str):
+        window_start = max(window_start, date.fromisoformat(page))
+    if window_start > last_day:
         return
-    window_end = min(window_start + (BACKFILL_WINDOW_DAYS - 1) * TICK, cutoff_day)
+    window_end = _window_end(definition, window_start, BACKFILL_WINDOW_DAYS, last_day)
 
     async for row in fetch_report_rows(
         log, http, context, definition, row_model, window_start, window_end
     ):
         yield row
 
-    if window_end < cutoff_day:
+    if window_end < last_day:
         yield (window_end + TICK).isoformat()
