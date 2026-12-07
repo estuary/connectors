@@ -244,7 +244,7 @@ func (c *client) CreateTable(ctx context.Context, tc sql.TableCreate) error {
 	_, err := c.db.ExecContext(ctx, tc.TableCreateSql)
 	if oracleErrorCode(err) == 1450 {
 		return cerrors.NewUserError(err, fmt.Sprintf(
-			"the key of table %s is longer than an index entry of this database holds: set the DDL field configuration of its string keys to a shorter type, such as VARCHAR2(200 CHAR)",
+			"the key of table %s is longer than an index entry of this database holds: set the DDL field configuration of its string, date and date-time keys to a shorter type, such as VARCHAR2(500 CHAR)",
 			tc.Identifier))
 	}
 	if oracleErrorCode(err) == 955 {
