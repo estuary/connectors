@@ -8,6 +8,15 @@ This connector captures data from Google Search Console into Estuary collections
 
 This connector is based on an open-source connector from a third party, with modifications for performance in the Estuary system.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| [Custom reports](#custom-reports) | ✅ |  |
+| [Terraform configuration](/guides/terraform) | ✅ | Manage Google Search Console connector tasks with Terraform |
+
 ## Supported data resources
 
 The following data resources are supported:

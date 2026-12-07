@@ -6,6 +6,16 @@ description: Stream Stripe events and payment data into Estuary with real-time s
 
 This connector captures data from [Stripe's API](https://docs.stripe.com/api) into Estuary collections.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Real-time streaming | ✅<br/>For supported data streams | See [data synchronization](#data-synchronization) for limitations |
+| [Connected accounts](#connected-accounts) | ✅ |  |
+| [Terraform configuration](/guides/terraform) | ✅ | Manage Stripe connector tasks with Terraform |
+
 ## Data synchronization
 
 The Stripe connector uses a combination of real-time event streaming and periodic backfills to ensure data consistency. Most streams capture changes in real-time via Stripe's Events API, but some streams require scheduled backfills due to limitations in Stripe's event generation.
