@@ -36,7 +36,7 @@ const testStagingRoot = "/Volumes/cat/schema/flow_staging/flow_temp_tables"
 // "a_table.v1", can render commit queries.
 func testTransactor(rangeKey string, stateKeys ...string) *transactor {
 	var d = &transactor{
-		state:     make(connectorState),
+		cp:        make(connectorState),
 		primary:   rangeKey == fullRangeKey || rangeKey == lowerRangeKey,
 		rangeKey:  rangeKey,
 		be:        &m.BindingEvents{},
@@ -58,8 +58,8 @@ func testTransactor(rangeKey string, stateKeys ...string) *transactor {
 func noReport(m.RowStats) {}
 
 // item is an entry that copies the staging directory dir.
-func item(dir string) *stateItem {
-	return &stateItem{Directory: dir}
+func item(dir string) *checkpointItem {
+	return &checkpointItem{Directory: dir}
 }
 
 var executedDirRe = regexp.MustCompile(`flow_temp_tables/([^']+)'`)
@@ -180,22 +180,22 @@ func TestUnmarshalState(t *testing.T) {
 	t.Run("the primary keeps every shard's entries", func(t *testing.T) {
 		var d = testTransactor(lowerRangeKey, "a_table.v1")
 		require.NoError(t, d.UnmarshalState(state))
-		require.True(t, d.stateRecovery)
-		require.Equal(t, "QL", d.state["a_table.v1"][lowerRangeKey].Directory)
-		require.Equal(t, "QU", d.state["a_table.v1"][upperRangeKey].Directory)
+		require.True(t, d.cpRecovery)
+		require.Equal(t, "QL", d.cp["a_table.v1"][lowerRangeKey].Directory)
+		require.Equal(t, "QU", d.cp["a_table.v1"][upperRangeKey].Directory)
 	})
 
 	t.Run("an emptied bucket holds nothing", func(t *testing.T) {
 		var d = testTransactor(fullRangeKey, "a_table.v1")
 		require.NoError(t, d.UnmarshalState(json.RawMessage(`{"a_table.v1": {}}`)))
-		require.Empty(t, d.state)
+		require.Empty(t, d.cp)
 	})
 
 	t.Run("non-primary discards everything", func(t *testing.T) {
 		var d = testTransactor(upperRangeKey, "a_table.v1")
 		require.NoError(t, d.UnmarshalState(state))
-		require.False(t, d.stateRecovery)
-		require.Empty(t, d.state)
+		require.False(t, d.cpRecovery)
+		require.Empty(t, d.cp)
 	})
 
 	t.Run("unknown fields error", func(t *testing.T) {
@@ -213,7 +213,7 @@ func TestUnmarshalState(t *testing.T) {
 func TestStartCommitState(t *testing.T) {
 	t.Run("single shard emits a full-range merge patch", func(t *testing.T) {
 		var d = testTransactor(fullRangeKey, "a_table.v1")
-		d.state.add("a_table.v1", fullRangeKey, item("Q1"))
+		d.cp.add("a_table.v1", fullRangeKey, item("Q1"))
 
 		state, err := d.startCommitState()
 		require.NoError(t, err)
@@ -223,8 +223,8 @@ func TestStartCommitState(t *testing.T) {
 
 	t.Run("multi-shard emits a range-scoped merge patch of only its own entries", func(t *testing.T) {
 		var d = testTransactor(lowerRangeKey, "a_table.v1")
-		d.state.add("a_table.v1", lowerRangeKey, item("Q1"))
-		d.state.add("a_table.v1", upperRangeKey, item("PEER"))
+		d.cp.add("a_table.v1", lowerRangeKey, item("Q1"))
+		d.cp.add("a_table.v1", upperRangeKey, item("PEER"))
 
 		state, err := d.startCommitState()
 		require.NoError(t, err)
@@ -253,7 +253,7 @@ func TestMergePeerStatePatches(t *testing.T) {
 	t.Run("no-op when non-primary", func(t *testing.T) {
 		var d = testTransactor(upperRangeKey)
 		require.NoError(t, d.mergePeerStatePatches(patches(`{"a_table.v1": {"00000000-7fffffff": {"Directory": "Q"}}}`)))
-		require.Empty(t, d.state)
+		require.Empty(t, d.cp)
 	})
 
 	t.Run("own contribution is skipped, peers merged", func(t *testing.T) {
@@ -262,8 +262,8 @@ func TestMergePeerStatePatches(t *testing.T) {
 			`{"a_table.v1": {"00000000-7fffffff": {"Directory": "OWN"}}}`,
 			`{"a_table.v1": {"80000000-ffffffff": {"Directory": "PEER"}}}`,
 		)))
-		require.Len(t, d.state["a_table.v1"], 1) // own patch is not folded back
-		require.Equal(t, "PEER", d.state["a_table.v1"][upperRangeKey].Directory)
+		require.Len(t, d.cp["a_table.v1"], 1) // own patch is not folded back
+		require.Equal(t, "PEER", d.cp["a_table.v1"][upperRangeKey].Directory)
 	})
 
 	t.Run("state reset patch errors", func(t *testing.T) {
@@ -327,8 +327,8 @@ func TestExecQueriesRetriesRetriableErrors(t *testing.T) {
 func TestAcknowledge(t *testing.T) {
 	t.Run("single shard clears its entries", func(t *testing.T) {
 		var d = testTransactor(fullRangeKey, "a_table.v1", "b_table.v1")
-		d.state.add("a_table.v1", fullRangeKey, item("Q1"))
-		d.state.add("b_table.v1", fullRangeKey, item("Q2"))
+		d.cp.add("a_table.v1", fullRangeKey, item("Q1"))
+		d.cp.add("b_table.v1", fullRangeKey, item("Q2"))
 
 		state, err := d.acknowledgeApply(context.Background(), recordingDB(t, nil), allKeys)
 		require.NoError(t, err)
@@ -338,13 +338,13 @@ func TestAcknowledge(t *testing.T) {
 			"a_table.v1": {"00000000-ffffffff": null},
 			"b_table.v1": {"00000000-ffffffff": null}
 		}`, string(state.UpdatedJson))
-		require.Empty(t, d.state)
+		require.Empty(t, d.cp)
 	})
 
 	t.Run("primary executes own and peer entries", func(t *testing.T) {
 		var d = testTransactor(lowerRangeKey, "a_table.v1")
-		d.state.add("a_table.v1", lowerRangeKey, item("OWN"))
-		d.state.add("a_table.v1", upperRangeKey, item("PEER"))
+		d.cp.add("a_table.v1", lowerRangeKey, item("OWN"))
+		d.cp.add("a_table.v1", upperRangeKey, item("PEER"))
 
 		state, err := d.acknowledgeApply(context.Background(), recordingDB(t, nil), allKeys)
 		require.NoError(t, err)
@@ -353,13 +353,13 @@ func TestAcknowledge(t *testing.T) {
 		require.JSONEq(t, `{
 			"a_table.v1": {"00000000-7fffffff": null, "80000000-ffffffff": null}
 		}`, string(state.UpdatedJson))
-		require.Empty(t, d.state)
+		require.Empty(t, d.cp)
 	})
 
 	t.Run("removed binding entries are retained and not cleared", func(t *testing.T) {
 		var d = testTransactor(lowerRangeKey, "a_table.v1")
-		d.state.add("a_table.v1", upperRangeKey, item("PEER"))
-		d.state.add("removed_table.v1", upperRangeKey, item("REMOVED"))
+		d.cp.add("a_table.v1", upperRangeKey, item("PEER"))
+		d.cp.add("removed_table.v1", upperRangeKey, item("REMOVED"))
 
 		state, err := d.acknowledgeApply(context.Background(), recordingDB(t, nil), allKeys)
 		require.NoError(t, err)
@@ -367,26 +367,26 @@ func TestAcknowledge(t *testing.T) {
 		require.JSONEq(t, `{
 			"a_table.v1": {"80000000-ffffffff": null}
 		}`, string(state.UpdatedJson))
-		require.NotNil(t, d.state["removed_table.v1"][upperRangeKey])
+		require.NotNil(t, d.cp["removed_table.v1"][upperRangeKey])
 	})
 
 	t.Run("subset drain executes only requested state keys", func(t *testing.T) {
 		var d = testTransactor(fullRangeKey, "a_table.v1", "b_table.v1")
-		d.state.add("a_table.v1", fullRangeKey, item("QA"))
-		d.state.add("b_table.v1", fullRangeKey, item("QB"))
+		d.cp.add("a_table.v1", fullRangeKey, item("QA"))
+		d.cp.add("b_table.v1", fullRangeKey, item("QB"))
 
 		state, err := d.acknowledgeApply(context.Background(), recordingDB(t, nil), keys("a_table.v1"))
 		require.NoError(t, err)
 		require.Equal(t, []string{"QA"}, executedDirs())
 		require.JSONEq(t, `{"a_table.v1": {"00000000-ffffffff": null}}`, string(state.UpdatedJson))
-		require.NotNil(t, d.state["b_table.v1"][fullRangeKey]) // untouched, still pending
+		require.NotNil(t, d.cp["b_table.v1"][fullRangeKey]) // untouched, still pending
 	})
 
 	t.Run("subset drain spans every shard's entries", func(t *testing.T) {
 		var d = testTransactor(lowerRangeKey, "a_table.v1", "b_table.v1")
-		d.state.add("a_table.v1", lowerRangeKey, item("OWN-A"))
-		d.state.add("a_table.v1", upperRangeKey, item("PEER-A"))
-		d.state.add("b_table.v1", upperRangeKey, item("PEER-B"))
+		d.cp.add("a_table.v1", lowerRangeKey, item("OWN-A"))
+		d.cp.add("a_table.v1", upperRangeKey, item("PEER-A"))
+		d.cp.add("b_table.v1", upperRangeKey, item("PEER-B"))
 
 		state, err := d.acknowledgeApply(context.Background(), recordingDB(t, nil), keys("a_table.v1"))
 		require.NoError(t, err)
@@ -394,55 +394,55 @@ func TestAcknowledge(t *testing.T) {
 		require.JSONEq(t, `{
 			"a_table.v1": {"00000000-7fffffff": null, "80000000-ffffffff": null}
 		}`, string(state.UpdatedJson))
-		require.NotNil(t, d.state["b_table.v1"][upperRangeKey])
+		require.NotNil(t, d.cp["b_table.v1"][upperRangeKey])
 	})
 
 	t.Run("nothing to drain returns nil state", func(t *testing.T) {
 		var d = testTransactor(fullRangeKey, "a_table.v1", "b_table.v1")
-		d.state.add("b_table.v1", fullRangeKey, item("QB"))
+		d.cp.add("b_table.v1", fullRangeKey, item("QB"))
 
 		state, err := d.acknowledgeApply(context.Background(), recordingDB(t, nil), keys("a_table.v1"))
 		require.NoError(t, err)
 		require.Nil(t, state)
-		require.NotNil(t, d.state["b_table.v1"][fullRangeKey]) // untouched, still pending
+		require.NotNil(t, d.cp["b_table.v1"][fullRangeKey]) // untouched, still pending
 	})
 
 	t.Run("non-primary does no work", func(t *testing.T) {
 		var d = testTransactor(upperRangeKey, "a_table.v1")
-		d.state.add("a_table.v1", upperRangeKey, item("SHOULD NOT RUN"))
-		d.stateRecovery = true
+		d.cp.add("a_table.v1", upperRangeKey, item("SHOULD NOT RUN"))
+		d.cpRecovery = true
 
 		// Acknowledge itself is callable here since the non-primary path
 		// never opens a database connection.
 		state, err := d.Acknowledge(context.Background(), nil, nil)
 		require.NoError(t, err)
 		require.Nil(t, state)
-		require.Empty(t, d.state)
-		require.False(t, d.stateRecovery)
+		require.Empty(t, d.cp)
+		require.False(t, d.cpRecovery)
 	})
 
 	t.Run("recovery tolerates deleted paths", func(t *testing.T) {
 		var d = testTransactor(lowerRangeKey, "a_table.v1")
-		d.state.add("a_table.v1", lowerRangeKey, item("Q1"))
-		d.stateRecovery = true
+		d.cp.add("a_table.v1", lowerRangeKey, item("Q1"))
+		d.cpRecovery = true
 
 		_, err := d.acknowledgeApply(context.Background(), recordingDB(t, fmt.Errorf("some PATH_NOT_FOUND error")), allKeys)
 		require.NoError(t, err)
-		require.False(t, d.stateRecovery)
+		require.False(t, d.cpRecovery)
 
-		d.state.add("a_table.v1", lowerRangeKey, item("Q1"))
+		d.cp.add("a_table.v1", lowerRangeKey, item("Q1"))
 		_, err = d.acknowledgeApply(context.Background(), recordingDB(t, fmt.Errorf("some PATH_NOT_FOUND error")), allKeys)
 		require.Error(t, err) // no longer a recovery apply
 	})
 
 	t.Run("recovery tolerates a staging table without its transaction log", func(t *testing.T) {
 		var d = testTransactor(lowerRangeKey, "a_table.v1")
-		d.state.add("a_table.v1", lowerRangeKey, item("Q1"))
-		d.stateRecovery = true
+		d.cp.add("a_table.v1", lowerRangeKey, item("Q1"))
+		d.cpRecovery = true
 
 		_, err := d.acknowledgeApply(context.Background(), recordingDB(t, fmt.Errorf("[DELTA_MISSING_TRANSACTION_LOG] Incompatible format detected")), allKeys)
 		require.NoError(t, err)
-		require.False(t, d.stateRecovery)
+		require.False(t, d.cpRecovery)
 	})
 }
 
@@ -479,8 +479,8 @@ func bound(lower, upper string) mergeBoundLiterals {
 	return mergeBoundLiterals{Lower: lower, Upper: upper}
 }
 
-func dirItem(needsMerge bool, bounds []mergeBoundLiterals, dir string) *stateItem {
-	return &stateItem{
+func dirItem(needsMerge bool, bounds []mergeBoundLiterals, dir string) *checkpointItem {
+	return &checkpointItem{
 		Directory:  dir,
 		Bounds:     bounds,
 		NeedsMerge: needsMerge,
@@ -490,10 +490,10 @@ func dirItem(needsMerge bool, bounds []mergeBoundLiterals, dir string) *stateIte
 func TestAcknowledgeCoalescesShardEntries(t *testing.T) {
 	t.Run("entries of all shards coalesce into a single merge", func(t *testing.T) {
 		var d = renderingTransactor(lowerRangeKey)
-		d.state.add("a_table.v1", lowerRangeKey, dirItem(true,
+		d.cp.add("a_table.v1", lowerRangeKey, dirItem(true,
 			[]mergeBoundLiterals{bound("1", "10"), bound("'2024-01-01T00:00:00Z'", "'2024-01-02T00:00:00Z'")},
 			"txn-own"))
-		d.state.add("a_table.v1", upperRangeKey, dirItem(false,
+		d.cp.add("a_table.v1", upperRangeKey, dirItem(false,
 			[]mergeBoundLiterals{bound("5", "50"), bound("'2024-01-01T12:00:00Z'", "'2024-01-03T00:00:00Z'")},
 			"txn-peer"))
 
@@ -513,13 +513,13 @@ func TestAcknowledgeCoalescesShardEntries(t *testing.T) {
 		require.JSONEq(t, `{
 			"a_table.v1": {"00000000-7fffffff": null, "80000000-ffffffff": null}
 		}`, string(state.UpdatedJson))
-		require.Empty(t, d.state)
+		require.Empty(t, d.cp)
 	})
 
 	t.Run("one merging entry is enough to merge the coalesced files", func(t *testing.T) {
 		var d = renderingTransactor(lowerRangeKey)
-		d.state.add("a_table.v1", lowerRangeKey, dirItem(false, nil, "txn-own"))
-		d.state.add("a_table.v1", upperRangeKey, dirItem(true, nil, "txn-peer"))
+		d.cp.add("a_table.v1", lowerRangeKey, dirItem(false, nil, "txn-own"))
+		d.cp.add("a_table.v1", upperRangeKey, dirItem(true, nil, "txn-peer"))
 
 		_, err := d.acknowledgeApply(context.Background(), recordingDB(t, nil), allKeys)
 		require.NoError(t, err)
@@ -529,9 +529,9 @@ func TestAcknowledgeCoalescesShardEntries(t *testing.T) {
 
 	t.Run("recovery coalesces exactly like steady state", func(t *testing.T) {
 		var d = renderingTransactor(lowerRangeKey)
-		d.state.add("a_table.v1", lowerRangeKey, dirItem(true, nil, "txn-own"))
-		d.state.add("a_table.v1", upperRangeKey, dirItem(true, nil, "txn-peer"))
-		d.stateRecovery = true
+		d.cp.add("a_table.v1", lowerRangeKey, dirItem(true, nil, "txn-own"))
+		d.cp.add("a_table.v1", upperRangeKey, dirItem(true, nil, "txn-peer"))
+		d.cpRecovery = true
 
 		_, err := d.acknowledgeApply(context.Background(), recordingDB(t, nil), allKeys)
 		require.NoError(t, err)
@@ -539,14 +539,14 @@ func TestAcknowledgeCoalescesShardEntries(t *testing.T) {
 		require.Contains(t, recording.executed[0], "MERGE INTO `schema`.`a_table`")
 		require.Contains(t, recording.executed[0], "txn-own")
 		require.Contains(t, recording.executed[0], "txn-peer")
-		require.False(t, d.stateRecovery)
+		require.False(t, d.cpRecovery)
 	})
 
 	t.Run("recovery tolerates an already-applied group whose files are gone", func(t *testing.T) {
 		var d = renderingTransactor(lowerRangeKey)
-		d.state.add("a_table.v1", lowerRangeKey, dirItem(true, nil, "txn-own"))
-		d.state.add("a_table.v1", upperRangeKey, dirItem(true, nil, "txn-peer"))
-		d.stateRecovery = true
+		d.cp.add("a_table.v1", lowerRangeKey, dirItem(true, nil, "txn-own"))
+		d.cp.add("a_table.v1", upperRangeKey, dirItem(true, nil, "txn-peer"))
+		d.cpRecovery = true
 
 		// The coalesced query fails on deleted staged files, which during
 		// recovery means the whole group was applied by a previous session
@@ -558,12 +558,12 @@ func TestAcknowledgeCoalescesShardEntries(t *testing.T) {
 		require.JSONEq(t, `{
 			"a_table.v1": {"00000000-7fffffff": null, "80000000-ffffffff": null}
 		}`, string(state.UpdatedJson))
-		require.Empty(t, d.state)
+		require.Empty(t, d.cp)
 	})
 
 	t.Run("non-recovery missing objects are fatal", func(t *testing.T) {
 		var d = renderingTransactor(lowerRangeKey)
-		d.state.add("a_table.v1", lowerRangeKey, dirItem(true, nil, "txn-own"))
+		d.cp.add("a_table.v1", lowerRangeKey, dirItem(true, nil, "txn-own"))
 
 		_, err := d.acknowledgeApply(context.Background(),
 			recordingDB(t, fmt.Errorf("some PATH_NOT_FOUND error")), allKeys)
@@ -572,7 +572,7 @@ func TestAcknowledgeCoalescesShardEntries(t *testing.T) {
 
 	t.Run("a single entry renders its bounds verbatim", func(t *testing.T) {
 		var d = renderingTransactor(fullRangeKey)
-		d.state.add("a_table.v1", fullRangeKey, dirItem(true,
+		d.cp.add("a_table.v1", fullRangeKey, dirItem(true,
 			[]mergeBoundLiterals{bound("1", "10"), bound("'2024-01-01T00:00:00Z'", "'2024-01-02T00:00:00Z'")},
 			"txn-own"))
 
@@ -586,18 +586,18 @@ func TestAcknowledgeCoalescesShardEntries(t *testing.T) {
 }
 
 // TestCrashRecovery proves that pending work survives a crash at either risky
-// point of the post-commit-apply cycle: after a StartedCommit state is
+// point of the post-commit-apply cycle: after a StartedCommit checkpoint is
 // durable but before Acknowledge's clearing patch lands, and again during the
 // retry that follows. It is applied at most once and converges to an empty
-// state.
+// checkpoint.
 func TestCrashRecovery(t *testing.T) {
 	var doc = fmt.Sprintf(`{"a_table.v1": {%q: {"Directory": "txn-1", "NeedsMerge": true, "Bounds": [{"Lower":"1","Upper":"10"},{"Lower":"'2024-01-01T00:00:00Z'","Upper":"'2024-01-02T00:00:00Z'"}]}}}`, fullRangeKey)
 
-	// Crash 1: the StartedCommit state is durable, then the process dies
+	// Crash 1: the StartedCommit checkpoint is durable, then the process dies
 	// before Acknowledge's clearing patch is persisted.
 	var d1 = renderingTransactor(fullRangeKey)
 	require.NoError(t, d1.UnmarshalState(json.RawMessage(doc)))
-	require.True(t, d1.stateRecovery)
+	require.True(t, d1.cpRecovery)
 
 	state1, err := d1.acknowledgeApply(context.Background(), recordingDB(t, nil), allKeys)
 	require.NoError(t, err)
@@ -611,7 +611,7 @@ func TestCrashRecovery(t *testing.T) {
 	// hits a missing-file error, which recovery tolerates as already applied.
 	var d2 = renderingTransactor(fullRangeKey)
 	require.NoError(t, d2.UnmarshalState(json.RawMessage(doc)))
-	require.True(t, d2.stateRecovery)
+	require.True(t, d2.cpRecovery)
 
 	state2, err := d2.acknowledgeApply(context.Background(),
 		recordingDB(t, fmt.Errorf("some PATH_NOT_FOUND error")), allKeys)
@@ -622,14 +622,14 @@ func TestCrashRecovery(t *testing.T) {
 	// This time the clearing patch lands, so a third restart finds no work.
 	var d3 = renderingTransactor(fullRangeKey)
 	require.NoError(t, d3.UnmarshalState(json.RawMessage(reduce(t, doc, state2))))
-	require.Empty(t, d3.state)
+	require.Empty(t, d3.cp)
 }
 
 func TestCombineBounds(t *testing.T) {
 	var keys = renderableTable().Keys
 
 	t.Run("identical bounds pass through", func(t *testing.T) {
-		var items = []*stateItem{
+		var items = []*checkpointItem{
 			{Bounds: []mergeBoundLiterals{bound("1", "10"), bound("'a'", "'b'")}},
 			{Bounds: []mergeBoundLiterals{bound("1", "10"), bound("'a'", "'b'")}},
 		}
@@ -640,7 +640,7 @@ func TestCombineBounds(t *testing.T) {
 	})
 
 	t.Run("differing bounds combine with casts", func(t *testing.T) {
-		var items = []*stateItem{
+		var items = []*checkpointItem{
 			{Bounds: []mergeBoundLiterals{bound("1", "10"), bound("'a'", "'b'")}},
 			{Bounds: []mergeBoundLiterals{bound("5", "50"), bound("'a'", "'c'")}},
 		}
@@ -652,7 +652,7 @@ func TestCombineBounds(t *testing.T) {
 	})
 
 	t.Run("a missing bound drops that column's bound", func(t *testing.T) {
-		var items = []*stateItem{
+		var items = []*checkpointItem{
 			{Bounds: []mergeBoundLiterals{bound("1", "10"), bound("", "")}},
 			{Bounds: []mergeBoundLiterals{bound("5", "50"), bound("'a'", "'b'")}},
 		}
@@ -668,7 +668,7 @@ func TestCombineBounds(t *testing.T) {
 			{"'2026-03-01T00:00:00Z'", "'2026-03-01T00:00:00Z'"},
 			{"'2026-10-26T12:00:00Z'", "'2026-10-26T12:15:00Z'"},
 		}
-		var items = []*stateItem{
+		var items = []*checkpointItem{
 			{Bounds: []mergeBoundLiterals{bound("1", "10"), split}},
 			{Bounds: []mergeBoundLiterals{bound("5", "50"), bound("'2026-10-26T12:10:00Z'", "'2026-10-26T12:30:00Z'")}},
 			{Bounds: []mergeBoundLiterals{bound("5", "50"), split}},
@@ -684,7 +684,7 @@ func TestCombineBounds(t *testing.T) {
 	})
 
 	t.Run("a length mismatch drops all bounds of that entry's columns", func(t *testing.T) {
-		var items = []*stateItem{
+		var items = []*checkpointItem{
 			{Bounds: []mergeBoundLiterals{bound("1", "10"), bound("'a'", "'b'")}},
 			{Bounds: nil},
 		}
@@ -723,8 +723,8 @@ func TestAcknowledgeMergesWithRecoveredRanges(t *testing.T) {
 func TestAcknowledgeCommitsDirectoriesOfAllShards(t *testing.T) {
 	t.Run("merge reads every directory in one query", func(t *testing.T) {
 		var d = renderingTransactor(lowerRangeKey)
-		d.state.add("a_table.v1", lowerRangeKey, dirItem(true, []mergeBoundLiterals{bound("1", "10"), bound("'2024-01-01T00:00:00Z'", "'2024-01-02T00:00:00Z'")}, "txn-1"))
-		d.state.add("a_table.v1", upperRangeKey, dirItem(false, []mergeBoundLiterals{bound("5", "50"), bound("'2024-01-01T12:00:00Z'", "'2024-01-03T00:00:00Z'")}, "txn-2"))
+		d.cp.add("a_table.v1", lowerRangeKey, dirItem(true, []mergeBoundLiterals{bound("1", "10"), bound("'2024-01-01T00:00:00Z'", "'2024-01-02T00:00:00Z'")}, "txn-1"))
+		d.cp.add("a_table.v1", upperRangeKey, dirItem(false, []mergeBoundLiterals{bound("5", "50"), bound("'2024-01-01T12:00:00Z'", "'2024-01-03T00:00:00Z'")}, "txn-2"))
 
 		_, err := d.acknowledgeApply(context.Background(), recordingDB(t, nil), allKeys)
 		require.NoError(t, err)
@@ -743,8 +743,8 @@ func TestAcknowledgeCommitsDirectoriesOfAllShards(t *testing.T) {
 
 	t.Run("copy reads each directory whole", func(t *testing.T) {
 		var d = renderingTransactor(lowerRangeKey)
-		d.state.add("a_table.v1", lowerRangeKey, dirItem(false, nil, "txn-1"))
-		d.state.add("a_table.v1", upperRangeKey, dirItem(false, nil, "txn-2"))
+		d.cp.add("a_table.v1", lowerRangeKey, dirItem(false, nil, "txn-1"))
+		d.cp.add("a_table.v1", upperRangeKey, dirItem(false, nil, "txn-2"))
 
 		_, err := d.acknowledgeApply(context.Background(), recordingDB(t, nil), allKeys)
 		require.NoError(t, err)
@@ -762,8 +762,8 @@ func TestAcknowledgeMergesStagingTables(t *testing.T) {
 	var d = renderingTransactor(lowerRangeKey)
 	var item = dirItem(true, []mergeBoundLiterals{bound("1", "10"), bound("'2024-01-01T00:00:00Z'", "'2024-01-02T00:00:00Z'")}, "txn-1")
 	item.StagingTable = "txn-1_delta"
-	d.state.add("a_table.v1", lowerRangeKey, item)
-	d.state.add("a_table.v1", upperRangeKey, dirItem(false,
+	d.cp.add("a_table.v1", lowerRangeKey, item)
+	d.cp.add("a_table.v1", upperRangeKey, dirItem(false,
 		[]mergeBoundLiterals{bound("5", "50"), bound("'2024-01-01T12:00:00Z'", "'2024-01-03T00:00:00Z'")},
 		"txn-2"))
 
@@ -781,7 +781,7 @@ func TestAcknowledgeMergesStagingTables(t *testing.T) {
 		"/Volumes/cat/schema/flow_staging/flow_temp_tables/txn-1",
 		"/Volumes/cat/schema/flow_staging/flow_temp_tables/txn-2",
 	}, deletedFiles(d))
-	require.Empty(t, d.state)
+	require.Empty(t, d.cp)
 }
 
 func TestCopyIntoStagingTable(t *testing.T) {
@@ -861,7 +861,7 @@ func TestSweepStaging(t *testing.T) {
 	var root = d.bindings[0].rootStagingPath
 	var old = func() string { return "abc_" + v7At(time.Now().Add(-48*time.Hour)) }
 	var stale, pending, fresh, foreign = old(), old(), "abc_" + v7At(time.Now()), "xyz_" + v7At(time.Now().Add(-48*time.Hour))
-	d.state.add("a_table.v1", lowerRangeKey, dirItem(true, nil, pending))
+	d.cp.add("a_table.v1", lowerRangeKey, dirItem(true, nil, pending))
 
 	var dir = func(name string) files.DirectoryEntry {
 		return files.DirectoryEntry{Name: name, Path: root + "/" + name, IsDirectory: true}
@@ -905,8 +905,8 @@ func TestAcknowledgeCommitsBindingsConcurrently(t *testing.T) {
 	t.Run("every binding's entries commit and clear", func(t *testing.T) {
 		var d = renderingTransactor(lowerRangeKey)
 		secondBinding(d)
-		d.state.add("a_table.v1", lowerRangeKey, dirItem(true, []mergeBoundLiterals{bound("1", "10"), bound("'2024-01-01T00:00:00Z'", "'2024-01-02T00:00:00Z'")}, "txn-a"))
-		d.state.add("b_table.v1", lowerRangeKey, dirItem(false, nil, "txn-b"))
+		d.cp.add("a_table.v1", lowerRangeKey, dirItem(true, []mergeBoundLiterals{bound("1", "10"), bound("'2024-01-01T00:00:00Z'", "'2024-01-02T00:00:00Z'")}, "txn-a"))
+		d.cp.add("b_table.v1", lowerRangeKey, dirItem(false, nil, "txn-b"))
 
 		state, err := d.acknowledgeApply(context.Background(), recordingDB(t, nil), allKeys)
 		require.NoError(t, err)
@@ -919,14 +919,14 @@ func TestAcknowledgeCommitsBindingsConcurrently(t *testing.T) {
 			"a_table.v1": {"00000000-7fffffff": null},
 			"b_table.v1": {"00000000-7fffffff": null}
 		}`, string(state.UpdatedJson))
-		require.Empty(t, d.state)
+		require.Empty(t, d.cp)
 	})
 
 	t.Run("a failed binding keeps its entries pending", func(t *testing.T) {
 		var d = renderingTransactor(lowerRangeKey)
 		secondBinding(d)
-		d.state.add("a_table.v1", lowerRangeKey, dirItem(false, nil, "txn-a"))
-		d.state.add("b_table.v1", lowerRangeKey, dirItem(false, nil, "txn-b"))
+		d.cp.add("a_table.v1", lowerRangeKey, dirItem(false, nil, "txn-a"))
+		d.cp.add("b_table.v1", lowerRangeKey, dirItem(false, nil, "txn-b"))
 
 		var db = recordingDB(t, fmt.Errorf("b_table is locked"))
 		recording.failMatching = "`b_table`"
@@ -936,7 +936,7 @@ func TestAcknowledgeCommitsBindingsConcurrently(t *testing.T) {
 		// The other binding may or may not have committed before the failure
 		// cancelled it; either way nothing is cleared, so recovery re-applies
 		// both.
-		require.NotNil(t, d.state["a_table.v1"])
-		require.NotNil(t, d.state["b_table.v1"])
+		require.NotNil(t, d.cp["a_table.v1"])
+		require.NotNil(t, d.cp["b_table.v1"])
 	})
 }
