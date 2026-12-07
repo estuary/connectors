@@ -288,7 +288,7 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				return nil, cerrors.NewUserError(err, "unable to connect to database: "+connectError(err, cfg).Error())
 			}
 
-			_, majorVersion, err := queryMajorVersion(ctx, db)
+			majorVersion, err := queryCompatibleVersion(ctx, db)
 			if err != nil {
 				return nil, err
 			}

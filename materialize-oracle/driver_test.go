@@ -282,7 +282,7 @@ func TestIntegration(t *testing.T) {
 		defer conn.Close()
 
 		// Before 23ai, a boolean is a NUMBER(1,0) of 1 or 0.
-		_, major, err := queryMajorVersion(ctx, db)
+		major, err := queryCompatibleVersion(ctx, db)
 		require.NoError(t, err)
 		var flagDDL, flagValue = "BOOLEAN", "TO_BOOLEAN(MOD(level, 2))"
 		if major < nativeMajorVersion {

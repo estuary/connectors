@@ -44,6 +44,23 @@ func queryMajorVersion(ctx context.Context, db *stdsql.DB) (string, int, error) 
 	return version, major, nil
 }
 
+// queryCompatibleVersion returns the major version of the database's
+// COMPATIBLE setting. An upgraded database accepts the SQL of that version,
+// not of its release, until the setting is raised.
+func queryCompatibleVersion(ctx context.Context, db *stdsql.DB) (int, error) {
+	var level string
+	if err := db.QueryRowContext(ctx,
+		"SELECT value FROM SYS.DATABASE_COMPATIBLE_LEVEL",
+	).Scan(&level); err != nil {
+		return 0, fmt.Errorf("querying the database compatibility level: %w", err)
+	}
+	major, err := strconv.Atoi(strings.Split(level, ".")[0])
+	if err != nil {
+		return 0, fmt.Errorf("parsing the database compatibility level %q: %w", level, err)
+	}
+	return major, nil
+}
+
 type client struct {
 	db        *stdsql.DB
 	ep        *sql.Endpoint[config]
