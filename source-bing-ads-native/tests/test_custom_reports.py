@@ -11,6 +11,7 @@ from estuary_cdk.flow import ValidationError
 from source_bing_ads_native.api import AccountDirectory
 from estuary_cdk.http import HTTPError
 from source_bing_ads_native.custom_reports import (
+    REQUIRED_COLUMNS,
     RETENTION,
     backfill_errors,
     custom_report_definitions,
@@ -26,6 +27,7 @@ from source_bing_ads_native.models import (
     ReportAggregation,
     ReportType,
 )
+from source_bing_ads_native.report_columns import ATTRIBUTE_COLUMNS, STATISTIC_COLUMNS
 from source_bing_ads_native.reports import (
     GRAIN_COLUMNS,
     fetch_report_rows,
@@ -125,12 +127,12 @@ def test_the_key_does_not_depend_on_the_column_order():
         # A setting is left out only when the column that owns it is requested.
         ("AdGroupPerformance", ["AdGroupId", "Status", "Clicks"], ["AdGroupId"]),
         ("AdGroupPerformance", ["CampaignId", "Status", "Clicks"], ["CampaignId", "Status"]),
-        ("AudiencePerformance", ["AssociationId", "BidAdjustment", "AssociationStatus", "Clicks"], ["AssociationId"]),
+        ("AudiencePerformance", ["AudienceId", "AssociationId", "BidAdjustment", "AssociationStatus", "Clicks"], ["AssociationId", "AudienceId"]),
         ("AudiencePerformance", ["AudienceId", "BidAdjustment", "Clicks"], ["AudienceId", "BidAdjustment"]),
-        ("BidStrategy", ["PortfolioBidStrategyName", "TargetCPA", "Clicks"], ["PortfolioBidStrategyName"]),
+        ("BidStrategy", ["BidStrategyType", "PortfolioBidStrategyName", "TargetCPA", "Clicks"], ["BidStrategyType", "PortfolioBidStrategyName"]),
         # The campaign report has Goal but no GoalId, so the name is the key.
         ("CampaignPerformance", ["CampaignId", "Goal", "Conversions"], ["CampaignId", "Goal"]),
-        ("ShareOfVoice", ["KeywordId", "QualityScore", "CurrentMaxCpc", "Impressions"], ["KeywordId"]),
+        ("ShareOfVoice", ["KeywordId", "QualityScore", "CurrentMaxCpc", "ImpressionSharePercent"], ["KeywordId"]),
         # Account attributes never need AccountId in the columns.
         ("CampaignPerformance", ["AccountName", "CurrencyCode", "CampaignId", "Clicks"], ["CampaignId"]),
         # QualityScore is the keyword's in a keyword report.
@@ -641,6 +643,45 @@ def test_a_start_date_past_retention_is_warned_about_until_the_backfill_is_done(
 
     [warning] = caplog.records
     assert "starts later" in warning.getMessage()
+
+
+def test_the_columns_microsoft_requires_are_named_when_missing():
+    with pytest.raises(ValidationError) as raised:
+        custom_report_definitions(
+            [_report(report_type="AdExtensionByKeyword", columns=["CampaignId", "Keyword", "Clicks"])]
+        )
+
+    [error] = raised.value.errors
+    assert "Microsoft requires these columns for a AdExtensionByKeyword report" in error
+    assert error.endswith("it does not list them: AdExtensionType.")
+
+
+def test_a_task_that_opens_does_not_check_the_required_columns():
+    # A release that adds a required column must not stop a running task.
+    # Discover and validate still refuse the report.
+    config = _config(
+        [{"name": "ext", "report_type": "AdExtensionByKeyword", "columns": ["CampaignId", "Keyword", "Clicks"]}]
+    )
+    http = cast(BingAdsHTTPMixin, None)
+    directory = AccountDirectory(http, False, [])
+
+    with pytest.raises(ValidationError):
+        report_resources(directory, http, config)
+    resources = report_resources(directory, http, config, opening=True)
+
+    assert resources[-1].name == "custom_report_ext"
+
+
+def test_an_id_column_the_connector_adds_counts_as_requested():
+    definition = _definition(report_type="AudiencePerformance", columns=["AudienceName", "Clicks"])
+
+    assert "AudienceId" in definition.columns
+
+
+def test_required_columns_are_columns_the_connector_knows():
+    for report_type, columns in REQUIRED_COLUMNS.items():
+        unknown = [c for c in columns if c not in ATTRIBUTE_COLUMNS and c not in STATISTIC_COLUMNS]
+        assert not unknown, report_type
 
 
 def test_every_report_type_has_its_own_retention_entry():
