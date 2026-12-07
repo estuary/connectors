@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	log "github.com/sirupsen/logrus"
 )
 
 // stateRangeKey names a shard's key range in connectorState. It mirrors
@@ -242,7 +244,11 @@ type legacyStateItem struct {
 // item is split into the sections and also returned. Its pending work belongs
 // to the shard whose range begins at zero, which keys it by its range key. A
 // section entry takes precedence over the flat-layout item of its state key.
-func decodeState(doc json.RawMessage, shard streamV2Range) (connectorState, map[string]*legacyStateItem, error) {
+//
+// inSpec reports whether a binding of the task's spec has the state key. The
+// state of any other state key is left behind by a removed or backfilled
+// binding, so it is skipped with a warning when it cannot be decoded.
+func decodeState(doc json.RawMessage, shard streamV2Range, inSpec func(stateKey string) bool) (connectorState, map[string]*legacyStateItem, error) {
 	var state connectorState
 	if len(doc) == 0 {
 		return state, nil, nil
@@ -254,48 +260,22 @@ func decodeState(doc json.RawMessage, shard streamV2Range) (connectorState, map[
 	}
 
 	var legacy = make(map[string]*legacyStateItem)
-	for stateKey, raw := range top {
+	for _, stateKey := range slices.Sorted(maps.Keys(top)) {
 		if strings.HasPrefix(stateKey, "$") {
 			return state, nil, fmt.Errorf("the connector state has the key %q, which a different connector image may have written in a form this one cannot read", stateKey)
 		}
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &fields); err != nil {
-			return state, nil, fmt.Errorf("decoding the state of state key %q: %w", stateKey, err)
-		}
-
-		var legacyFields = make(map[string]json.RawMessage)
-		for _, key := range slices.Sorted(maps.Keys(fields)) {
-			var raw = fields[key]
-			var err error
-			switch {
-			case stateRangeKeyPattern.MatchString(key):
-				err = state.decodeRange(raw, stateKey, key)
-			case strings.Contains(key, "@"):
-				err = errUnreadableKey
-			default:
-				legacyFields[key] = raw
-			}
-			if err != nil {
-				return state, nil, fmt.Errorf("decoding %q of state key %q: %w", key, stateKey, err)
-			}
-		}
-
-		if len(legacyFields) == 0 {
+		var item, err = state.decodeStateKey(top[stateKey], stateKey)
+		if err != nil && inSpec(stateKey) {
+			return state, nil, err
+		} else if err != nil {
+			state.drop(stateKey)
+			log.WithFields(log.Fields{"stateKey": stateKey, "error": err.Error()}).
+				Warn("skipping the undecodable connector state of a state key that no binding has")
 			continue
 		}
-		if state.holdsPendingWork(stateKey) && slices.ContainsFunc(legacyPendingFields, func(f string) bool { return legacyFields[f] != nil }) {
-			return state, nil, fmt.Errorf("state key %q holds both pending work of this layout and the pending-work fields of the flat layout, which a different connector image wrote after this one", stateKey)
+		if item != nil {
+			legacy[stateKey] = item
 		}
-		var encoded, err = json.Marshal(legacyFields)
-		if err != nil {
-			return state, nil, err
-		}
-		var item legacyStateItem
-		if err := json.Unmarshal(encoded, &item); err != nil {
-			return state, nil, fmt.Errorf("decoding the flat-layout item of state key %q: %w", stateKey, err)
-		}
-		item.fields = slices.Sorted(maps.Keys(legacyFields))
-		legacy[stateKey] = &item
 	}
 
 	var rangeKey = stateRangeKey(shard.keyBegin, shard.keyEnd)
@@ -306,6 +286,57 @@ func decodeState(doc json.RawMessage, shard streamV2Range) (connectorState, map[
 		legacy = nil
 	}
 	return state, legacy, nil
+}
+
+// decodeStateKey decodes the state of stateKey into s, and returns its
+// flat-layout item if it has one.
+func (s *connectorState) decodeStateKey(raw json.RawMessage, stateKey string) (*legacyStateItem, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, fmt.Errorf("decoding the state of state key %q: %w", stateKey, err)
+	}
+
+	var legacyFields = make(map[string]json.RawMessage)
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		var raw = fields[key]
+		var err error
+		switch {
+		case stateRangeKeyPattern.MatchString(key):
+			err = s.decodeRange(raw, stateKey, key)
+		case strings.Contains(key, "@"):
+			err = errUnreadableKey
+		default:
+			legacyFields[key] = raw
+		}
+		if err != nil {
+			return nil, fmt.Errorf("decoding %q of state key %q: %w", key, stateKey, err)
+		}
+	}
+
+	if len(legacyFields) == 0 {
+		return nil, nil
+	}
+	if s.holdsPendingWork(stateKey) && slices.ContainsFunc(legacyPendingFields, func(f string) bool { return legacyFields[f] != nil }) {
+		return nil, fmt.Errorf("state key %q holds both pending work of this layout and the pending-work fields of the flat layout, which a different connector image wrote after this one", stateKey)
+	}
+	var encoded, err = json.Marshal(legacyFields)
+	if err != nil {
+		return nil, err
+	}
+	var item legacyStateItem
+	if err := json.Unmarshal(encoded, &item); err != nil {
+		return nil, fmt.Errorf("decoding the flat-layout item of state key %q: %w", stateKey, err)
+	}
+	item.fields = slices.Sorted(maps.Keys(legacyFields))
+	return &item, nil
+}
+
+// drop removes every write path's state of stateKey.
+func (s *connectorState) drop(stateKey string) {
+	delete(s.StagedFile, stateKey)
+	delete(s.SnowpipeClassic, stateKey)
+	delete(s.StreamingLegacy, stateKey)
+	delete(s.Streaming, stateKey)
 }
 
 // holdsPendingWork reports whether any write path's section holds pending work

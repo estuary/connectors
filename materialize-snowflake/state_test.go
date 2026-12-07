@@ -2,7 +2,9 @@ package connector
 
 import (
 	"encoding/json"
+	"maps"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -23,6 +25,9 @@ func stateOf(stateKey string, item *legacyStateItem) connectorState {
 	}
 	return s
 }
+
+// inAnySpec treats every state key as one that a binding of the spec has.
+func inAnySpec(string) bool { return true }
 
 func TestStateRangeKeyFormat(t *testing.T) {
 	require.Equal(t, fullRangeKey, stateRangeKey(0, math.MaxUint32))
@@ -57,7 +62,7 @@ func TestStateEncoding(t *testing.T) {
 		"v2.v1": {"00000000-ffffffff": {"streaming@v1": {"00000000-ffffffff": {"ChannelName": "chan", "Routed": 3}}}}
 	}`, string(encoded))
 
-	decoded, legacy, err := decodeState(encoded, fullKeyRange)
+	decoded, legacy, err := decodeState(encoded, fullKeyRange, inAnySpec)
 	require.NoError(t, err)
 	require.Nil(t, legacy)
 	require.Equal(t, s, decoded)
@@ -95,7 +100,7 @@ func TestStateClearingPatch(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `{"t.v1": {"00000000-7fffffff": {}, "80000000-ffffffff": {}}}`, string(doc))
 
-	state, legacy, err := decodeState(doc, fullKeyRange)
+	state, legacy, err := decodeState(doc, fullKeyRange, inAnySpec)
 	require.NoError(t, err)
 	require.Nil(t, legacy)
 	require.Empty(t, state.StagedFile["t.v1"])
@@ -114,9 +119,33 @@ func TestDecodeStateRejects(t *testing.T) {
 		"a document that isn't JSON": `nope`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			var _, _, err = decodeState(json.RawMessage(doc), fullKeyRange)
+			var _, _, err = decodeState(json.RawMessage(doc), fullKeyRange, inAnySpec)
 			require.Error(t, err)
 		})
+	}
+}
+
+// The state of a state key that no binding has is skipped when it cannot be
+// decoded, and decoded as usual when it can.
+func TestDecodeStateSkipsUndecodableOrphans(t *testing.T) {
+	var doc = json.RawMessage(`{
+		"live.v1": {"00000000-ffffffff": {"stagedFile@v1": {"Table": "LIVE", "Query": "MERGE"}}},
+		"strict.v1": {"00000000-ffffffff": {"stagedFile@v1": {"Table": "T", "Extra": 1}}},
+		"future.v1": {"00000000-ffffffff": {"streaming@v2": {}}},
+		"garbled.v1": "not an item",
+		"mixed.v1": {"00000000-ffffffff": {"stagedFile@v1": {"Table": "M"}, "future@v1": {}}},
+		"flat.v1": {"Table": "FLAT", "Query": "MERGE"}
+	}`)
+	var inSpec = func(stateKey string) bool { return stateKey == "live.v1" }
+
+	var state, legacy, err = decodeState(doc, fullKeyRange, inSpec)
+	require.NoError(t, err)
+	require.Equal(t, []string{"flat.v1", "live.v1"}, slices.Sorted(maps.Keys(state.StagedFile)))
+	require.Equal(t, []string{"flat.v1"}, slices.Sorted(maps.Keys(legacy)))
+
+	for _, stateKey := range []string{"strict.v1", "future.v1", "garbled.v1", "mixed.v1"} {
+		var _, _, err = decodeState(doc, fullKeyRange, func(k string) bool { return k == stateKey })
+		require.Error(t, err, stateKey)
 	}
 }
 
@@ -127,7 +156,7 @@ func TestDecodeStateRejects(t *testing.T) {
 func TestDecodeStateRejectsADowngradedState(t *testing.T) {
 	var doc = `{"t.v1": {"Table": "T", "Query": "", "PipeName": "", "Round": 0,
 		"00000000-ffffffff": {"stagedFile@v1": {"Table": "T", "Query": "MERGE"}}}}`
-	var _, _, err = decodeState(json.RawMessage(doc), fullKeyRange)
+	var _, _, err = decodeState(json.RawMessage(doc), fullKeyRange, inAnySpec)
 	require.ErrorContains(t, err, "different connector image")
 }
 
@@ -147,7 +176,7 @@ func TestDecodeStateSplitsTheFlatLayout(t *testing.T) {
 		"cleared.v1": null
 	}`)
 
-	var state, legacy, err = decodeState(doc, fullKeyRange)
+	var state, legacy, err = decodeState(doc, fullKeyRange, inAnySpec)
 	require.NoError(t, err)
 	require.Len(t, legacy, 7)
 
@@ -180,7 +209,7 @@ func TestDecodeStateSectionsTakePrecedence(t *testing.T) {
 			"00000000-7fffffff": {"streaming@v1": {"00000000-7fffffff": {"ChannelName": "lo", "Routed": 9}}}}
 	}`)
 
-	var state, legacy, err = decodeState(doc, fullKeyRange)
+	var state, legacy, err = decodeState(doc, fullKeyRange, inAnySpec)
 	require.NoError(t, err)
 	require.Len(t, legacy, 1)
 	require.Equal(t, streamV2State{
@@ -202,7 +231,7 @@ func TestMigrateLegacyFullRange(t *testing.T) {
 			"00000000-7fffffff": {"ChannelName": "a", "Routed": 7},
 			"80000000-ffffffff": {"ChannelName": "b", "Routed": 7}}}
 	}`)
-	var state, legacy, err = decodeState(doc, fullKeyRange)
+	var state, legacy, err = decodeState(doc, fullKeyRange, inAnySpec)
 	require.NoError(t, err)
 
 	// This update drains one item's work and switches one binding's layout,
@@ -230,7 +259,7 @@ func TestMigrateLegacyFullRange(t *testing.T) {
 		"switched.v1": {"00000000-ffffffff": {"streaming@v1": {"00000000-ffffffff": {"ChannelName": "c", "Routed": 0}}}}
 	}`, string(doc))
 
-	recovered, legacy, err := decodeState(doc, fullKeyRange)
+	recovered, legacy, err := decodeState(doc, fullKeyRange, inAnySpec)
 	require.NoError(t, err)
 	require.Nil(t, legacy)
 	require.Equal(t, state, recovered)
@@ -252,7 +281,7 @@ func TestMigrateLegacyPartialRange(t *testing.T) {
 	}`)
 
 	var migration = func(t *testing.T, doc []byte, shard streamV2Range) []byte {
-		var state, legacy, err = decodeState(doc, shard)
+		var state, legacy, err = decodeState(doc, shard, inAnySpec)
 		require.NoError(t, err)
 		var patch connectorState
 		var clears = state.migrateLegacy(legacy, shard, &patch)
@@ -318,7 +347,7 @@ func TestMigrateLegacyPartialRange(t *testing.T) {
 	t.Run("pending beside a sibling's channels", func(t *testing.T) {
 		var doc = []byte(`{"mixed.v1": {"Table": "M", "Query": "MERGE", "StagedDir": "@m",
 			"StreamV2": {"80000000-ffffffff": {"ChannelName": "c", "Routed": 3}}}}`)
-		var state, _, err = decodeState(doc, hi)
+		var state, _, err = decodeState(doc, hi, inAnySpec)
 		require.NoError(t, err)
 		require.Empty(t, state.StagedFile, "only the zero shard takes pending work")
 

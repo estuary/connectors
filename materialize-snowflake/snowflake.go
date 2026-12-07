@@ -274,6 +274,8 @@ type transactor struct {
 	uploads   *semaphore.Weighted
 	be        *m.BindingEvents
 	state     connectorState
+	// stateKeys are the state keys of the bindings of the task's spec.
+	stateKeys map[string]bool
 	// legacyState holds the items of a recovered flat-layout state, until a
 	// state update moves them into the sections.
 	//
@@ -311,7 +313,8 @@ func (d *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSp
 
 func (d *transactor) UnmarshalState(state json.RawMessage) error {
 	var err error
-	d.state, d.legacyState, err = decodeState(state, streamV2Range{keyBegin: d._range.KeyBegin, keyEnd: d._range.KeyEnd})
+	d.state, d.legacyState, err = decodeState(state, streamV2Range{keyBegin: d._range.KeyBegin, keyEnd: d._range.KeyEnd},
+		func(stateKey string) bool { return d.stateKeys[stateKey] })
 	return err
 }
 
@@ -371,6 +374,10 @@ func newTransactor(
 		uploads:             newUploadLimiter(),
 
 		inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
+	}
+	d.stateKeys = make(map[string]bool, len(open.Materialization.Bindings))
+	for _, b := range open.Materialization.Bindings {
+		d.stateKeys[b.StateKey] = true
 	}
 
 	if len(open.StateJson) > 0 {

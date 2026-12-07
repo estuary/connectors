@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	m "github.com/estuary/connectors/go/materialize"
@@ -78,7 +79,9 @@ func requireStreamingV2Runtime(spec *pf.MaterializationSpec, stateJson json.RawM
 	if len(stateJson) == 0 {
 		return nil
 	}
-	state, _, err := decodeState(stateJson, streamV2Range{keyEnd: math.MaxUint32})
+	state, _, err := decodeState(stateJson, streamV2Range{keyEnd: math.MaxUint32}, func(stateKey string) bool {
+		return slices.ContainsFunc(spec.Bindings, func(b *pf.MaterializationSpec_Binding) bool { return b.StateKey == stateKey })
+	})
 	if err != nil {
 		return nil
 	}
