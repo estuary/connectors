@@ -468,18 +468,23 @@ func (d *materialization) NewTransactor(
 			keyFields = append(keyFields, k.Field)
 		}
 
-		pubField, pubErr := publishedAtField(&mappedBindings[idx])
+		pubField, inferredDeletesErr := publishedAtField(&mappedBindings[idx])
+		opField, opErr := metaOpField(&mappedBindings[idx])
+		if inferredDeletesErr == nil {
+			inferredDeletesErr = opErr
+		}
 
 		tablesToBindings[b.ResourcePath[0]] = idx
 		bindings = append(bindings, binding{
-			tableName:        b.ResourcePath[0],
-			path:             b.ResourcePath,
-			fields:           mappedFields,
-			docField:         b.Document.Field,
-			deltaUpdates:     b.DeltaUpdates,
-			keyFields:        keyFields,
-			publishedAtField: pubField,
-			publishedAtErr:   pubErr,
+			tableName:          b.ResourcePath[0],
+			path:               b.ResourcePath,
+			fields:             mappedFields,
+			docField:           b.Document.Field,
+			deltaUpdates:       b.DeltaUpdates,
+			keyFields:          keyFields,
+			publishedAtField:   pubField,
+			metaOpField:        opField,
+			inferredDeletesErr: inferredDeletesErr,
 		})
 	}
 
@@ -512,6 +517,29 @@ func publishedAtField(b *boilerplate.MappedBinding[config, resource, mappedType]
 	}
 	if reason == nil {
 		reason = boilerplate.ErrPublishedAtExcluded
+	}
+	return "", reason
+}
+
+// metaOpField returns the name of the selected field that projects /_meta/op
+// as a string, which inferred deletes set to 'd' to soft delete an item. The
+// error is a clause stating why no field qualifies, suited for an operator to
+// act on.
+func metaOpField(b *boilerplate.MappedBinding[config, resource, mappedType]) (string, error) {
+	var reason error
+	for i := range b.Values {
+		var p = &b.Values[i]
+		if p.Ptr != "/_meta/op" {
+			continue
+		}
+		if err := boilerplate.MetaOpMismatch(&p.Projection.Projection); err != nil {
+			reason = err
+			continue
+		}
+		return p.Field, nil
+	}
+	if reason == nil {
+		reason = boilerplate.ErrMetaOpExcluded
 	}
 	return "", reason
 }
