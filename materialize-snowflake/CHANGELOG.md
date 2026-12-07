@@ -10,6 +10,14 @@
   rows published before a completed backfill instead of deleting them.
 - When using soft deletes, inferred deletes are no longer applied to bindings
   that exclude the `_meta/op` field.
+- The connector stores its state in a new layout, which it migrates to at the
+  first transaction after the upgrade. Do not pin a task to an older image
+  after it has run on this one, because the older image cannot read the new
+  layout:
+  - Bindings that use high-performance Snowpipe Streaming fail on the older
+    image and must be backfilled.
+  - The older image skips work that this one staged but had not yet applied.
+    If that happens, moving the task back to a newer image fails at startup.
 
 ## 2026-12-02
 
