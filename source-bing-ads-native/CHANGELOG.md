@@ -4,6 +4,10 @@
 
 ### Added
 - New `reports` option captures custom reports with the report type, aggregation and columns you choose.
+- A publication checks each new or changed custom report with Microsoft and reports the columns it rejects.
+
+### Fixed
+- A backfill that resumes after a long pause no longer requests days older than Microsoft keeps.
 
 ## 2026-12-03
 

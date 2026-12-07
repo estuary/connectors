@@ -1,5 +1,5 @@
 import functools
-from datetime import timedelta
+from datetime import datetime, timedelta
 from logging import Logger
 from typing import Any
 
@@ -10,6 +10,7 @@ from estuary_cdk.http import HTTPError, TokenSource
 
 from .api import (
     AccountAccessError,
+    AccountContext,
     AccountDirectory,
     snapshot_accounts,
     snapshot_ad_groups,
@@ -19,7 +20,13 @@ from .api import (
     token_exchange_scope,
 )
 from .builtin_reports import REPORTS
-from .custom_reports import custom_report_definitions
+from .custom_reports import (
+    backfill_errors,
+    build_custom_reports,
+    custom_report_definitions,
+    last_custom_reports,
+    reports_to_check,
+)
 from .errors import CredentialsRejected
 from .http import BingAdsHTTPMixin
 from .models import ConnectorState, EndpointConfig, OAUTH2_SPEC, ReportRow, utc_now
@@ -30,7 +37,10 @@ from .reports import (
     WEEK_START,
     backfill_report,
     day_cursor,
+    earliest_day,
     fetch_report,
+    period_start,
+    report_request_rejection,
 )
 
 ENTITY_INTERVAL = timedelta(hours=1)
@@ -64,9 +74,12 @@ def _configure_http(log: Logger, http: BingAdsHTTPMixin, config: EndpointConfig)
     )
 
 
-async def validate_credentials(log: Logger, http: BingAdsHTTPMixin, config: EndpointConfig):
+async def validate_credentials(
+    log: Logger, http: BingAdsHTTPMixin, config: EndpointConfig
+) -> list[AccountContext]:
     """Confirm the credentials authenticate and every account the capture
-    will read can be read with the headers the capture uses."""
+    will read can be read with the headers the capture uses. Returns those
+    accounts."""
     _configure_http(log, http, config)
 
     # The stored access token may have expired, and the CDK only rotates
@@ -86,7 +99,9 @@ async def validate_credentials(log: Logger, http: BingAdsHTTPMixin, config: Endp
         credentials.access_token_expires_at = utc_now() + timedelta(seconds=token.expires_in)
 
     try:
-        await AccountDirectory(http, config.advanced.is_sandbox, config.account_ids).accounts(log)
+        return await AccountDirectory(
+            http, config.advanced.is_sandbox, config.account_ids
+        ).accounts(log)
     except CredentialsRejected as err:
         raise ValidationError([str(err)])
     except AccountAccessError as err:
@@ -158,6 +173,32 @@ async def _reconcile_account_state(
         await task.checkpoint(ConnectorState(bindingStateV1={binding.stateKey: state}))
 
 
+def _warn_if_start_is_past_retention(
+    definition: ReportDefinition,
+    start_date: datetime,
+    binding: CaptureBinding[ResourceConfig],
+    state: ResourceState,
+    task: Task,
+) -> None:
+    """Say when a backfill will start later than the configured start date,
+    because Microsoft no longer keeps the days before. Says nothing once
+    every account's backfill is done."""
+    assert isinstance(state.backfill, dict)
+    if all(backfill is None for backfill in state.backfill.values()):
+        return
+
+    first_day = earliest_day(definition, start_date, utc_now().date())
+    if first_day > start_date.date():
+        task.log.warning(
+            "the start date is before Microsoft keeps this report, so the report starts later",
+            {
+                "binding": binding.stateKey,
+                "start_date": start_date.date().isoformat(),
+                "first_day": period_start(first_day, definition.aggregation).isoformat(),
+            },
+        )
+
+
 def report_resources(
     directory: AccountDirectory, http: BingAdsHTTPMixin, config: EndpointConfig
 ) -> list[common.Resource]:
@@ -179,6 +220,8 @@ def report_resources(
     ):
         contexts = await directory.accounts(task.log)
         await _reconcile_account_state([c.id for c in contexts], binding, state, task)
+
+        _warn_if_start_is_past_retention(definition, config.start_date, binding, state, task)
 
         common.open_binding(
             binding,
@@ -237,6 +280,54 @@ def report_resources(
         )
         for definition, row_model in ((d, d.row_model()) for d in definitions)
     ]
+
+
+async def validate_custom_reports(
+    log: Logger,
+    http: BingAdsHTTPMixin,
+    config: EndpointConfig,
+    contexts: list[AccountContext],
+    backfills: dict[str, int],
+    last_config: dict[str, Any] | None,
+    last_backfills: dict[str, int],
+) -> None:
+    """Confirm each custom report is well formed, that Microsoft accepts
+    each new or changed one, and that a report whose rows changed meaning is
+    backfilled. Raises one `ValidationError` with every problem.
+
+    `backfills` and `last_backfills` hold the backfill counter of each
+    enabled binding, by stream name, in this publication and the last one.
+
+    Only Microsoft knows which columns a report type has and which columns
+    it allows together. Each report to check is submitted one time, for
+    yesterday, against the first account. A check that fails for another
+    reason, such as a server error after the retries, fails validation, so
+    no report is published that Microsoft has not checked. Publishing again
+    checks it again."""
+    built, errors = build_custom_reports(config.reports)
+    reports = [report for report, _ in built]
+    definitions = {report.name: definition for report, definition in built}
+
+    last_reports = last_custom_reports(log, last_config)
+    errors += backfill_errors(reports, last_reports, backfills, last_backfills)
+
+    to_check = reports_to_check(reports, last_reports, backfills, last_backfills)
+    # Without an account there is nothing to request, now or in a capture.
+    if to_check and contexts:
+        yesterday = utc_now().date() - TICK
+        for report in to_check:
+            reason = await report_request_rejection(
+                log, http, contexts[0], definitions[report.name], yesterday
+            )
+            if reason is not None:
+                errors.append(f"Custom report {report.name}: {reason}.")
+        log.info(
+            "checked custom reports with Microsoft",
+            {"reports": [r.name for r in to_check], "account_id": contexts[0].id},
+        )
+
+    if errors:
+        raise ValidationError(errors)
 
 
 async def all_resources(
