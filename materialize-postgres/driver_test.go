@@ -88,7 +88,7 @@ func TestIntegration(t *testing.T) {
 		}
 		testutil.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			var ctx = context.Background()
-			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn)
+			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn, sql.RuntimeConfig{})
 			uri, err := cfg.ToURI(ctx)
 			require.NoError(t, err)
 
@@ -126,10 +126,7 @@ func TestIntegration(t *testing.T) {
 					if err := row.Scan(&id, &op); err != nil {
 						return "", err
 					}
-					if op != nil && *op == "d" {
-						return fmt.Sprint(id) + "d", nil
-					}
-					return fmt.Sprint(id), nil
+					return sql.InferredDeletesRow(id, op), nil
 				})
 				require.NoError(t, err)
 				require.Equal(t, want, got, table)

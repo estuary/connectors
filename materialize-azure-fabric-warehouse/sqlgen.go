@@ -154,9 +154,14 @@ type queryParams struct {
 	Bounds            []sql.MergeBound
 }
 
+// inferredDeletesParams renders the statement that removes the rows published
+// before Boundary: deleting them, or with soft deletes setting their _meta/op
+// to 'd'. Rows already marked 'd' are left alone, so they aren't rewritten or
+// counted again by later backfills.
 type inferredDeletesParams struct {
 	sql.Table
-	PublishedAtColumn string
+	PublishedAtColumn *sql.Column
+	OpColumn          *sql.Column
 	Boundary          string
 }
 
@@ -387,7 +392,11 @@ WITH (
 {{ end }}
 
 {{ define "inferredDeletesQuery" }}
-DELETE FROM {{ $.Identifier }} WHERE {{ $.PublishedAtColumn }} < {{ Literal $.Boundary }};
+{{- if $.OpColumn }}
+UPDATE {{ $.Identifier }} SET {{ $.OpColumn.Identifier }} = 'd' WHERE {{ $.PublishedAtColumn.Identifier }} < {{ Literal $.Boundary }} AND ({{ $.OpColumn.Identifier }} IS NULL OR {{ $.OpColumn.Identifier }} <> 'd');
+{{- else }}
+DELETE FROM {{ $.Identifier }} WHERE {{ $.PublishedAtColumn.Identifier }} < {{ Literal $.Boundary }};
+{{- end }}
 {{ end }}
 
 {{ define "updateFence" }}

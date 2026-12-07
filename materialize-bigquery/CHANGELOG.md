@@ -5,6 +5,15 @@
 ### Added
 - Support for materialization specs that list each source collection once and refer to it from each binding.
 
+## 2026-12-02
+
+### Added
+- Load and commit queries that run for at least five seconds are logged as
+  `query profile` lines with their job statistics, such as queue and
+  execution time, slot time, bytes billed and performance insights, the keys
+  and key bounds of the tables they read, and each table's size, partitioning
+  and clustering on its first slow query.
+
 ## 2026-11-30
 
 ### Changed

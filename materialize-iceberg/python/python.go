@@ -39,6 +39,29 @@ type MergeInput struct {
 }
 
 type StatusOutput struct {
-	Success bool   `json:"success"`
-	Error   string `json:"error"`
+	Success bool     `json:"success"`
+	Error   string   `json:"error"`
+	Stats   JobStats `json:"stats"`
+}
+
+// JobStats is what a load or merge job measured of its own work.
+type JobStats struct {
+	// QueryMs is how long a load's query ran, once Spark had started.
+	QueryMs int64 `json:"query_ms"`
+	// AppID is the ID of the Spark application that ran a merge, which its
+	// snapshots record as their summary's spark.app.id.
+	AppID    string         `json:"app_id"`
+	Bindings []BindingStats `json:"bindings"`
+}
+
+// BindingStats is what a merge job measured of one binding.
+type BindingStats struct {
+	Binding int `json:"binding"`
+	// StartedMs is when the binding's first query started, in Unix
+	// milliseconds.
+	StartedMs         int64 `json:"started_ms"`
+	MergeMs           int64 `json:"merge_ms"`
+	InferredDeletesMs int64 `json:"inferred_deletes_ms"`
+	// Retries counts the merges that lost to a concurrent commit.
+	Retries int `json:"retries"`
 }

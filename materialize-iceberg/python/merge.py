@@ -32,11 +32,12 @@ def _is_retryable(exc: Exception) -> bool:
     )
 
 
-def _run_with_retries(spark: SparkSession, bindingIdx: int, query: str, label: str) -> None:
+def _run_with_retries(spark: SparkSession, bindingIdx: int, query: str, label: str) -> int:
+    """Run the query, returning how many times it was retried."""
     for attempt in range(RETRY_ATTEMPTS + 1):
         try:
             spark.sql(query)
-            return
+            return attempt
         except Exception as e:
             if attempt == RETRY_ATTEMPTS or not _is_retryable(e):
                 raise RuntimeError(
@@ -51,11 +52,14 @@ def _run_with_retries(spark: SparkSession, bindingIdx: int, query: str, label: s
             time.sleep(RETRY_BASE_DELAY_SECONDS * 2**attempt)
 
 
-def run(spark: SparkSession, input: dict[str, Any]) -> None:
+def run(spark: SparkSession, input: dict[str, Any]) -> dict[str, Any]:
+    stats: list[dict[str, Any]] = []
     for binding in input["bindings"]:
         bindingIdx: int = binding["binding"]
         query: str = binding.get("query", "")
         inferred_deletes_query: str = binding.get("truncate_query", "")
+        binding_stats: dict[str, Any] = {"binding": bindingIdx}
+        stats.append(binding_stats)
 
         # A binding whose backfill just completed, but which has nothing
         # staged this transaction, has no merge to run: only the inferred
@@ -69,16 +73,26 @@ def run(spark: SparkSession, input: dict[str, Any]) -> None:
             df = spark.read.csv(**read_csv_opts(files, columns))
             with_variant_columns(df, columns).createTempView(f"merge_view_{bindingIdx}")
 
+            started = time.time()
+            binding_stats["started_ms"] = int(started * 1000)
             try:
-                _run_with_retries(spark, bindingIdx, query, "merge")
+                binding_stats["retries"] = _run_with_retries(
+                    spark, bindingIdx, query, "merge"
+                )
             finally:
                 spark.catalog.dropTempView(f"merge_view_{bindingIdx}")
+            binding_stats["merge_ms"] = int((time.time() - started) * 1000)
 
         # Inferred deletes run after the merge, in the same job, because a
         # store of an existing row is a MERGE that would match nothing if its
         # old row were already deleted.
         if inferred_deletes_query:
+            started = time.time()
+            binding_stats.setdefault("started_ms", int(started * 1000))
             _run_with_retries(spark, bindingIdx, inferred_deletes_query, "inferred deletes")
+            binding_stats["inferred_deletes_ms"] = int((time.time() - started) * 1000)
+
+    return {"stats": {"app_id": spark.sparkContext.applicationId, "bindings": stats}}
 
 
 if __name__ == "__main__":

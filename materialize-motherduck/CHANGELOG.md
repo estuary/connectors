@@ -1,11 +1,28 @@
 # materialize-motherduck
 
-## 2026-12-07
+## 2026-12-04
+
+### Changed
+- Query profiles log a query's wait for resources as `queuedMs`, like other
+  materializations, and no longer ask for the query ID of a failed statement.
+
+## 2026-12-03
 
 ### Added
 - Support for materialization specs that list each source collection once and refer to it from each binding.
 
+### Changed
+- When using soft deletes, inferred deletes now set `_meta/op` to `d` on the
+  rows published before a completed backfill instead of deleting them.
+
 ## 2026-12-02
+
+### Added
+- Load and commit queries that run for at least five seconds are logged as
+  `query profile` lines with their MotherDuck query ID, their query history
+  metrics where the token may view them, the keys and key bounds of the
+  tables they read, and each table's estimated rows and DuckLake files on its
+  first slow query.
 
 ### Fixed
 - Tasks no longer fail on a `format: time` value that ends in a lowercase `z`.

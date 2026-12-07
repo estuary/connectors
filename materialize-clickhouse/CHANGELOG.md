@@ -5,7 +5,24 @@
 ### Added
 - Support for materialization specs that list each source collection once and refer to it from each binding.
 
+## 2026-12-04
+
+### Changed
+- Query profiles read only the local query log after three failed reads in a
+  row of every replica's log, and log a warning when they switch.
+
+### Fixed
+- A load query that fails is no longer profiled as one that ran and returned
+  no documents.
+
 ## 2026-12-02
+
+### Added
+- Load, store and commit queries that run for at least five seconds are
+  logged as `query profile` lines with their `system.query_log` metrics, such
+  as rows and bytes read, memory, parts and marks read and CPU and IO wait,
+  and each table's engine, keys, size, parts and pending mutations on its
+  first slow query.
 
 ### Fixed
 - Materializing into a table with a single key field no longer fails on ClickHouse 26.5 and later.

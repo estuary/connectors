@@ -133,6 +133,12 @@ func NewQueryProfiler(history QueryHistory, interval time.Duration, reportIDs Qu
 	return p
 }
 
+// SetMinDuration sets how long a query must run to be profiled. It must be
+// called before any query is traced.
+func (p *QueryProfiler) SetMinDuration(d time.Duration) {
+	p.minDuration = d
+}
+
 // Stop ends the profiler, logging the queries still awaiting their history
 // without it.
 func (p *QueryProfiler) Stop() {

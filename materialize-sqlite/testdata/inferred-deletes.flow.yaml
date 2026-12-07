@@ -3,7 +3,11 @@ collections:
     schema:
       properties:
         id: {type: integer}
-        _meta: {type: object}
+        _meta:
+          type: object
+          properties:
+            op: {type: string}
+          required: [op]
       required: [id, _meta]
       type: object
     key: [/id]
@@ -27,3 +31,9 @@ materializations:
       fields:
         recommended: true
         exclude: [flow_published_at]
+    - resource:
+        table: inferred_deletes_no_op
+      source: tests/inferred-deletes
+      fields:
+        recommended: true
+        exclude: [_meta/op]

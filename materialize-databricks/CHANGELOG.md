@@ -5,6 +5,11 @@
 ### Added
 - Support for materialization specs that list each source collection once and refer to it from each binding.
 
+### Fixed
+- A task no longer fails to start with `parsing state entry` when its state
+  holds an entry left by a binding that was since removed, moved to another
+  table or backfilled.
+
 ## 2026-11-30
 
 ### Changed

@@ -1,9 +1,10 @@
 import asyncio
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from logging import DEBUG, Logger
+from logging import DEBUG, INFO, Logger
 from typing import Any, AsyncGenerator, Literal
 
+import aiohttp
 from pydantic import create_model
 
 from estuary_cdk.capture.common import LogCursor, PageCursor
@@ -34,10 +35,27 @@ MAX_CONCURRENT_REPORT_JOBS = 10
 _report_jobs = asyncio.Semaphore(MAX_CONCURRENT_REPORT_JOBS)
 
 # Microsoft suggests polling every few minutes and giving up after an hour.
-# Waits stay short so a stopping task isn't held up.
+# Small reports finish in seconds, so the wait starts short and doubles up
+# to a minute, which also keeps a stopping task from being held up long.
 # https://learn.microsoft.com/en-us/advertising/guides/request-download-report?view=bingads-13
-POLL_INTERVAL = timedelta(seconds=15)
+FIRST_POLL_INTERVAL = timedelta(seconds=1)
+MAX_POLL_INTERVAL = timedelta(minutes=1)
 MAX_POLL_WAIT = timedelta(hours=1)
+# A large report might take longer to download than aiohttp's default
+# 5-minute total, and a download that fails is submitted again on restart,
+# so it could fail the same way forever. No download that slow has been
+# seen; the hour is a guess that matches MAX_POLL_WAIT. The total also runs
+# while rows wait to be emitted, since the body is read as they are. It is
+# raised for downloads only, and the read timeout is what catches a
+# download that stalls midway.
+DOWNLOAD_TIMEOUT = aiohttp.ClientTimeout(total=60 * 60, sock_connect=30, sock_read=5 * 60)
+# A download slower than this is logged at info, so the task logs show how
+# close real downloads come to DOWNLOAD_TIMEOUT before it is ever lowered.
+SLOW_DOWNLOAD = timedelta(minutes=1)
+
+# How often a job that is still pending is logged, so a slow report shows
+# up in the task logs before it hits MAX_POLL_WAIT.
+PENDING_LOG_INTERVAL = timedelta(minutes=5)
 
 # Days requested per backfill job, so a long history checkpoints often.
 BACKFILL_WINDOW_DAYS = 30
@@ -177,8 +195,8 @@ def _report_request(
 
 
 async def _submit(
-    http: HTTPSession,
     log: Logger,
+    http: HTTPSession,
     context: AccountContext,
     request: dict[str, Any],
 ) -> str:
@@ -196,8 +214,8 @@ async def _submit(
 
 
 async def _poll(
-    http: HTTPSession,
     log: Logger,
+    http: HTTPSession,
     context: AccountContext,
     request_id: str,
 ) -> ReportRequestStatus:
@@ -215,8 +233,8 @@ async def _poll(
 
 
 async def fetch_report_rows(
-    http: HTTPSession,
     log: Logger,
+    http: HTTPSession,
     context: AccountContext,
     definition: ReportDefinition,
     row_model: type[ReportRow],
@@ -230,30 +248,42 @@ async def fetch_report_rows(
     """
     request = _report_request(definition, context.id, first_day, last_day)
     job = f"{definition.name} for account {context.id} ({first_day} to {last_day})"
+    fields: dict[str, Any] = {
+        "report": definition.name,
+        "account_id": context.id,
+        "first_day": str(first_day),
+        "last_day": str(last_day),
+    }
 
     async with _report_jobs:
         try:
-            request_id = await _submit(http, log, context, request)
+            request_id = await _submit(log, http, context, request)
+            # Microsoft support asks for the request ID to trace a job.
+            fields["report_request_id"] = request_id
+            job = f"{job}, request {request_id},"
+            log.debug("report submitted", fields)
 
-            deadline = datetime.now(tz=UTC) + MAX_POLL_WAIT
+            started = datetime.now(tz=UTC)
+            deadline = started + MAX_POLL_WAIT
+            next_pending_log = started + PENDING_LOG_INTERVAL
+            poll_interval = FIRST_POLL_INTERVAL
             while True:
-                status = await _poll(http, log, context, request_id)
+                status = await _poll(log, http, context, request_id)
                 if status.Status != "Pending":
                     break
-                if datetime.now(tz=UTC) >= deadline:
+                now = datetime.now(tz=UTC)
+                if now >= deadline:
                     raise RuntimeError(f"{job} was still pending after {MAX_POLL_WAIT}.")
-                await asyncio.sleep(POLL_INTERVAL.total_seconds())
+                if now >= next_pending_log:
+                    log.info("report still pending", fields | {"waited": str(now - started)})
+                    next_pending_log = now + PENDING_LOG_INTERVAL
+                await asyncio.sleep(poll_interval.total_seconds())
+                poll_interval = min(poll_interval * 2, MAX_POLL_INTERVAL)
         except HTTPError as err:
             # Every report shares one submit URL, so the error alone doesn't
             # say which job failed.
             fault = fault_of(err)
-            log.error("report failed", {
-                "report": definition.name,
-                "account_id": context.id,
-                "first_day": str(first_day),
-                "last_day": str(last_day),
-                "detail": fault.describe() if fault else err.message,
-            })
+            log.error("report failed", fields | {"detail": fault.describe() if fault else err.message})
             raise
 
         if status.Status != "Success":
@@ -261,13 +291,28 @@ async def fetch_report_rows(
 
         # Success without a URL means the report has no rows.
         if status.ReportDownloadUrl is None:
-            log.debug("report has no data", {"report": definition.name, "account_id": context.id})
+            log.debug("report has no data", fields)
             return
 
-        # The download URL lasts about five minutes after the poll that
-        # returned it, and it's signed, so it's fetched straight away and
-        # without the access token.
-        _, body = await http.request_stream(log, status.ReportDownloadUrl, with_token=False)
+        # The URL is signed, so it carries its own access and is fetched
+        # without the access token. Fetching it over plain HTTP would expose
+        # that signature.
+        if not status.ReportDownloadUrl.startswith("https://"):
+            raise RuntimeError(f"{job} has a download URL that isn't HTTPS.")
+
+        # The URL lasts about five minutes after the poll that returned it,
+        # so it's fetched straight away.
+        download_started = datetime.now(tz=UTC)
+        try:
+            _, body = await http.request_stream(
+                log, status.ReportDownloadUrl, with_token=False, timeout=DOWNLOAD_TIMEOUT
+            )
+        except HTTPError as err:
+            # The CDK's message includes the URL, and with it the signature.
+            # Status and body are enough to say what went wrong.
+            raise HTTPError(
+                f"Downloading {job} failed with HTTP status {err.code}.", err.code, err.body
+            ) from None
 
         async def unzipped() -> AsyncGenerator[bytes, None]:
             async for chunk in UnzipStream(body()):
@@ -278,20 +323,26 @@ async def fetch_report_rows(
         seen_keys: set[tuple[Any, ...]] | None = set() if log.isEnabledFor(DEBUG) else None
         key_fields = [k.lstrip("/") for k in definition.key()]
 
+        rows = 0
         async for row in IncrementalCSVProcessor(
             unzipped(), row_model, CSVConfig(encoding="utf-8-sig")
         ):
+            rows += 1
             if seen_keys is not None:
                 key = tuple(getattr(row, f) for f in key_fields)
                 if key in seen_keys:
                     # Two rows sharing a key means the key is coarser than
                     # the report's real grain, and one row overwrites the other.
-                    log.debug(
-                        "duplicate report key",
-                        {"report": definition.name, "account_id": context.id, "key": key},
-                    )
+                    log.debug("duplicate report key", fields | {"key": key})
                 seen_keys.add(key)
             yield row
+
+        took = datetime.now(tz=UTC) - download_started
+        log.log(
+            INFO if took >= SLOW_DOWNLOAD else DEBUG,
+            "report downloaded",
+            fields | {"rows": rows, "took": str(took)},
+        )
 
 
 def earliest_day(definition: ReportDefinition, start_date: datetime, today: date) -> date:
@@ -367,7 +418,7 @@ async def fetch_report(
     last_cursor = log_cursor
     for window_start, window_end in _windows(first_day, today, INCREMENTAL_WINDOW_DAYS):
         async for row in fetch_report_rows(
-            http, log, context, definition, row_model, window_start, window_end
+            log, http, context, definition, row_model, window_start, window_end
         ):
             yield row
 
@@ -392,7 +443,8 @@ async def backfill_report(
     page: PageCursor,
     cutoff: LogCursor,
 ) -> AsyncGenerator[ReportRow | PageCursor, None]:
-    """Fetch every report day from the start date through the cutoff day.
+    """Fetch one window of up to BACKFILL_WINDOW_DAYS report days, starting
+    at the page cursor (or the start date) and ending by the cutoff's day.
 
             page (or start_date)    window end         cutoff
     ───────────────────┼────────────────────┼─────────────┼──▶ 1d ticks
@@ -400,31 +452,34 @@ async def backfill_report(
     RangeStart ────────[════════════════════╪═════════════╪══▶
     RangeEnd ══════════╪════════════════════]             │
     emitted ───────────[════════════════════]             │
-                       │                    │             └─ the last
-                       │                    │                backfilled day;
-                       │                    │                incremental owns
-                       │                    │                the days after it
-                       │                    └─ the next page starts the
-                       │                       day after
+                       │                    │             └─ backfill's last
+                       │                    │                day
+                       │                    └─ the next call's page cursor is
+                       │                       the day after
                        └─ start_date is clamped to Microsoft's retention
 
-    The page cursor is the ISO date of the next window's first day, so a
-    resumed backfill restarts at a window boundary.
+    Both range ends are inclusive whole days. The incremental task owns the
+    days after the cutoff's day. A window that ends before the cutoff's day
+    yields the next window's first day as an ISO date and returns, so a
+    resumed backfill starts at a window boundary. The last window returns
+    without a cursor, which ends the backfill.
     """
     assert isinstance(cutoff, datetime)
 
     cutoff_day = cutoff.date()
-    first_day = (
+    window_start = (
         date.fromisoformat(page)
         if isinstance(page, str)
         else earliest_day(definition, start_date, cutoff_day)
     )
+    if window_start > cutoff_day:
+        return
+    window_end = min(window_start + (BACKFILL_WINDOW_DAYS - 1) * TICK, cutoff_day)
 
-    for window_start, window_end in _windows(first_day, cutoff_day, BACKFILL_WINDOW_DAYS):
-        async for row in fetch_report_rows(
-            http, log, context, definition, row_model, window_start, window_end
-        ):
-            yield row
+    async for row in fetch_report_rows(
+        log, http, context, definition, row_model, window_start, window_end
+    ):
+        yield row
 
-        if window_end < cutoff_day:
-            yield (window_end + TICK).isoformat()
+    if window_end < cutoff_day:
+        yield (window_end + TICK).isoformat()
