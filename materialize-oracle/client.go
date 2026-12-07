@@ -30,10 +30,12 @@ const (
 	nativeMajorVersion = 23
 )
 
+// queryMajorVersion returns the database's release. Releases before 18c have
+// the version column, but not version_full.
 func queryMajorVersion(ctx context.Context, db *stdsql.DB) (string, int, error) {
 	var version string
 	if err := db.QueryRowContext(ctx,
-		"SELECT version_full FROM SYS.PRODUCT_COMPONENT_VERSION",
+		"SELECT version FROM SYS.PRODUCT_COMPONENT_VERSION",
 	).Scan(&version); err != nil {
 		return "", 0, fmt.Errorf("querying the database version: %w", err)
 	}
