@@ -222,16 +222,32 @@ func (d *transactor) absorbState(doc json.RawMessage, skipOwnRange bool) error {
 		for rangeKey, itemRaw := range bucket {
 			if skipOwnRange && rangeKey == d.rangeKey {
 				continue
-			} else if item, err := parseStateItem(itemRaw); err != nil {
-				return fmt.Errorf("parsing state entry %q of %q: %w", rangeKey, stateKey, err)
-			} else {
-				d.state.add(stateKey, rangeKey, item)
 			}
+			var item, err = parseStateItem(itemRaw)
+			if err == nil {
+				d.state.add(stateKey, rangeKey, item)
+				continue
+			}
+
+			// An earlier format keyed entries by range first.
+			var owner = stateKey
+			if rangeKeyRe.MatchString(stateKey) {
+				owner = rangeKey
+			}
+			if slices.ContainsFunc(d.bindings, func(b *binding) bool { return b.target.StateKey == owner }) {
+				return fmt.Errorf("parsing state entry %q of %q: %w", rangeKey, stateKey, err)
+			}
+
+			// Entries of a state key without a binding are never applied, so
+			// those of earlier formats were left in the state.
+			log.WithFields(log.Fields{"stateKey": stateKey, "entry": rangeKey}).Debug("skipping unreadable state entry of a state key without an active binding")
 		}
 	}
 
 	return nil
 }
+
+var rangeKeyRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{8}$`)
 
 // mergePeerStatePatches folds the aggregated StartedCommit state patches of
 // all task shards into the primary's bookkeeping, so that Acknowledge
