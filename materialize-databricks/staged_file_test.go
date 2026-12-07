@@ -144,4 +144,9 @@ func TestStagingStatementsQuoteNames(t *testing.T) {
 		}, recording.executed)
 	})
 
+	t.Run("merge of root-level files", func(t *testing.T) {
+		query, err := RenderTableWithStaged(renderableTable(), nil, pathsWithRoot(root, []string{"old.json.gz"}), "", testTemplates.mergeInto, nil)
+		require.NoError(t, err)
+		require.Contains(t, query, "FROM json.`/Volumes/o'cat/sch``ema/flow_staging/flow_temp_tables/old.json.gz`")
+	})
 }

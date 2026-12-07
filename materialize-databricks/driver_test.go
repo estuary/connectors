@@ -5,13 +5,9 @@ import (
 	stdsql "database/sql"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"testing"
 	"time"
-
-	"github.com/databricks/databricks-sql-go/driverctx"
 
 	m "github.com/estuary/connectors/go/materialize"
 	testutil "github.com/estuary/connectors/materialize-boilerplate/testutil"
@@ -102,17 +98,16 @@ func TestIntegration(t *testing.T) {
 			res := makeResourceFn(tableName, false).WithDefaults(cfg)
 
 			seedPending := func(t *testing.T, appliedSpec *pf.MaterializationSpec) json.RawMessage {
-				// A staged transaction is a directory of files in the staging
-				// volume, named by an entry persisted in the connector state
-				// under the binding's state key and the staging shard's key
-				// range.
-				var b = appliedSpec.Bindings[0]
-				var dir = "applydrain-" + uuid.NewString()
-				stageDrainSeed(t, cfg, b, dir)
-
+				// A staged transaction is a set of queries persisted in the
+				// connector state under the binding's state key and the
+				// staging shard's key range.
+				query := sql.DrainSeedInsertQuery(t, NewDriver(), cfg, appliedSpec, "'{}'")
 				state, err := json.Marshal(map[string]any{
-					b.StateKey: map[string]any{
-						"00000000-ffffffff": map[string]any{"Directory": dir},
+					appliedSpec.Bindings[0].StateKey: map[string]any{
+						"00000000-ffffffff": map[string]any{
+							"Queries":  []string{query},
+							"ToDelete": []string{},
+						},
 					},
 				})
 				require.NoError(t, err)
@@ -132,58 +127,4 @@ func TestIntegration(t *testing.T) {
 	t.Run("key-change-migrate", func(t *testing.T) {
 		sql.RunKeyChangeMigrationTest(t, NewDriver(), "testdata/key-change.flow.yaml", makeResourceFn, sanitizers)
 	})
-}
-
-// stageDrainSeed uploads a staged file holding one row of the testutil drain
-// fixture's binding to dir in the binding's staging volume.
-func stageDrainSeed(t *testing.T, cfg config, b *pf.MaterializationSpec_Binding, dir string) {
-	t.Helper()
-	var ctx = context.Background()
-
-	var values = map[string]any{
-		"key":                  "k1",
-		"flow_published_at":    time.Now().UTC().Format(time.RFC3339),
-		"_meta/flow_truncated": false,
-		"optionalBoolean":      true,
-		"requiredBoolean":      true,
-		"optionalInteger":      2,
-		"requiredInteger":      1,
-		"optionalString":       "opt",
-		"requiredString":       "req",
-		"optionalObject":       "{}",
-		"requiredObject":       "{}",
-		"second_root":          "{}",
-		"flow_document":        "{}",
-	}
-	var fields = append(append([]string{}, b.FieldSelection.Keys...), b.FieldSelection.Values...)
-	if b.FieldSelection.Document != "" {
-		fields = append(fields, b.FieldSelection.Document)
-	}
-	var row = map[string]any{"_flow_delete": false}
-	for _, f := range fields {
-		var v, ok = values[f]
-		require.True(t, ok, "no seed value for selected field %q", f)
-		row[translateFlowField(f)] = v
-	}
-	rowJSON, err := json.Marshal(row)
-	require.NoError(t, err)
-
-	var local = t.TempDir()
-	var file = filepath.Join(local, "seed.json")
-	require.NoError(t, os.WriteFile(file, rowJSON, 0o600))
-
-	uri, err := cfg.ToURI("apply-drain-seed")
-	require.NoError(t, err)
-	db, err := stdsql.Open("databricks", uri)
-	require.NoError(t, err)
-	defer db.Close()
-
-	var schema = b.ResourcePath[0]
-	_, err = db.ExecContext(ctx, fmt.Sprintf("CREATE VOLUME IF NOT EXISTS `%s`.`%s`.`%s`", cfg.CatalogName, schema, volumeName))
-	require.NoError(t, err)
-
-	var remote = fmt.Sprintf("/Volumes/%s/%s/%s/flow_temp_tables/%s/seed.json", cfg.CatalogName, schema, volumeName, dir)
-	_, err = db.ExecContext(driverctx.NewContextWithStagingInfo(ctx, []string{local}),
-		fmt.Sprintf("PUT %s INTO %s OVERWRITE", quoteLiteral(file), quoteLiteral(remote)))
-	require.NoError(t, err)
 }
