@@ -203,6 +203,24 @@ func TestUnmarshalState(t *testing.T) {
 		require.Error(t, d.UnmarshalState(json.RawMessage(`{"a_table.v1": {"00000000-ffffffff": {"Unknown": 1}}}`)))
 	})
 
+	t.Run("unreadable entries of a state key without a binding are skipped", func(t *testing.T) {
+		var d = testTransactor(fullRangeKey, "a_table.v1")
+		require.NoError(t, d.UnmarshalState(json.RawMessage(`{
+			"a_table.v1": {"00000000-ffffffff": {"Directory": "Q"}},
+			"gone": {"Queries": ["COPY INTO t"], "ToDelete": ["f"], "00000000-ffffffff": {"Directory": "G"}},
+			"00000000-ffffffff": {"gone": {"Directory": "R", "StagedFiles": ["f"]}}
+		}`)))
+		require.Equal(t, "Q", d.state["a_table.v1"][fullRangeKey].Directory)
+		require.Equal(t, bindingState{fullRangeKey: item("G")}, d.state["gone"])
+		require.NotContains(t, d.state, fullRangeKey)
+	})
+
+	t.Run("unreadable entries of a binding error", func(t *testing.T) {
+		var d = testTransactor(fullRangeKey, "a_table.v1")
+		require.Error(t, d.UnmarshalState(json.RawMessage(`{"a_table.v1": {"Queries": ["COPY INTO t"]}}`)))
+		require.Error(t, d.UnmarshalState(json.RawMessage(`{"00000000-ffffffff": {"a_table.v1": {"StagedFiles": ["f"]}}}`)))
+	})
+
 	t.Run("non-object entries error", func(t *testing.T) {
 		var d = testTransactor(fullRangeKey, "a_table.v1")
 		require.Error(t, d.UnmarshalState(json.RawMessage(`{"a_table.v1": 1}`)))
