@@ -203,7 +203,7 @@ func TestUnmarshalState(t *testing.T) {
 		require.Error(t, d.UnmarshalState(json.RawMessage(`{"a_table.v1": {"00000000-ffffffff": {"Unknown": 1}}}`)))
 	})
 
-	t.Run("unreadable entries of a state key without a binding are skipped", func(t *testing.T) {
+	t.Run("unreadable entries of a state key without a binding are skipped and cleared", func(t *testing.T) {
 		var d = testTransactor(fullRangeKey, "a_table.v1")
 		require.NoError(t, d.UnmarshalState(json.RawMessage(`{
 			"a_table.v1": {"00000000-ffffffff": {"Directory": "Q"}},
@@ -213,6 +213,21 @@ func TestUnmarshalState(t *testing.T) {
 		require.Equal(t, "Q", d.state["a_table.v1"][fullRangeKey].Directory)
 		require.Equal(t, bindingState{fullRangeKey: item("G")}, d.state["gone"])
 		require.NotContains(t, d.state, fullRangeKey)
+
+		// The readable entry of "gone" stays pending.
+		state, err := d.acknowledgeApply(context.Background(), recordingDB(t, nil), allKeys)
+		require.NoError(t, err)
+		require.Equal(t, []string{"Q"}, executedDirs())
+		require.JSONEq(t, `{
+			"a_table.v1": {"00000000-ffffffff": null},
+			"gone": {"Queries": null, "ToDelete": null},
+			"00000000-ffffffff": {"gone": null}
+		}`, string(state.UpdatedJson))
+		require.Equal(t, bindingState{fullRangeKey: item("G")}, d.state["gone"])
+
+		state, err = d.acknowledgeApply(context.Background(), recordingDB(t, nil), allKeys)
+		require.NoError(t, err)
+		require.Nil(t, state)
 	})
 
 	t.Run("unreadable entries of a binding error", func(t *testing.T) {

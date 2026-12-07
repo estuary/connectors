@@ -159,10 +159,13 @@ type transactor struct {
 	runtimeCheckpoint m.RuntimeCheckpoint
 	cfg               config
 	// Every shard's pending entries; non-primary shards hold only their own.
-	state               connectorState
-	stateRecovery       bool // is the state recovered from a prior session?
-	primary             bool // does this shard's range begin at key 0?
-	rangeKey            string
+	state         connectorState
+	stateRecovery bool // is the state recovered from a prior session?
+	primary       bool // does this shard's range begin at key 0?
+	rangeKey      string
+	// unreadable are the entries skipped by absorbState, by state key, which
+	// the next Acknowledge clears.
+	unreadable          map[string][]string
 	wsClient            *databricks.WorkspaceClient
 	files               files.FilesInterface
 	localStagingPath    string
@@ -239,8 +242,14 @@ func (d *transactor) absorbState(doc json.RawMessage, skipOwnRange bool) error {
 			}
 
 			// Entries of a state key without a binding are never applied, so
-			// those of earlier formats were left in the state.
-			log.WithFields(log.Fields{"stateKey": stateKey, "entry": rangeKey}).Debug("skipping unreadable state entry of a state key without an active binding")
+			// those of earlier formats were left in the state. The next
+			// Acknowledge clears them. The entries of an inactive binding
+			// that this version reads are kept, as any other.
+			log.WithFields(log.Fields{"stateKey": stateKey, "entry": rangeKey}).Info("clearing unreadable state entry of a state key without an active binding")
+			if d.unreadable == nil {
+				d.unreadable = make(map[string][]string)
+			}
+			d.unreadable[stateKey] = append(d.unreadable[stateKey], rangeKey)
 		}
 	}
 
@@ -1189,6 +1198,16 @@ func (d *transactor) acknowledgeApply(ctx context.Context, db *stdsql.DB, should
 		}
 		delete(d.state, sk)
 	}
+
+	for sk, entries := range d.unreadable {
+		if clear[sk] == nil {
+			clear[sk] = make(map[string]any)
+		}
+		for _, entry := range entries {
+			clear[sk][entry] = nil
+		}
+	}
+	d.unreadable = nil
 
 	d.stateRecovery = false
 
