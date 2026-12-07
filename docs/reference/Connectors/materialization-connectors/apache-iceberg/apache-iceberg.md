@@ -15,6 +15,7 @@ This connector and its variants support the following features:
 
 | Feature | Availability | Notes |
 | --- | --- | --- |
+| Merge updates | ✅ | For delta updates, see the [Iceberg delta updates connector](../amazon-s3-iceberg.md) |
 | REST or Glue catalogs | ✅ |  |
 | [Sync schedules](/reference/materialization-sync-schedule) | ✅ | Configurable intervals for data materialization |
 | [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Supports AWS PrivateLink |

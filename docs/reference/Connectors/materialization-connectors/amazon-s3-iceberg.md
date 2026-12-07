@@ -22,6 +22,7 @@ This connector supports the following features:
 
 | Feature | Availability | Notes |
 | --- | --- | --- |
+| Delta updates | ✅ | For merge updates, see the [Iceberg merge connector](./apache-iceberg/apache-iceberg.md) |
 | REST or Glue catalogs | ✅ |  |
 | IAM authentication | ✅ | AWS IAM authentication option |
 | [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Supports AWS PrivateLink |
