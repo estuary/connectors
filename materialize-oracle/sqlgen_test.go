@@ -14,7 +14,7 @@ import (
 )
 
 var testDialect = newOracleDialect("FLOW", 4000, nativeMajorVersion)
-var testTemplates = renderTemplates(testDialect, defaultTempTablePrefix)
+var testTemplates = renderTemplates(testDialect, defaultTempTablePrefix, nativeMajorVersion)
 
 func TestSQLGeneration(t *testing.T) {
 	cupaloy.SnapshotT(t, sqlGeneration(t, nativeMajorVersion))
@@ -28,14 +28,14 @@ func TestSQLGeneration19c(t *testing.T) {
 
 func sqlGeneration(t *testing.T, majorVersion int) string {
 	var testDialect = newOracleDialect("FLOW", 4000, majorVersion)
-	var testTemplates = renderTemplates(testDialect, defaultTempTablePrefix)
+	var testTemplates = renderTemplates(testDialect, defaultTempTablePrefix, majorVersion)
 	snap, _ := sql.RunSqlGenTests(
 		t,
 		testDialect,
 		func(table string) []string { return []string{table} },
 		sql.TestTemplates{
 			TableTemplates: []*template.Template{
-				createTableTemplate(testDialect, majorVersion),
+				testTemplates.createTargetTable,
 				testTemplates.createLoadTable,
 				testTemplates.loadInsert,
 				testTemplates.loadQuery,

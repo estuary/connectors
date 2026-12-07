@@ -52,8 +52,10 @@ type client struct {
 
 var _ sql.Client = (*client)(nil)
 
-func newClient(ctx context.Context, materializationName string, ep *sql.Endpoint[config]) (sql.Client, error) {
-	return &client{db: ep.Config.openDB(), ep: ep, templates: renderTemplates(ep.Dialect, defaultTempTablePrefix)}, nil
+func prepareNewClient(majorVersion int) func(context.Context, string, *sql.Endpoint[config]) (sql.Client, error) {
+	return func(_ context.Context, _ string, ep *sql.Endpoint[config]) (sql.Client, error) {
+		return &client{db: ep.Config.openDB(), ep: ep, templates: renderTemplates(ep.Dialect, defaultTempTablePrefix, majorVersion)}, nil
+	}
 }
 
 func preReqs(ctx context.Context, cfg config, _ map[string]bool) *cerrors.PrereqErr {

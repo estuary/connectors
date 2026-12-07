@@ -321,6 +321,7 @@ func loadTableName(dialect sql.Dialect, prefix string, binding int) string {
 }
 
 type templates struct {
+	createTargetTable *template.Template
 	alterTableColumns *template.Template
 	createLoadTable   *template.Template
 	loadInsert        *template.Template
@@ -331,14 +332,19 @@ type templates struct {
 	updateFence       *template.Template
 }
 
-// createTableTemplate renders a table's CREATE TABLE. Without IF NOT EXISTS,
-// client.CreateTable ignores the error of an existing table.
-func createTableTemplate(dialect sql.Dialect, majorVersion int) *template.Template {
-	var create = "CREATE TABLE"
+// renderTemplates renders the connector's SQL for a database of major version
+// majorVersion. Only the Load templates use tempTablePrefix.
+func renderTemplates(dialect sql.Dialect, tempTablePrefix string, majorVersion int) templates {
+	// Without IF NOT EXISTS, client.CreateTable ignores the error of an
+	// existing table.
+	var createTable = "CREATE TABLE"
 	if majorVersion >= nativeMajorVersion {
-		create += " IF NOT EXISTS"
+		createTable = "CREATE TABLE IF NOT EXISTS"
 	}
-	return sql.MustParseTemplate(dialect, "createTargetTable", create+` {{$.Identifier}} (
+
+	var tplAll = sql.MustParseTemplate(dialect, "root", `
+{{ define "createTargetTable" -}}
+{{ CreateTable }} {{$.Identifier}} (
 	{{- range $ind, $col := $.Columns }}
 	{{- if $ind }},{{ end }}
 	{{$col.Identifier}} {{$col.DDL}}
@@ -351,13 +357,9 @@ func createTableTemplate(dialect sql.Dialect, majorVersion int) *template.Templa
 	{{- end -}}
 	)
 	{{- end }}
-)`)
-}
+)
+{{- end }}
 
-// renderTemplates renders the connector's SQL. Only the Load templates use
-// tempTablePrefix.
-func renderTemplates(dialect sql.Dialect, tempTablePrefix string) templates {
-	var tplAll = sql.MustParseTemplate(dialect, "root", `
 -- Adds columns and drops NOT NULL constraints in one statement.
 
 {{ define "alterTableColumns" }}
@@ -466,11 +468,13 @@ UPDATE {{ Identifier $.TablePath }}
 	AND   {{ ColumnIdentifier "fence" }} = {{ $.Fence }}
 {{ end }}
 `, template.FuncMap{
-		"Bind":      bindExpr,
-		"LoadTable": func(binding int) string { return loadTableName(dialect, tempTablePrefix, binding) },
+		"Bind":        bindExpr,
+		"CreateTable": func() string { return createTable },
+		"LoadTable":   func(binding int) string { return loadTableName(dialect, tempTablePrefix, binding) },
 	})
 
 	return templates{
+		createTargetTable: tplAll.Lookup("createTargetTable"),
 		alterTableColumns: tplAll.Lookup("alterTableColumns"),
 		createLoadTable:   tplAll.Lookup("createLoadTable"),
 		loadInsert:        tplAll.Lookup("loadInsert"),
