@@ -75,6 +75,104 @@
           "title": "OAuth",
           "type": "object",
           "x-oauth2-provider": "microsoft"
+        },
+        "CustomReport": {
+          "description": "A report with the report type, aggregation and columns you choose.",
+          "properties": {
+            "name": {
+              "description": "Lowercase letters, digits and underscores, starting with a letter. The report is captured into a collection named custom_report_ followed by this name.",
+              "order": 0,
+              "pattern": "^[a-z][a-z0-9_]*$",
+              "title": "Report Name",
+              "type": "string"
+            },
+            "report_type": {
+              "$ref": "#/$defs/ReportType",
+              "description": "The Microsoft Advertising report to request. The name is the report request type without the ReportRequest suffix.",
+              "order": 1,
+              "title": "Report Type"
+            },
+            "aggregation": {
+              "$ref": "#/$defs/ReportAggregation",
+              "default": "Daily",
+              "description": "The time period that each row covers. Weekly rows start on Sunday. If you change the aggregation, reset the collection and backfill the binding.",
+              "order": 2,
+              "title": "Aggregation"
+            },
+            "columns": {
+              "description": "The report columns to request, as Microsoft names them, such as CampaignId or Clicks. TimePeriod is always requested. The attribute columns become part of the collection key. A name or status is not part of the key. The ID column of what it describes is added to the report and used in its place, where the report type has one (CampaignId for CampaignName). If you change the attribute columns, the key changes, so you must reset the collection and backfill the binding.",
+              "items": {
+                "pattern": "^[A-Za-z][A-Za-z0-9]*$",
+                "type": "string"
+              },
+              "minItems": 1,
+              "order": 3,
+              "title": "Columns",
+              "type": "array"
+            }
+          },
+          "required": [
+            "name",
+            "report_type",
+            "columns"
+          ],
+          "title": "Custom Report",
+          "type": "object"
+        },
+        "ReportAggregation": {
+          "enum": [
+            "Hourly",
+            "Daily",
+            "Weekly",
+            "WeeklyStartingMonday",
+            "Monthly"
+          ],
+          "title": "ReportAggregation",
+          "type": "string"
+        },
+        "ReportType": {
+          "enum": [
+            "AccountPerformance",
+            "AdDynamicTextPerformance",
+            "AdExtensionByAd",
+            "AdExtensionByKeyword",
+            "AdExtensionDetail",
+            "AdGroupPerformance",
+            "AdPerformance",
+            "AgeGenderAudience",
+            "AppsPerformance",
+            "AssetGroupPerformance",
+            "AssetPerformance",
+            "AudiencePerformance",
+            "BidStrategy",
+            "CampaignPerformance",
+            "CombinationPerformance",
+            "ConversionPerformance",
+            "DestinationUrlPerformance",
+            "DSAAutoTargetPerformance",
+            "DSACategoryPerformance",
+            "DSASearchQueryPerformance",
+            "FeedItemPerformance",
+            "GeographicPerformance",
+            "GoalsAndFunnels",
+            "HotelDimensionPerformance",
+            "HotelGroupPerformance",
+            "KeywordPerformance",
+            "MMMPerformance",
+            "ProductDimensionPerformance",
+            "ProductPartitionPerformance",
+            "ProductPartitionUnitPerformance",
+            "ProductSearchQueryPerformance",
+            "ProfessionalDemographicsAudience",
+            "PublisherUsagePerformance",
+            "SearchInsightPerformance",
+            "SearchQueryPerformance",
+            "SearchTermLandingPage",
+            "ShareOfVoice",
+            "UserLocationPerformance"
+          ],
+          "title": "ReportType",
+          "type": "string"
         }
       },
       "properties": {
@@ -93,7 +191,7 @@
           "title": "Authentication"
         },
         "start_date": {
-          "description": "UTC date and time in the format YYYY-MM-DDTHH:MM:SSZ. Any data generated before this date will not be replicated. If left blank, the start date will be set to 30 days before the present. Reports start no earlier than Microsoft keeps them: 36 months, or 24 for the budget summary report.",
+          "description": "UTC date and time in the format YYYY-MM-DDTHH:MM:SSZ. Any data generated before this date will not be replicated. If left blank, the start date will be set to 30 days before the present. Reports start no earlier than Microsoft keeps them: 36 months, or 24 for the budget summary report. Some custom reports are kept for less, as little as 14 days for hourly rows. A weekly or monthly report starts with the whole week or month that holds this date.",
           "format": "date-time",
           "title": "Start Date",
           "type": "string"
@@ -106,6 +204,15 @@
             "type": "string"
           },
           "title": "Account IDs",
+          "type": "array"
+        },
+        "reports": {
+          "default": [],
+          "description": "Reports to capture in addition to the built-in reports. Each one becomes its own collection.",
+          "items": {
+            "$ref": "#/$defs/CustomReport"
+          },
+          "title": "Custom Reports",
           "type": "array"
         },
         "advanced": {

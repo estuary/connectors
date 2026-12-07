@@ -44,7 +44,7 @@ CONTEXT = AccountContext(
 )
 
 
-def _zipped_csv(rows: list[dict[str, str]]) -> bytes:
+def zipped_csv(rows: list[dict[str, str]]) -> bytes:
     text = io.StringIO()
     if rows:
         header = list(rows[0])
@@ -124,7 +124,7 @@ class ReportStub:
         while day <= last:
             rows.append(_campaign_row(day.isoformat()))
             day += timedelta(days=1)
-        payload = _zipped_csv(rows)
+        payload = zipped_csv(rows)
 
         async def body() -> AsyncGenerator[bytes, None]:
             # Split the archive to exercise streamed decompression.
@@ -138,7 +138,7 @@ def _encode(value: Any) -> bytes:
     return json.dumps(value).encode()
 
 
-def _session(stub: ReportStub) -> HTTPSession:
+def report_session(stub: ReportStub) -> HTTPSession:
     return cast(HTTPSession, stub)
 
 
@@ -181,7 +181,7 @@ async def test_polls_start_at_a_second_and_double_to_a_minute(monkeypatch: pytes
 
     await _drain(
         fetch_report_rows(
-            LOG, _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            LOG, report_session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 1),
         )
     )
@@ -196,7 +196,7 @@ async def test_report_job_submits_polls_and_parses_the_download():
     rows = [
         row
         async for row in fetch_report_rows(
-            LOG, _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            LOG, report_session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 2),
         )
     ]
@@ -228,7 +228,7 @@ async def test_success_without_a_url_is_an_empty_report():
     rows = [
         row
         async for row in fetch_report_rows(
-            LOG, _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            LOG, report_session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 1),
         )
     ]
@@ -242,7 +242,7 @@ async def test_failed_report_raises():
 
     with pytest.raises(RuntimeError, match="account 1 .* status Error"):
         async for _ in fetch_report_rows(
-            LOG, _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            LOG, report_session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 1),
         ):
             pass
@@ -255,7 +255,7 @@ async def test_report_still_pending_past_the_deadline_raises(monkeypatch: pytest
 
     with pytest.raises(RuntimeError, match="still pending"):
         async for _ in fetch_report_rows(
-            LOG, _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            LOG, report_session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 1),
         ):
             pass
@@ -284,7 +284,7 @@ async def test_report_faults_log_the_account_and_tracking_id(caplog: pytest.LogC
 
     with pytest.raises(HTTPError, match="status 403"):
         async for _ in fetch_report_rows(
-            LOG, _session(Rejecting()), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            LOG, report_session(Rejecting()), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 1),
         ):
             pass
@@ -305,7 +305,7 @@ async def test_long_pending_report_is_logged_with_its_request_id(
 
     await _drain(
         fetch_report_rows(
-            LOG, _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            LOG, report_session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 1),
         )
     )
@@ -321,7 +321,7 @@ async def test_failed_report_names_its_request_id():
     with pytest.raises(RuntimeError, match="request job-1"):
         await _drain(
             fetch_report_rows(
-                LOG, _session(ReportStub(polls=["Error"])), CONTEXT, CAMPAIGN_REPORT,
+                LOG, report_session(ReportStub(polls=["Error"])), CONTEXT, CAMPAIGN_REPORT,
                 CAMPAIGN_REPORT.row_model(), date(2026, 10, 1), date(2026, 10, 1),
             )
         )
@@ -346,7 +346,7 @@ async def test_a_download_url_that_isnt_https_is_refused():
     with pytest.raises(RuntimeError, match="isn't HTTPS"):
         await _drain(
             fetch_report_rows(
-                LOG, _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+                LOG, report_session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
                 date(2026, 10, 1), date(2026, 10, 1),
             )
         )
@@ -362,7 +362,7 @@ async def test_a_failed_download_hides_the_signed_url():
     with pytest.raises(HTTPError) as err:
         await _drain(
             fetch_report_rows(
-                LOG, _session(Expired()), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+                LOG, report_session(Expired()), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
                 date(2026, 10, 1), date(2026, 10, 1),
             )
         )
@@ -375,7 +375,7 @@ async def test_a_failed_download_hides_the_signed_url():
 async def test_budget_summary_has_no_aggregation_and_keeps_its_dates():
     class BudgetStub(ReportStub):
         async def request_stream(self, log: Any, url: str, with_token: bool = True, **kwargs: Any):
-            payload = _zipped_csv(
+            payload = zipped_csv(
                 [
                     {
                         "AccountName": "a", "AccountNumber": "X1", "AccountId": "1",
@@ -395,7 +395,7 @@ async def test_budget_summary_has_no_aggregation_and_keeps_its_dates():
     rows = [
         r
         async for r in fetch_report_rows(
-            LOG, _session(stub), CONTEXT, BUDGET_REPORT, BUDGET_REPORT.row_model(),
+            LOG, report_session(stub), CONTEXT, BUDGET_REPORT, BUDGET_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 1),
         )
     ]
@@ -438,7 +438,7 @@ async def _incremental(
 ) -> list[Any]:
     return await _drain(
         fetch_report(
-            _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            report_session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             start, lookback_window_days, LOG, cursor,
         )
     )
@@ -551,7 +551,7 @@ async def test_backfill_fetches_one_window_per_call_and_resumes_by_date(monkeypa
         stub = ReportStub()
         items = await _drain(
             backfill_report(
-                _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+                report_session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
                 start, LOG, page, cutoff,
             )
         )
@@ -609,7 +609,7 @@ async def _period_incremental(
 ) -> list[Any]:
     return await _drain(
         fetch_report(
-            _session(stub), CONTEXT, definition, definition.row_model(),
+            report_session(stub), CONTEXT, definition, definition.row_model(),
             datetime(2026, 1, 1, tzinfo=UTC), lookback, LOG, cursor,
         )
     )
@@ -683,7 +683,7 @@ async def _backfill_ranges(
         stub = ReportStub()
         items = await _drain(
             backfill_report(
-                _session(stub), CONTEXT, definition, definition.row_model(), start, LOG, page, cutoff,
+                report_session(stub), CONTEXT, definition, definition.row_model(), start, LOG, page, cutoff,
             )
         )
         ranges += [_range(r) for r in stub.submitted]
@@ -763,7 +763,7 @@ async def test_a_resumed_backfill_starts_inside_the_retention(monkeypatch: pytes
 
     await _drain(
         backfill_report(
-            _session(stub), CONTEXT, hourly, hourly.row_model(),
+            report_session(stub), CONTEXT, hourly, hourly.row_model(),
             datetime(2026, 1, 1, tzinfo=UTC), LOG, "2026-09-17", datetime(2026, 10, 22, tzinfo=UTC),
         )
     )
@@ -834,7 +834,7 @@ async def test_new_account_backfill_and_incremental_cover_every_day_once(monkeyp
     backfilled = ReportStub()
     await _drain(
         backfill_report(
-            _session(backfilled), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            report_session(backfilled), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             start, LOG, backfill.next_page, backfill.cutoff,
         )
     )

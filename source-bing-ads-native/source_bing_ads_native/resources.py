@@ -19,18 +19,26 @@ from .api import (
     token_exchange_scope,
 )
 from .builtin_reports import REPORTS
+from .custom_reports import custom_report_definitions
 from .errors import CredentialsRejected
 from .http import BingAdsHTTPMixin
-from .models import ConnectorState, EndpointConfig, OAUTH2_SPEC, utc_now
+from .models import ConnectorState, EndpointConfig, OAUTH2_SPEC, ReportRow, utc_now
 from .reports import (
+    MONTHLY,
     ReportDefinition,
     TICK,
+    WEEK_START,
     backfill_report,
     day_cursor,
     fetch_report,
 )
 
 ENTITY_INTERVAL = timedelta(hours=1)
+REPORT_INTERVAL = timedelta(hours=1)
+# A weekly or monthly report gets a new row only when a period starts.
+# Between those days a run only picks up corrections, so one run a day is
+# enough by default.
+PERIOD_REPORT_INTERVAL = timedelta(hours=24)
 
 
 # Microsoft's public developer token, which works only against the sandbox.
@@ -153,11 +161,16 @@ async def _reconcile_account_state(
 def report_resources(
     directory: AccountDirectory, http: BingAdsHTTPMixin, config: EndpointConfig
 ) -> list[common.Resource]:
-    """One collection per built-in report, with an incremental cursor and a
-    backfill per account."""
+    """One collection per built-in and custom report, with an incremental
+    cursor and a backfill per account.
+
+    Raises a `ValidationError` for a mistake in a custom report. Discover,
+    validate and open all build the resources, so the web app shows the
+    mistake as soon as it discovers."""
 
     async def open(
         definition: ReportDefinition,
+        row_model: type[ReportRow],
         binding: CaptureBinding[ResourceConfig],
         binding_index: int,
         state: ResourceState,
@@ -167,7 +180,6 @@ def report_resources(
         contexts = await directory.accounts(task.log)
         await _reconcile_account_state([c.id for c in contexts], binding, state, task)
 
-        row_model = definition.row_model()
         common.open_binding(
             binding,
             binding_index,
@@ -198,19 +210,32 @@ def report_resources(
             },
         )
 
+    definitions = [
+        *REPORTS,
+        *custom_report_definitions(config.reports),
+    ]
+    # One row model per binding, shared by every account: a model class is
+    # heavy, and the fetch functions hold it for the life of the task.
     return [
         common.Resource(
             name=definition.name,
             key=definition.key(),
-            model=definition.row_model(),
-            open=functools.partial(open, definition),
+            model=row_model,
+            open=functools.partial(open, definition, row_model),
             # Filled in per account when the binding opens, since accounts
             # are only known once the API is called.
             initial_state=ResourceState(inc={}, backfill={}),
-            initial_config=ResourceConfig(name=definition.name, interval=timedelta(hours=1)),
+            initial_config=ResourceConfig(
+                name=definition.name,
+                interval=(
+                    PERIOD_REPORT_INTERVAL
+                    if definition.aggregation in WEEK_START or definition.aggregation == MONTHLY
+                    else REPORT_INTERVAL
+                ),
+            ),
             schema_inference=True,
         )
-        for definition in REPORTS
+        for definition, row_model in ((d, d.row_model()) for d in definitions)
     ]
 
 

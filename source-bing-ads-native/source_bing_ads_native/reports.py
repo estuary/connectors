@@ -9,19 +9,17 @@ from pydantic import create_model
 
 from estuary_cdk.capture.common import LogCursor, PageCursor
 from estuary_cdk.http import HTTPError, HTTPSession
-from estuary_cdk.incremental_csv_processor import (
-    BaseCSVRow,
-    CSVConfig,
-    IncrementalCSVProcessor,
-)
+from estuary_cdk.incremental_csv_processor import CSVConfig, IncrementalCSVProcessor
 from estuary_cdk.unzip_stream import UnzipStream
 
 from .api import AccountContext, reporting_url
 from .errors import fault_of
 from .models import (
     MAX_LOOKBACK_WINDOW_DAYS,
+    CustomReportRow,
     PollResponse,
     ReportRequestStatus,
+    ReportRow,
     SubmitResponse,
     utc_now,
 )
@@ -52,6 +50,11 @@ DOWNLOAD_TIMEOUT = aiohttp.ClientTimeout(total=60 * 60, sock_connect=30, sock_re
 # A download slower than this is logged at info, so the task logs show how
 # close real downloads come to DOWNLOAD_TIMEOUT before it is ever lowered.
 SLOW_DOWNLOAD = timedelta(minutes=1)
+
+# How many rows of each custom report download are checked for duplicate
+# keys. A key that is too coarse shows duplicates early, and a set of every
+# key of a large report costs too much memory.
+DUPLICATE_KEY_CHECK_ROWS = 100_000
 
 # How often a job that is still pending is logged, so a slow report shows
 # up in the task logs before it hits MAX_POLL_WAIT.
@@ -144,13 +147,6 @@ def months_before(day: date, months: int) -> date:
     raise AssertionError("unreachable")
 
 
-class ReportRow(BaseCSVRow):
-    """A row of a downloaded report. Values are passed through as Microsoft
-    writes them, as strings; only an empty value becomes null."""
-
-    AccountId: str
-
-
 @dataclass(frozen=True)
 class ReportDefinition:
     name: str
@@ -165,8 +161,16 @@ class ReportDefinition:
     time_column: Literal["TimePeriod", "Date"] = "TimePeriod"
     # None for reports that are always daily and take no Aggregation element.
     aggregation: str | None = "Daily"
+    # The key columns after AccountId and the time column. None for the
+    # built-in reports, whose grain is every column in GRAIN_COLUMNS.
+    grain: tuple[str, ...] | None = None
+    # A report the user defined. Its columns are not known in advance, so
+    # its rows are read with `CustomReportRow` and checked for duplicate keys.
+    is_custom: bool = False
 
     def grain_columns(self) -> list[str]:
+        if self.grain is not None:
+            return sorted(self.grain)
         return sorted(c for c in self.columns if c in GRAIN_COLUMNS and c != "AccountId")
 
     def key(self) -> list[str]:
@@ -184,10 +188,22 @@ class ReportDefinition:
         loudly. Microsoft documents `Unknown` for segments it can't tell, but
         doesn't promise that no cell is ever blank. A blank key would put a
         null key into the collection, which most materializations reject.
+
+        A custom report keeps a blank key cell as an empty string instead
+        (see `CustomReportRow`).
+
+        Each call builds a new class, which is heavy, so build one per
+        binding and share it across accounts.
         """
         fields: dict[str, Any] = {self.time_column: (str, ...)}
         fields.update({c: (str, ...) for c in self.grain_columns()})
-        return create_model(f"{self.request_type}Row", __base__=ReportRow, **fields)
+        if not self.is_custom:
+            return create_model(f"{self.request_type}Row", __base__=ReportRow, **fields)
+
+        model = create_model(f"{self.request_type}Row", __base__=CustomReportRow, **fields)
+        model.KEY_COLUMNS = frozenset(fields)
+        model.ADD_ACCOUNT_ID = "AccountId" not in self.columns
+        return model
 
 
 def _date(day: date) -> dict[str, int]:
@@ -349,23 +365,38 @@ async def fetch_report_rows(
                 yield chunk
 
         # Only built when debugging: a set of every key in a large report
-        # costs memory the capture otherwise doesn't need.
-        seen_keys: set[tuple[Any, ...]] | None = set() if log.isEnabledFor(DEBUG) else None
+        # costs memory the capture otherwise does not need. A custom report's
+        # key comes from columns the user chose, so its first rows are
+        # always checked.
+        seen_keys: set[int] | None = (
+            set() if log.isEnabledFor(DEBUG) or definition.is_custom else None
+        )
         key_fields = [k.lstrip("/") for k in definition.key()]
+        duplicate_keys = 0
 
         rows = 0
         async for row in IncrementalCSVProcessor(
-            unzipped(), row_model, CSVConfig(encoding="utf-8-sig")
+            unzipped(), row_model, CSVConfig(encoding="utf-8-sig"), validation_context=context.id
         ):
             rows += 1
-            if seen_keys is not None:
+            if seen_keys is not None and (
+                log.isEnabledFor(DEBUG) or rows <= DUPLICATE_KEY_CHECK_ROWS
+            ):
                 key = tuple(getattr(row, f) for f in key_fields)
-                if key in seen_keys:
+                # A hash stands in for the key, so long cell values are not held.
+                if hash(key) in seen_keys:
                     # Two rows sharing a key means the key is coarser than
                     # the report's real grain, and one row overwrites the other.
+                    duplicate_keys += 1
                     log.debug("duplicate report key", fields | {"key": key})
-                seen_keys.add(key)
+                seen_keys.add(hash(key))
             yield row
+
+        if duplicate_keys and definition.is_custom:
+            log.warning(
+                "custom report rows share a key, so some documents replace others",
+                fields | {"duplicate_keys": duplicate_keys, "key_columns": key_fields},
+            )
 
         took = datetime.now(tz=UTC) - download_started
         log.log(
@@ -387,8 +418,12 @@ def earliest_day(definition: ReportDefinition, start_date: datetime, today: date
 def _window_end(definition: ReportDefinition, window_start: date, days: int, last_day: date) -> date:
     """The last day of a window of about `days` days. A window ends on the
     last day of a period, or on `last_day`, so no request covers part of a
-    period that another request also covers. A part period would return a
-    row with the same key as the whole period and smaller numbers."""
+    period that another request also covers. Microsoft's reports guide says
+    it widens a part week or month to the whole one. [UNVERIFIED] The
+    sandbox returns no rows, so this is not seen. If a part period came back
+    as its own row, that row would have the whole period's key and smaller
+    numbers.
+    https://learn.microsoft.com/en-us/advertising/guides/reports?view=bingads-13#timeperiodcolumn"""
     return min(period_end(window_start + (days - 1) * TICK, definition.aggregation), last_day)
 
 
@@ -451,12 +486,24 @@ async def fetch_report(
     Re-fetched rows overwrite earlier ones by key, so emitting a partial day
     is safe: its final numbers arrive on a later run.
 
-    For a weekly or monthly report, RangeStart moves back to the first day
-    of its week or month. The period in progress is then always requested
-    from its first day through today, and its row is replaced on each run
-    until the period is over. Microsoft accepts a range that starts before
-    its retention, but not one that ends after today (bruno
-    `Seeding/submit daily past retention`).
+    A weekly or monthly report, on any run:
+
+        period start    RangeStart above              today
+    ─────────┼───────────────┼──────────────────────────┼──▶ 1d ticks
+             │               │                          │
+    RangeStart [═════════════╪══════════════════════════╪══▶
+    RangeEnd ══╪═════════════╪══════════════════════════]
+    emitted ───[═════════════╪══════════════════════════]
+             │                                          └─ its period is
+             │                                             partial; fetched
+             │                                             again next run
+             └─ first day of the week or month that holds RangeStart above
+
+    Each period is requested from its first day, so its row always covers
+    the whole period so far. Microsoft accepts a range that starts before
+    its retention, but not one that ends after today (bruno `Seeding/submit
+    range starting past retention`, `Seeding/submit range ending after
+    today`).
     """
     assert isinstance(log_cursor, datetime)
 
@@ -518,11 +565,25 @@ async def backfill_report(
     resumed backfill starts at a window boundary. The last window returns
     without a cursor, which ends the backfill.
 
-    For a weekly or monthly report, every window is whole periods:
-    RangeStart is the first day of a period, each window ends on the last
-    day of one, and the backfill's last day is the end of the last period
-    that was over by the cutoff's day. The incremental task owns the period
-    that holds the day after the cutoff's day, from that period's first day.
+    A weekly or monthly report:
+
+         period start       window end    last period end   cutoff
+    ───────────┼──────────────────┼──────────────┼────────────┼──▶ 1d ticks
+               │                  │              │            │
+    RangeStart [══════════════════╪══════════════╪════════════╪══▶
+    RangeEnd ══╪══════════════════]              │            │
+    emitted ───[══════════════════]              │            │
+               │                  │              │            └─ its period
+               │                  │              │               is not over
+               │                  │              └─ backfill's last day
+               │                  └─ last day of a period
+               └─ first day of the period that holds the page cursor (or
+                  start_date)
+
+    Every window is whole periods. When the cutoff's day is the last day of
+    a period, that day is the backfill's last day. The incremental task owns
+    the period that holds the day after the cutoff's day, from that period's
+    first day.
     """
     assert isinstance(cutoff, datetime)
 
