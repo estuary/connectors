@@ -184,8 +184,8 @@ func forEachLocalConfig(t *testing.T, fn func(t *testing.T, name string, cfg con
 
 // createPartitionTable creates a table through the harness and drops it when
 // the test ends.
-func createPartitionTable(t *testing.T, h *partitionHarness, table string) (partitionBinding, []string) {
-	mb, path, err := h.createTable(t.Context(), table)
+func createPartitionTable(t *testing.T, h *partitionHarness, table string, extra ...realBoilerplate.MappedProjection[mapped]) (partitionBinding, []string) {
+	mb, path, err := h.createTable(t.Context(), table, extra...)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		// The test's context is already canceled when cleanups run.
@@ -199,10 +199,33 @@ func createPartitionTable(t *testing.T, h *partitionHarness, table string) (part
 
 type partitionBinding = realBoilerplate.MappedBinding[config, resource, mapped]
 
-// partitionRow is a document {"id": id, "n": n}.
+// partitionRow is a document {"id": id, "n": n}. A row with a non-zero ts
+// also carries "ts" as an RFC 3339 timestamp and "hr" as whole hours since
+// the Unix epoch.
 type partitionRow struct {
 	id string
 	n  int64
+	ts time.Time
+}
+
+// value is the staged value of the row's column field.
+func (r partitionRow) value(field string) any {
+	switch field {
+	case "id":
+		return r.id
+	case "n":
+		return r.n
+	case "ts":
+		return r.ts.UTC().Format(time.RFC3339Nano)
+	case "hr":
+		return r.ts.Unix() / 3600
+	case "flow_document":
+		if r.ts.IsZero() {
+			return fmt.Sprintf(`{"id":%q,"n":%d}`, r.id, r.n)
+		}
+		return fmt.Sprintf(`{"id":%q,"n":%d,"ts":%q,"hr":%d}`, r.id, r.n, r.value("ts"), r.value("hr"))
+	}
+	panic(fmt.Sprintf("partitionRow has no field %q", field))
 }
 
 // partitionHarness runs the connector's own merge and load queries against
@@ -243,8 +266,25 @@ func (h *partitionHarness) project(field, ptr string, types []string, isKey bool
 	return realBoilerplate.MappedProjection[mapped]{Projection: p, Mapped: mt}
 }
 
-// createTable creates a table keyed on a string id with an integer n.
-func (h *partitionHarness) createTable(ctx context.Context, table string) (partitionBinding, []string, error) {
+// projectTimestamp is a required date-time string field, which maps to a
+// timestamptz column.
+func (h *partitionHarness) projectTimestamp(field, ptr string) realBoilerplate.MappedProjection[mapped] {
+	p := realBoilerplate.MapProjection(pf.Projection{
+		Field: field,
+		Ptr:   ptr,
+		Inference: pf.Inference{
+			Types:   []string{"string"},
+			Exists:  pf.Inference_MUST,
+			String_: &pf.Inference_String{Format: "date-time"},
+		},
+	}, fieldConfig{})
+	mt, _ := h.mat.MapType(p, fieldConfig{})
+	return realBoilerplate.MappedProjection[mapped]{Projection: p, Mapped: mt}
+}
+
+// createTable creates a table keyed on a string id with an integer n, and
+// the extra value columns.
+func (h *partitionHarness) createTable(ctx context.Context, table string, extra ...realBoilerplate.MappedProjection[mapped]) (partitionBinding, []string, error) {
 	res := resource{Table: table}.WithDefaults(h.cfg)
 	path, _, err := res.Parameters()
 	if err != nil {
@@ -255,7 +295,7 @@ func (h *partitionHarness) createTable(ctx context.Context, table string) (parti
 		MaterializationSpec_Binding: pf.MaterializationSpec_Binding{ResourcePath: path},
 		Config:                      res,
 		Keys:                        []realBoilerplate.MappedProjection[mapped]{h.project("id", "/id", []string{"string"}, true)},
-		Values:                      []realBoilerplate.MappedProjection[mapped]{h.project("n", "/n", []string{"integer"}, false)},
+		Values:                      append([]realBoilerplate.MappedProjection[mapped]{h.project("n", "/n", []string{"integer"}, false)}, extra...),
 		Document:                    &doc,
 	}
 
@@ -326,10 +366,18 @@ func boundsOf(mb partitionBinding, ids []string) []mergeBound {
 // id, as the connector sends them.
 func (h *partitionHarness) merge(ctx context.Context, mb partitionBinding, rows []partitionRow) error {
 	cols, _ := columnsOf(mb)
+	var fields []string
+	for _, c := range cols {
+		fields = append(fields, c.Name)
+	}
 	var values [][]any
 	var ids []string
 	for _, r := range rows {
-		values = append(values, []any{r.id, r.n, fmt.Sprintf(`{"id":%q,"n":%d}`, r.id, r.n)})
+		var v []any
+		for _, f := range fields {
+			v = append(v, r.value(f))
+		}
+		values = append(values, v)
 		ids = append(ids, r.id)
 	}
 	var q strings.Builder
@@ -339,7 +387,7 @@ func (h *partitionHarness) merge(ctx context.Context, mb partitionBinding, rows 
 	}); err != nil {
 		return err
 	}
-	file, err := h.stage(ctx, []string{"id", "n", "flow_document"}, values)
+	file, err := h.stage(ctx, fields, values)
 	if err != nil {
 		return err
 	}
