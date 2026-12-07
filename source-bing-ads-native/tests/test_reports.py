@@ -4,6 +4,7 @@ No live credentials are available, so a stub session answers Submit and Poll
 and serves zipped CSVs shaped after Microsoft's documented report format.
 """
 
+import dataclasses
 import io
 import json
 from json import dumps
@@ -26,6 +27,8 @@ from source_bing_ads_native.reports import (
     fetch_report,
     fetch_report_rows,
     months_before,
+    period_end,
+    period_start,
 )
 
 LOG = getLogger(__name__)
@@ -566,6 +569,206 @@ async def test_backfill_fetches_one_window_per_call_and_resumes_by_date(monkeypa
         (date(2026, 10, 9), date(2026, 10, 10)),
     ]
     assert pages == ["2026-10-05", "2026-10-09"]
+
+
+
+WEEKLY_REPORT = dataclasses.replace(CAMPAIGN_REPORT, aggregation="Weekly")
+MONTHLY_REPORT = dataclasses.replace(CAMPAIGN_REPORT, aggregation="Monthly")
+
+
+@pytest.mark.parametrize(
+    "aggregation, first, last",
+    [
+        # 2026-10-14 is a Wednesday.
+        ("Weekly", date(2026, 10, 11), date(2026, 10, 17)),
+        ("WeeklyStartingMonday", date(2026, 10, 12), date(2026, 10, 18)),
+        ("Monthly", date(2026, 10, 1), date(2026, 10, 31)),
+        ("Daily", date(2026, 10, 14), date(2026, 10, 14)),
+        ("Hourly", date(2026, 10, 14), date(2026, 10, 14)),
+        (None, date(2026, 10, 14), date(2026, 10, 14)),
+    ],
+)
+def test_periods_are_whole_weeks_and_months(aggregation: str | None, first: date, last: date):
+    day = date(2026, 10, 14)
+
+    assert period_start(day, aggregation) == first
+    assert period_end(day, aggregation) == last
+    # The first and last day of a period are in that same period.
+    assert period_start(first, aggregation) == first
+    assert period_end(last, aggregation) == last
+
+
+def test_months_end_on_their_last_day():
+    assert period_end(date(2026, 2, 10), "Monthly") == date(2026, 2, 28)
+    assert period_end(date(2026, 12, 31), "Monthly") == date(2026, 12, 31)
+    assert period_start(date(2027, 1, 1), "Weekly") == date(2026, 12, 27)
+
+
+async def _period_incremental(
+    stub: ReportStub, definition: reports.ReportDefinition, cursor: datetime, lookback: int
+) -> list[Any]:
+    return await _drain(
+        fetch_report(
+            _session(stub), CONTEXT, definition, definition.row_model(),
+            datetime(2026, 1, 1, tzinfo=UTC), lookback, LOG, cursor,
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_month_in_progress_is_fetched_from_its_first_day(monkeypatch: pytest.MonkeyPatch):
+    now = datetime(2026, 10, 14, 8, tzinfo=UTC)
+    monkeypatch.setattr(reports, "utc_now", _at(now))
+    stub = ReportStub()
+
+    # A later run the same day asks for today only, which is part of a
+    # month. The range grows to start on the first day of that month.
+    await _period_incremental(stub, MONTHLY_REPORT, datetime(2026, 10, 14, 3, tzinfo=UTC), 30)
+
+    assert [_range(r) for r in stub.submitted] == [(date(2026, 10, 1), date(2026, 10, 14))]
+
+
+@pytest.mark.asyncio
+async def test_a_finished_month_is_fetched_whole_on_the_next_day(monkeypatch: pytest.MonkeyPatch):
+    now = datetime(2026, 11, 1, 0, 30, tzinfo=UTC)
+    monkeypatch.setattr(reports, "utc_now", _at(now))
+    stub = ReportStub()
+
+    # With no lookback, the first run of November still fetches all of
+    # October, so October's row gets its final numbers.
+    await _period_incremental(stub, MONTHLY_REPORT, datetime(2026, 10, 31, 23, tzinfo=UTC), 0)
+
+    assert [_range(r) for r in stub.submitted] == [(date(2026, 10, 1), date(2026, 11, 1))]
+
+
+@pytest.mark.asyncio
+async def test_a_weekly_lookback_grows_to_whole_weeks(monkeypatch: pytest.MonkeyPatch):
+    now = datetime(2026, 10, 14, 8, tzinfo=UTC)
+    monkeypatch.setattr(reports, "utc_now", _at(now))
+    stub = ReportStub()
+
+    await _period_incremental(stub, WEEKLY_REPORT, datetime(2026, 10, 13, 15, tzinfo=UTC), 3)
+
+    # The cursor's day minus 3 days is Saturday Oct 10; its week starts on
+    # Sunday Oct 4.
+    assert [_range(r) for r in stub.submitted] == [(date(2026, 10, 4), date(2026, 10, 14))]
+
+
+@pytest.mark.asyncio
+async def test_a_long_catch_up_splits_at_the_end_of_a_period(monkeypatch: pytest.MonkeyPatch):
+    now = datetime(2026, 10, 14, 8, tzinfo=UTC)
+    monkeypatch.setattr(reports, "utc_now", _at(now))
+    monkeypatch.setattr(reports, "INCREMENTAL_WINDOW_DAYS", 40)
+    stub = ReportStub()
+
+    items = await _period_incremental(stub, MONTHLY_REPORT, datetime(2026, 7, 20, tzinfo=UTC), 0)
+
+    # No window ends inside a month, except the one that ends today.
+    assert [_range(r) for r in stub.submitted] == [
+        (date(2026, 7, 1), date(2026, 8, 31)),
+        (date(2026, 9, 1), date(2026, 10, 14)),
+    ]
+    assert [i for i in items if isinstance(i, datetime)] == [
+        datetime(2026, 9, 1, tzinfo=UTC),
+        now,
+    ]
+
+
+async def _backfill_ranges(
+    definition: reports.ReportDefinition, start: datetime, cutoff: datetime
+) -> list[tuple[date, date]]:
+    page: str | None = None
+    ranges: list[tuple[date, date]] = []
+    while True:
+        stub = ReportStub()
+        items = await _drain(
+            backfill_report(
+                _session(stub), CONTEXT, definition, definition.row_model(), start, LOG, page, cutoff,
+            )
+        )
+        ranges += [_range(r) for r in stub.submitted]
+        cursors = [i for i in items if isinstance(i, str)]
+        if not cursors:
+            return ranges
+        page = cursors[0]
+
+
+@pytest.mark.asyncio
+async def test_monthly_backfill_fetches_whole_months_up_to_the_last_finished_one(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(reports, "utc_now", _at(datetime(2026, 10, 15, 8, tzinfo=UTC)))
+
+    ranges = await _backfill_ranges(
+        MONTHLY_REPORT,
+        # The start date is inside July. July is fetched whole.
+        datetime(2026, 7, 20, tzinfo=UTC),
+        datetime(2026, 10, 14, tzinfo=UTC),
+    )
+
+    # October is in progress at the cutoff, so the incremental task owns it.
+    assert ranges == [
+        (date(2026, 7, 1), date(2026, 7, 31)),
+        (date(2026, 8, 1), date(2026, 8, 31)),
+        (date(2026, 9, 1), date(2026, 9, 30)),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_weekly_backfill_and_incremental_cover_every_week_once(monkeypatch: pytest.MonkeyPatch):
+    # Wednesday. The account is new, so the cutoff is yesterday.
+    now = datetime(2026, 10, 14, 8, tzinfo=UTC)
+    monkeypatch.setattr(reports, "utc_now", _at(now))
+    monkeypatch.setattr(reports, "BACKFILL_WINDOW_DAYS", 10)
+
+    backfilled = await _backfill_ranges(
+        WEEKLY_REPORT, datetime(2026, 9, 15, tzinfo=UTC), datetime(2026, 10, 13, tzinfo=UTC)
+    )
+    stub = ReportStub()
+    await _period_incremental(stub, WEEKLY_REPORT, now, 30)
+
+    # Sep 15 is a Tuesday, in the week that starts on Sunday Sep 13.
+    assert backfilled == [
+        (date(2026, 9, 13), date(2026, 9, 26)),
+        (date(2026, 9, 27), date(2026, 10, 10)),
+    ]
+    assert [_range(r) for r in stub.submitted] == [(date(2026, 10, 11), date(2026, 10, 14))]
+
+
+@pytest.mark.asyncio
+async def test_backfill_ends_on_the_cutoff_when_it_is_the_last_day_of_a_period(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(reports, "utc_now", _at(datetime(2026, 11, 1, 8, tzinfo=UTC)))
+
+    ranges = await _backfill_ranges(
+        MONTHLY_REPORT, datetime(2026, 10, 5, tzinfo=UTC), datetime(2026, 10, 31, tzinfo=UTC)
+    )
+
+    assert ranges == [(date(2026, 10, 1), date(2026, 10, 31))]
+
+
+def test_retention_given_in_days_replaces_the_months():
+    hourly = dataclasses.replace(CAMPAIGN_REPORT, aggregation="Hourly", retention_days=14)
+
+    assert earliest_day(hourly, datetime(2020, 1, 1, tzinfo=UTC), date(2026, 10, 27)) == date(2026, 10, 14)
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_backfill_starts_inside_the_retention(monkeypatch: pytest.MonkeyPatch):
+    hourly = dataclasses.replace(CAMPAIGN_REPORT, aggregation="Hourly", retention_days=14)
+    # The saved page is 40 days old, and the cutoff is 5 days old.
+    monkeypatch.setattr(reports, "utc_now", _at(datetime(2026, 10, 27, 8, tzinfo=UTC)))
+    stub = ReportStub()
+
+    await _drain(
+        backfill_report(
+            _session(stub), CONTEXT, hourly, hourly.row_model(),
+            datetime(2026, 1, 1, tzinfo=UTC), LOG, "2026-09-17", datetime(2026, 10, 22, tzinfo=UTC),
+        )
+    )
+
+    assert [_range(r) for r in stub.submitted] == [(date(2026, 10, 14), date(2026, 10, 22))]
 
 
 @pytest.mark.asyncio
