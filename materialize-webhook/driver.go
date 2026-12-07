@@ -176,7 +176,7 @@ func (driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Respo
 		}
 
 		var constraints []*pm.Response_Validated_ProjectionConstraint
-		for _, projection := range binding.Collection.Projections {
+		for _, projection := range req.BindingCollection(binding).Projections {
 			var constraint = projectionConstraint(projection, flags["field_selection"])
 			constraints = append(constraints, &pm.Response_Validated_ProjectionConstraint{
 				Field:      projection.Field,

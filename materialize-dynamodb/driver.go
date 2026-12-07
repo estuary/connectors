@@ -286,11 +286,12 @@ func (d driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Res
 		// The primary key for a DynamoDB table is the partition key, and an optional sort key. For
 		// now we only support materializing collections with at most 2 collection keys, to map to
 		// this table structure.
-		if len(b.Collection.Key) > 2 {
+		var collection = req.BindingCollection(b)
+		if len(collection.Key) > 2 {
 			return nil, fmt.Errorf(
 				"cannot materialize collection '%s' because it has more than 2 keys (has %d keys)",
-				b.Collection.Name.String(),
-				len(b.Collection.Key),
+				collection.Name.String(),
+				len(collection.Key),
 			)
 		}
 	}

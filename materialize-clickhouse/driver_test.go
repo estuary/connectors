@@ -37,6 +37,14 @@ func TestIntegration(t *testing.T) {
 				ConfigOverrides: map[string]any{"advanced.no_flow_document": true}})
 	})
 
+	t.Run("materialize-indirect", func(t *testing.T) {
+		partitionedResourceFn := func(table string, delta bool) tableConfig {
+			return tableConfig{Table: table, Delta: delta, PartitionBy: "toYYYYMM(flow_published_at)"}
+		}
+		sql.RunMaterializationTest(t, NewDriver().sqlDriver, "testdata/materialize-indirect.flow.yaml", partitionedResourceFn, nil,
+			sql.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal, IndirectSpecs: true})
+	})
+
 	t.Run("apply", func(t *testing.T) {
 		sql.RunApplyTest(t, NewDriver().sqlDriver, "testdata/apply.flow.yaml", makeResourceFn)
 	})
