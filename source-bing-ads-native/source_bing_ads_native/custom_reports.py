@@ -76,7 +76,6 @@ RETENTION = {
     ReportType.HOTEL_DIMENSION_PERFORMANCE: GENERAL_RETENTION,
     ReportType.HOTEL_GROUP_PERFORMANCE: GENERAL_RETENTION,
     ReportType.KEYWORD_PERFORMANCE: GENERAL_RETENTION,
-    ReportType.MMM_PERFORMANCE: Retention(months=36, hourly_months=6, hourly_days=14),
     ReportType.PRODUCT_DIMENSION_PERFORMANCE: GENERAL_RETENTION,
     ReportType.PRODUCT_PARTITION_PERFORMANCE: GENERAL_RETENTION,
     ReportType.PRODUCT_PARTITION_UNIT_PERFORMANCE: GENERAL_RETENTION,
@@ -88,6 +87,51 @@ RETENTION = {
     ReportType.SEARCH_TERM_LANDING_PAGE: GENERAL_RETENTION,
     ReportType.SHARE_OF_VOICE: Retention(months=6, hourly_months=6),
     ReportType.USER_LOCATION_PERFORMANCE: Retention(months=36, hourly_months=6, hourly_days=14),
+}
+
+# The columns Microsoft requires for a report type, beside the time column
+# and one statistic. It answers a request without them with fault 2015,
+# which does not name them. Each column here was left out of a sandbox
+# request, which Microsoft then rejected. Its docs list three more
+# (`ProductGroup`, `AdGroupName` for the professional demographics report,
+# and `KeywordId` for share of voice) that it accepts requests without.
+# The hotel and product dimension reports need at least one hotel or
+# product column, whichever it is, so that is left to Microsoft's check.
+REQUIRED_COLUMNS: dict[ReportType, tuple[str, ...]] = {
+    ReportType.AD_DYNAMIC_TEXT_PERFORMANCE: ("AdTitle", "DestinationUrl", "Param1", "Param2", "Param3"),
+    ReportType.AD_EXTENSION_BY_AD: ("AdExtensionType",),
+    ReportType.AD_EXTENSION_BY_KEYWORD: ("AdExtensionType", "Keyword"),
+    ReportType.AD_EXTENSION_DETAIL: (
+        "AdExtensionId",
+        "AdExtensionPropertyValue",
+        "AdExtensionType",
+        "AdExtensionTypeId",
+    ),
+    ReportType.AGE_GENDER_AUDIENCE: ("AgeGroup", "Gender"),
+    ReportType.ASSET_GROUP_PERFORMANCE: ("AssetGroupName",),
+    ReportType.AUDIENCE_PERFORMANCE: ("AudienceId",),
+    ReportType.BID_STRATEGY: ("BidStrategyType",),
+    ReportType.DESTINATION_URL_PERFORMANCE: ("DestinationUrl",),
+    ReportType.DSA_AUTO_TARGET_PERFORMANCE: ("DynamicAdTarget",),
+    ReportType.DSA_CATEGORY_PERFORMANCE: ("Category0", "Category1", "Category2"),
+    ReportType.DSA_SEARCH_QUERY_PERFORMANCE: ("SearchQuery",),
+    ReportType.FEED_ITEM_PERFORMANCE: ("FeedItemId",),
+    ReportType.GOALS_AND_FUNNELS: ("Goal",),
+    ReportType.HOTEL_GROUP_PERFORMANCE: ("PartitionType",),
+    ReportType.PRODUCT_PARTITION_PERFORMANCE: ("PartitionType",),
+    ReportType.PRODUCT_PARTITION_UNIT_PERFORMANCE: ("AdGroupCriterionId",),
+    ReportType.PRODUCT_SEARCH_QUERY_PERFORMANCE: ("AccountName", "CampaignName", "SearchQuery"),
+    ReportType.PROFESSIONAL_DEMOGRAPHICS_AUDIENCE: (
+        "AccountName",
+        "CompanyName",
+        "IndustryName",
+        "JobFunctionName",
+    ),
+    ReportType.PUBLISHER_USAGE_PERFORMANCE: ("PublisherUrl",),
+    ReportType.SEARCH_INSIGHT_PERFORMANCE: ("SearchCategory",),
+    ReportType.SEARCH_QUERY_PERFORMANCE: ("SearchQuery",),
+    ReportType.SEARCH_TERM_LANDING_PAGE: ("FinalUrl",),
+    ReportType.SHARE_OF_VOICE: ("ImpressionSharePercent",),
 }
 
 
@@ -155,7 +199,7 @@ def grain_columns(report: CustomReport) -> tuple[str, ...]:
     return tuple(sorted(grain))
 
 
-def _column_errors(report: CustomReport) -> list[str]:
+def _column_errors(report: CustomReport, required_columns: bool) -> list[str]:
     errors: list[str] = []
 
     repeated = sorted({c for c in report.columns if report.columns.count(c) > 1})
@@ -177,18 +221,30 @@ def _column_errors(report: CustomReport) -> list[str]:
             "it has no performance statistic column, such as Impressions or Clicks. "
             "Microsoft requires at least one"
         )
+
+    requested = request_columns(report)
+    missing = [c for c in REQUIRED_COLUMNS.get(report.report_type, ()) if c not in requested]
+    if required_columns and missing:
+        errors.append(
+            f"Microsoft requires these columns for a {report.report_type} report, "
+            f"and it does not list them: {', '.join(missing)}"
+        )
     return errors
 
 
 def build_custom_reports(
-    reports: list[CustomReport],
+    reports: list[CustomReport], required_columns: bool = True
 ) -> tuple[list[tuple[CustomReport, ReportDefinition]], list[str]]:
     """Each custom report that has no mistake, with its report definition,
     and one error for every mistake in the others.
 
     These are the mistakes that can be found without a request to Microsoft.
     Whether a report type has each column, and which columns it allows
-    together, is only known to Microsoft."""
+    together, is only known to Microsoft.
+
+    With `required_columns` false, a report that lacks a column of
+    `REQUIRED_COLUMNS` is not refused. Microsoft refuses it anyway, when the
+    report is submitted."""
     errors: list[str] = []
 
     names = [r.name for r in reports]
@@ -198,7 +254,7 @@ def build_custom_reports(
 
     built: list[tuple[CustomReport, ReportDefinition]] = []
     for report in reports:
-        column_errors = _column_errors(report)
+        column_errors = _column_errors(report, required_columns)
         if column_errors:
             errors.extend(f"Custom report {report.name}: {e}." for e in column_errors)
             continue
@@ -221,11 +277,13 @@ def build_custom_reports(
     return built, errors
 
 
-def custom_report_definitions(reports: list[CustomReport]) -> list[ReportDefinition]:
+def custom_report_definitions(
+    reports: list[CustomReport], required_columns: bool = True
+) -> list[ReportDefinition]:
     """The report definition of each custom report in the config.
 
     Raises a `ValidationError` that lists every mistake in every report."""
-    built, errors = build_custom_reports(reports)
+    built, errors = build_custom_reports(reports, required_columns)
     if errors:
         raise ValidationError(errors)
     return [definition for _, definition in built]

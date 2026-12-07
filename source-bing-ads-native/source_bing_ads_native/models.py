@@ -159,7 +159,6 @@ class ReportType(StrEnum):
     HOTEL_DIMENSION_PERFORMANCE = "HotelDimensionPerformance"
     HOTEL_GROUP_PERFORMANCE = "HotelGroupPerformance"
     KEYWORD_PERFORMANCE = "KeywordPerformance"
-    MMM_PERFORMANCE = "MMMPerformance"
     PRODUCT_DIMENSION_PERFORMANCE = "ProductDimensionPerformance"
     PRODUCT_PARTITION_PERFORMANCE = "ProductPartitionPerformance"
     PRODUCT_PARTITION_UNIT_PERFORMANCE = "ProductPartitionUnitPerformance"

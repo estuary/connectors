@@ -200,14 +200,19 @@ def _warn_if_start_is_past_retention(
 
 
 def report_resources(
-    directory: AccountDirectory, http: BingAdsHTTPMixin, config: EndpointConfig
+    directory: AccountDirectory, http: BingAdsHTTPMixin, config: EndpointConfig, opening: bool = False
 ) -> list[common.Resource]:
     """One collection per built-in and custom report, with an incremental
     cursor and a backfill per account.
 
     Raises a `ValidationError` for a mistake in a custom report. Discover,
     validate and open all build the resources, so the web app shows the
-    mistake as soon as it discovers."""
+    mistake as soon as it discovers.
+
+    When `opening`, a report that lacks a column Microsoft requires is not
+    refused. That list comes from the sandbox and may grow, and a release
+    that grows it must not stop a running task before its config is
+    published again. Microsoft still refuses the request at submit."""
 
     async def open(
         definition: ReportDefinition,
@@ -255,7 +260,7 @@ def report_resources(
 
     definitions = [
         *REPORTS,
-        *custom_report_definitions(config.reports),
+        *custom_report_definitions(config.reports, required_columns=not opening),
     ]
     # One row model per binding, shared by every account: a model class is
     # heavy, and the fetch functions hold it for the life of the task.
@@ -331,14 +336,15 @@ async def validate_custom_reports(
 
 
 async def all_resources(
-    log: Logger, http: BingAdsHTTPMixin, config: EndpointConfig
+    log: Logger, http: BingAdsHTTPMixin, config: EndpointConfig, opening: bool = False
 ) -> list[common.Resource]:
     """Enumerate every stream the connector exposes. Makes no API calls:
-    accounts are discovered once, lazily, when a stream first needs them."""
+    accounts are discovered once, lazily, when a stream first needs them.
+    `opening` is true when a task opens (see `report_resources`)."""
     _configure_http(log, http, config)
     directory = AccountDirectory(http, config.advanced.is_sandbox, config.account_ids)
 
     return [
         *entity_resources(directory, http),
-        *report_resources(directory, http, config),
+        *report_resources(directory, http, config, opening),
     ]
