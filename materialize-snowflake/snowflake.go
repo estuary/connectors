@@ -459,26 +459,27 @@ type existingColumn struct {
 }
 
 // mergeBoundsOptions are the options of the merge bounds of target, whose
-// existing table is described by is. String keys get ranges only if every key
-// column is known to have no collation, because Snowflake compares such a
-// column byte by byte.
+// existing table is described by is. Integer keys get ranges. String keys get
+// them only if every key column is known to have no collation, because
+// Snowflake compares such a column byte by byte.
 func mergeBoundsOptions(target sql.Table, is *boilerplate.InfoSchema) []sql.MergeBoundsOption {
+	var opts = []sql.MergeBoundsOption{sql.WithIntegerRanges()}
 	if is == nil {
-		return nil
+		return opts
 	}
 	var existing = is.GetResource(target.Path)
 	if existing == nil {
-		return nil
+		return opts
 	}
 	for _, key := range target.Keys {
 		var field = existing.GetField(key.Field)
 		if field == nil {
-			return nil
+			return opts
 		} else if col, ok := field.Meta.(existingColumn); !ok || col.Collation != "" {
-			return nil
+			return opts
 		}
 	}
-	return []sql.MergeBoundsOption{sql.WithStringRanges()}
+	return append(opts, sql.WithStringRanges())
 }
 
 func (d *transactor) addBinding(ctx context.Context, target sql.Table, cp checkpointItem, is *boilerplate.InfoSchema) error {

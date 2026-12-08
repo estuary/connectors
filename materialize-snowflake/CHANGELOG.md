@@ -1,5 +1,12 @@
 # materialize-snowflake
 
+## 2026-12-08
+
+### Changed
+- Load and merge queries split the bound of an integer key into up to 8
+  ranges at the widest gaps between its values, so a few outlying keys no
+  longer widen the scan over everything in between.
+
 ## 2026-12-07
 
 ### Added
