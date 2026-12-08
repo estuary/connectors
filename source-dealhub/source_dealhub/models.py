@@ -54,6 +54,10 @@ class ProductsPage(BaseModel, extra="allow"):
     products: list["Product"]
 
 
+class QuoteLineItemsResponse(BaseModel, extra="allow"):
+    line_items: list["LineItem"]
+
+
 class UsersResponse(BaseModel, extra="allow"):
     users: list["User"]
 
@@ -81,6 +85,15 @@ class Quote(BaseDocument, extra="allow"):
     details_available: bool
 
 
+class LineItem(BaseDocument, extra="allow"):
+    # `id` is unique only within its quote.
+    id: str
+    sku: str
+    # Not in DealHub's line item: the connector adds it, since line items are
+    # read per quote.
+    dealhub_quote_id: str | None = None
+
+
 class User(BaseDocument, extra="allow"):
     id: str
 
@@ -99,5 +112,6 @@ class Product(BaseDocument, extra="allow"):
 
 QuotesPage.model_rebuild()
 ProductsPage.model_rebuild()
+QuoteLineItemsResponse.model_rebuild()
 UsersResponse.model_rebuild()
 VersionsResponse.model_rebuild()

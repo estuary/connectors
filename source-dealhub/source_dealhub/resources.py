@@ -13,6 +13,7 @@ from estuary_cdk.flow import CaptureBinding
 from estuary_cdk.http import HTTPMixin, TokenSource
 
 from .api import (
+    snapshot_line_items,
     snapshot_products,
     snapshot_quotes,
     snapshot_users,
@@ -45,6 +46,9 @@ def all_resources(
     return [
         _snapshot_resource(
             "quotes", functools.partial(snapshot_quotes, http, base_url)
+        ),
+        _snapshot_resource(
+            "line_items", functools.partial(snapshot_line_items, http, base_url)
         ),
         _snapshot_resource("users", functools.partial(snapshot_users, http, base_url)),
         _snapshot_resource(

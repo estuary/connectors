@@ -10,6 +10,8 @@ captures:
     bindings:
       - resource: {name: quotes, interval: PT1H}
         target: acmeCo/quotes
+      - resource: {name: line_items, interval: PT1H}
+        target: acmeCo/line_items
       - resource: {name: users, interval: PT1H}
         target: acmeCo/users
       - resource: {name: versions, interval: PT1H}

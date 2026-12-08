@@ -1,4 +1,8 @@
 collections:
+  acmeCo/line_items:
+    schema: line_items.schema.yaml
+    key:
+    - /_meta/row_id
   acmeCo/products:
     schema: products.schema.yaml
     key:

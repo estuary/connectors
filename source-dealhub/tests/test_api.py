@@ -96,6 +96,43 @@ async def test_quotes_walk_pages_and_fall_back_per_quote(
     assert len(warnings) == 1
 
 
+@pytest.mark.asyncio
+async def test_line_items_one_doc_per_line_tagged_with_quote(
+    caplog: pytest.LogCaptureFixture,
+):
+    rows = [quote_row(i) for i in range(3)]
+    line = {"id": "1", "sku": "a", "net_price": 10.0}
+    http = FakeHTTP(
+        {
+            (api.QUOTES_PATH, 0): page("quotes", rows, 0, 50, False),
+            (f"/api/v2/quote/{rows[0]['dealhub_quote_id']}", None): {
+                **rows[0],
+                "line_items": [line, {**line, "id": "2", "sku": "b"}],
+            },
+            (f"/api/v2/quote/{rows[1]['dealhub_quote_id']}", None): DETAILS_UNAVAILABLE,
+            (f"/api/v2/quote/{rows[2]['dealhub_quote_id']}", None): {
+                **rows[2],
+                "line_items": [],
+            },
+        }
+    )
+
+    with caplog.at_level(logging.WARNING):
+        docs = await collect(api.snapshot_line_items(http, BASE, LOG))  # type: ignore[arg-type]
+
+    assert [(d.dealhub_quote_id, d.id, d.sku) for d in docs] == [
+        (rows[0]["dealhub_quote_id"], "1", "a"),
+        (rows[0]["dealhub_quote_id"], "2", "b"),
+    ]
+    assert docs[0].model_dump(exclude={"meta_"})["net_price"] == 10.0
+    detail_calls = [p for url, p in http.calls if "/api/v2/quote/" in url]
+    assert all(p == {"feature": api.LINE_ITEMS_FEATURE} for p in detail_calls)
+    assert api.LINE_ITEMS_FEATURE not in api.QUOTE_FEATURES
+
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+
+
 @pytest.mark.parametrize(
     "error",
     [

@@ -5,6 +5,7 @@ The connector takes a full snapshot of each collection every hour by default.
 | Collection | Contents |
 | --- | --- |
 | quotes | Quote status, upgrade flag, and available details |
+| line_items | One row per product line on each quote, with `dealhub_quote_id` |
 | users | User profiles and activation status |
 | versions | Catalog versions across all statuses |
 | products | Products, prices by currency, and attributes from ACTIVE versions |
@@ -17,9 +18,9 @@ Ask a DealHub CPQ administrator to generate an API token. Set `credentials.acces
 
 ## Quote details and limits
 
-The connector lists quotes in pages of 50 and requests details for up to five quotes concurrently. It requests `summary`, `line_items`, `approvals`, `answers`, and `deal_room_info`. DealHub returned HTTP 400 with error code 10 for every tested request using the `info` or `all` feature, so the connector omits both.
+The connector lists quotes in pages of 50 and requests details for up to five quotes concurrently. It requests `summary`, `approvals`, `answers`, and `deal_room_info`. The line_items collection makes a second request per quote for `line_items` alone, so each snapshot makes about two detail requests per quote. A line item's `id` is unique only within its quote. DealHub returned HTTP 400 with error code 10 for every tested request using the `info` or `all` feature, so the connector omits both.
 
-Some quotes return that same error for every detail feature. The connector preserves their list fields, sets `details_available` to `false`, and logs the total once per snapshot. Successful detail reads set the flag to `true`. The upgrade flag does not predict detail availability.
+Some quotes return that same error for every detail feature. The connector preserves their list fields, sets `details_available` to `false`, and logs the total once per snapshot. Successful detail reads set the flag to `true`. Those quotes have no line items, and the line_items snapshot logs their count once. The upgrade flag does not predict detail availability.
 
 DealHub provides neither a modification timestamp nor a changed-since filter. Quotes created or deleted while the offset pages are being read can shift the results. The next snapshot reconciles them. DealHub accepts offsets through 10,000, so a snapshot can read at most 10,050 quotes. If DealHub reports more, capture fails before committing any documents or deletes from that quotes snapshot.
 

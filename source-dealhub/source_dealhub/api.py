@@ -9,10 +9,12 @@ from pydantic import ValidationError as PydanticValidationError
 
 from .models import (
     ErrorResponse,
+    LineItem,
     PageInfo,
     Product,
     ProductsPage,
     Quote,
+    QuoteLineItemsResponse,
     QuoteListItem,
     QuotesPage,
     User,
@@ -33,8 +35,9 @@ DETAILS_CONCURRENCY = 5
 
 # Quote parts requested from the details endpoint. `info` (creation, sent and
 # won dates) and `all` are left out: DealHub answered both with a 400 and
-# errorCode 10 for every quote we tested.
-QUOTE_FEATURES = ["summary", "line_items", "approvals", "answers", "deal_room_info"]
+# errorCode 10 for every quote we tested. Line items have their own stream.
+QUOTE_FEATURES = ["summary", "approvals", "answers", "deal_room_info"]
+LINE_ITEMS_FEATURE = "line_items"
 DETAILS_UNAVAILABLE_ERROR_CODE = 10
 
 
@@ -56,47 +59,43 @@ async def validate_credentials(log: Logger, http: HTTPSession, base_url: str) ->
 async def snapshot_quotes(
     http: HTTPSession, base_url: str, log: Logger
 ) -> AsyncGenerator[Quote, None]:
-    """List every quote, then fetch each one's details.
-
-    The list is walked without `feature`: one quote whose details DealHub
-    refuses makes a whole featured page fail. Quotes created or deleted during
-    the offset walk can shift later pages; the next snapshot corrects that.
-    """
+    """Every quote, each with its details where DealHub returns them."""
     unavailable = 0
-    offset = 0
-    while True:
-        page = QuotesPage.model_validate_json(
-            await http.request(
-                log,
-                base_url + QUOTES_PATH,
-                params={"limit": QUOTES_PAGE_SIZE, "offset": offset},
-            )
+    async for batch in _quote_batches(http, base_url, log):
+        quotes = await asyncio.gather(
+            *(_fetch_quote_details(log, http, base_url, item) for item in batch)
         )
-
-        for start in range(0, len(page.quotes), DETAILS_CONCURRENCY):
-            batch = page.quotes[start : start + DETAILS_CONCURRENCY]
-            quotes = await asyncio.gather(
-                *(_fetch_quote_details(log, http, base_url, item) for item in batch)
-            )
-            for doc in quotes:
-                unavailable += not doc.details_available
-                yield doc
-
-        offset = _next_offset(page.info, offset)
-        if offset is None:
-            break
-        if offset > MAX_QUOTES_OFFSET:
-            # Stopping here would commit a partial snapshot, and the CDK would
-            # then delete every quote it didn't see.
-            raise RuntimeError(
-                "DealHub can list at most 10,050 quotes, and this account has more. "
-                "The quotes snapshot can't be completed."
-            )
+        for doc in quotes:
+            unavailable += not doc.details_available
+            yield doc
 
     if unavailable:
         log.warning(
             "DealHub refused the details request for some quotes; they were captured with list fields only.",
             {"quotes_without_details": unavailable},
+        )
+
+
+async def snapshot_line_items(
+    http: HTTPSession, base_url: str, log: Logger
+) -> AsyncGenerator[LineItem, None]:
+    """One document per product line on every quote, tagged with its quote."""
+    unavailable = 0
+    async for batch in _quote_batches(http, base_url, log):
+        per_quote = await asyncio.gather(
+            *(_fetch_line_items(log, http, base_url, item) for item in batch)
+        )
+        for line_items in per_quote:
+            if line_items is None:
+                unavailable += 1
+                continue
+            for line_item in line_items:
+                yield line_item
+
+    if unavailable:
+        log.warning(
+            "DealHub refused the line items request for some quotes; their line items are missing.",
+            {"quotes_without_line_items": unavailable},
         )
 
 
@@ -151,6 +150,39 @@ async def _fetch_versions(
     return response.versions
 
 
+async def _quote_batches(
+    http: HTTPSession, base_url: str, log: Logger
+) -> AsyncGenerator[list[QuoteListItem], None]:
+    """List every quote, in batches of DETAILS_CONCURRENCY for per-quote reads.
+
+    The list is walked without `feature`: one quote whose details DealHub
+    refuses makes a whole featured page fail. Quotes created or deleted during
+    the offset walk can shift later pages; the next snapshot corrects that.
+    """
+    offset = 0
+    while True:
+        page = QuotesPage.model_validate_json(
+            await http.request(
+                log,
+                base_url + QUOTES_PATH,
+                params={"limit": QUOTES_PAGE_SIZE, "offset": offset},
+            )
+        )
+        for start in range(0, len(page.quotes), DETAILS_CONCURRENCY):
+            yield page.quotes[start : start + DETAILS_CONCURRENCY]
+
+        offset = _next_offset(page.info, offset)
+        if offset is None:
+            break
+        if offset > MAX_QUOTES_OFFSET:
+            # Stopping here would commit a partial snapshot, and the CDK would
+            # then delete every quote it didn't see.
+            raise RuntimeError(
+                "DealHub can list at most 10,050 quotes, and this account has more. "
+                "The quotes snapshot can't be completed."
+            )
+
+
 async def _fetch_quote_details(
     log: Logger, http: HTTPSession, base_url: str, item: QuoteListItem
 ) -> Quote:
@@ -169,6 +201,24 @@ async def _fetch_quote_details(
     return Quote.model_validate(
         {**item.model_dump(), **details.model_dump(), "details_available": True}
     )
+
+
+async def _fetch_line_items(
+    log: Logger, http: HTTPSession, base_url: str, item: QuoteListItem
+) -> list[LineItem] | None:
+    """The quote's line items, or None when DealHub refuses its details."""
+    url = f"{base_url}/api/v2/quote/{quote(item.dealhub_quote_id, safe='')}"
+    try:
+        body = await http.request(log, url, params={"feature": LINE_ITEMS_FEATURE})
+    except HTTPError as err:
+        if _is_details_unavailable(err):
+            return None
+        raise
+
+    line_items = QuoteLineItemsResponse.model_validate_json(body).line_items
+    for line_item in line_items:
+        line_item.dealhub_quote_id = item.dealhub_quote_id
+    return line_items
 
 
 def _next_offset(info: PageInfo, offset: int) -> int | None:
