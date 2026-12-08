@@ -16,6 +16,15 @@ FIELDS_TO_REDACT = [
     # would break the capture snapshot on every replay.
     "max_inserted_at",
     "pending_version",
+    # An insight's cached results and their cache times. They change whenever
+    # someone opens the insight in PostHog or its cache expires, with no
+    # change to the insight itself.
+    "cache_target_age",
+    "is_cached",
+    "last_refresh",
+    "next_allowed_client_refresh",
+    "query_status",
+    "result",
     "updated_at",
     "version",
 ]

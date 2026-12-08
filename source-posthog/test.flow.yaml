@@ -19,6 +19,10 @@ captures:
         interval: PT5M
       target: acmeCo/Cohorts
     - resource:
+        name: Insights
+        interval: PT5M
+      target: acmeCo/Insights
+    - resource:
         name: Organizations
         interval: PT5M
       target: acmeCo/Organizations

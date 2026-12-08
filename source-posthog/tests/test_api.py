@@ -11,7 +11,7 @@ import estuary_cdk.emitted_changes_cache as cache
 import pytest
 
 from source_posthog import api
-from source_posthog.models import Event, Person
+from source_posthog.models import Event, Insight, Person
 
 LOG = logging.getLogger("test")
 BASE_URL = "https://posthog.test/"
@@ -602,3 +602,39 @@ def test_projects_snapshot_reads_full_settings_without_secrets():
         assert "app_urls" in doc and "test_account_filters" in doc
         assert "heatmaps_screenshot_secret" not in doc
         assert "live_events_token" not in doc
+
+
+# Insights
+
+
+class FakeRestApi:
+    """Answers REST list calls from pages held in memory, keyed by URL path."""
+
+    def __init__(self, pages: dict[str, list[dict[str, Any]]]):
+        self.pages = pages
+
+    async def request_stream(self, _log: Any, url: str, **_: Any):
+        path = url.removeprefix(BASE_URL).split("?", 1)[0]
+        body = _dumps({"next": None, "results": self.pages[path]})
+
+        async def gen() -> AsyncGenerator[bytes, None]:
+            yield body
+
+        return None, gen
+
+
+def test_insights_carry_the_project_they_were_listed_from():
+    fake: Any = FakeRestApi(
+        {
+            "api/organizations/org/projects/": [{"id": 1}, {"id": 2}],
+            "api/projects/1/insights/": [{"id": 10, "result": [1, 2]}],
+            "api/projects/2/insights/": [{"id": 20, "result": None}],
+        }
+    )
+    config: Any = SimpleNamespace(
+        organization_id="org", advanced=SimpleNamespace(base_url=BASE_URL)
+    )
+
+    items = _run(api.fetch_project_entity(Insight, fake, config, LOG))
+
+    assert [(i.id, i.meta_.project_id) for i in items] == [(10, 1), (20, 2)]

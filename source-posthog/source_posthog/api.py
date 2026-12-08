@@ -164,9 +164,12 @@ async def fetch_project_entity[T: ProjectEntity[str] | ProjectEntity[int]](
 
     async for project in fetch_entity(Project, http, config, log):
         url = model.get_api_endpoint_url(config.advanced.base_url, project.id)
+        ctx = ProjectIdValidationContext(project_id=project.id)
         count = 0
 
-        async for item in _fetch_from_url(url, model, http, log):
+        async for item in _fetch_from_url(
+            url, model, http, log, validation_context=ctx
+        ):
             yield item
             count += 1
 

@@ -42,6 +42,7 @@ from .models import (
     EndpointConfig,
     Event,
     FeatureFlag,
+    Insight,
     Organization,
     Person,
     Project,
@@ -60,6 +61,7 @@ RESOURCE_REQUIRED_SCOPES: dict[str, str] = {
     "Cohorts": "cohort:read",
     "FeatureFlags": "feature_flag:read",
     "Annotations": "annotation:read",
+    "Insights": "insight:read",
     "Events": "query:read",
     "Persons": "query:read",
     "Sessions": "query:read",
@@ -77,6 +79,7 @@ PostHogSnapshotResource = SnapshotResource[
 SNAPSHOT_RESOURCES = [
     Annotation,
     Cohort,
+    Insight,
     Organization,
     Project,
 ]
@@ -161,6 +164,7 @@ def snapshot_resources(
         "Annotations": functools.partial(
             fetch_project_entity, Annotation, http, config
         ),
+        "Insights": functools.partial(fetch_project_entity, Insight, http, config),
     }
 
     def open(

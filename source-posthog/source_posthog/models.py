@@ -317,6 +317,19 @@ class Annotation(ProjectEntity[int]):
     api_path: ClassVar[str] = "annotations"
 
 
+class Insight(ProjectScopedMixin, ProjectEntity[int]):
+    """Saved PostHog insight, with the results PostHog has cached for it.
+
+    Listing never starts a calculation: the list's `refresh` defaults to
+    `force_cache`, so `result` is whatever PostHog last computed, or null.
+    Results change without `last_modified_at` or `updated_at` changing, so
+    Insights is captured as a snapshot.
+    """
+
+    resource_name: ClassVar[str] = "Insights"
+    api_path: ClassVar[str] = "insights"
+
+
 # =============================================================================
 # HogQL Entities
 # =============================================================================
