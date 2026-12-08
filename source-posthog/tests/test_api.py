@@ -550,3 +550,55 @@ def test_a_lookback_poll_shorter_than_the_interval_reads_nothing():
     # No cursor, so the CDK sleeps a full interval before the next poll.
     assert items == []
     assert fake.queries == []
+
+
+class FakeProjectsApi:
+    """Answers the project list and each project's settings endpoint."""
+
+    def __init__(self, listed: list[dict[str, Any]], settings: dict[int, dict[str, Any]]):
+        self.listed = listed
+        self.settings = settings
+        self.urls: list[str] = []
+
+    async def request(self, _log: Any, url: str, **_: Any) -> bytes:
+        self.urls.append(url)
+        project_id = int(url.rstrip("/").rsplit("/", 1)[1])
+        return _dumps(self.settings[project_id])
+
+    async def request_stream(self, _log: Any, url: str, **_: Any):
+        self.urls.append(url)
+        body = _dumps({"next": None, "results": self.listed})
+
+        async def gen() -> AsyncGenerator[bytes, None]:
+            yield body
+
+        return None, gen
+
+
+def test_projects_snapshot_reads_full_settings_without_secrets():
+    org = "org-1"
+    fake: Any = FakeProjectsApi(
+        listed=[{"id": 7, "name": "Web"}, {"id": 8, "name": "App"}],
+        settings={
+            project_id: {
+                "id": project_id,
+                "name": name,
+                "app_urls": [f"https://{name.lower()}.test"],
+                "test_account_filters": [],
+                "heatmaps_screenshot_secret": "secret",
+                "live_events_token": "token",
+            }
+            for project_id, name in [(7, "Web"), (8, "App")]
+        },
+    )
+    list_url = f"{BASE_URL}api/organizations/{org}/projects/"
+
+    projects = _run(api.snapshot_projects(fake, list_url, LOG))
+
+    assert fake.urls == [list_url, f"{list_url}7/", f"{list_url}8/"]
+    assert [p.id for p in projects] == [7, 8]
+    for project in projects:
+        doc = project.model_dump(by_alias=True)
+        assert "app_urls" in doc and "test_account_filters" in doc
+        assert "heatmaps_screenshot_secret" not in doc
+        assert "live_events_token" not in doc

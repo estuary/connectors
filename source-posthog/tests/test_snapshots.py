@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -26,6 +27,22 @@ FIELDS_TO_REDACT = [
 UNORDERED_LIST_FIELDS = [
     "urls",
 ]
+
+
+# Project settings come from the same PostHog endpoint as two credentials,
+# which models.Project drops by name. A credential PostHog adds later would be
+# captured unseen, so the capture test fails on any setting named like one.
+CREDENTIAL_NAME = re.compile(r"secret|token|password|credential|key", re.I)
+# The project's public key: PostHog puts it in client-side code by design.
+PUBLIC_CREDENTIAL_LIKE_FIELDS = ["api_token"]
+
+
+def credential_like_fields(record: dict) -> list[str]:
+    return [
+        key
+        for key in record
+        if CREDENTIAL_NAME.search(key) and key not in PUBLIC_CREDENTIAL_LIKE_FIELDS
+    ]
 
 
 def redact_nested_fields(value: list | dict) -> None:
@@ -70,6 +87,14 @@ def test_capture(request, snapshot):
     )
     assert result.returncode == 0
     lines = [json.loads(l) for l in result.stdout.splitlines()]
+
+    for collection, record in lines:
+        if collection.endswith("/Projects"):
+            assert not credential_like_fields(record), (
+                f"project {record.get('id')} has credential-like fields "
+                f"{credential_like_fields(record)}; drop them in Project.secret_fields "
+                "or list them in PUBLIC_CREDENTIAL_LIKE_FIELDS if PostHog makes them public"
+            )
 
     unique_stream_lines = []
     seen = set()

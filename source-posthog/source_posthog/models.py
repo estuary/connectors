@@ -270,6 +270,21 @@ class Project(PostHogEntity[int]):
             ],
         )
 
+    # The project settings endpoint returns these credentials alongside the
+    # settings. They are not settings, so they never reach the collection.
+    secret_fields: ClassVar[tuple[str, ...]] = (
+        "heatmaps_screenshot_secret",
+        "live_events_token",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_secret_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            for field in cls.secret_fields:
+                data.pop(field, None)
+        return data
+
 
 # =============================================================================
 # Project-Scoped REST API Entities

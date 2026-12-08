@@ -6,6 +6,10 @@
 
 - `Persons` documents include `distinct_ids`, the sorted list of distinct ids that belong to each person. An id merged into a person reaches the collection the next time that person's `last_seen_at` changes, since merges do not change it.
 
+### Changed
+
+- `Projects` now captures each project's full settings, such as `app_urls`, `test_account_filters`, `data_attributes`, `anonymize_ips`, `session_recording_opt_in` and `primary_dashboard`, instead of the basic fields the project list returns. The connector makes one extra request per project on each snapshot. The settings endpoint also returns `heatmaps_screenshot_secret` and `live_events_token`, which are left out of the collection.
+
 ## 2026-11-25
 
 ### Fixed
