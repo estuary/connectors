@@ -1034,7 +1034,7 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 		// on a slow service.
 		var drainedMu sync.Mutex
 		var group, groupCtx = errgroup.WithContext(ctx)
-		group.SetLimit(sessionStartConcurrency)
+		group.SetLimit(bindingConcurrency)
 		for _, b := range t.bindings {
 			group.Go(func() error {
 				return t.prepareBinding(groupCtx, b, shouldProcess, func(stateKey string) {
@@ -1052,7 +1052,7 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 		// Each binding moves partitions between its own tables, so bindings
 		// commit concurrently.
 		var group, groupCtx = errgroup.WithContext(ctx)
-		group.SetLimit(maxConcurrentCommits)
+		group.SetLimit(bindingConcurrency)
 		for stateKey, si := range t.state {
 			if !shouldProcess(stateKey) {
 				continue
@@ -1106,14 +1106,10 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 	return &pf.ConnectorState{UpdatedJson: checkpointJSON, MergePatch: true}, nil
 }
 
-// maxConcurrentCommits bounds how many bindings verify or move their staged
-// partitions at once.
-const maxConcurrentCommits = 5
-
-// sessionStartConcurrency bounds how many bindings are prepared at once when
-// a session starts. It stays under maxOpenConns so that no worker queues on
+// bindingConcurrency bounds how many bindings are prepared, verified or
+// committed at once. It stays under maxOpenConns so that no worker queues on
 // the pool.
-const sessionStartConcurrency = 8
+const bindingConcurrency = 8
 
 // prepareBinding recovers a binding's pending commit, when one is requested,
 // and ensures its persistent temp tables. drained is called with the
@@ -1235,7 +1231,7 @@ func (t *transactor) queryStoreParts(ctx context.Context, b *binding) (parts []s
 func (t *transactor) verifyStagedRows(ctx context.Context, stateKeys []string) error {
 	var short atomic.Bool
 	var group, groupCtx = errgroup.WithContext(ctx)
-	group.SetLimit(maxConcurrentCommits)
+	group.SetLimit(bindingConcurrency)
 	for _, stateKey := range stateKeys {
 		si, ok := t.state[stateKey]
 		if !ok {
