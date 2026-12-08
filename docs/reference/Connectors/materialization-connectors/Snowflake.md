@@ -167,7 +167,7 @@ Use the below properties to configure a Snowflake materialization, which will di
 | `/credentials/password`      | Password            | Deprecated                                                                                                                                                      | string | Deprecated       |
 | `/credentials/private_key`    | Private Key         | Required if using jwt authentication                                                                                                                            | string | Required         |
 | `/advanced/disableFieldTruncation` | Disable Field Truncation | Disables truncation of large materialized fields | boolean | |
-| `/advanced/no_flow_document` | Exclude Flow Document | When enabled, the root document will not be required for standard updates. See [excluding flow_document with standard updates](/guides/customize-materialization-fields/#excluding-flow_document-with-standard-updates) for details. | boolean | `false` |
+| `/advanced/no_flow_document` | Exclude Flow Document | When enabled, the root document will not be required for standard updates. See [excluding flow_document with standard updates](/guides/customize-materialization-fields/#excluding-flow_document-with-standard-updates) for details. If your tables use masking policies, see [Masking policies](#masking-policies). | boolean | `false` |
 
 #### Bindings
 
@@ -177,20 +177,6 @@ Use the below properties to configure a Snowflake materialization, which will di
 | `/schema` | Alternative Schema | Alternative schema for this table | string |  |
 | `/delta_updates` | Delta updates | Whether to use standard or [delta updates](#delta-updates) | boolean |  |
 | `/clustering` | Clustering Keys | Comma-separated list of column names to use as the [clustering key](#clustering-keys) for Snowflake Automatic Clustering. Leave empty to disable clustering. | string |  |
-
-:::caution
-Standard updates read each existing row's `flow_document` back from the table in order to merge
-new data into it. Standard updates may fail if the connector cannot read it:
-
-- If `flow_document` is excluded from the materialized fields, enable `no_flow_document` so the
-  document is rebuilt from the other columns instead.
-- If a [masking policy](https://docs.snowflake.com/en/user-guide/security-column-ddm-intro)
-  hides `flow_document` from the connector's role, the connector reads the masked value. Exempt
-  the connector's role from the policy. In case `no_flow_document` is enabled, the same applies to
-  every materialized column.
-
-Delta updates do not read from the table and are not affected.
-:::
 
 ### Sample
 
@@ -297,6 +283,25 @@ You can enable delta updates on a per-binding basis:
         delta_updates: true
     source: ${PREFIX}/${source_collection}
 ```
+
+## Masking policies
+
+With standard updates, the connector reads each existing row back from the
+table to merge new data into it:
+
+- By default, it reads the `flow_document` column, which holds the complete source document as JSON.
+- If [`/advanced/no_flow_document`](#endpoint) is enabled, it rebuilds the document from all of the
+  materialized columns instead.
+
+If a Snowflake [masking policy](https://docs.snowflake.com/en/user-guide/security-column-ddm-intro)
+masks any of the columns the connector reads, the connector receives the masked values instead
+of the real ones. Standard updates can then fail, or overwrite real data in the table with masked
+values.
+
+To avoid this, update the masking policy so it returns unmasked values to the connector's role defined in the [`/role`](#endpoint) property.
+
+Delta updates do not read from the table and are not affected.
+
 ## Deleting rows after a backfill
 
 When a backfill of a source collection completes, the connector deletes the
