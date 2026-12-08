@@ -741,7 +741,6 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 
 	var queryErr = group.Wait()
 	close(docs)
-	// A failure to send cancels the queries, so it's the cause of theirs.
 	if err := <-sendErr; err != nil {
 		return err
 	}
