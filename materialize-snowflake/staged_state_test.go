@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -326,6 +327,61 @@ func TestAcknowledgeCoalescesShardCopies(t *testing.T) {
 	require.True(t, strings.HasPrefix(queries[1], "\nCOPY INTO a_table"), queries[1])
 	require.Contains(t, queries[1], "FROM @flow_v1/a\n) PATTERN = '.*(l|c)/.*';")
 	require.JSONEq(t, drainedStagedState, reduce(t, string(patch), update.UpdatedJson))
+}
+
+// Every MERGE INTO of a table runs before any COPY INTO of it, so that no
+// MERGE scans the rows a COPY appends.
+func TestAcknowledgeRunsMergesBeforeCopies(t *testing.T) {
+	var staleCopy = copyEntry("a_table", "@flow_v1/b")
+	staleCopy.Version = "v0"
+
+	for _, tc := range []struct {
+		name    string
+		entries map[string]*stateStagedFile
+		want    []string
+	}{
+		{
+			name: "a lone COPY between coalesced MERGEs",
+			entries: map[string]*stateStagedFile{
+				"00000000-3fffffff": mergeEntry("a_table", "@flow_v1/a", "v1", "1", "5"),
+				"40000000-7fffffff": copyEntry("a_table", "@flow_v1/b"),
+				"80000000-ffffffff": mergeEntry("a_table", "@flow_v1/c", "v1", "10", "20"),
+			},
+			want: []string{"MERGE", "COPY"},
+		},
+		{
+			name: "a COPY of an earlier spec before a MERGE",
+			entries: map[string]*stateStagedFile{
+				lowerRangeKey: staleCopy,
+				upperRangeKey: mergeEntry("a_table", "@flow_v1/c", "v1", "10", "20"),
+			},
+			want: []string{"MERGE", "COPY"},
+		},
+		{
+			name: "a lone COPY before a lone MERGE",
+			entries: map[string]*stateStagedFile{
+				lowerRangeKey: copyEntry("a_table", "@flow_v1/b"),
+				upperRangeKey: mergeEntry("a_table", "@flow_v1/c", "v1", "10", "20"),
+			},
+			want: []string{"MERGE", "COPY"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var primary = slices.Min(slices.Collect(maps.Keys(tc.entries)))
+			var d = stagedTransactor(t, primary, "a_table.v1")
+			d.state.StagedFile.put("a_table.v1", primary, tc.entries[primary])
+			var patch = stagedPatch(t, shardedEntries[stateStagedFile]{"a_table.v1": tc.entries})
+
+			_, err := d.Acknowledge(context.Background(), []json.RawMessage{patch}, nil)
+			require.NoError(t, err)
+
+			var kinds []string
+			for _, q := range recordedQueries() {
+				kinds = append(kinds, strings.Fields(q)[0])
+			}
+			require.Equal(t, tc.want, kinds)
+		})
+	}
 }
 
 func TestAcknowledgeNonPrimaryExecutesNothing(t *testing.T) {
