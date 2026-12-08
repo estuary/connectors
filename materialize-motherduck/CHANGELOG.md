@@ -9,6 +9,13 @@
   gaps between its values, so a few outlying keys no longer widen the scan
   over everything in between.
 
+### Fixed
+- Load and merge queries bound a `UUID` key by its lowercase text, and no
+  longer bound a `TIME` key. A bound taken from the text of the keys could
+  exclude rows whose keys were in the transaction, which left their documents
+  unmerged and stored twice: UUIDs that differ in letter case, and times that
+  differ in precision or offset.
+
 ## 2026-12-04
 
 ### Changed

@@ -182,11 +182,18 @@ func isTimestampColumn(col sql.Column) bool {
 }
 
 // isByteOrderedColumn reports whether a string key's column orders values as
-// their text orders byte by byte. UUID columns ignore letter case and TIME
-// columns ignore the offset, so text order doesn't follow theirs.
+// their bounds order byte by byte.
 func isByteOrderedColumn(col sql.Column) bool {
-	return col.BareDDL == "VARCHAR" || col.BareDDL == "DATE"
+	return col.BareDDL == "VARCHAR" || col.BareDDL == "DATE" || col.BareDDL == "UUID"
 }
+
+// isUUIDColumn reports whether a key's column is a UUID, which orders values
+// as their lowercase text orders, whatever their letter case.
+func isUUIDColumn(col sql.Column) bool { return col.BareDDL == "UUID" }
+
+// isTimeColumn reports whether a key's column is a TIME, which drops the
+// offset of a value and so leaves the text of the keys no order to bound by.
+func isTimeColumn(col sql.Column) bool { return col.BareDDL == "TIME" }
 
 // newMergeBoundsBuilder bounds TIMESTAMP WITH TIME ZONE keys exactly, and
 // splits them, integer keys and byte-ordered string keys into ranges at gaps.
@@ -196,6 +203,8 @@ func newMergeBoundsBuilder(target sql.Table, literal func(any) string) *sql.Merg
 		sql.WithDatetimeRanges(),
 		sql.WithStringRangesFor(isByteOrderedColumn),
 		sql.WithIntegerRanges(),
+		sql.WithCaseInsensitiveStringBounds(isUUIDColumn),
+		sql.WithoutBounds(isTimeColumn),
 	)
 }
 
