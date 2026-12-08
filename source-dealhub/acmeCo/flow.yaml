@@ -1,0 +1,17 @@
+collections:
+  acmeCo/products:
+    schema: products.schema.yaml
+    key:
+    - /_meta/row_id
+  acmeCo/quotes:
+    schema: quotes.schema.yaml
+    key:
+    - /_meta/row_id
+  acmeCo/users:
+    schema: users.schema.yaml
+    key:
+    - /_meta/row_id
+  acmeCo/versions:
+    schema: versions.schema.yaml
+    key:
+    - /_meta/row_id

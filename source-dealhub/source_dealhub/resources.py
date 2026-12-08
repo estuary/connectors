@@ -1,0 +1,84 @@
+import functools
+from logging import Logger
+
+from estuary_cdk.capture import Task, common
+from estuary_cdk.capture.common import (
+    BaseDocument,
+    FetchSnapshotFn,
+    ResourceState,
+    SnapshotResource,
+    open_binding,  # pyright: ignore[reportUnknownVariableType]
+)
+from estuary_cdk.flow import CaptureBinding
+from estuary_cdk.http import HTTPMixin, TokenSource
+
+from .api import (
+    snapshot_products,
+    snapshot_quotes,
+    snapshot_users,
+    snapshot_versions,
+    validate_credentials as validate_api_credentials,
+)
+from .models import (
+    DEFAULT_INTERVAL,
+    EndpointConfig,
+    ResourceConfig,
+)
+
+
+async def validate_credentials(
+    log: Logger, http: HTTPMixin, config: EndpointConfig
+) -> None:
+    http.token_source = TokenSource(oauth_spec=None, credentials=config.credentials)
+    await validate_api_credentials(log, http, config.advanced.base_url)
+
+
+def all_resources(
+    log: Logger, http: HTTPMixin, config: EndpointConfig
+) -> list[common.Resource]:
+    """DealHub has no last-modified field or changed-since filter, so every
+    stream is a snapshot: re-read in full each interval. The CDK keys snapshot
+    documents on /_meta/row_id and deletes rows a newer snapshot no longer has."""
+    http.token_source = TokenSource(oauth_spec=None, credentials=config.credentials)
+    base_url = config.advanced.base_url
+
+    return [
+        _snapshot_resource(
+            "quotes", functools.partial(snapshot_quotes, http, base_url)
+        ),
+        _snapshot_resource("users", functools.partial(snapshot_users, http, base_url)),
+        _snapshot_resource(
+            "versions", functools.partial(snapshot_versions, http, base_url)
+        ),
+        _snapshot_resource(
+            "products", functools.partial(snapshot_products, http, base_url)
+        ),
+    ]
+
+
+def _snapshot_resource(
+    name: str, fetch: FetchSnapshotFn[BaseDocument]
+) -> common.Resource:
+    def open(
+        binding: CaptureBinding[ResourceConfig],
+        binding_index: int,
+        state: ResourceState,
+        task: Task,
+        all_bindings: list[tuple[CaptureBinding[ResourceConfig], common.Resource]],
+    ):
+        open_binding(
+            binding,
+            binding_index,
+            state,
+            task,
+            fetch_snapshot=fetch,
+            tombstone=BaseDocument(_meta=BaseDocument.Meta(op="d")),
+        )
+
+    # The collection schema stays SnapshotResource's default: a typed model would
+    # make its fields required, and the CDK's delete tombstones carry only _meta.
+    return SnapshotResource(
+        name=name,
+        open=open,
+        initial_config=ResourceConfig(name=name, interval=DEFAULT_INTERVAL),
+    )
