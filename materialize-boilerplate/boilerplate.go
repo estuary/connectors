@@ -163,6 +163,9 @@ func (c *protoCodec) RecvMsg(m *pm.Request) error {
 
 	var b, err = c.peekMessage(len)
 	if err != nil {
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
 		return err
 	}
 
@@ -179,25 +182,24 @@ func (c *protoCodec) RecvMsg(m *pm.Request) error {
 func (c *protoCodec) peekMessage(size int) ([]byte, error) {
 	// When the message fits within the bufio.Reader buffer, return a slice of
 	// that buffer without copying.
-	var b, err = c.r.Peek(size)
+	var bs, err = c.r.Peek(size)
 	if err == nil {
-		// Discard of buffered bytes cannot fail.
-		_, _ = c.r.Discard(size)
-		return b, nil
+		// The Discard contract guarantees we won't error.
+		// It's safe to reference |bs| until the next Peek.
+		if _, err = c.r.Discard(size); err != nil {
+			panic(err)
+		}
+		return bs, nil
 	}
 
 	// The message is larger than the bufio.Reader buffer, so read it into its
 	// own allocation.
 	if errors.Is(err, bufio.ErrBufferFull) {
-		b = make([]byte, size)
-		if _, err = io.ReadFull(c.r, b); err != nil {
+		bs = make([]byte, size)
+		if _, err = io.ReadFull(c.r, bs); err != nil {
 			return nil, fmt.Errorf("reading message: %w", err)
 		}
-		return b, nil
-	}
-
-	if err == io.EOF {
-		err = io.ErrUnexpectedEOF
+		return bs, nil
 	}
 	return nil, fmt.Errorf("reading message: %w", err)
 }
