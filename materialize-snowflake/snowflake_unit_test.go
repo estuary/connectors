@@ -347,4 +347,14 @@ func TestMergeBoundRangesNeedUncollatedKeys(t *testing.T) {
 	require.Nil(t, ranges(existing("en-ci")), "a collated column doesn't order keys byte by byte")
 	require.Nil(t, ranges(boilerplate.NewInfoSchema(func(p []string) []string { return p }, identity, identity, false, false)), "the table's columns are unknown")
 	require.Nil(t, ranges(nil))
+
+	// An integer key's order doesn't depend on a collation.
+	var integer = sql.NewMergeBoundsBuilder([]sql.Column{{Identifier: "N", Projection: sql.Projection{Projection: pf.Projection{
+		Field:     "N",
+		Inference: pf.Inference{Types: []string{"integer"}},
+	}}}}, testDialect.Literal, mergeBoundsOptions(target, nil)...)
+	for _, k := range []int64{1, 500000, 500001} {
+		require.NoError(t, integer.NextKey([]any{k}))
+	}
+	require.Equal(t, []sql.MergeRange{{LiteralLower: "1", LiteralUpper: "1"}, {LiteralLower: "500000", LiteralUpper: "500001"}}, integer.Build()[0].Ranges)
 }
