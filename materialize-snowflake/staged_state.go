@@ -1,0 +1,70 @@
+package connector
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+)
+
+// commitStaged applies the staged entries of binding idx in range-key order
+// and deletes their staged files.
+//
+// A recovered entry may already have been applied before its clearing was
+// committed. Re-applying it is safe, because its MERGE INTO converges on the
+// same rows, and COPY INTO skips files it has already loaded.
+func (d *transactor) commitStaged(ctx context.Context, idx int, entries map[string]*stateStagedFile) error {
+	var b = d.bindings[idx]
+	var path = b.target.Path
+
+	var items []*stateStagedFile
+	for _, rk := range slices.Sorted(maps.Keys(entries)) {
+		items = append(items, entries[rk])
+	}
+
+	d.be.StartedResourceCommit(path)
+	for _, item := range items {
+		if len(item.Query) == 0 {
+			continue
+		}
+		if err := d.runStoreQuery(ctx, item, item.Query, item.Rows, idx, path); err != nil {
+			return err
+		}
+	}
+	// The COPYs run after the MERGEs so that a MERGE doesn't scan the rows a
+	// COPY appends.
+	for _, item := range items {
+		if len(item.CopyQuery) == 0 {
+			continue
+		} else if err := d.runStoreQuery(ctx, item, item.CopyQuery, 0, idx, path); err != nil {
+			return err
+		}
+	}
+
+	// The inferred deletes run once, after every entry's stores, so that they
+	// keep the rows the stores just wrote, which were published after the
+	// boundary.
+	var deletes *stateStagedFile
+	var dirs []string
+	for _, item := range items {
+		if before := item.InferredDeletesBefore; before != nil && (deletes == nil || before.After(*deletes.InferredDeletesBefore)) {
+			deletes = item
+		}
+		for _, dir := range []string{item.StagedDir, item.CopyStagedDir} {
+			if dir != "" {
+				dirs = append(dirs, dir)
+			}
+		}
+	}
+	if deletes != nil {
+		if err := d.applyInferredDeletes(ctx, deletes, idx, path); err != nil {
+			return err
+		}
+	}
+	d.be.FinishedResourceCommit(path)
+
+	if err := d.deleteFiles(ctx, dirs); err != nil {
+		return fmt.Errorf("cleaning up files: %w", err)
+	}
+	return nil
+}

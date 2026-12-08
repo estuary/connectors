@@ -1214,50 +1214,20 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 		if idx < 0 {
 			continue
 		}
-		var path = d.bindings[idx].target.Path
+		var pending bool
 		for rangeKey, item := range entries {
 			cleared.StagedFile.put(stateKey, rangeKey, nil)
-			if len(item.Query) == 0 && item.InferredDeletesBefore == nil {
-				continue
-			}
-			group.Go(func() error {
-				d.be.StartedResourceCommit(path)
-				// NB: Not using groupTx here since the Go Snowflake driver
-				// retains contexts internally, and groupCtx is cancelled after
-				// group.Wait() returns.
-				if len(item.Query) > 0 {
-					if err := d.runStoreQuery(ctx, item, item.Query, item.Rows, idx, path); err != nil {
-						return err
-					}
-				}
-				// The COPY runs after the MERGE so that the MERGE doesn't scan
-				// the rows the COPY appends.
-				if len(item.CopyQuery) > 0 {
-					if err := d.runStoreQuery(ctx, item, item.CopyQuery, 0, idx, path); err != nil {
-						return err
-					}
-				}
-				// The inferred deletes run after the stores, so that they keep
-				// the rows the stores just wrote, which were published after the
-				// boundary.
-				if item.InferredDeletesBefore != nil {
-					if err := d.applyInferredDeletes(ctx, item, idx, path); err != nil {
-						return err
-					}
-				}
-				d.be.FinishedResourceCommit(path)
-
-				for _, dir := range []string{item.StagedDir, item.CopyStagedDir} {
-					if dir == "" {
-						continue
-					} else if err := d.deleteFiles(groupCtx, []string{dir}); err != nil {
-						return fmt.Errorf("cleaning up files: %w", err)
-					}
-				}
-
-				return nil
-			})
+			pending = pending || len(item.Query) > 0 || item.InferredDeletesBefore != nil
 		}
+		if !pending {
+			continue
+		}
+		group.Go(func() error {
+			// NB: Not using groupCtx here since the Go Snowflake driver
+			// retains contexts internally, and groupCtx is cancelled after
+			// group.Wait() returns.
+			return d.commitStaged(ctx, idx, entries)
+		})
 	}
 
 	for stateKey, entries := range d.state.StreamingLegacy {
