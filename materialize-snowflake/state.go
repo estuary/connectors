@@ -270,7 +270,7 @@ func decodeState(doc json.RawMessage, shard streamV2Range, inSpec func(stateKey 
 		} else if err != nil {
 			state.drop(stateKey)
 			log.WithFields(log.Fields{"stateKey": stateKey, "error": err.Error()}).
-				Warn("skipping the undecodable connector state of a state key that no binding has")
+				Warn("skipping the undecodable connector state of a state key that has no binding associated with it")
 			continue
 		}
 		if item != nil {
