@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-08
+
+### Fixed
+- Tasks no longer fail on every restart after a transaction fails while checking its staged rows.
+
 ## 2026-12-07
 
 ### Added
