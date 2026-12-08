@@ -17,7 +17,7 @@ from source_gong.models import (
     CallTranscript,
     ExtensiveCall,
     User,
-    Scorecard,
+    AnsweredScorecard,
     ScorecardDefinition,
 )
 from source_gong.api import (
@@ -30,7 +30,7 @@ from source_gong.api import (
 )
 
 FULL_REFRESH_MODELS: list[type[GongResource]] = [ScorecardDefinition]
-INCREMENTAL_MODELS: list[type[IncrementalGongResource]] = [User, Scorecard]
+INCREMENTAL_MODELS: list[type[IncrementalGongResource]] = [User, AnsweredScorecard]
 
 # Filtered by call date. Gong lists these only once the recording is analysed,
 # so they share the calls lookback window.

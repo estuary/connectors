@@ -7,7 +7,7 @@ from source_gong.models import (
     FilteredGongResource,
     HttpMethod,
     User,
-    Scorecard,
+    AnsweredScorecard,
     ScorecardDefinition,
     GongResponseEnvelope,
     ResponseContext,
@@ -48,7 +48,7 @@ class TestExtractCursor:
 
     def test_scorecard_custom_id_field(self):
         data = {"answeredScorecardId": 42, "reviewTime": "2024-03-20T15:00:00Z"}
-        sc = Scorecard.model_validate(data)
+        sc = AnsweredScorecard.model_validate(data)
         assert sc.cursor_value > 0
 
     def test_extra_fields_preserved(self):
@@ -129,9 +129,9 @@ class TestParseResponse:
         # The endpoint lists answers under `answeredScorecards`; `scorecards`
         # is the key of the definitions endpoint.
         raw = b'{"requestId": "r1", "records": {"totalRecords": 1}, "answeredScorecards": [{"answeredScorecardId": 1, "scorecardId": 1, "reviewTime": "2024-03-20T15:00:00Z"}]}'
-        items, cursor = _parse_response(Scorecard, Scorecard.ITEMS_KEY, raw)
+        items, cursor = _parse_response(AnsweredScorecard, AnsweredScorecard.ITEMS_KEY, raw)
         assert len(items) == 1
-        assert isinstance(items[0], Scorecard)
+        assert isinstance(items[0], AnsweredScorecard)
 
     def test_parse_scorecard_definitions(self):
         raw = b'{"records": {"cursor": "abc"}, "scorecards": [{"name": "Quality"}]}'
@@ -233,8 +233,8 @@ class TestScorecard:
     ]}"""
 
     def test_reviews_of_one_scorecard_keep_their_own_keys(self):
-        items, _ = _parse_response(Scorecard, Scorecard.ITEMS_KEY, self.RAW)
-        assert Scorecard.KEY == [Scorecard.get_key_json_path()]
+        items, _ = _parse_response(AnsweredScorecard, AnsweredScorecard.ITEMS_KEY, self.RAW)
+        assert AnsweredScorecard.KEY == [AnsweredScorecard.get_key_json_path()]
         assert [item.answeredScorecardId for item in items] == [
             7572903405772665558,
             8436689824891728485,

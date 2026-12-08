@@ -32,6 +32,6 @@ captures:
         schedule: 0 0 * * *
       target: acmeCo/users
     - resource:
-        name: scorecards
+        name: answered_scorecards
         interval: PT2M
-      target: acmeCo/scorecards
+      target: acmeCo/answered_scorecards

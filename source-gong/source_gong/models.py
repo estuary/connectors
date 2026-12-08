@@ -337,7 +337,7 @@ class User(IncrementalGongResource):
     id: int
 
 
-class Scorecard(IncrementalGongResource):
+class AnsweredScorecard(IncrementalGongResource):
     """
     Gong answered scorecard: one review of one call against a scorecard,
     whether a person or Gong AI filled it in.
@@ -347,7 +347,7 @@ class Scorecard(IncrementalGongResource):
     review of it.
     """
 
-    NAME = "scorecards"
+    NAME = "answered_scorecards"
     KEY = ["/answeredScorecardId"]
     CURSOR_FIELD = "reviewTime"
     ID_FIELD = "answeredScorecardId"

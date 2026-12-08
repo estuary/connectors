@@ -11,7 +11,7 @@ from source_gong.models import (
     EXTENSIVE_CONTENT_SELECTOR,
     ExtensiveCall,
     FilteredGongResource,
-    Scorecard,
+    AnsweredScorecard,
 )
 
 LOG = logging.getLogger(__name__)
@@ -30,8 +30,8 @@ def at(
     return datetime(year, month, day, hour, minute, second, tzinfo=UTC)
 
 
-def review(answered_id: int, review_time: str) -> Scorecard:
-    return Scorecard.model_validate(
+def review(answered_id: int, review_time: str) -> AnsweredScorecard:
+    return AnsweredScorecard.model_validate(
         {"answeredScorecardId": answered_id, "reviewTime": review_time}
     )
 
@@ -42,7 +42,7 @@ class FakeScorecards:
     cursor, and answers from `pages` in order.
     """
 
-    def __init__(self, *pages: tuple[list[Scorecard], str | None]):
+    def __init__(self, *pages: tuple[list[AnsweredScorecard], str | None]):
         self.pages = list(pages)
         self.requests: list[tuple[str, str, str | None]] = []
 
@@ -56,7 +56,7 @@ class FakeScorecards:
         to_val: str,
         log: logging.Logger,
         cursor: str | None,
-    ) -> tuple[list[Scorecard], str | None]:
+    ) -> tuple[list[AnsweredScorecard], str | None]:
         self.requests.append((from_val, to_val, cursor))
         return self.pages.pop(0) if self.pages else ([], None)
 
@@ -80,7 +80,7 @@ async def changes_by_day(log_cursor: int) -> list[object]:
     return [
         item
         async for item in api.fetch_changes_by_day(
-            Scorecard, NO_HTTP, NO_LIMITER, "https://gong", LOG, log_cursor
+            AnsweredScorecard, NO_HTTP, NO_LIMITER, "https://gong", LOG, log_cursor
         )
     ]
 
@@ -147,7 +147,7 @@ class TestFetchChangesByDay:
         _ = [
             item
             async for item in api.fetch_page(
-                Scorecard,
+                AnsweredScorecard,
                 NO_HTTP,
                 NO_LIMITER,
                 "https://gong",
@@ -202,8 +202,8 @@ async def post_body(
 
 class TestRequestBody:
     @pytest.mark.asyncio
-    async def test_scorecards_ask_for_every_review_method_inside_the_filter(self):
-        assert await post_body(Scorecard, "2026-09-02", "2026-09-03") == {
+    async def test_answered_scorecards_ask_for_every_review_method_inside_the_filter(self):
+        assert await post_body(AnsweredScorecard, "2026-09-02", "2026-09-03") == {
             "filter": {
                 "reviewFromDate": "2026-09-02",
                 "reviewToDate": "2026-09-03",
