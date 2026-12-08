@@ -164,6 +164,7 @@ async def fetch_project_entity[T: ProjectEntity[str] | ProjectEntity[int]](
 
     async for project in fetch_entity(Project, http, config, log):
         url = model.get_api_endpoint_url(config.advanced.base_url, project.id)
+        # Models with ProjectScopedMixin copy this into _meta.project_id.
         ctx = ProjectIdValidationContext(project_id=project.id)
         count = 0
 
@@ -279,7 +280,7 @@ async def _query_hogql[T: HogQLEntity[str] | HogQLEntity[int]](
         f"AND {cursor} <= {_hogql_datetime(end)} " if end is not None else ""
     )
 
-    page = (
+    page_clause = (
         f"WHERE {lower_bound} "
         + upper_bound
         + f"ORDER BY {cursor} ASC, {tiebreak} ASC "
@@ -288,7 +289,7 @@ async def _query_hogql[T: HogQLEntity[str] | HogQLEntity[int]](
     payload = {
         "query": {
             "kind": "HogQLQuery",
-            "query": model.page_query(", ".join(column_names), page),
+            "query": model.page_query(", ".join(column_names), page_clause),
         },
     }
     selected = column_names + model.joined_columns

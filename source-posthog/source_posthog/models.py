@@ -216,9 +216,9 @@ class HogQLEntity[T: PostHogPrimaryKey](
         )
 
     @classmethod
-    def page_query(cls, columns: str, page: str) -> str:
-        """HogQL for one page; `page` is its WHERE, ORDER BY and LIMIT."""
-        return f"SELECT {columns} FROM {cls.table_name} {page}"
+    def page_query(cls, columns: str, page_clause: str) -> str:
+        """HogQL for one page; `page_clause` is its WHERE, ORDER BY and LIMIT."""
+        return f"SELECT {columns} FROM {cls.table_name} {page_clause}"
 
     @abstractmethod
     def get_cursor(self) -> AwareDatetime: ...
@@ -272,16 +272,16 @@ class Project(PostHogEntity[int]):
 
     # The project settings endpoint returns these credentials alongside the
     # settings. They are not settings, so they never reach the collection.
-    secret_fields: ClassVar[tuple[str, ...]] = (
+    credential_fields: ClassVar[tuple[str, ...]] = (
         "heatmaps_screenshot_secret",
         "live_events_token",
     )
 
     @model_validator(mode="before")
     @classmethod
-    def _drop_secret_fields(cls, data: Any) -> Any:
+    def _drop_credential_fields(cls, data: Any) -> Any:
         if isinstance(data, dict):
-            for field in cls.secret_fields:
+            for field in cls.credential_fields:
                 data.pop(field, None)
         return data
 
@@ -338,6 +338,8 @@ class PropertyDefinition(ProjectScopedMixin, ProjectEntity[str], metaclass=ABCMe
     binding rather than one binding with a type column.
     """
 
+    # The base URL appends "/" and "?order=-updated_at"; these paths carry their
+    # own query string, so build the URL without them.
     @classmethod
     @override
     def get_api_endpoint_url(cls, base_url: str, project_id: int) -> str:
@@ -346,6 +348,7 @@ class PropertyDefinition(ProjectScopedMixin, ProjectEntity[str], metaclass=ABCMe
         )
 
 
+# `limit` is the page size; paging follows the `next` link PostHog returns.
 class EventPropertyDefinition(PropertyDefinition):
     resource_name: ClassVar[str] = "EventPropertyDefinitions"
     api_path: ClassVar[str] = "property_definitions/?type=event&limit=1000"
@@ -401,7 +404,7 @@ class Person(HogQLEntity[str]):
 
     @override
     @classmethod
-    def page_query(cls, columns: str, page: str) -> str:
+    def page_query(cls, columns: str, page_clause: str) -> str:
         """Add each person's distinct ids, the ids its events carry.
 
         HogQL has no correlated subqueries, so the ids are grouped in a join.
@@ -418,9 +421,9 @@ class Person(HogQLEntity[str]):
             + "LEFT JOIN (SELECT person_id, "
             + "arraySort(groupArray(distinct_id)) AS distinct_ids "
             + "FROM person_distinct_ids "
-            + f"WHERE person_id IN (SELECT id FROM persons {page}) "
+            + f"WHERE person_id IN (SELECT id FROM persons {page_clause}) "
             + "GROUP BY person_id) AS ids ON ids.person_id = persons.id "
-            + page
+            + page_clause
         )
 
     @override

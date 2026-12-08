@@ -101,7 +101,7 @@ def test_capture(request, snapshot):
         if collection.endswith("/Projects"):
             assert not credential_like_fields(record), (
                 f"project {record.get('id')} has credential-like fields "
-                f"{credential_like_fields(record)}; drop them in Project.secret_fields "
+                f"{credential_like_fields(record)}; drop them in Project.credential_fields "
                 "or list them in PUBLIC_CREDENTIAL_LIKE_FIELDS if PostHog makes them public"
             )
 
