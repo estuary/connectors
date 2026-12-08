@@ -20,6 +20,7 @@ import (
 	sql "github.com/estuary/connectors/materialize-sql"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -2051,4 +2052,65 @@ func TestIdentifiersRoundTrip(t *testing.T) {
 			require.Equal(t, []string{key}, cols)
 		})
 	}
+}
+
+// TestFailedVerificationQueryErrorLeavesNoStagedRows covers verifyStagedRows
+// failing on a query error rather than a short count. The transaction is
+// abandoned all the same, so no binding's staged rows may be left behind for a
+// later recovery to reconcile against an earlier transaction's plan.
+func TestFailedVerificationQueryErrorLeavesNoStagedRows(t *testing.T) {
+	if testing.Short() {
+		t.Skip()
+	}
+	ensureDockerUp(t)
+
+	var ctx = t.Context()
+	tr, a := newTestTransactor(t, ctx, "test_failed_verify_query_a")
+
+	var tableB = "test_failed_verify_query_b"
+	var tableBIdent = tr.dialect.Identifier(tableB)
+	var tb = buildTestTable(t, tr.dialect, tableB)
+	tb.StateKey = tableB
+	_ = tr.store.conn.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", tableBIdent))
+	createSQL, err := sql.RenderTableTemplate(tb, tr.templates.createTargetTable)
+	require.NoError(t, err)
+	require.NoError(t, tr.store.conn.Exec(ctx, createSQL))
+	require.NoError(t, tr.addBinding(ctx, tb))
+	var b = tr.bindings[1]
+	require.NotEqual(t, a.target.StateKey, b.target.StateKey)
+
+	require.NoError(t, tr.ensureTempTables(ctx, a))
+	require.NoError(t, tr.ensureTempTables(ctx, b))
+	var stageA = tr.dialect.Identifier(storeTableName(a.target, 0))
+	var stageB = tr.dialect.Identifier(storeTableName(b.target, 0))
+
+	// A's verification query fails with an error classified as fatal
+	// ("unknown table").
+	require.NoError(t, tr.store.conn.Exec(ctx, fmt.Sprintf("DROP TABLE %s", stageA)))
+
+	for _, order := range [][]string{
+		{a.target.StateKey, b.target.StateKey},
+		{b.target.StateKey, a.target.StateKey},
+	} {
+		// B's staged rows are all present.
+		require.NoError(t, tr.store.conn.Exec(ctx, b.store.truncateSQL))
+		stageTestRows(t, ctx, tr, b,
+			[]any{"k1", "v1", "c", testTime, `{"id":"k1"}`},
+			[]any{"k2", "v2", "c", testTime, `{"id":"k2"}`})
+		tr.state[b.target.StateKey] = &stateItem{StoredRows: 2}
+		tr.state[a.target.StateKey] = &stateItem{StoredRows: 1}
+
+		err := tr.verifyStagedRows(ctx, order)
+		require.ErrorContains(t, err, "verifying staged rows of "+a.target.Identifier)
+		assert.EqualValues(t, 0, countTable(t, ctx, tr, stageB),
+			"the abandoned transaction's rows must not be left staged (order %v)", order)
+	}
+
+	// Recovery of the previous transaction's plan, with A's stage table back.
+	require.NoError(t, tr.ensureTempTables(ctx, a))
+	require.NoError(t, tr.UnmarshalState([]byte(fmt.Sprintf(
+		`{%q: {"StoredRows": 5, "Verified": true, "MovePartitions": [{"id":"all","rows":5}]}}`,
+		b.target.StateKey))))
+	_, err = tr.Acknowledge(ctx, nil, nil)
+	assert.NoError(t, err, "recovery must not refuse over the abandoned transaction's rows")
 }
