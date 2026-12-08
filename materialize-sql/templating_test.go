@@ -748,6 +748,20 @@ func TestMergeBoundsBuilderIntegerRanges(t *testing.T) {
 		require.True(t, math.IsInf(d, -1))
 	})
 
+	t.Run("int64 and uint64 keys of one column", func(t *testing.T) {
+		keys := []any{uint64(math.MaxInt64 + 1), int64(5), uint64(math.MaxUint64), int64(math.MaxInt64), int64(-3)}
+		got := build(integer, keys)
+		require.Equal(t, "-3", got.LiteralLower)
+		require.Equal(t, "18446744073709551615", got.LiteralUpper)
+
+		got = build(integer, keys, WithIntegerRanges())
+		require.Equal(t, []MergeRange{
+			{"-3", "5"},
+			{"9223372036854775807", "9223372036854775808"},
+			{"18446744073709551615", "18446744073709551615"},
+		}, got.Ranges)
+	})
+
 	t.Run("ranges enclose every key", func(t *testing.T) {
 		rng := rand.New(rand.NewSource(1))
 		for trial := 0; trial < 200; trial++ {
