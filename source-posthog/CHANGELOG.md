@@ -6,6 +6,7 @@
 
 - `Persons` documents include `distinct_ids`, the sorted list of distinct ids that belong to each person. An id merged into a person reaches the collection the next time that person's `last_seen_at` changes, since merges do not change it.
 - New `Insights` binding: saved insights from every project, with the results PostHog last computed for each. The connector never asks PostHog to compute results, so `result` is null when PostHog has no cached results for an insight. Each run re-reads every insight, because PostHog changes an insight's results without changing `last_modified_at`. Needs the `insight:read` scope.
+- New `EventPropertyDefinitions`, `PersonPropertyDefinitions` and `SessionPropertyDefinitions` bindings: the properties PostHog has seen in every project, with each one's data type, and its description where PostHog returns one. Each run re-reads the full lists. The event and person bindings need the `property_definition:read` scope; the session binding needs `query:read`.
 
 ### Changed
 

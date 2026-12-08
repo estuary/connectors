@@ -330,6 +330,42 @@ class Insight(ProjectScopedMixin, ProjectEntity[int]):
     api_path: ClassVar[str] = "insights"
 
 
+class PropertyDefinition(ProjectScopedMixin, ProjectEntity[str], metaclass=ABCMeta):
+    """A property PostHog has seen, with its data type and any description.
+
+    PostHog lists event, person and session properties separately, and its
+    built-in virtual properties carry no `type`, so each kind has its own
+    binding rather than one binding with a type column.
+    """
+
+    @classmethod
+    @override
+    def get_api_endpoint_url(cls, base_url: str, project_id: int) -> str:
+        return functools.reduce(
+            urljoin, [base_url, "api/", "projects/", f"{project_id}/", cls.api_path]
+        )
+
+
+class EventPropertyDefinition(PropertyDefinition):
+    resource_name: ClassVar[str] = "EventPropertyDefinitions"
+    api_path: ClassVar[str] = "property_definitions/?type=event&limit=1000"
+
+
+class PersonPropertyDefinition(PropertyDefinition):
+    resource_name: ClassVar[str] = "PersonPropertyDefinitions"
+    api_path: ClassVar[str] = "property_definitions/?type=person&limit=1000"
+
+
+class SessionPropertyDefinition(PropertyDefinition):
+    """Session properties come from their own endpoint, in one unpaged list.
+
+    `property_definitions/?type=session` returns none of them.
+    """
+
+    resource_name: ClassVar[str] = "SessionPropertyDefinitions"
+    api_path: ClassVar[str] = "sessions/property_definitions/"
+
+
 # =============================================================================
 # HogQL Entities
 # =============================================================================
