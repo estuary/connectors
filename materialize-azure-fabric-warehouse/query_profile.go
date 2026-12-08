@@ -122,7 +122,7 @@ WHERE h.label IN (%s) AND h.end_time >= DATEADD(second, -%d, SYSUTCDATETIME())`,
 			"status":          status,
 			"totalMs":         total.Int64,
 			"cpuMs":           cpu.Int64,
-			"rowCount":        rowCount.Int64,
+			"rowsProduced":    rowCount.Int64,
 			"scannedRemoteMB": remoteMB.Float64,
 			"scannedMemoryMB": memoryMB.Float64,
 			"scannedDiskMB":   diskMB.Float64,
@@ -130,10 +130,15 @@ WHERE h.label IN (%s) AND h.end_time >= DATEADD(second, -%d, SYSUTCDATETIME())`,
 		// Query insights doesn't break down the time from a query's
 		// submission until it starts running.
 		if startDelay.Int64 > 0 {
-			fields["startDelayMs"] = startDelay.Int64
+			fields["queuedMs"] = startDelay.Int64
 		}
-		if cacheHit.Int64 != 0 {
-			fields["resultCacheHit"] = cacheHit.Int64
+		// result_cache_hit is 2 for a query answered from the result set
+		// cache, and 1 for one whose result was added to it.
+		switch cacheHit.Int64 {
+		case 2:
+			fields["resultCacheHit"] = true
+		case 1:
+			fields["resultCacheCreated"] = true
 		}
 		if pool.String != "" {
 			fields["sqlPool"] = pool.String
