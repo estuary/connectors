@@ -189,12 +189,13 @@ func isByteOrderedColumn(col sql.Column) bool {
 }
 
 // newMergeBoundsBuilder bounds TIMESTAMP WITH TIME ZONE keys exactly, and
-// splits them and byte-ordered string keys into ranges at gaps.
+// splits them, integer keys and byte-ordered string keys into ranges at gaps.
 func newMergeBoundsBuilder(target sql.Table, literal func(any) string) *sql.MergeBoundsBuilder {
 	return sql.NewMergeBoundsBuilder(target.Keys, literal,
 		sql.WithExactDatetimeBounds(isTimestampColumn),
 		sql.WithDatetimeRanges(),
 		sql.WithStringRangesFor(isByteOrderedColumn),
+		sql.WithIntegerRanges(),
 	)
 }
 

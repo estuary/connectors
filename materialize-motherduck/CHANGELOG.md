@@ -5,9 +5,9 @@
 ### Changed
 - Load and merge queries bound a `TIMESTAMP WITH TIME ZONE` key by the
   transaction's exact key values rather than whole days, and split the bound
-  of a timestamp, date or text key into up to 8 ranges at the widest gaps
-  between its values, so a few outlying keys no longer widen the scan over
-  everything in between.
+  of a timestamp, date, text or integer key into up to 8 ranges at the widest
+  gaps between its values, so a few outlying keys no longer widen the scan
+  over everything in between.
 
 ## 2026-12-04
 
