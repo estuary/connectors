@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"text/template"
 	"time"
 
@@ -685,37 +686,50 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		return nil
 	}
 
-	var active []int
+	var loads []bindingLoad
+	var objects []string
+	defer func() { d.store.deleteObjects(ctx, objects) }()
 	for idx, b := range d.bindings {
-		if b.loadFile.started {
-			active = append(active, idx)
+		if !b.loadFile.started {
+			continue
 		}
+		files, err := b.loadFile.flush()
+		if err != nil {
+			return fmt.Errorf("flushing load file for binding[%d]: %w", idx, err)
+		}
+		objects = append(objects, files...)
+		manifest, err := d.putManifest(ctx, files)
+		if err != nil {
+			return err
+		}
+		objects = append(objects, manifest)
+		loads = append(loads, bindingLoad{binding: idx, files: files, manifest: manifest, maxStringLength: maxStringLengths[idx]})
 	}
 
 	// Temporary tables are scoped to a session, so each binding loads on a
 	// connection of its own. Documents funnel through one goroutine, since
 	// loaded is not safe for concurrent use.
-	var objects []string
-	var objectsMu sync.Mutex
-	defer func() { d.store.deleteObjects(ctx, objects) }()
-
 	var docs = make(chan loadDoc)
 	var group, groupCtx = errgroup.WithContext(ctx)
 	var queries, queriesCtx = errgroup.WithContext(groupCtx)
 	queries.SetLimit(maxConcurrentLoads)
 
 	d.be.StartedEvaluatingLoads()
+	var evaluating atomic.Int32
+	evaluating.Store(int32(len(loads)))
 	group.Go(func() error {
-		for _, idx := range active {
+		defer close(docs)
+		for _, load := range loads {
 			queries.Go(func() error {
-				return d.loadBinding(queriesCtx, profile, idx, maxStringLengths[idx], docs, func(keys []string) {
-					objectsMu.Lock()
-					objects = append(objects, keys...)
-					objectsMu.Unlock()
+				var finishEvaluating = sync.OnceFunc(func() {
+					if evaluating.Add(-1) == 0 {
+						d.be.FinishedEvaluatingLoads()
+					}
 				})
+				defer finishEvaluating()
+				return d.loadBinding(queriesCtx, profile, load, docs, finishEvaluating)
 			})
 		}
-		defer close(docs)
 		return queries.Wait()
 	})
 	group.Go(func() error {
@@ -732,69 +746,63 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		}
 		return nil
 	})
-	if err := group.Wait(); err != nil {
-		return err
-	}
-	d.be.FinishedEvaluatingLoads()
-
-	return nil
+	return group.Wait()
 }
 
 // maxConcurrentLoads is how many bindings' load queries run at once.
 const maxConcurrentLoads = 5
+
+// bindingLoad is a binding's load keys, staged for its load query.
+type bindingLoad struct {
+	binding         int
+	files           []string
+	manifest        string
+	maxStringLength int
+}
 
 type loadDoc struct {
 	binding  int
 	document json.RawMessage
 }
 
-// loadBinding stages the binding's load keys into a temporary table on a
-// connection of its own and sends the documents they match to docs.
-func (d *transactor) loadBinding(ctx context.Context, profile *boilerplate.QueryProfile, idx int, maxStringLength int, docs chan<- loadDoc, staged func([]string)) (returnErr error) {
-	var b = d.bindings[idx]
-
-	files, err := b.loadFile.flush()
-	if err != nil {
-		return fmt.Errorf("flushing load file for binding[%d]: %w", idx, err)
-	}
-	staged(files)
-	manifest, err := d.putManifest(ctx, files)
-	if err != nil {
-		return err
-	}
-	staged([]string{manifest})
+// loadBinding copies the binding's staged load keys into a temporary table on
+// a connection of its own and sends the documents they match to docs. It calls
+// queried once its load query returns.
+func (d *transactor) loadBinding(ctx context.Context, profile *boilerplate.QueryProfile, load bindingLoad, docs chan<- loadDoc, queried func()) (returnErr error) {
+	var b = d.bindings[load.binding]
 
 	conn, err := pgx.Connect(ctx, d.cfg.toURI())
 	if err != nil {
 		return fmt.Errorf("load pgx.Connect: %w", err)
 	}
-	defer conn.Close(context.Background())
+	defer conn.Close(ctx)
 
 	txn, err := conn.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("load BeginTx: %w", err)
 	}
-	defer txn.Rollback(context.Background())
+	defer txn.Rollback(ctx)
 
 	var createLoadTableSQL strings.Builder
 	if err := b.createLoadTableTemplate.Execute(&createLoadTableSQL, loadTableParams{
 		Target:        b.target,
-		VarCharLength: maxStringLength,
+		VarCharLength: load.maxStringLength,
 	}); err != nil {
 		return fmt.Errorf("evaluating create load table template: %w", err)
 	} else if _, err := txn.Exec(ctx, createLoadTableSQL.String()); err != nil {
 		return fmt.Errorf("creating load table for target table '%s': %w", b.target.Identifier, err)
 	}
 
-	if copySQL, err := d.copyFromS3(fmt.Sprintf("flow_temp_table_%d", b.target.Binding), manifest, false); err != nil {
+	if copySQL, err := d.copyFromS3(fmt.Sprintf("flow_temp_table_%d", b.target.Binding), load.manifest, false); err != nil {
 		return err
-	} else if _, err := d.execTraced(ctx, txn, idx, copySQL); err != nil {
-		return handleCopyIntoErr(ctx, txn, d.dialect, d.cfg.Bucket, files, b.target.Identifier, err)
+	} else if _, err := d.execTraced(ctx, txn, load.binding, copySQL); err != nil {
+		return handleCopyIntoErr(ctx, txn, d.dialect, d.cfg.Bucket, load.files, b.target.Identifier, err)
 	}
 
-	var _, trace = profile.Trace(ctx, idx, "load")
+	var _, trace = profile.Trace(ctx, load.binding, "load")
 	defer func() { trace.Finish(returnErr) }()
 	rows, err := txn.Query(ctx, b.loadQuerySQL)
+	queried()
 	if err != nil {
 		return fmt.Errorf("querying load documents for '%s': %w", b.target.Identifier, err)
 	}
