@@ -639,6 +639,43 @@ func TestDateBoundsEncloseEverySpelling(t *testing.T) {
 	}
 }
 
+func TestMergeBoundsBuilderColumnOrders(t *testing.T) {
+	literaler := ToLiteralFn(QuoteTransform("'", "''"))
+	column := func(field string) Column {
+		return Column{Identifier: field, Projection: Projection{Projection: pf.Projection{
+			Field:     field,
+			Inference: pf.Inference{Types: []string{"string"}},
+		}}}
+	}
+	is := func(field string) func(Column) bool {
+		return func(col Column) bool { return col.Field == field }
+	}
+	b := NewMergeBoundsBuilder([]Column{column("folded"), column("none"), column("plain")}, literaler,
+		WithStringRanges(),
+		WithCaseInsensitiveStringBounds(is("folded")),
+		WithoutBounds(is("none")),
+	)
+
+	for txn := 0; txn < 2; txn++ {
+		key := []any{"B", "B", "B"}
+		require.NoError(t, b.NextKey(key))
+		require.NoError(t, b.NextKey([]any{"a", "a", "a"}))
+		require.Equal(t, []any{"B", "B", "B"}, key, "the caller's key is left as it was")
+
+		got := b.Build()
+		require.Equal(t, "'a'", got[0].LiteralLower)
+		require.Equal(t, "'b'", got[0].LiteralUpper)
+		require.Equal(t, []MergeRange{{"'a'", "'a'"}, {"'b'", "'b'"}}, got[0].Ranges)
+
+		require.Empty(t, got[1].LiteralLower)
+		require.Empty(t, got[1].LiteralUpper)
+		require.Nil(t, got[1].Ranges)
+
+		require.Equal(t, "'B'", got[2].LiteralLower)
+		require.Equal(t, "'a'", got[2].LiteralUpper)
+	}
+}
+
 func TestMergeBoundsBuilderIntegerRanges(t *testing.T) {
 	literaler := ToLiteralFn(QuoteTransform("'", "''"))
 	column := func(typ string) Column {

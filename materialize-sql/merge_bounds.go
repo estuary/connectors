@@ -7,6 +7,7 @@ import (
 	"math/bits"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -54,6 +55,13 @@ type MergeBoundsBuilder struct {
 	// stringRangeColumn, when set, limits stringRanges to the key columns
 	// that satisfy it.
 	stringRangeColumn func(Column) bool
+	// withoutBounds reports whether a key column gets no bound.
+	withoutBounds func(Column) bool
+	// caseInsensitive reports whether a string key column is bounded by the
+	// lowercase of its values, and lowercase marks those columns. It is nil
+	// if there are none.
+	caseInsensitive func(Column) bool
+	lowercase       []bool
 	// maxRanges is the most ranges a bound splits into.
 	maxRanges int
 	// datetime marks the date-time key columns.
@@ -106,6 +114,19 @@ func WithIntegerRanges() MergeBoundsOption {
 	return func(b *MergeBoundsBuilder) { b.integerRanges = true }
 }
 
+// WithoutBounds leaves the key columns that satisfy fn without a bound, for a
+// column that orders values in a way their keys can't be compared by.
+func WithoutBounds(fn func(Column) bool) MergeBoundsOption {
+	return func(b *MergeBoundsBuilder) { b.withoutBounds = fn }
+}
+
+// WithCaseInsensitiveStringBounds bounds the string key columns that satisfy
+// fn by the lowercase of their values, for a column that orders values
+// without regard to letter case, as their lowercase text orders.
+func WithCaseInsensitiveStringBounds(fn func(Column) bool) MergeBoundsOption {
+	return func(b *MergeBoundsBuilder) { b.caseInsensitive = fn }
+}
+
 func NewMergeBoundsBuilder(keyColumns []Column, literaler func(any) string, opts ...MergeBoundsOption) *MergeBoundsBuilder {
 	var b = &MergeBoundsBuilder{
 		keyColumns: keyColumns,
@@ -135,6 +156,12 @@ func NewMergeBoundsBuilder(keyColumns []Column, literaler func(any) string, opts
 		default:
 			b.spans[idx] = &spanSet{limit: limit, scale: new(byteAlphabet), sortKey: stringSortKey}
 		}
+		if ft == STRING && !b.datetime[idx] && b.caseInsensitive != nil && b.caseInsensitive(col) {
+			if b.lowercase == nil {
+				b.lowercase = make([]bool, len(keyColumns))
+			}
+			b.lowercase[idx] = true
+		}
 	}
 	return b
 }
@@ -149,6 +176,15 @@ func (b *MergeBoundsBuilder) NextKey(key []any) error {
 	for idx, k := range key {
 		if k == nil {
 			return fmt.Errorf("key field %q is null", b.keyColumns[idx].Field)
+		}
+	}
+
+	if b.lowercase != nil {
+		key = slices.Clone(key)
+		for idx, k := range key {
+			if s, ok := k.(string); ok && b.lowercase[idx] {
+				key[idx] = strings.ToLower(s)
+			}
 		}
 	}
 
@@ -296,7 +332,7 @@ func (b *MergeBoundsBuilder) Build() MergeBounds {
 			// the complexity and overhead of comparing their binary values is
 			// probably not worth it.
 			continue
-		} else if b.unbounded[idx] {
+		} else if b.unbounded[idx] || (b.withoutBounds != nil && b.withoutBounds(col)) {
 			continue
 		} else if b.datetime[idx] && (b.exactDatetime == nil || !b.exactDatetime(col)) {
 			// Endpoints compare a date-time literal to a stored value with
