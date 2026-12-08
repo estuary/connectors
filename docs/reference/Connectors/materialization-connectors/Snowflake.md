@@ -178,6 +178,20 @@ Use the below properties to configure a Snowflake materialization, which will di
 | `/delta_updates` | Delta updates | Whether to use standard or [delta updates](#delta-updates) | boolean |  |
 | `/clustering` | Clustering Keys | Comma-separated list of column names to use as the [clustering key](#clustering-keys) for Snowflake Automatic Clustering. Leave empty to disable clustering. | string |  |
 
+:::caution
+Standard updates read each existing row's `flow_document` back from the table in order to merge
+new data into it. Standard updates may fail if the connector cannot read it:
+
+- If `flow_document` is excluded from the materialized fields, enable `no_flow_document` so the
+  document is rebuilt from the other columns instead.
+- If a [masking policy](https://docs.snowflake.com/en/user-guide/security-column-ddm-intro)
+  hides `flow_document` from the connector's role, the connector reads the masked value. Exempt
+  the connector's role from the policy. In case `no_flow_document` is enabled, the same applies to
+  every materialized column.
+
+Delta updates do not read from the table and are not affected.
+:::
+
 ### Sample
 
 Key-pair authentication:
