@@ -69,8 +69,12 @@ func runSQLGen(t *testing.T, testDialect sql.Dialect, testTemplates *templates) 
 			},
 			{
 				Column:       tbl.Keys[2],
-				LiteralLower: testDialect.Literal("aGVsbG8K"),
-				LiteralUpper: testDialect.Literal("Z29vZGJ5ZQo="),
+				LiteralLower: testDialect.Literal("a"),
+				LiteralUpper: testDialect.Literal("z"),
+				Ranges: []sql.MergeRange{
+					{LiteralLower: testDialect.Literal("a"), LiteralUpper: testDialect.Literal("b")},
+					{LiteralLower: testDialect.Literal("y"), LiteralUpper: testDialect.Literal("z")},
+				},
 			},
 		}
 
@@ -118,4 +122,22 @@ func TestNormalizeTimeString(t *testing.T) {
 	got, err := normalizeTimeString(nil)
 	require.NoError(t, err)
 	require.Nil(t, got)
+}
+
+func TestMergeBoundRangeColumns(t *testing.T) {
+	col := func(ddl string) sql.Column {
+		return sql.Column{MappedType: sql.MappedType{BareDDL: ddl}}
+	}
+
+	require.True(t, isTimestampColumn(col("TIMESTAMP WITH TIME ZONE")))
+	require.False(t, isTimestampColumn(col("VARCHAR")))
+
+	for ddl, want := range map[string]bool{
+		"VARCHAR": true,
+		"DATE":    true,
+		"UUID":    false,
+		"TIME":    false,
+	} {
+		require.Equal(t, want, isByteOrderedColumn(col(ddl)), ddl)
+	}
 }

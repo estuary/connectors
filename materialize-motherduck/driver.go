@@ -143,8 +143,8 @@ func newTransactor(
 		t.storeFiles.AddBinding(idx, append(target.ColumnNames(), "_flow_delete"))
 		b := &binding{
 			target:           target,
-			loadMergeBounds:  sql.NewMergeBoundsBuilder(target.Keys, ep.Dialect.Literal),
-			storeMergeBounds: sql.NewMergeBoundsBuilder(target.Keys, ep.Dialect.Literal),
+			loadMergeBounds:  newMergeBoundsBuilder(target, ep.Dialect.Literal),
+			storeMergeBounds: newMergeBoundsBuilder(target, ep.Dialect.Literal),
 		}
 		if cfg.Advanced.NoFlowDocument {
 			b.nullFieldsToStrip = target.NullablePropertiesToStrip()

@@ -173,6 +173,31 @@ func blobToStringCast(migration sql.ColumnTypeMigration) string {
 	return fmt.Sprintf(`to_base64(%s)`, migration.Identifier)
 }
 
+// isTimestampColumn reports whether a date-time key is a TIMESTAMP WITH TIME
+// ZONE column, which reads any RFC3339 form of a bound literal as the instant
+// a stored key was read as. A VARCHAR column, which datetime_keys_as_string
+// selects, compares values as text.
+func isTimestampColumn(col sql.Column) bool {
+	return col.BareDDL == "TIMESTAMP WITH TIME ZONE"
+}
+
+// isByteOrderedColumn reports whether a string key's column orders values as
+// their text orders byte by byte. UUID columns ignore letter case and TIME
+// columns ignore the offset, so text order doesn't follow theirs.
+func isByteOrderedColumn(col sql.Column) bool {
+	return col.BareDDL == "VARCHAR" || col.BareDDL == "DATE"
+}
+
+// newMergeBoundsBuilder bounds TIMESTAMP WITH TIME ZONE keys exactly, and
+// splits them and byte-ordered string keys into ranges at gaps.
+func newMergeBoundsBuilder(target sql.Table, literal func(any) string) *sql.MergeBoundsBuilder {
+	return sql.NewMergeBoundsBuilder(target.Keys, literal,
+		sql.WithExactDatetimeBounds(isTimestampColumn),
+		sql.WithDatetimeRanges(),
+		sql.WithStringRangesFor(isByteOrderedColumn),
+	)
+}
+
 type queryParams struct {
 	sql.Table
 	Bounds []sql.MergeBound
@@ -213,7 +238,7 @@ JOIN read_json(
 {{- range $ind, $bound := $.Bounds }}
 	{{ if $ind }} AND {{ else }} ON  {{ end -}}
 	l.{{ $bound.Identifier }} = {{ if eq $bound.BareDDL "BLOB" }}FROM_BASE64(r.{{ $bound.Identifier }}){{ else }}r.{{ $bound.Identifier }}{{ end }}
-	{{- if $bound.LiteralLower }} AND l.{{ $bound.Identifier }} >= {{ $bound.LiteralLower }} AND l.{{ $bound.Identifier }} <= {{ $bound.LiteralUpper }}{{ end }}
+	{{- template "boundCondition" (BoundOn "l" $bound) }}
 {{- end -}}
 {{ else -}}
 SELECT * FROM (SELECT -1, CAST(NULL AS JSON) LIMIT 0) as nodoc
@@ -243,7 +268,7 @@ USING read_json(
 {{- range $ind, $bound := $.Bounds }}
 	{{ if $ind }} AND {{ else }} WHERE {{ end -}}
 	l.{{ $bound.Identifier }} = {{ if eq $bound.BareDDL "BLOB" }}FROM_BASE64(r.{{ $bound.Identifier }}){{ else }}r.{{ $bound.Identifier }}{{ end }}
-	{{- if $bound.LiteralLower }} AND l.{{ $bound.Identifier }} >= {{ $bound.LiteralLower }} AND l.{{ $bound.Identifier }} <= {{ $bound.LiteralUpper }}{{ end }}
+	{{- template "boundCondition" (BoundOn "l" $bound) }}
 {{- end }};
 {{ end }}
 
@@ -327,7 +352,7 @@ JOIN read_json(
 {{- range $ind, $bound := $.Bounds }}                                                                                                                              
        {{ if $ind }} AND {{ else }} ON  {{ end -}}                                                                                                                 
        l.{{ $bound.Identifier }} = {{ if eq $bound.BareDDL "BLOB" }}FROM_BASE64(r.{{ $bound.Identifier }}){{ else }}r.{{ $bound.Identifier }}{{ end }}
-       {{- if $bound.LiteralLower }} AND l.{{ $bound.Identifier }} >= {{ $bound.LiteralLower }} AND l.{{ $bound.Identifier }} <= {{ $bound.LiteralUpper }}{{ end }}
+       {{- template "boundCondition" (BoundOn "l" $bound) }}
 {{- end -}}                                                                                                                                                        
 {{- end }}                                                                                                                                                         
 {{ end }} 

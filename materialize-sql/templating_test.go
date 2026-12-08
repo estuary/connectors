@@ -467,6 +467,13 @@ func TestMergeBoundsBuilderStringRanges(t *testing.T) {
 		}, got.Ranges)
 	})
 
+	t.Run("only columns the option selects are split", func(t *testing.T) {
+		require.NotNil(t, build(str, withOutliers, WithStringRangesFor(func(Column) bool { return true })).Ranges)
+		got := build(str, withOutliers, WithStringRangesFor(func(Column) bool { return false }))
+		require.Nil(t, got.Ranges)
+		require.Equal(t, literaler(withOutliers[1]), got.LiteralLower)
+	})
+
 	t.Run("evenly spread keys aren't split", func(t *testing.T) {
 		require.Nil(t, build(str, band, WithStringRanges()).Ranges)
 	})

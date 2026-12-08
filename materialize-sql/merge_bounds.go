@@ -51,6 +51,9 @@ type MergeBoundsBuilder struct {
 	// and a string bound split into ranges.
 	datetimeRanges bool
 	stringRanges   bool
+	// stringRangeColumn, when set, limits stringRanges to the key columns
+	// that satisfy it.
+	stringRangeColumn func(Column) bool
 	// maxRanges is the most ranges a bound splits into.
 	maxRanges int
 	// datetime marks the date-time key columns.
@@ -91,6 +94,12 @@ func WithStringRanges() MergeBoundsOption {
 	return func(b *MergeBoundsBuilder) { b.stringRanges = true }
 }
 
+// WithStringRangesFor is WithStringRanges for the key columns that satisfy
+// fn, for an endpoint that orders only some string column types byte by byte.
+func WithStringRangesFor(fn func(Column) bool) MergeBoundsOption {
+	return func(b *MergeBoundsBuilder) { b.stringRanges, b.stringRangeColumn = true, fn }
+}
+
 func NewMergeBoundsBuilder(keyColumns []Column, literaler func(any) string, opts ...MergeBoundsOption) *MergeBoundsBuilder {
 	var b = &MergeBoundsBuilder{
 		keyColumns: keyColumns,
@@ -112,6 +121,7 @@ func NewMergeBoundsBuilder(keyColumns []Column, literaler func(any) string, opts
 				b.spans[idx] = &spanSet{limit: limit, scale: instantScale{}}
 			}
 		case ft != STRING || !b.stringRanges:
+		case b.stringRangeColumn != nil && !b.stringRangeColumn(col):
 		case isDateColumn(col):
 			b.spans[idx] = &spanSet{limit: limit, scale: instantScale{}, sortKey: dateSortKey}
 		default:
