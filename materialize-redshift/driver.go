@@ -707,46 +707,62 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	}
 
 	// Temporary tables are scoped to a session, so each binding loads on a
-	// connection of its own. Documents funnel through one goroutine, since
-	// loaded is not safe for concurrent use.
+	// connection of its own. One goroutine sends their documents, since Loaded
+	// responses are written in sequence.
+	var loadCtx, cancel = context.WithCancel(ctx)
+	defer cancel()
 	var docs = make(chan loadDoc)
-	var group, groupCtx = errgroup.WithContext(ctx)
-	var queries, queriesCtx = errgroup.WithContext(groupCtx)
-	queries.SetLimit(maxConcurrentLoads)
+	var sendErr = make(chan error, 1)
+	go func() {
+		var err = d.sendLoaded(docs, loaded)
+		if err != nil {
+			cancel()
+		}
+		sendErr <- err
+	}()
 
 	d.be.StartedEvaluatingLoads()
 	var evaluating atomic.Int32
 	evaluating.Store(int32(len(loads)))
-	group.Go(func() error {
-		defer close(docs)
-		for _, load := range loads {
-			queries.Go(func() error {
-				var finishEvaluating = sync.OnceFunc(func() {
-					if evaluating.Add(-1) == 0 {
-						d.be.FinishedEvaluatingLoads()
-					}
-				})
-				defer finishEvaluating()
-				return d.loadBinding(queriesCtx, profile, load, docs, finishEvaluating)
-			})
-		}
-		return queries.Wait()
-	})
-	group.Go(func() error {
-		for doc := range docs {
-			if b := d.bindings[doc.binding]; len(b.nullFieldsToStrip) > 0 {
-				var err error
-				if doc.document, err = sql.StripNullFields(doc.document, b.nullFieldsToStrip); err != nil {
-					return fmt.Errorf("stripping null fields: %w", err)
+
+	var group, groupCtx = errgroup.WithContext(loadCtx)
+	group.SetLimit(maxConcurrentLoads)
+	for _, load := range loads {
+		group.Go(func() error {
+			var finishEvaluating = sync.OnceFunc(func() {
+				if evaluating.Add(-1) == 0 {
+					d.be.FinishedEvaluatingLoads()
 				}
-			}
-			if err := loaded(doc.binding, doc.document); err != nil {
-				return err
+			})
+			defer finishEvaluating()
+			return d.loadBinding(groupCtx, profile, load, docs, finishEvaluating)
+		})
+	}
+
+	var queryErr = group.Wait()
+	close(docs)
+	// A failure to send cancels the queries, so it's the cause of theirs.
+	if err := <-sendErr; err != nil {
+		return err
+	}
+	return queryErr
+}
+
+// sendLoaded strips null fields from loaded documents and passes them to
+// loaded, in the order they arrive.
+func (d *transactor) sendLoaded(docs <-chan loadDoc, loaded func(int, json.RawMessage) error) error {
+	for doc := range docs {
+		if b := d.bindings[doc.binding]; len(b.nullFieldsToStrip) > 0 {
+			var err error
+			if doc.document, err = sql.StripNullFields(doc.document, b.nullFieldsToStrip); err != nil {
+				return fmt.Errorf("stripping null fields: %w", err)
 			}
 		}
-		return nil
-	})
-	return group.Wait()
+		if err := loaded(doc.binding, doc.document); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // maxConcurrentLoads is how many bindings' load queries run at once.
