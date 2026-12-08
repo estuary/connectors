@@ -1210,51 +1210,31 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 		if idx < 0 {
 			continue
 		}
-		var path = d.bindings[idx].target.Path
+		// tagRange is the least range key of the binding's pending entries.
+		// Those entries stay pending until their queries succeed, so a later
+		// attempt waits for the queries tagged with it.
+		var pending bool
+		var tagRange string
 		for rangeKey, item := range entries {
 			cleared.StagedFile.put(stateKey, rangeKey, nil)
 			if len(item.Query) == 0 && item.InferredDeletesBefore == nil {
 				continue
 			}
-			group.Go(func() error {
-				d.be.StartedResourceCommit(path)
-				// NB: Not using groupTx here since the Go Snowflake driver
-				// retains contexts internally, and groupCtx is cancelled after
-				// group.Wait() returns.
-				var ctx = sf.WithQueryTag(ctx, storeQueryTag(d.materializationName, rangeKey))
-				if len(item.Query) > 0 {
-					if err := d.runStoreQuery(ctx, item, item.Query, item.Rows, idx, path); err != nil {
-						return err
-					}
-				}
-				// The COPY runs after the MERGE so that the MERGE doesn't scan
-				// the rows the COPY appends.
-				if len(item.CopyQuery) > 0 {
-					if err := d.runStoreQuery(ctx, item, item.CopyQuery, 0, idx, path); err != nil {
-						return err
-					}
-				}
-				// The inferred deletes run after the stores, so that they keep
-				// the rows the stores just wrote, which were published after the
-				// boundary.
-				if item.InferredDeletesBefore != nil {
-					if err := d.applyInferredDeletes(ctx, item, idx, path); err != nil {
-						return err
-					}
-				}
-				d.be.FinishedResourceCommit(path)
-
-				for _, dir := range []string{item.StagedDir, item.CopyStagedDir} {
-					if dir == "" {
-						continue
-					} else if err := d.deleteFiles(groupCtx, []string{dir}); err != nil {
-						return fmt.Errorf("cleaning up files: %w", err)
-					}
-				}
-
-				return nil
-			})
+			if !pending || rangeKey < tagRange {
+				tagRange = rangeKey
+			}
+			pending = true
 		}
+		if !pending {
+			continue
+		}
+		group.Go(func() error {
+			// NB: Not using groupCtx here since the Go Snowflake driver
+			// retains contexts internally, and groupCtx is cancelled after
+			// group.Wait() returns.
+			var ctx = sf.WithQueryTag(ctx, storeQueryTag(d.materializationName, tagRange))
+			return d.commitStaged(ctx, idx, entries)
+		})
 	}
 
 	for stateKey, entries := range d.state.StreamingLegacy {
