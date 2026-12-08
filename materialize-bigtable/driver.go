@@ -270,11 +270,9 @@ func (d driver) NewTransactor(ctx context.Context, req pm.Request_Open, be *m.Bi
 }
 
 type materialization struct {
-	cfg         config
-	adminClient *bigtable.AdminClient
-	dataClient  *bigtable.Client
-	// inferredDeletesEnabled permits deleting rows published before a
-	// completed backfill.
+	cfg                    config
+	adminClient            *bigtable.AdminClient
+	dataClient             *bigtable.Client
 	inferredDeletesEnabled bool
 }
 
@@ -438,14 +436,15 @@ func (d *materialization) NewTransactor(
 ) (m.Transactor, error) {
 	bindings := make([]binding, 0, len(mappedBindings))
 	for idx, mb := range mappedBindings {
-		pubField, pubErr := publishedAtField(&mappedBindings[idx])
+		pubField, opField, inferredDeletesErr := setupInferredDeletes(&mappedBindings[idx], d.cfg.HardDelete)
 		b := binding{
-			tableName:        mb.ResourcePath[0],
-			path:             mb.ResourcePath,
-			table:            d.dataClient.Open(mb.ResourcePath[0]),
-			docField:         mb.FieldSelection.Document, // Usually "flow_document", but can be projected to a different field name
-			publishedAtField: pubField,
-			publishedAtErr:   pubErr,
+			tableName:          mb.ResourcePath[0],
+			path:               mb.ResourcePath,
+			table:              d.dataClient.Open(mb.ResourcePath[0]),
+			docField:           mb.FieldSelection.Document, // Usually "flow_document", but can be projected to a different field name
+			publishedAtField:   pubField,
+			metaOpField:        opField,
+			inferredDeletesErr: inferredDeletesErr,
 		}
 		for _, p := range mb.SelectedProjections() {
 			if !p.IsRootDocumentProjection() {
@@ -461,6 +460,26 @@ func (d *materialization) NewTransactor(
 		be:                     be,
 		inferredDeletesEnabled: d.inferredDeletesEnabled,
 	}, nil
+}
+
+// setupInferredDeletes returns the names of the selected fields that inferred
+// deletes need: the publication time, and with soft deletes the /_meta/op
+// field they set to 'd'. opField is empty with hard deletes, which don't need
+// it. The error is a clause stating why the binding can't apply inferred
+// deletes, suited for an operator to act on.
+func setupInferredDeletes(b *boilerplate.MappedBinding[config, resource, mappedType], hardDelete bool) (pubField, opField string, err error) {
+	pubField, err = publishedAtField(b)
+	if err != nil {
+		return "", "", err
+	}
+	if hardDelete {
+		return pubField, "", nil
+	}
+	opField, err = metaOpField(b)
+	if err != nil {
+		return "", "", err
+	}
+	return pubField, opField, nil
 }
 
 // publishedAtField returns the name of the selected field that projects
@@ -483,6 +502,28 @@ func publishedAtField(b *boilerplate.MappedBinding[config, resource, mappedType]
 	}
 	if reason == nil {
 		reason = boilerplate.ErrPublishedAtExcluded
+	}
+	return "", reason
+}
+
+// metaOpField returns the name of the selected field that projects /_meta/op
+// as a string, which soft inferred deletes set to 'd'. The error is a clause
+// stating why no field qualifies, suited for an operator to act on.
+func metaOpField(b *boilerplate.MappedBinding[config, resource, mappedType]) (string, error) {
+	var reason error
+	for i := range b.Values {
+		var p = &b.Values[i]
+		if p.Ptr != "/_meta/op" {
+			continue
+		}
+		if err := boilerplate.MetaOpMismatch(&p.Projection.Projection); err != nil {
+			reason = err
+			continue
+		}
+		return p.Field, nil
+	}
+	if reason == nil {
+		reason = boilerplate.ErrMetaOpExcluded
 	}
 	return "", reason
 }
