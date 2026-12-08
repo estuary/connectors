@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 from logging import Logger
 from typing import Any, AsyncGenerator, TypeVar
@@ -36,6 +37,10 @@ GRAPHQL_URL = f"{API_BASE_URL}{GRAPHQL_PATH}"
 # The API enforces no maximum page size; this bounds response sizes.
 PAGE_SIZE = 100
 
+# Returned as HTTP 200 with `errors`, so the CDK's 5xx retry misses it.
+POOL_TIMEOUT = "pool timed out"
+MAX_ATTEMPTS = 8
+
 
 class GraphQLError(RuntimeError):
     pass
@@ -49,21 +54,31 @@ async def graphql_request(
     data_model: type[DataT],
 ) -> DataT:
     """POST a query and return its `data` as `data_model`, raising GraphQLError
-    on any GraphQL error.
+    on any GraphQL error. Pool timeouts are retried first.
 
     A provisional authorization failure is an HTTP 307 back to /api/graphql;
     aiohttp follows it with the same method, body and Authorization header.
     """
-    response = GraphQLResponse.model_validate_json(
-        await http.request(
-            log,
-            GRAPHQL_URL,
-            method="POST",
-            json={"query": query, "variables": variables},
+    attempt = 0
+    while True:
+        attempt += 1
+        response = GraphQLResponse.model_validate_json(
+            await http.request(
+                log,
+                GRAPHQL_URL,
+                method="POST",
+                json={"query": query, "variables": variables},
+            )
         )
-    )
-    if response.errors:
-        raise GraphQLError(f"Estuary API returned errors: {[e.message for e in response.errors]}")
+        errors = [e.message for e in response.errors]
+        if not errors:
+            break
+        if attempt == MAX_ATTEMPTS or not all(POOL_TIMEOUT in e for e in errors):
+            raise GraphQLError(f"Estuary API returned errors: {errors}")
+
+        log.warning("Estuary API pool timed out (will retry)", {"attempt": attempt})
+        await asyncio.sleep(min(2**attempt, 60))
+
     if response.data is None:
         raise GraphQLError("Estuary API returned no data")
     return data_model.model_validate(response.data)
