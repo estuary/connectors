@@ -12,6 +12,10 @@ import (
 // /_meta/uuid.
 var ErrPublishedAtExcluded = errors.New("the binding excludes the flow_published_at field, which must be included to apply inferred deletes")
 
+// ErrMetaOpExcluded is the reason given when no selected field projects
+// /_meta/op.
+var ErrMetaOpExcluded = errors.New("the binding excludes the _meta/op field, which must be included to apply inferred deletes as soft deletes")
+
 // PublishedAtMismatch returns why a projection of /_meta/uuid cannot be
 // compared as each document's publication time, or nil if it can. The error
 // is a clause suited for an operator to act on.

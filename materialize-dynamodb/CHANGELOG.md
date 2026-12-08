@@ -5,6 +5,13 @@
 ### Added
 - Support for materialization specs that list each source collection once and refer to it from each binding.
 
+### Changed
+- Inferred deletes now set `_meta/op` to `d` on the items published before a
+  completed backfill instead of deleting them, which also requires the
+  `dynamodb:UpdateItem` permission.
+- Inferred deletes are no longer applied to bindings that exclude the
+  `_meta/op` field.
+
 ## 2026-11-30
 
 ### Changed
