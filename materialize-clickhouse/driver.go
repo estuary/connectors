@@ -1207,10 +1207,11 @@ func (t *transactor) queryStoreParts(ctx context.Context, b *binding) (parts []s
 
 // verifyStagedRows reconciles each named binding's stage table against the
 // number of rows its Store phase inserted, and records the partitions to move
-// on success. It runs before the transaction's checkpoint is durable, so a
-// mismatch fails the transaction rather than committing it: the runtime retries
-// from the prior checkpoint, ensureTempTables discards the staged rows at the
-// next session start, and the documents are re-stored.
+// on success. It runs before the transaction's checkpoint is durable, so any
+// failure, whether a mismatch or an error querying the stage table, fails the
+// transaction rather than committing it. The transaction's staged rows are
+// discarded, and the runtime retries from the prior checkpoint and re-stores
+// the documents.
 //
 // Verifying here rather than at Acknowledge is what makes the check meaningful
 // on the recovery path. A failure at Acknowledge leaves a durable checkpoint
@@ -1230,6 +1231,7 @@ func (t *transactor) verifyStagedRows(ctx context.Context, stateKeys []string) e
 
 		parts, totalRows, err := t.queryStoreParts(ctx, b)
 		if err != nil {
+			t.discardFailedTransactionRows(ctx, stateKeys)
 			return fmt.Errorf("verifying staged rows of %s: %w", b.target.Identifier, err)
 		}
 		if totalRows != si.StoredRows {
@@ -1248,7 +1250,7 @@ func (t *transactor) verifyStagedRows(ctx context.Context, stateKeys []string) e
 }
 
 // discardFailedTransactionRows empties the stage tables of a transaction that is
-// being abandoned because its staged rows could not be accounted for.
+// being abandoned because its staged rows could not be verified.
 //
 // The rows must not be left behind. This transaction's checkpoint never becomes
 // durable, so the runtime re-sends its documents from the prior checkpoint -- but
@@ -1261,8 +1263,8 @@ func (t *transactor) verifyStagedRows(ctx context.Context, stateKeys []string) e
 // exactly the state the earlier transaction's completed commit left it in, so
 // recovery sees its partitions already moved and the task makes progress.
 //
-// Failure to truncate is logged and swallowed: the accounting error is the one
-// worth reporting, and a session start with no pending state truncates anyway.
+// Failure to truncate is logged and swallowed: the verification error is the
+// one worth reporting, and a session start with no pending state truncates anyway.
 func (t *transactor) discardFailedTransactionRows(ctx context.Context, stateKeys []string) {
 	for _, stateKey := range stateKeys {
 		b, found := t.bindingForStateKey(stateKey)
