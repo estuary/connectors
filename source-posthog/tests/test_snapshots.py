@@ -16,15 +16,21 @@ FIELDS_TO_REDACT = [
     # would break the capture snapshot on every replay.
     "max_inserted_at",
     "pending_version",
-    # An insight's cached results and their cache times. They change whenever
-    # someone opens the insight in PostHog or its cache expires, with no
-    # change to the insight itself.
+    # An insight's cached results, the fields PostHog derives from them, and
+    # their cache times. They change whenever someone opens the insight in
+    # PostHog or its cache expires, with no change to the insight itself.
     "cache_target_age",
+    "columns",
+    "hasMore",
+    "hogql",
     "is_cached",
     "last_refresh",
     "next_allowed_client_refresh",
     "query_status",
+    "resolved_date_range",
     "result",
+    "timezone",
+    "types",
     "updated_at",
     "version",
 ]
@@ -40,8 +46,9 @@ UNORDERED_LIST_FIELDS = [
 
 # Project settings come from the same PostHog endpoint as two credentials,
 # which models.Project drops by name. A credential PostHog adds later would be
-# captured unseen, so the capture test fails on any setting named like one.
-CREDENTIAL_NAME = re.compile(r"secret|token|password|credential|key", re.I)
+# captured unseen, so the capture test fails on any top-level setting named
+# like one.
+CREDENTIAL_NAME = re.compile(r"secret|token|password|credential|key|webhook", re.I)
 # The project's public key: PostHog puts it in client-side code by design.
 PUBLIC_CREDENTIAL_LIKE_FIELDS = ["api_token"]
 

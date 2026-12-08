@@ -338,8 +338,9 @@ class PropertyDefinition(ProjectScopedMixin, ProjectEntity[str], metaclass=ABCMe
     binding rather than one binding with a type column.
     """
 
-    # The base URL appends "/" and "?order=-updated_at"; these paths carry their
-    # own query string, so build the URL without them.
+    # ProjectEntity's builder appends "/" and "?order=-updated_at". That would
+    # replace the query string on the event and person paths and double the
+    # session path's trailing slash, so build the URL from `api_path` as written.
     @classmethod
     @override
     def get_api_endpoint_url(cls, base_url: str, project_id: int) -> str:
