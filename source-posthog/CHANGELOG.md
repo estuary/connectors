@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-08
+
+### Added
+
+- `Persons` documents include `distinct_ids`, the sorted list of distinct ids that belong to each person. An id merged into a person reaches the collection the next time that person's `last_seen_at` changes, since merges do not change it.
+
 ## 2026-11-25
 
 ### Fixed

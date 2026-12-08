@@ -206,12 +206,19 @@ class HogQLEntity[T: PostHogPrimaryKey](
     # Breaks ties between rows that share a cursor value, so a query can page
     # through them in a total order. Unique per row within a project.
     tiebreak_column: ClassVar[str]
+    # Columns `page_query` selects after the table's own, in order.
+    joined_columns: ClassVar[list[str]] = []
 
     @classmethod
     def get_api_endpoint_url(cls, base_url: str, project_id: int) -> str:
         return functools.reduce(
             urljoin, [base_url, "api/", "projects/", f"{project_id}/", "query"]
         )
+
+    @classmethod
+    def page_query(cls, columns: str, page: str) -> str:
+        """HogQL for one page; `page` is its WHERE, ORDER BY and LIMIT."""
+        return f"SELECT {columns} FROM {cls.table_name} {page}"
 
     @abstractmethod
     def get_cursor(self) -> AwareDatetime: ...
@@ -323,9 +330,34 @@ class Person(HogQLEntity[str]):
     table_name: ClassVar[str] = "persons"
     cursor_columns: ClassVar[list[str]] = ["last_seen_at", "created_at"]
     tiebreak_column: ClassVar[str] = "id"
+    joined_columns: ClassVar[list[str]] = ["distinct_ids"]
 
     created_at: AwareDatetime
     last_seen_at: AwareDatetime | None
+
+    @override
+    @classmethod
+    def page_query(cls, columns: str, page: str) -> str:
+        """Add each person's distinct ids, the ids its events carry.
+
+        HogQL has no correlated subqueries, so the ids are grouped in a join.
+        The join repeats the page's clause so only this page's persons get an
+        id list. That limits the rows grouped, not the rows read: PostHog
+        builds `person_id` by deduplicating every distinct id in the project,
+        so each page reads the project's whole id table, as `persons` already
+        reads the whole persons table. The ids are sorted because groupArray
+        returns them in no fixed order, which would make an unchanged person
+        look changed.
+        """
+        return (
+            f"SELECT {columns}, ids.distinct_ids AS distinct_ids FROM persons "
+            + "LEFT JOIN (SELECT person_id, "
+            + "arraySort(groupArray(distinct_id)) AS distinct_ids "
+            + "FROM person_distinct_ids "
+            + f"WHERE person_id IN (SELECT id FROM persons {page}) "
+            + "GROUP BY person_id) AS ids ON ids.person_id = persons.id "
+            + page
+        )
 
     @override
     def get_cursor(self) -> AwareDatetime:

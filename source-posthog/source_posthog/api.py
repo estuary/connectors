@@ -257,17 +257,19 @@ async def _query_hogql[T: HogQLEntity[str] | HogQLEntity[int]](
         f"AND {cursor} <= {_hogql_datetime(end)} " if end is not None else ""
     )
 
+    page = (
+        f"WHERE {lower_bound} "
+        + upper_bound
+        + f"ORDER BY {cursor} ASC, {tiebreak} ASC "
+        + f"LIMIT {HOGQL_PAGE_SIZE}"
+    )
     payload = {
         "query": {
             "kind": "HogQLQuery",
-            "query": f"SELECT {", ".join(column_names)} "
-            + f"FROM {model.table_name} "
-            + f"WHERE {lower_bound} "
-            + upper_bound
-            + f"ORDER BY {cursor} ASC, {tiebreak} ASC "
-            + f"LIMIT {HOGQL_PAGE_SIZE}",
+            "query": model.page_query(", ".join(column_names), page),
         },
     }
+    selected = column_names + model.joined_columns
 
     _, body = await http.request_stream(
         log,
@@ -279,7 +281,7 @@ async def _query_hogql[T: HogQLEntity[str] | HogQLEntity[int]](
 
     async for row in processor:
         yield model.model_validate(
-            dict(zip(column_names, row.root, strict=True)),
+            dict(zip(selected, row.root, strict=True)),
             context=ProjectIdValidationContext(project_id),
         )
 

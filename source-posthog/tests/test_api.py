@@ -35,10 +35,18 @@ class FakePostHog:
     it does with an answer.
     """
 
-    def __init__(self, table: str, columns: list[str], rows: list[dict[str, Any]]):
+    def __init__(
+        self,
+        table: str,
+        columns: list[str],
+        rows: list[dict[str, Any]],
+        distinct_ids: dict[str, list[str]] | None = None,
+    ):
         self.table = table
         self.columns = columns
         self.rows = rows
+        # person id -> its distinct ids, in the order PostHog stored them.
+        self.distinct_ids = distinct_ids or {}
         self.queries: list[str] = []
 
     def _cursor(self, row: dict[str, Any]) -> datetime:
@@ -54,7 +62,9 @@ class FakePostHog:
         if query == f"SELECT * FROM {self.table} LIMIT 0":
             return {"columns": self.columns, "results": []}
 
-        where = query.split(" WHERE ", 1)[1].split(" ORDER BY ", 1)[0]
+        # The page's own clause is the last WHERE; Persons repeats it earlier
+        # inside the join that groups distinct ids.
+        where = query.rsplit(" WHERE ", 1)[1].split(" ORDER BY ", 1)[0]
         limit_match = re.search(r"LIMIT (\d+)$", query)
         assert limit_match
         limit = int(limit_match.group(1))
@@ -89,7 +99,27 @@ class FakePostHog:
         ]
         selected.sort(key=lambda r: (self._cursor(r), self._id(r)))
         results = [[r[c] for c in self.columns] for r in selected[:limit]]
+        if "ids.distinct_ids" in query:
+            for row, r in zip(results, selected[:limit]):
+                row.append(self._joined_ids(query, r["id"]))
         return {"columns": self.columns, "results": results}
+
+    def _joined_ids(self, query: str, person_id: str) -> list[str]:
+        """Answer the Persons join the way PostHog would, from `distinct_ids`.
+
+        The join must key on the person and group ids for the same page the
+        outer query reads. groupArray keeps no order, so ids come back
+        reversed unless the query sorts them.
+        """
+        assert "AS ids ON ids.person_id = persons.id " in query
+        inner = re.search(r"IN \(SELECT id FROM persons (.*?)\) GROUP BY", query)
+        assert inner, f"join is not limited to the page: {query}"
+        outer = query.rsplit("AS ids ON ids.person_id = persons.id ", 1)[1]
+        assert inner.group(1) == outer
+        ids = list(reversed(self.distinct_ids.get(person_id, [])))
+        if "arraySort(groupArray(distinct_id))" in query:
+            ids.sort()
+        return ids
 
     async def request(self, *_: Any, json: dict[str, Any], **__: Any) -> bytes:
         return _dumps(self._answer(json["query"]["query"]))
@@ -188,6 +218,29 @@ def test_persons_backfill_pages_through_one_hour_of_persons():
 
     assert sorted(_ids(items)) == sorted(r["id"] for r in rows)
     assert len(_ids(items)) == len(rows)
+
+
+def test_persons_carry_their_distinct_ids():
+    rows = [_person(i, T0 + timedelta(minutes=i), T0) for i in range(2)]
+    ids = {rows[0]["id"]: ["anon-a", "user-a"], rows[1]["id"]: ["user-b"]}
+    fake: Any = FakePostHog("persons", ["id", "created_at", "last_seen_at"], rows, ids)
+
+    items = _run(
+        api.backfill_persons(
+            fake,
+            _config(T0 - timedelta(days=1)),
+            PROJECT_ID,
+            LOG,
+            None,
+            T0 + timedelta(hours=1),
+        )
+    )
+
+    persons = {i.id: i for i in items if isinstance(i, Person)}
+    assert persons[rows[0]["id"]].model_dump()["distinct_ids"] == ["anon-a", "user-a"]
+    assert persons[rows[1]["id"]].model_dump()["distinct_ids"] == ["user-b"]
+    page_queries = [q for q in fake.queries if "WHERE" in q]
+    assert all("FROM person_distinct_ids" in q for q in page_queries)
 
 
 def test_single_cursor_column_is_not_wrapped_in_coalesce():
