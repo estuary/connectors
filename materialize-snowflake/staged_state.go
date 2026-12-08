@@ -111,13 +111,10 @@ func (d *transactor) commitStaged(ctx context.Context, idx int, entries map[stri
 
 	d.be.StartedResourceCommit(path)
 	for _, item := range items {
-		if len(item.Query) == 0 || slices.Contains(merges, item) || (slices.Contains(copies, item) && !isMergeQuery(item.Query)) {
+		if !isMergeQuery(item.Query) || slices.Contains(merges, item) {
 			continue
 		}
-		if bounds := profileBounds(b.target.Keys, item); bounds != nil {
-			d.commitProfile.SetBounds(idx, bounds)
-		}
-		if err := d.runStoreQuery(ctx, item, item.Query, item.Rows, idx, path); err != nil {
+		if err := d.runOwnQuery(ctx, item, idx, path); err != nil {
 			return err
 		}
 	}
@@ -141,10 +138,18 @@ func (d *transactor) commitStaged(ctx context.Context, idx int, entries map[stri
 	// The COPYs run after the MERGEs so that a MERGE doesn't scan the rows a
 	// COPY appends.
 	for _, item := range items {
-		if len(item.CopyQuery) == 0 || slices.Contains(copies, item) {
+		if slices.Contains(copies, item) {
 			continue
-		} else if err := d.runStoreQuery(ctx, item, item.CopyQuery, 0, idx, path); err != nil {
-			return err
+		}
+		if len(item.Query) > 0 && !isMergeQuery(item.Query) {
+			if err := d.runOwnQuery(ctx, item, idx, path); err != nil {
+				return err
+			}
+		}
+		if len(item.CopyQuery) > 0 {
+			if err := d.runStoreQuery(ctx, item, item.CopyQuery, 0, idx, path); err != nil {
+				return err
+			}
 		}
 	}
 	if len(copies) > 0 {
@@ -191,6 +196,14 @@ func (d *transactor) commitStaged(ctx context.Context, idx int, entries map[stri
 		return fmt.Errorf("cleaning up files: %w", err)
 	}
 	return nil
+}
+
+// runOwnQuery runs item's pre-rendered Query of binding idx.
+func (d *transactor) runOwnQuery(ctx context.Context, item *stateStagedFile, idx int, path []string) error {
+	if bounds := profileBounds(d.bindings[idx].target.Keys, item); bounds != nil {
+		d.commitProfile.SetBounds(idx, bounds)
+	}
+	return d.runStoreQuery(ctx, item, item.Query, item.Rows, idx, path)
 }
 
 // combineBounds bounds each key column by the extremes of the items' bounds.
