@@ -1213,6 +1213,27 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 		return d.bindingForStateKey(stateKey)
 	}
 
+	// The waits run before any query carries a range's tag, so that they never
+	// find the queries of this attempt.
+	if !d.didRecovery {
+		var ranges = make(map[string]bool)
+		for stateKey, entries := range d.state.StagedFile {
+			if bindingToApply(stateKey) < 0 {
+				continue
+			}
+			for rangeKey, item := range entries {
+				if len(item.Query) > 0 || item.InferredDeletesBefore != nil {
+					ranges[rangeKey] = true
+				}
+			}
+		}
+		for rangeKey := range ranges {
+			if err := d.awaitStoreQueries(ctx, storeQueryTag(d.materializationName, rangeKey)); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	for stateKey, entries := range d.state.StagedFile {
 		var idx = bindingToApply(stateKey)
 		if idx < 0 {
@@ -1562,6 +1583,66 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 // entries of a key range, which names the materialization and the range.
 func storeQueryTag(materializationName, rangeKey string) string {
 	return "materialization_name:" + materializationName + " store:" + rangeKey
+}
+
+// storeQueryWaitLimit bounds the wait for the queries of an earlier attempt to
+// apply staged-file entries. Reaching it fails the commit, because applying the
+// entries while those queries may still run can lose or duplicate their rows.
+const storeQueryWaitLimit = 3 * time.Hour
+
+const storeQueryPollInterval = 5 * time.Second
+
+// awaitStoreQueries waits until no query tagged with tag is unfinished. A query
+// of an earlier attempt to apply a staged-file entry outlives the process that
+// issued it, and applying the entry again while it runs can load the entry's
+// rows twice or delete its staged files before they are loaded.
+func (d *transactor) awaitStoreQueries(ctx context.Context, tag string) error {
+	var deadline = time.Now().Add(storeQueryWaitLimit)
+	var logged = false
+	for {
+		ids, err := d.unfinishedQueries(ctx, tag)
+		if err != nil {
+			return fmt.Errorf("finding the unfinished queries tagged %q of an earlier attempt to commit: %w", tag, err)
+		} else if len(ids) == 0 {
+			return nil
+		} else if time.Now().After(deadline) {
+			return fmt.Errorf("queries %s of an earlier attempt to commit are still running after %s: they must finish, or be cancelled with SYSTEM$CANCEL_QUERY, before the commit can be applied again",
+				strings.Join(ids, ", "), storeQueryWaitLimit)
+		} else if !logged {
+			log.WithFields(log.Fields{"queryTag": tag, "queryIDs": ids}).
+				Info("waiting for the queries of an earlier attempt to commit to finish")
+			logged = true
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(storeQueryPollInterval):
+		}
+	}
+}
+
+// unfinishedQueries returns the IDs of the user's queries tagged with tag that
+// have not finished.
+func (d *transactor) unfinishedQueries(ctx context.Context, tag string) ([]string, error) {
+	rows, err := d.db.QueryContext(ctx, `
+SELECT QUERY_ID FROM TABLE(INFORMATION_SCHEMA.QUERY_HISTORY_BY_USER(
+	USER_NAME => CURRENT_USER(), END_TIME_RANGE_START => DATEADD('minute', -1, CURRENT_TIMESTAMP()), RESULT_LIMIT => 10000))
+WHERE QUERY_TAG = ? AND EXECUTION_STATUS NOT IN ('SUCCESS', 'FAILED_WITH_ERROR', 'FAILED_WITH_INCIDENT')`, tag)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // runStoreQuery runs one of a state item's MERGE INTO or COPY INTO
