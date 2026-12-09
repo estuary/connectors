@@ -1,10 +1,13 @@
 package connector
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/apache/iceberg-go"
 	"github.com/estuary/connectors/materialize-iceberg/catalog"
+	pf "github.com/estuary/flow/go/protocols/flow"
+	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/stretchr/testify/require"
 )
 
@@ -112,4 +115,115 @@ func TestBuildPartitionFields(t *testing.T) {
 		_, err = buildPartitionFields(spec, sch, columnOf)
 		require.ErrorContains(t, err, msg, expr)
 	}
+}
+
+func TestConstrainPartitionFields(t *testing.T) {
+	binding := func(partitionBy string, backfill uint32) *pm.Request_Validate_Binding {
+		b, err := json.Marshal(resource{Table: "t", PartitionBy: partitionBy})
+		require.NoError(t, err)
+		return &pm.Request_Validate_Binding{
+			ResourceConfigJson: b,
+			Backfill:           backfill,
+			FieldConfigJsonMap: map[string]json.RawMessage{"cast": json.RawMessage(`{"castToString": true}`)},
+		}
+	}
+	projection := func(field string, isKey bool, typ, format string) pf.Projection {
+		p := pf.Projection{Field: field, Ptr: "/" + field, IsPrimaryKey: isKey, Inference: pf.Inference{Types: []string{typ}, Exists: pf.Inference_MUST}}
+		if format != "" {
+			p.Inference.String_ = &pf.Inference_String{Format: format}
+		}
+		return p
+	}
+	// The projections are sorted by field, as a collection's are.
+	collection := &pf.CollectionSpec{Name: "c", Projections: []pf.Projection{
+		projection("_meta/op", false, "string", ""),
+		projection("cast", false, "object", ""),
+		projection("doc", false, "object", ""),
+		projection("id", true, "string", ""),
+		projection("nothing", false, "string", ""),
+		projection("score", false, "number", ""),
+		projection("ts", false, "string", "date-time"),
+	}}
+	// validated is a binding whose fields carry the constraints NewConstraint
+	// gives a key, scalar values, a metadata field and a forbidden field.
+	validated := func() *pm.Response_Validated_Binding {
+		pc := func(field string, typ pm.Response_Validated_Constraint_Type) *pm.Response_Validated_ProjectionConstraint {
+			return &pm.Response_Validated_ProjectionConstraint{Field: field, Constraint: &pm.Response_Validated_Constraint{Type: typ}}
+		}
+		return &pm.Response_Validated_Binding{
+			ResourcePath: []string{"ns", "t"},
+			ProjectionConstraints: []*pm.Response_Validated_ProjectionConstraint{
+				pc("id", pm.Response_Validated_Constraint_LOCATION_REQUIRED),
+				pc("ts", pm.Response_Validated_Constraint_LOCATION_RECOMMENDED),
+				pc("score", pm.Response_Validated_Constraint_LOCATION_RECOMMENDED),
+				pc("doc", pm.Response_Validated_Constraint_FIELD_OPTIONAL),
+				pc("cast", pm.Response_Validated_Constraint_FIELD_OPTIONAL),
+				pc("_meta/op", pm.Response_Validated_Constraint_FIELD_OPTIONAL),
+				pc("nothing", pm.Response_Validated_Constraint_FIELD_FORBIDDEN),
+			},
+		}
+	}
+	constraintOf := func(v *pm.Response_Validated_Binding, field string) pm.Response_Validated_Constraint_Type {
+		for _, pc := range v.ProjectionConstraints {
+			if pc.Field == field {
+				return pc.Constraint.Type
+			}
+		}
+		t.Fatalf("no constraint for %s", field)
+		return 0
+	}
+	lastSpec := func(partitionBy string, backfill uint32) *pf.MaterializationSpec {
+		return &pf.MaterializationSpec{Bindings: []*pf.MaterializationSpec_Binding{{
+			ResourceConfigJson: binding(partitionBy, 0).ResourceConfigJson,
+			ResourcePath:       []string{"ns", "t"},
+			Backfill:           backfill,
+		}}}
+	}
+	constrain := func(b *pm.Request_Validate_Binding, last *pf.MaterializationSpec, v *pm.Response_Validated_Binding) error {
+		return constrainPartitionFields(b, collection, last, v)
+	}
+
+	t.Run("new binding requires its partition fields", func(t *testing.T) {
+		v := validated()
+		require.NoError(t, constrain(binding("days(ts), bucket(4, id), _meta/op, cast", 0), nil, v))
+		for _, f := range []string{"ts", "id", "_meta/op", "cast"} {
+			require.Equal(t, pm.Response_Validated_Constraint_FIELD_REQUIRED, constraintOf(v, f), f)
+		}
+		require.Equal(t, pm.Response_Validated_Constraint_FIELD_FORBIDDEN, constraintOf(v, "nothing"))
+	})
+
+	for expr, msg := range map[string]string{
+		"days(missing)":    `"missing" is not a field`,
+		"nothing":          `"nothing" cannot be materialized`,
+		"days(id)":         "cannot apply day to field \"id\", whose column type is string",
+		"bucket(4, score)": "cannot apply bucket[4] to field \"score\", whose column type is double",
+		"doc":              `"doc", whose values are JSON documents`,
+	} {
+		t.Run("refuses "+expr, func(t *testing.T) {
+			require.ErrorContains(t, constrain(binding(expr, 0), nil, validated()), msg)
+			require.ErrorContains(t, constrain(binding(expr, 0), lastSpec("days(ts)", 0), validated()), msg)
+		})
+	}
+
+	t.Run("changed", func(t *testing.T) {
+		v := validated()
+		require.NoError(t, constrain(binding("days(ts)", 0), lastSpec("months(ts)", 0), v))
+		require.Equal(t, pm.Response_Validated_Constraint_FIELD_REQUIRED, constraintOf(v, "ts"))
+		require.Equal(t, pm.Response_Validated_Constraint_LOCATION_REQUIRED, constraintOf(v, "id"))
+	})
+
+	t.Run("reformatted is unchanged", func(t *testing.T) {
+		v := validated()
+		require.NoError(t, constrain(binding("DAYS( ts )", 1), lastSpec("day(ts)", 1), v))
+		require.Equal(t, pm.Response_Validated_Constraint_FIELD_REQUIRED, constraintOf(v, "ts"))
+	})
+
+	t.Run("unchanged with its field gone", func(t *testing.T) {
+		require.NoError(t, constrain(binding("days(gone), nothing", 1), lastSpec("days(gone), nothing", 1), validated()))
+	})
+
+	t.Run("backfilled with its field gone", func(t *testing.T) {
+		require.ErrorContains(t, constrain(binding("days(gone)", 2), lastSpec("days(gone)", 1), validated()), `"gone" is not a field`)
+		require.ErrorContains(t, constrain(binding("nothing", 2), lastSpec("nothing", 1), validated()), `"nothing" cannot be materialized`)
+	})
 }

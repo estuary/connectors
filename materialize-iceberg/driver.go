@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -111,7 +112,92 @@ func (Driver) Spec(ctx context.Context, req *pm.Request_Spec) (*pm.Response_Spec
 }
 
 func (Driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Response_Validated, error) {
-	return boilerplate.RunValidate(ctx, req, NewMaterializer)
+	resp, err := boilerplate.RunValidate(ctx, req, NewMaterializer)
+	if err != nil {
+		return nil, err
+	}
+	for i, rb := range req.Bindings {
+		if err := constrainPartitionFields(rb, req.BindingCollection(rb), req.LastMaterialization, resp.Bindings[i]); err != nil {
+			return nil, err
+		}
+	}
+	return resp, nil
+}
+
+// constrainPartitionFields requires the fields a binding's partition_by
+// names, and refuses a partition_by its table cannot be created or evolved
+// with. A partition_by that is unchanged since the last spec is checked only
+// as far as an existing table needs it, unless the binding is backfilled,
+// which re-creates the table.
+func constrainPartitionFields(rb *pm.Request_Validate_Binding, collection *pf.CollectionSpec, lastSpec *pf.MaterializationSpec, validated *pm.Response_Validated_Binding) error {
+	spec, err := partitionSpecOf(rb.ResourceConfigJson)
+	if err != nil {
+		return err
+	}
+
+	strict := true
+	if last := boilerplate.FindLastBinding(validated.ResourcePath, lastSpec); last != nil {
+		lastPartitions, err := partitionSpecOf(last.ResourceConfigJson)
+		if err != nil {
+			return fmt.Errorf("last binding: %w", err)
+		}
+		strict = !slices.Equal(spec, lastPartitions) || rb.Backfill != last.Backfill
+	}
+
+	for _, f := range spec {
+		i := slices.IndexFunc(validated.ProjectionConstraints, func(pc *pm.Response_Validated_ProjectionConstraint) bool { return pc.Field == f.Field })
+		if i == -1 {
+			if !strict {
+				// The existing table keeps its column after the field is
+				// gone.
+				continue
+			}
+			return cerrors.NewUserError(nil, fmt.Sprintf("partition_by field %q is not a field of collection %q", f.Field, collection.Name))
+		}
+
+		c := validated.ProjectionConstraints[i].Constraint
+		switch c.Type {
+		case pm.Response_Validated_Constraint_FIELD_FORBIDDEN, pm.Response_Validated_Constraint_INCOMPATIBLE:
+			if strict {
+				return cerrors.NewUserError(nil, fmt.Sprintf("partition_by field %q cannot be materialized: %s", f.Field, c.Reason))
+			}
+			continue
+		case pm.Response_Validated_Constraint_FIELD_REQUIRED:
+		default:
+			c.Type = pm.Response_Validated_Constraint_FIELD_REQUIRED
+			c.Reason = "This field is named by the binding's partition_by"
+		}
+
+		if err := checkPartitionFieldType(f, collection, rb.FieldConfigJsonMap[f.Field]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkPartitionFieldType refuses a transform that cannot apply to the
+// column type of field f.
+func checkPartitionFieldType(f partitionField, collection *pf.CollectionSpec, fieldConfigJSON json.RawMessage) error {
+	proj := collection.GetProjection(f.Field)
+	if proj == nil {
+		return nil
+	}
+	var fc fieldConfig
+	if len(fieldConfigJSON) > 0 {
+		if err := json.Unmarshal(fieldConfigJSON, &fc); err != nil {
+			return fmt.Errorf("parsing field config of %q: %w", f.Field, err)
+		}
+	}
+	p := boilerplate.MapProjection(*proj, fc)
+	switch p.FlatType.(type) {
+	case boilerplate.FlatTypeArray, boilerplate.FlatTypeObject, boilerplate.FlatTypeMultiple:
+		return cerrors.NewUserError(nil, fmt.Sprintf("partition_by cannot partition by %q, whose values are JSON documents", f.Field))
+	}
+	m, _ := mapProjection(p, func(field string) string { return field }, false)
+	if !transformAccepts(f.Transform, m.type_) {
+		return cerrors.NewUserError(nil, fmt.Sprintf("partition_by cannot apply %s to field %q, whose column type is %s", f.Transform, f.Field, m.type_))
+	}
+	return nil
 }
 
 func (Driver) Apply(ctx context.Context, req *pm.Request_Apply) (*pm.Response_Applied, error) {
@@ -556,6 +642,15 @@ func selectedColumn(b boilerplate.MappedBinding[config, resource, mapped]) func(
 		}
 		return "", false
 	}
+}
+
+// partitionSpecOf parses the partition_by of a binding's resource config.
+func partitionSpecOf(resourceConfigJSON json.RawMessage) (partitionSpec, error) {
+	var res resource
+	if err := json.Unmarshal(resourceConfigJSON, &res); err != nil {
+		return nil, fmt.Errorf("parsing resource config: %w", err)
+	}
+	return parsePartitionBy(res.PartitionBy)
 }
 
 func (d *materialization) UpdateResource(
