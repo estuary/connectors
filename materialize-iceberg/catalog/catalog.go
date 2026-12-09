@@ -784,10 +784,29 @@ func doPost(ctx context.Context, client *Catalog, path string, body any) error {
 		if got.StatusCode() == http.StatusConflict {
 			return ErrAlreadyExists
 		}
-		return fmt.Errorf("failed to POST %s: %s %s", got.Request.URL, got.Status(), got.Error().(*errorResponse))
+		return &RequestError{
+			StatusCode: got.StatusCode(),
+			msg:        fmt.Sprintf("failed to POST %s: %s %s", got.Request.URL, got.Status(), got.Error().(*errorResponse)),
+		}
 	}
 
 	return nil
+}
+
+// RequestError is a catalog's failure of a request, with the HTTP status the
+// catalog answered with.
+type RequestError struct {
+	StatusCode int
+	msg        string
+}
+
+func (e *RequestError) Error() string { return e.msg }
+
+// Refused reports whether err is a catalog's refusal of the request itself,
+// as opposed to a transient failure or a conflict with a concurrent writer.
+func Refused(err error) bool {
+	re, ok := errors.AsType[*RequestError](err)
+	return ok && re.StatusCode >= 400 && re.StatusCode < 500 && re.StatusCode != http.StatusRequestTimeout && re.StatusCode != http.StatusTooManyRequests
 }
 
 // from https://pkg.go.dev/github.com/aws/aws-sdk-go-v2/aws/signer/v4#Signer.SignHTTP

@@ -528,6 +528,9 @@ func (d *materialization) CreateResource(ctx context.Context, res boilerplate.Ma
 		// Collection keys are never allowed to change, and neither are the keys
 		// that were initially selected for a materialization.
 		if err := d.catalog.CreateTable(ctx, ns, name, schema, schema.IdentifierFieldIDs, partitionFields, location, properties); err != nil {
+			if len(spec) > 0 && catalog.Refused(err) {
+				return partitionRefusal(err, fmt.Sprintf("creating table %q.%q partitioned by %s", ns, name, spec))
+			}
 			return errorWithVariantHint(err, hasVariant)
 		}
 
@@ -585,6 +588,12 @@ func errorWithVariantHint(err error, hasVariant bool) error {
 		}
 	}
 	return err
+}
+
+// partitionRefusal is the error of a catalog that refused a request which
+// sets a table's partition spec, as described by action.
+func partitionRefusal(err error, action string) error {
+	return cerrors.NewUserError(err, fmt.Sprintf("the catalog refused this change: %s. The catalog may not allow this connector to set the partitioning of its tables; remove the binding's partition_by, or allow it in the catalog", action))
 }
 
 // defaultTableProperties returns the Iceberg table properties this connector
@@ -785,6 +794,9 @@ func (d *materialization) UpdateResource(
 
 	return action, func(ctx context.Context) error {
 		if err := d.catalog.UpdateTable(ctx, ns, name, reqs, upds); err != nil {
+			if partAction != "" && catalog.Refused(err) {
+				return partitionRefusal(err, partAction)
+			}
 			return errorWithVariantHint(err, schemaHasVariant(next))
 		}
 
