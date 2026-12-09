@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/apache/iceberg-go/table"
+	realBoilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	"github.com/segmentio/encoding/json"
 	"github.com/stretchr/testify/require"
 )
@@ -170,5 +171,28 @@ func TestPartitionByExistingTable(t *testing.T) {
 		ts, _ := md.CurrentSchema().FindFieldByName("ts")
 		require.Equal(t, ts.ID, spec.Field(0).SourceIDs[0])
 		require.Equal(t, "day", spec.Field(0).Transform.String())
+	})
+}
+
+// TestColumnNamedLikePartitionField adds a column whose name a partition
+// field of the table already uses, and pins that the connector refuses it
+// before the table changes.
+func TestColumnNamedLikePartitionField(t *testing.T) {
+	forEachLocalConfig(t, func(t *testing.T, _ string, cfg config) {
+		ctx := t.Context()
+		h, err := newPartitionHarness(ctx, cfg, "acmeCo/tests/partition-named-column")
+		require.NoError(t, err)
+		mb, path := createPartitionTableBy(t, h, fmt.Sprintf("named_column_flow_test_%d", time.Now().Unix()), "days(ts)", h.projectTimestamp("ts", "/ts"))
+
+		before, err := h.mat.catalog.GetTable(ctx, path[0], path[1])
+		require.NoError(t, err)
+		_, _, err = h.mat.UpdateResource(ctx, path, realBoilerplate.ExistingResource{Meta: before.Metadata}, realBoilerplate.BindingUpdate[config, resource, mapped]{
+			Binding:        mb,
+			NewProjections: []realBoilerplate.MappedProjection[mapped]{h.project("ts_day", "/ts_day", []string{"string"}, false)},
+		})
+		require.ErrorContains(t, err, "a partition field of the table has that name")
+		after, err := h.mat.catalog.GetTable(ctx, path[0], path[1])
+		require.NoError(t, err)
+		require.Equal(t, before.Metadata.CurrentSchema().ID, after.Metadata.CurrentSchema().ID)
 	})
 }

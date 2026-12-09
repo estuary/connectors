@@ -728,6 +728,13 @@ func (d *materialization) UpdateResource(
 	var reqs []catalog.TableRequirement
 	var upds []catalog.TableUpdate
 	var actions []string
+	for _, p := range update.NewProjections {
+		if nameTaken(md.PartitionSpecs(), p.Mapped.Name) {
+			// Iceberg refuses a column named after a partition field of
+			// another column, and a table keeps every spec it has had.
+			return "", nil, cerrors.NewUserError(nil, fmt.Sprintf("cannot add column %q to table %q.%q, because a partition field of the table has that name; backfill the binding", p.Mapped.Name, ns, name))
+		}
+	}
 	if schemaChange {
 		next = computeSchemaForUpdatedTable(md.LastColumnID(), current, update)
 		reqs = append(reqs, catalog.AssertCurrentSchemaID(current.ID))
