@@ -158,12 +158,16 @@ async def _fetch_versions(
 async def _quote_batches(
     http: HTTPSession, base_url: str, log: Logger
 ) -> AsyncGenerator[list[QuoteListItem], None]:
-    """List every quote, in batches of DETAILS_CONCURRENCY for per-quote reads.
+    """Every quote, in batches of DETAILS_CONCURRENCY for per-quote reads.
 
-    The list is walked without `feature`: one quote whose details DealHub
-    refuses makes a whole featured page fail. Quotes created or deleted during
-    the offset walk can shift later pages; the next snapshot corrects that.
+    The whole list is read before any details, so the offset walk is short
+    and the 10,050-quote cap fails before thousands of detail requests. A
+    quote created or deleted during the walk shifts later pages: a quote seen
+    twice is kept once, and one skipped is picked up by the next snapshot.
+    The list is read without `feature`: one quote whose details DealHub
+    refuses makes a whole featured page fail.
     """
+    quotes: dict[str, QuoteListItem] = {}
     offset = 0
     while True:
         page = QuotesPage.model_validate_json(
@@ -173,8 +177,8 @@ async def _quote_batches(
                 params={"limit": QUOTES_PAGE_SIZE, "offset": offset},
             )
         )
-        for start in range(0, len(page.quotes), DETAILS_CONCURRENCY):
-            yield page.quotes[start : start + DETAILS_CONCURRENCY]
+        for item in page.quotes:
+            quotes.setdefault(item.dealhub_quote_id, item)
 
         offset = _next_offset(page.info, offset)
         if offset is None:
@@ -186,6 +190,10 @@ async def _quote_batches(
                 "DealHub can list at most 10,050 quotes, and this account has more. "
                 "The quotes snapshot can't be completed."
             )
+
+    items = list(quotes.values())
+    for start in range(0, len(items), DETAILS_CONCURRENCY):
+        yield items[start : start + DETAILS_CONCURRENCY]
 
 
 async def _fetch_quote_details(

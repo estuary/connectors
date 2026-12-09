@@ -86,7 +86,9 @@
         },
         "interval": {
           "default": "PT1H",
+          "description": "Interval between updates for this resource",
           "format": "duration",
+          "nonsensitive": true,
           "title": "Interval",
           "type": "string"
         }

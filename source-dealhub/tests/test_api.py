@@ -152,6 +152,31 @@ async def test_refusal_for_every_quote_fails_instead_of_emptying_snapshot(
 
 
 @pytest.mark.asyncio
+async def test_quote_listed_twice_is_read_once_and_cap_fails_before_details():
+    rows = [quote_row(i) for i in range(3)]
+    http = FakeHTTP(
+        {
+            # A quote created mid-walk pushes row 1 onto the second page too.
+            (api.QUOTES_PATH, 0): page("quotes", rows[:2], 0, 50, True),
+            (api.QUOTES_PATH, 50): page("quotes", rows[1:], 50, 50, False),
+            **{(f"/api/v2/quote/{r['dealhub_quote_id']}", None): r for r in rows},
+        }
+    )
+    docs = await collect(api.snapshot_quotes(http, BASE, LOG))  # type: ignore[arg-type]
+    assert [d.dealhub_quote_id for d in docs] == [r["dealhub_quote_id"] for r in rows]
+
+    responses: dict[tuple[str, int | None], Any] = {}
+    for offset in range(0, api.MAX_QUOTES_OFFSET + 1, 50):
+        responses[(api.QUOTES_PATH, offset)] = page(
+            "quotes", [quote_row(offset)], offset, 50, True
+        )
+    capped = FakeHTTP(responses)
+    with pytest.raises(RuntimeError, match="10,050 quotes"):
+        await collect(api.snapshot_quotes(capped, BASE, LOG))  # type: ignore[arg-type]
+    assert all(url.endswith(api.QUOTES_PATH) for url, _ in capped.calls)
+
+
+@pytest.mark.asyncio
 async def test_odd_rows_and_detail_bodies_do_not_fail_validation():
     row = quote_row(0)
     http = FakeHTTP(

@@ -36,7 +36,12 @@ class EndpointConfig(BaseModel):
 
 
 class ResourceConfig(common.ResourceConfig):
-    interval: timedelta = Field(default=DEFAULT_INTERVAL, gt=timedelta())
+    interval: timedelta = Field(
+        default=DEFAULT_INTERVAL,
+        gt=timedelta(),
+        description="Interval between updates for this resource",
+        json_schema_extra={"nonsensitive": True},
+    )
 
 
 ConnectorState = common.ConnectorState[ResourceState]
