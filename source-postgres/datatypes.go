@@ -527,6 +527,9 @@ func (db *postgresDatabase) translateRecordField(discoveredColumnType postgresTy
 		if len(x) > truncateColumnThreshold {
 			return oversizePlaceholderJSON(x), nil
 		}
+		if db.featureFlags["truncate_deeply_nested_json"] {
+			return truncateDeeplyNestedJSON(x, maxJSONDepth), nil
+		}
 		return x, nil
 	case pgtype.Array[any]:
 		return db.translateArray(discoveredColumnType, isPrimaryKey, x)
