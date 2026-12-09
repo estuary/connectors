@@ -269,7 +269,7 @@
                   "preserve"
                 ],
                 "title": "Table Identifier Case",
-                "description": "Casing applied to the namespace and table name (together the Iceberg table identifier) of tables created by this materialization. 'lowercase' (the default) folds them to lower case so a binding for MyTable creates the table mytable; 'uppercase' folds them to upper case which is needed for catalogs where unquoted identifiers resolve upper-case such as Snowflake's; 'preserve' uses them exactly as written in the binding. Changing this option only applies to bindings added or backfilled afterwards: other existing bindings keep writing to their existing tables.",
+                "description": "Casing applied to the namespace and table name (together the Iceberg table identifier) of tables created by this materialization. 'lowercase' (the default) folds them to lower case so a binding for MyTable creates the table mytable; 'uppercase' folds them to upper case which is needed for catalogs where unquoted identifiers resolve upper-case such as Snowflake's; 'preserve' uses them exactly as written in the binding. Tables that already exist are never renamed.",
                 "default": "lowercase",
                 "nonsensitive": true
               },

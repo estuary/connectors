@@ -4,7 +4,7 @@
 
 ### Added
 - New `table_identifier_case` advanced option sets the casing of the namespace
-  and table names of newly created tables.
+  and table names. Tables that already exist are never renamed.
 - New `field_name_case` advanced option sets the casing of the column names of
   newly created tables.
 
