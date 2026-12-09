@@ -66,25 +66,6 @@ materializations:
         recommended: true
         exclude: [flow_published_at]
 
-  acmeCo/tests/materialize-iceberg-inferred-deletes/dremio:
-    endpoint:
-      local:
-        command: ["go", "run", "./cmd/connector"]
-        protobuf: true
-        config: config.dremio.yaml
-    bindings:
-    - resource:
-        table: inferred_deletes_standard
-      source: tests/inferred-deletes
-      fields:
-        recommended: true
-    - resource:
-        table: inferred_deletes_no_published_at
-      source: tests/inferred-deletes
-      fields:
-        recommended: true
-        exclude: [flow_published_at]
-
   acmeCo/tests/materialize-iceberg-inferred-deletes/glue:
     endpoint:
       local:

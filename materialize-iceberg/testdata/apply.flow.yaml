@@ -7,6 +7,14 @@ materializations:
         config: .local/config.rest-local.yaml
     bindings: []
 
+  acmeCo/tests/materialize-iceberg/rest-local-spark4:
+    endpoint:
+      local:
+        command: ["go", "run", "./cmd/connector"]
+        protobuf: true
+        config: .local/config.rest-local-spark4.yaml
+    bindings: []
+
   acmeCo/tests/materialize-iceberg/rest:
     endpoint:
       local:
@@ -21,14 +29,6 @@ materializations:
         command: ["go", "run", "./cmd/connector"]
         protobuf: true
         config: config.rest-deprecated.yaml
-    bindings: []
-
-  acmeCo/tests/materialize-iceberg/dremio:
-    endpoint:
-      local:
-        command: ["go", "run", "./cmd/connector"]
-        protobuf: true
-        config: config.dremio.yaml
     bindings: []
 
   acmeCo/tests/materialize-iceberg/glue:
