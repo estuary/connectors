@@ -1,9 +1,21 @@
 # materialize-redshift
 
+## 2026-12-08
+
+### Changed
+- Each transaction now loads existing documents from up to five tables at a
+  time, each on its own connection, instead of one table after another.
+
 ## 2026-12-07
 
 ### Added
 - Support for materialization specs that list each source collection once and refer to it from each binding.
+
+### Changed
+- When using soft deletes, inferred deletes now set `_meta/op` to `d` on the
+  rows published before a completed backfill instead of deleting them.
+- When using soft deletes, inferred deletes are no longer applied to bindings
+  that exclude the `_meta/op` field.
 
 ## 2026-12-02
 

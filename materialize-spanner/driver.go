@@ -216,7 +216,7 @@ func (driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Respo
 		// because the primary key structure changes (flow_key_hash is added or removed).
 		for idx, binding := range resp.Bindings {
 			reqBinding := req.Bindings[idx]
-			for _, p := range reqBinding.Collection.Projections {
+			for _, p := range req.BindingCollection(reqBinding).Projections {
 				if p.IsPrimaryKey {
 					log.WithFields(log.Fields{
 						"binding": idx,

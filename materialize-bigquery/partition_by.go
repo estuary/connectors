@@ -34,11 +34,11 @@ func partitionExpr(rawResourceConfig json.RawMessage) (string, error) {
 // than Apply. A dataset that does not exist yet is created by Apply, so the
 // dry-run is skipped for it and the real CREATE TABLE surfaces any error
 // instead. Adapted from materialize-clickhouse/validate.go:123.
-func dryRunPartitionBy(ctx context.Context, bq *client, dialect sql.Dialect, tpls templates, cfg config, materializationName string, bindingIdx int, rb *pm.Request_Validate_Binding, vb *pm.Response_Validated_Binding, rc tableConfig) error {
+func dryRunPartitionBy(ctx context.Context, bq *client, dialect sql.Dialect, tpls templates, cfg config, materializationName string, bindingIdx int, rb *pm.Request_Validate_Binding, collection *pf.CollectionSpec, vb *pm.Response_Validated_Binding, rc tableConfig) error {
 	var synth = &pf.MaterializationSpec_Binding{
 		ResourceConfigJson: rb.ResourceConfigJson,
-		Collection:         rb.Collection,
-		FieldSelection:     synthesizeFieldSelection(rb, vb, rc.Delta || cfg.Advanced.NoFlowDocument),
+		Collection:         *collection,
+		FieldSelection:     synthesizeFieldSelection(rb, collection, vb, rc.Delta || cfg.Advanced.NoFlowDocument),
 	}
 
 	var nonce [8]byte
@@ -79,7 +79,7 @@ func dryRunPartitionBy(ctx context.Context, bq *client, dialect sql.Dialect, tpl
 // deliberately over-includes every field the inner validation didn't rule
 // out, so an expression referencing any selectable field passes the dry-run.
 // Copied from materialize-clickhouse/validate.go:159.
-func synthesizeFieldSelection(rb *pm.Request_Validate_Binding, vb *pm.Response_Validated_Binding, excludeDocument bool) pf.FieldSelection {
+func synthesizeFieldSelection(rb *pm.Request_Validate_Binding, collection *pf.CollectionSpec, vb *pm.Response_Validated_Binding, excludeDocument bool) pf.FieldSelection {
 	var selectable = make(map[string]bool)
 	for _, pc := range vb.ProjectionConstraints {
 		switch pc.Constraint.Type {
@@ -98,7 +98,7 @@ func synthesizeFieldSelection(rb *pm.Request_Validate_Binding, vb *pm.Response_V
 	var out pf.FieldSelection
 	out.Keys = append(out.Keys, rb.GroupBy...)
 	if len(out.Keys) == 0 {
-		for _, p := range rb.Collection.Projections {
+		for _, p := range collection.Projections {
 			if p.IsPrimaryKey && included(p.Field) {
 				out.Keys = append(out.Keys, p.Field)
 			}
@@ -109,7 +109,7 @@ func synthesizeFieldSelection(rb *pm.Request_Validate_Binding, vb *pm.Response_V
 	for _, k := range out.Keys {
 		seen[k] = true
 	}
-	for _, p := range rb.Collection.Projections {
+	for _, p := range collection.Projections {
 		if seen[p.Field] || !included(p.Field) {
 			continue
 		}

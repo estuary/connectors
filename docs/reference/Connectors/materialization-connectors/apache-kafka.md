@@ -10,6 +10,16 @@ Messages with this connector are currently delivered using an at-least-once non-
 
 If you want to integrate with a Kafka consumer without managing your own broker and registry, see the [Dekaf](./Dekaf/dekaf.md) connector instead.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| [Configurable message format](#supported-message-formats) | ✅ | Supports Avro and JSON |
+| [Multiple authentication protocols](#authentication-and-connection-security) | ✅ | Supports SASL/SCRAM-SHA-256, SASL/SCRAM-SHA-512, and SASL/PLAIN |
+| [Terraform configuration](/guides/terraform) | ✅ | Manage Kafka connector tasks with Terraform |
+
 ## Supported message formats
 
 This connectors supports materializing Kafka messages encoded in Avro or JSON

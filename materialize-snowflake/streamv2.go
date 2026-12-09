@@ -23,26 +23,26 @@ import (
 	"golang.org/x/sync/semaphore"
 )
 
-// streamV2ChannelCheckpointItem represents one channel of a binding, and the
-// offset of the last document routed to it as of the checkpoint.
-type streamV2ChannelCheckpointItem struct {
+// streamV2ChannelState represents one channel of a binding, and the
+// offset of the last document routed to it as of the transaction that recorded it.
+type streamV2ChannelState struct {
 	// ChannelName is the name of the Snowpipe channel.
 	ChannelName string
-	// Routed is the offset of the last document routed to the channel as of the
-	// checkpoint. The channel's first document has offset 1, so zero means nothing
+	// Routed is the offset of the last document routed to the channel as of
+	// the transaction that recorded it. The channel's first document has offset 1, so zero means nothing
 	// was routed.
 	Routed int64
 }
 
-// streamV2Checkpoint is the streaming v2 state of all channels of a binding.
-type streamV2Checkpoint map[streamV2Range]*streamV2ChannelCheckpointItem
+// streamV2State is the streaming v2 state of all channels of a binding.
+type streamV2State map[streamV2Range]*streamV2ChannelState
 
-// channelNames lists, sorted, the channels the non-nil checkpoint items name.
-func (cp streamV2Checkpoint) channelNames() []string {
+// channelNames lists, sorted, the channels the non-nil state items name.
+func (s streamV2State) channelNames() []string {
 	var channelNames []string
-	for _, sv2ChannelCheckpointItem := range cp {
-		if sv2ChannelCheckpointItem != nil {
-			channelNames = append(channelNames, sv2ChannelCheckpointItem.ChannelName)
+	for _, sv2ChannelState := range s {
+		if sv2ChannelState != nil {
+			channelNames = append(channelNames, sv2ChannelState.ChannelName)
 		}
 	}
 	slices.Sort(channelNames)
@@ -225,10 +225,10 @@ type streamV2Binding struct {
 	// columns names the columns of the table that a row's values are written to.
 	columns []string
 
-	// priorCheckpoint is the streaming v2 state that the driver checkpoint recorded for this
+	// priorState is the streaming v2 state that the connector state records for this
 	// binding. The map key is the channel's key range, and the map covers every shard
-	// of the task. It is nil when the checkpoint recorded no state.
-	priorCheckpoint streamV2Checkpoint
+	// of the task. It is nil when the connector state records none.
+	priorState streamV2State
 	// targetRanges is the target layout (the channel key ranges we want rows to route to)
 	// in order by key range. See streamV2TargetLayout.
 	targetRanges []streamV2Range
@@ -357,21 +357,21 @@ func (m *streamV2Manager) streamingChannelKeyBegin(channelName string) (uint32, 
 }
 
 // addBinding registers a binding on the streaming v2 write path. ensureOpened builds
-// the binding's channels from the driver checkpoint, on the first document of the
+// the binding's channels from the connector state, on the first document of the
 // binding. The binding owns a copy of prior, because a layout switch rewrites it.
-func (m *streamV2Manager) addBinding(database, schema, table string, target sql.Table, prior streamV2Checkpoint) {
+func (m *streamV2Manager) addBinding(database, schema, table string, target sql.Table, prior streamV2State) {
 	var names []string
 	for _, col := range target.Columns() {
 		names = append(names, unquotedIdentifier(col.Identifier))
 	}
 
 	m.bindings[target.Binding] = &streamV2Binding{
-		database:        database,
-		schema:          schema,
-		table:           table,
-		stateKey:        target.StateKey,
-		columns:         names,
-		priorCheckpoint: maps.Clone(prior),
+		database:   database,
+		schema:     schema,
+		table:      table,
+		stateKey:   target.StateKey,
+		columns:    names,
+		priorState: maps.Clone(prior),
 	}
 }
 
@@ -404,7 +404,7 @@ func (m *streamV2Manager) rejectForeignChannels(ctx context.Context, b *streamV2
 }
 
 // ensureOpened opens the binding's channels on its first document. It builds the
-// active layout from the checkpoint, reconciles each channel against Snowflake, and
+// active layout from the connector state, reconciles each channel against Snowflake, and
 // captures each committed offset before anything is appended.
 func (m *streamV2Manager) ensureOpened(ctx context.Context, b *streamV2Binding) error {
 	if b.opened {
@@ -427,12 +427,12 @@ func (m *streamV2Manager) ensureOpened(ctx context.Context, b *streamV2Binding) 
 		return err
 	}
 
-	// The checkpoint items whose channels this shard owns, keyed by range. A
+	// The state items whose channels this shard owns, keyed by range. A
 	// sibling's channel is left alone, and a straddling one is rejected because the
 	// rows it holds belong to both sides of the boundary.
-	var owned = make(map[streamV2Range]*streamV2ChannelCheckpointItem)
+	var owned = make(map[streamV2Range]*streamV2ChannelState)
 	var maxEpoch, priorItems = -1, 0
-	for keyRange, item := range b.priorCheckpoint {
+	for keyRange, item := range b.priorState {
 		if item == nil {
 			continue
 		}
@@ -459,7 +459,7 @@ func (m *streamV2Manager) ensureOpened(ctx context.Context, b *streamV2Binding) 
 	})
 
 	// A binding with no channels of its own starts on the target layout, under an
-	// epoch no channel of the checkpoint has used.
+	// epoch no channel of the connector state has used.
 	b.targetEpoch = maxEpoch + 1
 	if len(liveKeyRanges) == 0 {
 		liveKeyRanges = targetChannelKeyRanges
@@ -468,14 +468,14 @@ func (m *streamV2Manager) ensureOpened(ctx context.Context, b *streamV2Binding) 
 	// The layout must cover the shard's range with no gaps or overlaps, or some
 	// documents the runtime delivers have no channel and some key hashes have two.
 	// No topology this connector participates in produces such a layout, so
-	// reaching here means the checkpoint and the shard ranges disagree about history.
+	// reaching here means the connector state and the shard ranges disagree about history.
 	if !streamV2LayoutCovers(liveKeyRanges, shardKeyRange) {
 		var described = make([]string, len(liveKeyRanges))
 		for i, keyRange := range liveKeyRanges {
 			described[i] = keyRange.String()
 		}
 		return fmt.Errorf(
-			"the channels this task's checkpoint records for this binding cover %s, which does not cover this shard's range %s with no gaps or overlaps: the checkpoint and the shard topology disagree about the ranges that have been appended under. Restore the task's shard key ranges to the topology which appended them, or backfill this binding",
+			"the channels this task's connector state records for this binding cover %s, which does not cover this shard's range %s with no gaps or overlaps: the connector state and the shard topology disagree about the ranges that have been appended under. Restore the task's shard key ranges to the topology which appended them, or backfill this binding",
 			strings.Join(described, " "), shardKeyRange,
 		)
 	}
@@ -508,13 +508,13 @@ func (m *streamV2Manager) ensureOpened(ctx context.Context, b *streamV2Binding) 
 }
 
 // openChannel opens one channel of the binding and captures its committed offset.
-// item is the channel's checkpoint item, or nil for a channel the checkpoint does
+// item is the channel's state item, or nil for a channel the connector state does
 // not record, which is then named under the target epoch.
 func (m *streamV2Manager) openChannel(
 	ctx context.Context,
 	b *streamV2Binding,
 	keyRange streamV2Range,
-	item *streamV2ChannelCheckpointItem,
+	item *streamV2ChannelState,
 	priorItems int,
 ) (*streamV2Channel, error) {
 	var channelName = streamV2FormatChannelName(m.materialization, b.targetEpoch, keyRange, b.stateKey)
@@ -610,19 +610,19 @@ func (m *streamV2Manager) writeRow(ctx context.Context, binding int, packedKey [
 }
 
 // flush appends every channel's remaining documents, waits for Snowflake to
-// commit them, and returns a checkpoint entry for each binding that stored anything
+// commit them, and returns a state entry for each binding that stored anything
 // or whose layout is not yet the target layout. The wait is here because a commit
 // failure must fail the transaction that produced it, and only flush can still do
 // that.
 //
 // A binding whose active layout is not the target layout switches: its entry deletes
 // the item of every active channel and records a zero-routed item for every target
-// channel, under an epoch no channel of the checkpoint has used. The binding then
+// channel, under an epoch no channel of the connector state has used. The binding then
 // reopens on the target layout at its next document. Because the entry is durable
 // before any document routes to a target channel, a committed offset found on one
 // at open is this shard's own.
-func (m *streamV2Manager) flush(ctx context.Context) (map[int]streamV2Checkpoint, error) {
-	var entries = make(map[int]streamV2Checkpoint)
+func (m *streamV2Manager) flush(ctx context.Context) (map[int]streamV2State, error) {
+	var entries = make(map[int]streamV2State)
 	var waits = make(map[*streamV2Binding][]*streamV2Channel)
 	var switching []int
 
@@ -644,28 +644,28 @@ func (m *streamV2Manager) flush(ctx context.Context) (map[int]streamV2Checkpoint
 			if !advanced {
 				continue
 			}
-			var sv2Checkpoint = make(streamV2Checkpoint)
+			var sv2State = make(streamV2State)
 			for _, c := range b.activeChannels {
 				c.progress.checkpointed = c.progress.routed
-				sv2Checkpoint[c.keyRange] = &streamV2ChannelCheckpointItem{
+				sv2State[c.keyRange] = &streamV2ChannelState{
 					ChannelName: c.channelName,
 					Routed:      c.progress.routed,
 				}
 			}
-			entries[idx] = sv2Checkpoint
+			entries[idx] = sv2State
 			continue
 		}
 
-		var sv2Checkpoint = make(streamV2Checkpoint)
+		var sv2State = make(streamV2State)
 		for _, c := range b.activeChannels {
-			sv2Checkpoint[c.keyRange] = nil
+			sv2State[c.keyRange] = nil
 		}
 		for _, keyRange := range b.targetRanges {
-			sv2Checkpoint[keyRange] = &streamV2ChannelCheckpointItem{
+			sv2State[keyRange] = &streamV2ChannelState{
 				ChannelName: streamV2FormatChannelName(m.materialization, b.targetEpoch, keyRange, b.stateKey),
 			}
 		}
-		entries[idx] = sv2Checkpoint
+		entries[idx] = sv2State
 		switching = append(switching, idx)
 	}
 
@@ -681,15 +681,15 @@ func (m *streamV2Manager) flush(ctx context.Context) (map[int]streamV2Checkpoint
 	}
 
 	// Every active channel of a switching binding is committed, so its layout is
-	// finished. The binding carries the switched checkpoint forward and reopens from
+	// finished. The binding carries the switched state forward and reopens from
 	// it on its next document.
 	for _, idx := range switching {
 		var b = m.bindings[idx]
 		for keyRange, item := range entries[idx] {
 			if item == nil {
-				delete(b.priorCheckpoint, keyRange)
+				delete(b.priorState, keyRange)
 			} else {
-				b.priorCheckpoint[keyRange] = item
+				b.priorState[keyRange] = item
 			}
 		}
 		b.activeChannels, b.opened = nil, false
@@ -704,7 +704,7 @@ func (m *streamV2Manager) flush(ctx context.Context) (map[int]streamV2Checkpoint
 
 // settle appends every buffered batch of the binding's channels and waits for the
 // appends to be accepted. It reports whether any channel routed a document since
-// the last checkpoint.
+// the last flush.
 func (m *streamV2Manager) settle(ctx context.Context, b *streamV2Binding) (bool, error) {
 	// Every channel's batch is sent before any is waited on, so that the channels
 	// append concurrently.
@@ -765,7 +765,7 @@ func (m *streamV2Manager) waitCommit(ctx context.Context, b *streamV2Binding, ch
 
 	for _, c := range channels {
 		// Snowflake reports rejected rows only after the commit, and flush has not yet
-		// returned its checkpoint, so a rejection here fails the transaction that caused it.
+		// returned its state, so a rejection here fails the transaction that caused it.
 		if err := statuses[c.channelName].validateRejectedRows(c.channelName, b.table); err != nil {
 			return err
 		}
@@ -781,14 +781,14 @@ func (m *streamV2Manager) waitCommit(ctx context.Context, b *streamV2Binding, ch
 	return nil
 }
 
-// streamV2ValidateCommittedToken checks Snowflake's committed offset token against the channel's checkpoint item and returns the committed offset, at or below which a replay must not append.
-func streamV2ValidateCommittedToken(channelName, table string, committedToken *string, sv2ChannelCheckpointItem *streamV2ChannelCheckpointItem, keyRange streamV2Range, priorItems int) (int64, error) {
+// streamV2ValidateCommittedToken checks Snowflake's committed offset token against the channel's state item and returns the committed offset, at or below which a replay must not append.
+func streamV2ValidateCommittedToken(channelName, table string, committedToken *string, sv2ChannelState *streamV2ChannelState, keyRange streamV2Range, priorItems int) (int64, error) {
 	var routed int64
-	if sv2ChannelCheckpointItem != nil {
-		routed = sv2ChannelCheckpointItem.Routed
+	if sv2ChannelState != nil {
+		routed = sv2ChannelState.Routed
 	}
 
-	// A checkpoint item is written only after Snowflake commits its channel through
+	// A state item is written only after Snowflake commits its channel through
 	// Routed, so a table that was not replaced holds every document through Routed
 	// even once the channel and its token are gone.
 	if committedToken == nil {
@@ -797,7 +797,7 @@ func streamV2ValidateCommittedToken(channelName, table string, committedToken *s
 				"table":   table,
 				"channel": channelName,
 				"routed":  routed,
-			}).Warn("snowpipe streaming v2: Snowflake reports no offset token for this channel, so the channel resumes from the checkpoint's offset. Snowflake deletes a channel and its token after 30 days without ingestion. If the table was instead replaced outside Estuary, it lacks the rows written before it was replaced, and the binding needs a backfill. A transaction interrupted before its checkpoint may be appended again")
+			}).Warn("snowpipe streaming v2: Snowflake reports no offset token for this channel, so the channel resumes from the offset its connector state records. Snowflake deletes a channel and its token after 30 days without ingestion. If the table was instead replaced outside Estuary, it lacks the rows written before it was replaced, and the binding needs a backfill. A transaction interrupted before its checkpoint may be appended again")
 		}
 		return routed, nil
 	}
@@ -819,14 +819,14 @@ func streamV2ValidateCommittedToken(channelName, table string, committedToken *s
 
 	if committedOffset < routed {
 		return 0, fmt.Errorf(
-			"channel %q reports committed offset %d, below the offset %d this task's checkpoint records for it: the channel has lost committed data, so the missing rows cannot be identified. Backfill this binding",
+			"channel %q reports committed offset %d, below the offset %d this task's connector state records for it: the channel has lost committed data, so the missing rows cannot be identified. Backfill this binding",
 			channelName, committedOffset, routed,
 		)
 	}
 
-	if sv2ChannelCheckpointItem == nil && committedOffset > 0 && priorItems > 0 {
+	if sv2ChannelState == nil && committedOffset > 0 && priorItems > 0 {
 		return 0, fmt.Errorf(
-			"channel %q reports committed offset %d, which this task's checkpoint does not account for. Skipping the documents up to that offset would drop that many documents materialized into %s. Backfill this binding",
+			"channel %q reports committed offset %d, which this task's connector state does not account for. Skipping the documents up to that offset would drop that many documents materialized into %s. Backfill this binding",
 			channelName, committedOffset, table,
 		)
 	}

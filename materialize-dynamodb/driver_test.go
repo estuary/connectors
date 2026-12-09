@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"sort"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -27,8 +27,9 @@ import (
 )
 
 // requiredPolicyActions are the permissions the connector documentation tells
-// users to grant.  Notably this doesn't include dynamodb:Scan, which was added
-// as an optional permission later on in the life of the connector.
+// users to grant.  Notably this doesn't include dynamodb:Scan or
+// dynamodb:UpdateItem, which are optional permissions for inferred deletes
+// added later on in the life of the connector.
 var requiredPolicyActions = []string{
 	"dynamodb:BatchGetItem",
 	"dynamodb:BatchWriteItem",
@@ -76,8 +77,8 @@ func (k accessKeys) configOverrides() map[string]any {
 }
 
 // createRestrictedUser uses the admin keys of adminCfg to create an IAM user
-// allowed only requiredPolicyActions, and returns its access keys.
-func createRestrictedUser(ctx context.Context, adminCfg config) (accessKeys, error) {
+// allowed only actions, and returns its access keys.
+func createRestrictedUser(ctx context.Context, adminCfg config, actions []string) (accessKeys, error) {
 	awsCfg, err := awsConfig.LoadDefaultConfig(ctx,
 		awsConfig.WithRegion(adminCfg.Region),
 		awsConfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(adminCfg.AWSAccessKeyID, adminCfg.AWSSecretAccessKey, "")),
@@ -93,7 +94,7 @@ func createRestrictedUser(ctx context.Context, adminCfg config) (accessKeys, err
 		"Version": "2012-10-17",
 		"Statement": []map[string]any{{
 			"Effect":   "Allow",
-			"Action":   requiredPolicyActions,
+			"Action":   actions,
 			"Resource": "*",
 		}},
 	})
@@ -107,7 +108,7 @@ func createRestrictedUser(ctx context.Context, adminCfg config) (accessKeys, err
 	}
 	if _, err := svc.PutUserPolicy(ctx, &iam.PutUserPolicyInput{
 		UserName:       aws.String(userName),
-		PolicyName:     aws.String("documented-permissions"),
+		PolicyName:     aws.String("restricted-permissions"),
 		PolicyDocument: aws.String(string(policy)),
 	}); err != nil {
 		return accessKeys{}, fmt.Errorf("putting policy of user %s: %w", userName, err)
@@ -193,7 +194,7 @@ func TestIntegration(t *testing.T) {
 	ctx := t.Context()
 	adminCfg, err := loadConfig("testdata/config.local.yaml")
 	require.NoError(t, err)
-	keys, err := createRestrictedUser(ctx, adminCfg)
+	keys, err := createRestrictedUser(ctx, adminCfg, requiredPolicyActions)
 	require.NoError(t, err)
 	newMaterializer := newTestMaterializer(adminCfg)
 
@@ -202,38 +203,68 @@ func TestIntegration(t *testing.T) {
 			boilerplate.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal, ConfigOverrides: keys.configOverrides()})
 	})
 
+	t.Run("materialize-indirect", func(t *testing.T) {
+		boilerplate.RunMaterializationTest(t, newMaterializer, "testdata/materialize-indirect.flow.yaml", makeResourceFn, nil,
+			boilerplate.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal, ConfigOverrides: keys.configOverrides(), IndirectSpecs: true})
+	})
+
 	t.Run("inferred-deletes", func(t *testing.T) {
 		boilerplate.SkipRuntimeV1(t)
 
 		client, err := adminCfg.client(ctx)
 		require.NoError(t, err)
 		adminKeys := accessKeys{accessKeyID: adminCfg.AWSAccessKeyID, secretAccessKey: adminCfg.AWSSecretAccessKey}
+		scanKeys, err := createRestrictedUser(ctx, adminCfg, append(slices.Clone(requiredPolicyActions), "dynamodb:Scan"))
+		require.NoError(t, err)
+		optionalKeys, err := createRestrictedUser(ctx, adminCfg, append(slices.Clone(requiredPolicyActions), "dynamodb:Scan", "dynamodb:UpdateItem"))
+		require.NoError(t, err)
 
-		// The fixture stores ids 1-3, then re-stores only id 1 during a
-		// backfill. Inferred deletes need dynamodb:Scan, which
-		// requiredPolicyActions lacks, so with those permissions the
-		// connector skips them. Otherwise only inferred_deletes_standard has
-		// flow_published_at selected, so only it loses the ids the backfill
-		// didn't re-send.
+		// The fixture stores ids 1-3 with _meta/op 'c', then re-stores only
+		// id 1 with 'u' during a backfill. Inferred deletes need
+		// dynamodb:Scan and dynamodb:UpdateItem, which requiredPolicyActions
+		// lacks, so without both the connector skips them and the task
+		// still succeeds. Otherwise only inferred_deletes_standard has both
+		// flow_published_at and _meta/op selected, so only it soft deletes
+		// the ids the backfill didn't re-send.
 		for _, tc := range []struct {
 			name string
 			keys accessKeys
-			want map[string][]int64
+			want map[string]map[int64]string
 		}{
 			{
 				name: "documented permissions",
 				keys: keys,
-				want: map[string][]int64{
-					"inferred_deletes_standard":        {1, 2, 3},
-					"inferred_deletes_no_published_at": {1, 2, 3},
+				want: map[string]map[int64]string{
+					"inferred_deletes_standard":        {1: "u", 2: "c", 3: "c"},
+					"inferred_deletes_no_published_at": {1: "u", 2: "c", 3: "c"},
+					"inferred_deletes_no_meta_op":      {1: "", 2: "", 3: ""},
+				},
+			},
+			{
+				name: "scan without update item",
+				keys: scanKeys,
+				want: map[string]map[int64]string{
+					"inferred_deletes_standard":        {1: "u", 2: "c", 3: "c"},
+					"inferred_deletes_no_published_at": {1: "u", 2: "c", 3: "c"},
+					"inferred_deletes_no_meta_op":      {1: "", 2: "", 3: ""},
+				},
+			},
+			{
+				name: "documented and optional permissions",
+				keys: optionalKeys,
+				want: map[string]map[int64]string{
+					"inferred_deletes_standard":        {1: "u", 2: "d", 3: "d"},
+					"inferred_deletes_no_published_at": {1: "u", 2: "c", 3: "c"},
+					"inferred_deletes_no_meta_op":      {1: "", 2: "", 3: ""},
 				},
 			},
 			{
 				name: "all permissions",
 				keys: adminKeys,
-				want: map[string][]int64{
-					"inferred_deletes_standard":        {1},
-					"inferred_deletes_no_published_at": {1, 2, 3},
+				want: map[string]map[int64]string{
+					"inferred_deletes_standard":        {1: "u", 2: "d", 3: "d"},
+					"inferred_deletes_no_published_at": {1: "u", 2: "c", 3: "c"},
+					"inferred_deletes_no_meta_op":      {1: "", 2: "", 3: ""},
 				},
 			},
 		} {
@@ -254,9 +285,9 @@ func TestIntegration(t *testing.T) {
 				)
 
 				for table, want := range tc.want {
-					ids, err := scanIDs(ctx, client, task.Resource(t, table))
+					ops, err := scanOps(ctx, client, task.Resource(t, table))
 					require.NoError(t, err)
-					require.Equal(t, want, ids, table)
+					require.Equal(t, want, ops, table)
 				}
 			})
 		}
@@ -273,8 +304,9 @@ func TestIntegration(t *testing.T) {
 	})
 }
 
-// scanIDs returns the sorted ids stored in table.
-func scanIDs(ctx context.Context, client *client, table string) ([]int64, error) {
+// scanOps returns the _meta/op attribute of each id stored in table, or an
+// empty string for an item without one.
+func scanOps(ctx context.Context, client *client, table string) (map[int64]string, error) {
 	out, err := client.db.Scan(ctx, &dynamodb.ScanInput{
 		TableName:      aws.String(table),
 		ConsistentRead: aws.Bool(true),
@@ -283,19 +315,26 @@ func scanIDs(ctx context.Context, client *client, table string) ([]int64, error)
 		return nil, fmt.Errorf("scanning table %q: %w", table, err)
 	}
 
-	var ids []int64
+	ops := make(map[int64]string, len(out.Items))
 	for _, item := range out.Items {
 		n, ok := item["id"].(*types.AttributeValueMemberN)
 		if !ok {
 			return nil, fmt.Errorf("item missing numeric id: %v", item)
 		}
-		v, err := strconv.ParseInt(n.Value, 10, 64)
+		id, err := strconv.ParseInt(n.Value, 10, 64)
 		if err != nil {
 			return nil, fmt.Errorf("parsing id %q: %w", n.Value, err)
 		}
-		ids = append(ids, v)
+		var op string
+		if av, ok := item["_meta/op"]; ok {
+			s, ok := av.(*types.AttributeValueMemberS)
+			if !ok {
+				return nil, fmt.Errorf("item %d has a non-string _meta/op: %v", id, av)
+			}
+			op = s.Value
+		}
+		ops[id] = op
 	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 
-	return ids, nil
+	return ops, nil
 }

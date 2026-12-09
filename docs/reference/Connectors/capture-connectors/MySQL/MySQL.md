@@ -19,6 +19,21 @@ Setup instructions are provided for the following platforms:
 - [Google Cloud SQL](./google-cloud-sql-mysql/)
 - [Azure Database for MySQL](#azure-database-for-mysql)
 
+## Features
+
+This connector and its variants include the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Real-time capture with CDC | ✅ | Destination sync cadence can still be controlled on the materialization side |
+| [Capture from read replicas](#capturing-from-read-replicas) | ✅ |  |
+| [IAM authentication](#iam-authentication) | ✅<br/>Cloud-based variants can use the IAM option for the relevant platform | AWS, Azure, and GCP IAM options |
+| [SSH tunneling](/guides/connect-network) | ✅ | [Private and BYOC](/private-byoc) deployments can also support [reverse SSH](/guides/connect-network/#expose-ports-on-a-reverse-ssh-tunnel-bastion) |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Support for AWS PrivateLink, Azure Private Link, and GCP Private Service Connect |
+| [Terraform configuration](/guides/terraform) | ✅<br/>Self-hosted, Aurora, RDS, and batch connector tasks supported | Manage MySQL connector tasks with Terraform |
+| [History mode](/guides/customize-dataflows/#history-mode) | ✅ | |
+| [Rediscovery interval](/guides/customize-dataflows/#rediscovery-interval) | ✅ | |
+
 ## Prerequisites
 
 To use this connector, you'll need a MySQL database setup with the following.

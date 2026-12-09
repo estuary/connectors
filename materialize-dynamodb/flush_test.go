@@ -28,7 +28,7 @@ func TestFlushFeatureFlags(t *testing.T) {
 			var flags = common.ResolveFlags(tc.flags, featureFlagDefaults, common.CreatedAt{})
 			var tr = &transactor{
 				bindings: []binding{
-					{path: []string{"standard"}, publishedAtField: "flow_published_at"},
+					{path: []string{"standard"}, publishedAtField: "flow_published_at", metaOpField: "_meta/op"},
 					{path: []string{"delta"}, deltaUpdates: true},
 				},
 				inferredDeletesEnabled: flags["inferred_deletes"],
@@ -42,9 +42,25 @@ func TestFlushFeatureFlags(t *testing.T) {
 		var flags = common.ResolveFlags("", featureFlagDefaults, common.CreatedAt{})
 		var tr = &transactor{
 			bindings: []binding{{
-				tableName:      "no_published_at",
-				path:           []string{"no_published_at"},
-				publishedAtErr: errors.New("the binding excludes the flow_published_at field, which must be included to apply inferred deletes"),
+				tableName:          "no_published_at",
+				path:               []string{"no_published_at"},
+				metaOpField:        "_meta/op",
+				inferredDeletesErr: boilerplate.ErrPublishedAtExcluded,
+			}},
+			inferredDeletesEnabled: flags["inferred_deletes"],
+		}
+		require.NoError(t, tr.Flush(t.Context(), map[int]time.Time{0: boundary}))
+		require.Equal(t, map[int]time.Time{}, tr.inferredDeletes)
+	})
+
+	t.Run("excludes _meta/op", func(t *testing.T) {
+		var flags = common.ResolveFlags("", featureFlagDefaults, common.CreatedAt{})
+		var tr = &transactor{
+			bindings: []binding{{
+				tableName:          "no_meta_op",
+				path:               []string{"no_meta_op"},
+				publishedAtField:   "flow_published_at",
+				inferredDeletesErr: boilerplate.ErrMetaOpExcluded,
 			}},
 			inferredDeletesEnabled: flags["inferred_deletes"],
 		}
@@ -124,6 +140,71 @@ func TestPublishedAtField(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var b = boilerplate.MappedBinding[config, resource, mappedType]{Values: tc.values}
 			field, err := publishedAtField(&b)
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				require.Empty(t, field)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.field, field)
+		})
+	}
+}
+
+func TestMetaOpField(t *testing.T) {
+	var projection = func(field, ptr string, types []string, str *pf.Inference_String) boilerplate.MappedProjection[mappedType] {
+		return boilerplate.MappedProjection[mappedType]{
+			Projection: boilerplate.Projection{
+				Projection: pf.Projection{
+					Field:     field,
+					Ptr:       ptr,
+					Inference: pf.Inference{Types: types, String_: str},
+				},
+			},
+		}
+	}
+	var str = []string{"string"}
+
+	for _, tc := range []struct {
+		name    string
+		values  []boilerplate.MappedProjection[mappedType]
+		field   string
+		wantErr string
+	}{
+		{
+			name:   "qualifying field",
+			values: []boilerplate.MappedProjection[mappedType]{projection("other", "/other", str, nil), projection("_meta/op", "/_meta/op", str, nil)},
+			field:  "_meta/op",
+		},
+		{
+			name:   "nullable string",
+			values: []boilerplate.MappedProjection[mappedType]{projection("_meta/op", "/_meta/op", []string{"null", "string"}, nil)},
+			field:  "_meta/op",
+		},
+		{
+			name:    "field excluded",
+			values:  []boilerplate.MappedProjection[mappedType]{projection("other", "/other", str, nil)},
+			wantErr: "the binding excludes the _meta/op field, which must be included to apply inferred deletes as soft deletes",
+		},
+		{
+			name:    "not a string",
+			values:  []boilerplate.MappedProjection[mappedType]{projection("_meta/op", "/_meta/op", []string{"integer"}, nil)},
+			wantErr: `field "_meta/op" projects /_meta/op with the types ["integer"], where a string is required`,
+		},
+		{
+			name:    "unexpected format",
+			values:  []boilerplate.MappedProjection[mappedType]{projection("_meta/op", "/_meta/op", str, &pf.Inference_String{Format: "date-time"})},
+			wantErr: `field "_meta/op" projects /_meta/op with the unexpected format "date-time" and content encoding "", where a plain string is required`,
+		},
+		{
+			name:   "later qualifying field wins over earlier mismatch",
+			values: []boilerplate.MappedProjection[mappedType]{projection("custom", "/_meta/op", []string{"integer"}, nil), projection("_meta/op", "/_meta/op", str, nil)},
+			field:  "_meta/op",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var b = boilerplate.MappedBinding[config, resource, mappedType]{Values: tc.values}
+			field, err := metaOpField(&b)
 			if tc.wantErr != "" {
 				require.EqualError(t, err, tc.wantErr)
 				require.Empty(t, field)

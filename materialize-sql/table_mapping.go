@@ -2,7 +2,6 @@ package sql
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -140,13 +139,9 @@ func (t *Table) PublishedAtColumn() (*Column, error) {
 	return nil, reason
 }
 
-// ErrMetaOpExcluded is the reason given when no selected field projects
-// /_meta/op.
-var ErrMetaOpExcluded = errors.New("the binding excludes the _meta/op field, which must be included to apply inferred deletes as soft deletes")
-
 // MetaOpColumn returns the value column that holds each document's operation
-// type, which is /_meta/op. The error is a clause stating why no column
-// qualifies, suited for an operator to act on.
+// type, which is /_meta/op projected as a string. The error is a clause
+// stating why no column qualifies, suited for an operator to act on.
 func (t *Table) MetaOpColumn() (*Column, error) {
 	var reason error
 	for i := range t.Values {
@@ -158,10 +153,14 @@ func (t *Table) MetaOpColumn() (*Column, error) {
 			reason = fmt.Errorf("field %q has a user-defined DDL type", col.Field)
 			continue
 		}
+		if err := boilerplate.MetaOpMismatch(&col.Projection.Projection); err != nil {
+			reason = err
+			continue
+		}
 		return col, nil
 	}
 	if reason == nil {
-		reason = ErrMetaOpExcluded
+		reason = boilerplate.ErrMetaOpExcluded
 	}
 	return nil, reason
 }

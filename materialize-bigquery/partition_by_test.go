@@ -80,8 +80,15 @@ func validateResourceReq(t *testing.T, cfg config, rc tableConfig, backfill uint
 // carry an INCOMPATIBLE constraint mentioning partition_by.
 func incompatibleFields(t *testing.T, resp *pm.Response_Validated) []string {
 	t.Helper()
+	return bindingIncompatibleFields(t, resp, 0)
+}
+
+// bindingIncompatibleFields returns the fields of the response's binding at
+// index i that carry an INCOMPATIBLE constraint mentioning partition_by.
+func bindingIncompatibleFields(t *testing.T, resp *pm.Response_Validated, i int) []string {
+	t.Helper()
 	var out []string
-	for _, pc := range resp.Bindings[0].ProjectionConstraints {
+	for _, pc := range resp.Bindings[i].ProjectionConstraints {
 		if pc.Constraint.Type == pm.Response_Validated_Constraint_INCOMPATIBLE {
 			require.Contains(t, pc.Constraint.Reason, "partition_by")
 			out = append(out, pc.Field)
@@ -138,8 +145,10 @@ func tableMetadata(t *testing.T, bq *bigquery.Client, cfg config, table string) 
 
 func requireNoIncompatible(t *testing.T, resp *pm.Response_Validated) {
 	t.Helper()
-	for _, pc := range resp.Bindings[0].ProjectionConstraints {
-		require.NotEqual(t, pm.Response_Validated_Constraint_INCOMPATIBLE, pc.Constraint.Type, pc.Constraint.Reason)
+	for _, b := range resp.Bindings {
+		for _, pc := range b.ProjectionConstraints {
+			require.NotEqual(t, pm.Response_Validated_Constraint_INCOMPATIBLE, pc.Constraint.Type, pc.Constraint.Reason)
+		}
 	}
 }
 
@@ -155,6 +164,17 @@ func TestValidatePartitionBy(t *testing.T) {
 		t.Run("dry-run accepts a valid expression", func(t *testing.T) {
 			resp, err := NewDriver().Validate(ctx, validatePartitionByReq(t, cfg, tableName, "DATE(flow_published_at)", 0, nil))
 			require.NoError(t, err)
+			requireNoIncompatible(t, resp)
+		})
+
+		t.Run("dry-run accepts a valid expression of an indirect request", func(t *testing.T) {
+			var req = testutil.IndirectValidateReq(t,
+				validatePartitionByReq(t, cfg, tableName, "DATE(flow_published_at)", 0, nil),
+				mustMarshal(t, tableConfig{Table: tableName + "_b", PartitionBy: "DATE(flow_published_at)"}),
+			)
+			resp, err := NewDriver().Validate(ctx, req)
+			require.NoError(t, err)
+			require.Len(t, resp.Bindings, 2)
 			requireNoIncompatible(t, resp)
 		})
 
@@ -184,6 +204,25 @@ func TestValidatePartitionBy(t *testing.T) {
 			require.Contains(t, incompatible, "key")
 			require.Contains(t, incompatible, "requiredString")
 			require.Contains(t, incompatible, "flow_document")
+		})
+
+		t.Run("change without backfill is INCOMPATIBLE for an indirect request", func(t *testing.T) {
+			var lastSpec = specWithPartitionBy(t, cfg, tableName, "", 0)
+			lastSpec.Bindings = append(lastSpec.Bindings, specWithPartitionBy(t, cfg, tableName+"_b", "", 0).Bindings[0])
+			var req = testutil.IndirectValidateReq(t,
+				validatePartitionByReq(t, cfg, tableName, "DATE(flow_published_at)", 0, lastSpec),
+				mustMarshal(t, tableConfig{Table: tableName + "_b", PartitionBy: "DATE(flow_published_at)"}),
+			)
+			resp, err := NewDriver().Validate(ctx, req)
+			require.NoError(t, err)
+			require.Len(t, resp.Bindings, 2)
+
+			for i := range resp.Bindings {
+				var incompatible = bindingIncompatibleFields(t, resp, i)
+				require.Contains(t, incompatible, "key", "binding %d", i)
+				require.Contains(t, incompatible, "requiredString", "binding %d", i)
+				require.Contains(t, incompatible, "flow_document", "binding %d", i)
+			}
 		})
 
 		t.Run("change without backfill is INCOMPATIBLE for a delta-updates binding", func(t *testing.T) {

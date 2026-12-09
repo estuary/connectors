@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/estuary/connectors/materialize-boilerplate/testutil"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/stretchr/testify/require"
@@ -117,11 +118,27 @@ func TestValidateForbidsUnwritableFields(t *testing.T) {
 	resp, err := NewDriver().Validate(t.Context(), req)
 	require.NoError(t, err)
 
+	requireUnwritableFieldForbidden(t, resp, 0)
+
+	t.Run("indirect request", func(t *testing.T) {
+		resp, err := NewDriver().Validate(t.Context(), testutil.IndirectValidateReq(t, req, mustMarshal(t, tableConfig{Table: "test_validate_unwritable_fields_b"})))
+		require.NoError(t, err)
+		require.Len(t, resp.Bindings, 2)
+		for i := range resp.Bindings {
+			requireUnwritableFieldForbidden(t, resp, i)
+		}
+	})
+}
+
+// requireUnwritableFieldForbidden requires that the response's binding at
+// index i carries a single FIELD_FORBIDDEN constraint for the field `path\to`.
+func requireUnwritableFieldForbidden(t *testing.T, resp *pm.Response_Validated, i int) {
+	t.Helper()
 	var types []pm.Response_Validated_Constraint_Type
-	for _, pc := range resp.Bindings[0].ProjectionConstraints {
+	for _, pc := range resp.Bindings[i].ProjectionConstraints {
 		if pc.Field == `path\to` {
 			types = append(types, pc.Constraint.Type)
 		}
 	}
-	require.Equal(t, []pm.Response_Validated_Constraint_Type{pm.Response_Validated_Constraint_FIELD_FORBIDDEN}, types)
+	require.Equal(t, []pm.Response_Validated_Constraint_Type{pm.Response_Validated_Constraint_FIELD_FORBIDDEN}, types, "binding %d", i)
 }

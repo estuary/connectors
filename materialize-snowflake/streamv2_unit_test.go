@@ -2,7 +2,6 @@ package connector
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -17,15 +16,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestStreamV2CheckpointHoldsOneItemPerChannel pins the shape of the streaming
-// v2 driver checkpoint against the only runtime this write path runs on. Every
+// TestStreamV2StateHoldsOneItemPerChannel pins the shape of the streaming
+// v2 connector state against the only runtime this write path runs on. Every
 // shard of a v2 task merge-patches its connector state into one task-global
 // document, so two shards of the same binding write the same JSON path. The
 // item each records is durable state rather than pending work, so it needs a
 // key of its own: keyed by state key alone it is overwritten by whichever
 // sibling reduced last, and the survivor is then reconciled against a channel it
 // does not describe.
-func TestStreamV2CheckpointHoldsOneItemPerChannel(t *testing.T) {
+func TestStreamV2StateHoldsOneItemPerChannel(t *testing.T) {
 	const stateKey = "shared.v1"
 	const loChannel, hiChannel = "task_00000000_shared_v1", "task_80000000_shared_v1"
 	const loKey, hiKey = "00000000-7fffffff", "80000000-ffffffff"
@@ -36,8 +35,8 @@ func TestStreamV2CheckpointHoldsOneItemPerChannel(t *testing.T) {
 	// the scalars of the object they share, so only the shard which reduced last
 	// is left. This is the loss the per-channel key exists to prevent.
 	collided, err := jsonpatch.MergePatch(
-		fmt.Appendf(nil, `{%q:{"StreamV2":%s}}`, stateKey, lo),
-		fmt.Appendf(nil, `{%q:{"StreamV2":%s}}`, stateKey, hi),
+		fmt.Appendf(nil, `{%q:{"00000000-ffffffff":{"streaming@v1":%s}}}`, stateKey, lo),
+		fmt.Appendf(nil, `{%q:{"00000000-ffffffff":{"streaming@v1":%s}}}`, stateKey, hi),
 	)
 	require.NoError(t, err)
 	require.NotContains(t, string(collided), loChannel)
@@ -45,25 +44,25 @@ func TestStreamV2CheckpointHoldsOneItemPerChannel(t *testing.T) {
 	// Under one key per channel, each shard patches a key of its own and both
 	// items survive the reduce.
 	reduced, err := jsonpatch.MergePatch(
-		fmt.Appendf(nil, `{%q:{"StreamV2":{%q:%s}}}`, stateKey, loKey, lo),
-		fmt.Appendf(nil, `{%q:{"StreamV2":{%q:%s}}}`, stateKey, hiKey, hi),
+		fmt.Appendf(nil, `{%q:{%q:{"streaming@v1":{%q:%s}}}}`, stateKey, loKey, loKey, lo),
+		fmt.Appendf(nil, `{%q:{%q:{"streaming@v1":{%q:%s}}}}`, stateKey, hiKey, hiKey, hi),
 	)
 	require.NoError(t, err)
 
-	var cp checkpoint
-	require.NoError(t, json.Unmarshal(reduced, &cp))
-	require.Len(t, cp[stateKey].StreamV2, 2)
+	state, _, err := decodeState(reduced, fullKeyRange, inAnySpec)
+	require.NoError(t, err)
+	require.Len(t, state.Streaming.channels(stateKey), 2)
 }
 
-// TestStreamV2CommitPrecedesCheckpoint pins where the commit is awaited. The
-// driver checkpoint records a routed offset, and Snowflake's committed offset
+// TestStreamV2CommitPrecedesState pins where the commit is awaited. The
+// connector state records a routed offset, and Snowflake's committed offset
 // token is what the next Open reconciles that offset against. The
 // runtime's own checkpoint is durable before Acknowledge runs, so a commit
 // awaited there cannot fail the transaction whose item it belongs to: the
 // task would resume from an offset Snowflake never committed, which Open can
 // only reject, and no replay can re-append rows the runtime considers
 // delivered. So the wait belongs to the call which produces the item.
-func TestStreamV2CommitPrecedesCheckpoint(t *testing.T) {
+func TestStreamV2CommitPrecedesState(t *testing.T) {
 	var ctx = context.Background()
 
 	// Appends succeed and the committed token never advances, as a channel whose
@@ -123,17 +122,17 @@ func TestStreamV2RejectedRows(t *testing.T) {
 	var channel = streamV2FormatChannelName("test/rejectedRows", 0,
 		streamV2Range{keyBegin: 0, keyEnd: math.MaxUint32}, "rejected.v1")
 
-	var newManager = func(t *testing.T, prior *streamV2ChannelCheckpointItem) *streamV2Manager {
+	var newManager = func(t *testing.T, prior *streamV2ChannelState) *streamV2Manager {
 		var m = singleChannelLayout(newFakeStreamV2Manager(t, ctx, &config{Credentials: &snowflake_auth.CredentialConfig{}}, "test/rejectedRows",
 			&pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32}))
 
 		// The fake sidecar rejects a row which carries the REJECT column, as
 		// Snowflake rejects one it cannot store: the append and the commit both
 		// succeed, and only the channel's row-error count moves.
-		var priorItems streamV2Checkpoint
+		var priorItems streamV2State
 		if prior != nil {
 			prior.ChannelName = channel
-			priorItems = streamV2Checkpoint{fullKeyRange: prior}
+			priorItems = streamV2State{fullKeyRange: prior}
 		}
 
 		m.addBinding("DB", "SCH", "TBL", sql.Table{
@@ -153,7 +152,7 @@ func TestStreamV2RejectedRows(t *testing.T) {
 
 		// The rejection is the transaction's own, so it must fail the transaction
 		// rather than the one after it: the count is read as the commit is awaited,
-		// which is before the routed offset reaches the checkpoint.
+		// which is before the routed offset reaches the state.
 		entries, err := m.flush(ctx)
 		require.ErrorContains(t, err, "1 row(s) rejected")
 		require.ErrorContains(t, err, channel)
@@ -167,7 +166,7 @@ func TestStreamV2RejectedRows(t *testing.T) {
 		// replay can append, and whether or not this session appends at all — is
 		// what stops that replay from acknowledging rows Snowflake does not hold.
 		t.Setenv("FAKE_SNOWPIPE_ROWS_ERROR_COUNT", "3")
-		var m = newManager(t, &streamV2ChannelCheckpointItem{Routed: 2})
+		var m = newManager(t, &streamV2ChannelState{Routed: 2})
 
 		require.ErrorContains(t, testWriteRow(ctx, m, 0, []any{"kept", "v", nil}), "3 row(s) rejected")
 	})
@@ -211,7 +210,7 @@ func TestStreamV2DropChannel(t *testing.T) {
 	var channel = first.bindings[0].activeChannels[0].channelName
 	entries, err := first.flush(ctx)
 	require.NoError(t, err)
-	require.Equal(t, int64(3), soleCheckpointItem(t, entries, 0).Routed)
+	require.Equal(t, int64(3), soleStateItem(t, entries, 0).Routed)
 
 	// Undropped, that channel wedges the next shard to derive its name: the
 	// documents it is about to store are taken for a replay of an interrupted
@@ -245,7 +244,7 @@ func TestStreamV2DropChannel(t *testing.T) {
 
 	entries, err = after.flush(ctx)
 	require.NoError(t, err)
-	require.Equal(t, int64(1), soleCheckpointItem(t, entries, 0).Routed)
+	require.Equal(t, int64(1), soleStateItem(t, entries, 0).Routed)
 }
 
 // TestStreamV2RejectsForeignTask covers, without credentials, the rejection of a
@@ -354,17 +353,17 @@ func TestReconcileStreamV2Channel(t *testing.T) {
 
 	// The channel under reconciliation covers one quarter of the key space.
 	var r = streamV2Range{keyBegin: 0x10000000, keyEnd: 0x1fffffff}
-	var sv2ChannelCheckpointItem = func(counter int64) *streamV2ChannelCheckpointItem {
-		return &streamV2ChannelCheckpointItem{ChannelName: "chan", Routed: counter}
+	var sv2ChannelState = func(counter int64) *streamV2ChannelState {
+		return &streamV2ChannelState{ChannelName: "chan", Routed: counter}
 	}
 
 	for _, tt := range []struct {
-		name                     string
-		committed                *string
-		sv2ChannelCheckpointItem *streamV2ChannelCheckpointItem
-		priorItems               int
-		wantCommitted            int64
-		wantErr                  string
+		name            string
+		committed       *string
+		sv2ChannelState *streamV2ChannelState
+		priorItems      int
+		wantCommitted   int64
+		wantErr         string
 	}{
 		{
 			name:      "nothing committed and nothing checkpointed",
@@ -372,44 +371,44 @@ func TestReconcileStreamV2Channel(t *testing.T) {
 		},
 		{
 			// Snowflake deletes a channel and its token after 30 days without
-			// ingestion. The checkpoint item was written only once Snowflake
+			// ingestion. The state item was written only once Snowflake
 			// committed the channel through its routed offset, so the channel
 			// resumes from there.
-			name:                     "nothing committed with a checkpointed routed offset resumes from it",
-			committed:                nil,
-			sv2ChannelCheckpointItem: sv2ChannelCheckpointItem(42),
-			priorItems:               1,
-			wantCommitted:            42,
+			name:            "nothing committed with a checkpointed routed offset resumes from it",
+			committed:       nil,
+			sv2ChannelState: sv2ChannelState(42),
+			priorItems:      1,
+			wantCommitted:   42,
 		},
 		{
-			name:                     "nothing committed with nothing routed",
-			committed:                nil,
-			sv2ChannelCheckpointItem: sv2ChannelCheckpointItem(0),
-			priorItems:               1,
+			name:            "nothing committed with nothing routed",
+			committed:       nil,
+			sv2ChannelState: sv2ChannelState(0),
+			priorItems:      1,
 		},
 		{
-			name:                     "clean boundary",
-			committed:                token("42@10000000-1fffffff"),
-			sv2ChannelCheckpointItem: sv2ChannelCheckpointItem(42),
-			priorItems:               1,
-			wantCommitted:            42,
+			name:            "clean boundary",
+			committed:       token("42@10000000-1fffffff"),
+			sv2ChannelState: sv2ChannelState(42),
+			priorItems:      1,
+			wantCommitted:   42,
 		},
 		{
 			// An interrupted attempt of the transaction now replayed. The channel's
 			// contents are a function of the data, so the replay routes the same
 			// documents here and skips them by offset.
-			name:                     "committed ahead of the checkpoint is skipped",
-			committed:                token("50@10000000-1fffffff"),
-			sv2ChannelCheckpointItem: sv2ChannelCheckpointItem(42),
-			priorItems:               1,
-			wantCommitted:            50,
+			name:            "committed ahead of the state is skipped",
+			committed:       token("50@10000000-1fffffff"),
+			sv2ChannelState: sv2ChannelState(42),
+			priorItems:      1,
+			wantCommitted:   50,
 		},
 		{
-			// An interruption before this channel's first checkpoint, with the
-			// checkpoint holding nothing for the binding at all: the token is this
+			// An interruption before this channel's first state, with the
+			// state holding nothing for the binding at all: the token is this
 			// channel's own interrupted first transaction, and the documents it
 			// counts are the ones about to be replayed.
-			name:          "committed ahead with an empty checkpoint is skipped",
+			name:          "committed ahead with an empty state is skipped",
 			committed:     token("50@10000000-1fffffff"),
 			wantCommitted: 50,
 		},
@@ -430,48 +429,48 @@ func TestReconcileStreamV2Channel(t *testing.T) {
 			// unconditional where the old shard-range guard applied only beyond the
 			// routed offset — a channel and its token can no longer drift apart by a
 			// topology change, so a mismatch is always foreign.
-			name:                     "a token for another key range is rejected at a clean offset",
-			committed:                token("42@10000000-2fffffff"),
-			sv2ChannelCheckpointItem: sv2ChannelCheckpointItem(42),
-			priorItems:               1,
-			wantErr:                  "was not written against this channel's key range",
+			name:            "a token for another key range is rejected at a clean offset",
+			committed:       token("42@10000000-2fffffff"),
+			sv2ChannelState: sv2ChannelState(42),
+			priorItems:      1,
+			wantErr:         "was not written against this channel's key range",
 		},
 		{
-			name:                     "a token for another key range is rejected ahead of the offset",
-			committed:                token("50@00000000-ffffffff"),
-			sv2ChannelCheckpointItem: sv2ChannelCheckpointItem(42),
-			priorItems:               1,
-			wantErr:                  "was not written against this channel's key range",
+			name:            "a token for another key range is rejected ahead of the offset",
+			committed:       token("50@00000000-ffffffff"),
+			sv2ChannelState: sv2ChannelState(42),
+			priorItems:      1,
+			wantErr:         "was not written against this channel's key range",
 		},
 		{
-			name:      "a token for another key range with an empty checkpoint is rejected",
+			name:      "a token for another key range with an empty state is rejected",
 			committed: token("50@00000000-ffffffff"),
 			wantErr:   "was not written against this channel's key range",
 		},
 		{
-			name:                     "committed behind the checkpoint is rejected",
-			committed:                token("41@10000000-1fffffff"),
-			sv2ChannelCheckpointItem: sv2ChannelCheckpointItem(42),
-			priorItems:               1,
-			wantErr:                  "has lost committed data",
+			name:            "committed behind the state is rejected",
+			committed:       token("41@10000000-1fffffff"),
+			sv2ChannelState: sv2ChannelState(42),
+			priorItems:      1,
+			wantErr:         "has lost committed data",
 		},
 		{
-			name:                     "a token this connector could not have written is rejected",
-			committed:                token("basetok0000000001:7"),
-			sv2ChannelCheckpointItem: sv2ChannelCheckpointItem(42),
-			priorItems:               1,
-			wantErr:                  "which carries no offset",
+			name:            "a token this connector could not have written is rejected",
+			committed:       token("basetok0000000001:7"),
+			sv2ChannelState: sv2ChannelState(42),
+			priorItems:      1,
+			wantErr:         "which carries no offset",
 		},
 		{
-			name:                     "a token whose range this connector could not have written is rejected",
-			committed:                token("50@10000000+1fffffff"),
-			sv2ChannelCheckpointItem: sv2ChannelCheckpointItem(42),
-			priorItems:               1,
-			wantErr:                  "which carries no offset",
+			name:            "a token whose range this connector could not have written is rejected",
+			committed:       token("50@10000000+1fffffff"),
+			sv2ChannelState: sv2ChannelState(42),
+			priorItems:      1,
+			wantErr:         "which carries no offset",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			committed, err := streamV2ValidateCommittedToken("chan", "WIDGETS", tt.committed, tt.sv2ChannelCheckpointItem, r, tt.priorItems)
+			committed, err := streamV2ValidateCommittedToken("chan", "WIDGETS", tt.committed, tt.sv2ChannelState, r, tt.priorItems)
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 				return
