@@ -291,6 +291,8 @@ type transactor struct {
 	// last built, which Acknowledge runs.
 	commitProfile *boilerplate.QueryProfile
 
+	materializationName string
+
 	// this shard's range spec and version, used to key pipes so they don't collide
 	_range  *pf.RangeSpec
 	version string
@@ -367,6 +369,7 @@ func newTransactor(
 		snowpipeStreaming:   sm,
 		snowpipeStreamingV2: sv2,
 		pipeClient:          pipeClient,
+		materializationName: materializationName,
 		_range:              open.Range,
 		version:             open.Version,
 		be:                  be,
@@ -1226,6 +1229,7 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 				// NB: Not using groupTx here since the Go Snowflake driver
 				// retains contexts internally, and groupCtx is cancelled after
 				// group.Wait() returns.
+				var ctx = sf.WithQueryTag(ctx, storeQueryTag(d.materializationName, rangeKey))
 				if len(item.Query) > 0 {
 					if err := d.runStoreQuery(ctx, item, item.Query, item.Rows, idx, path); err != nil {
 						return err
@@ -1552,6 +1556,12 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 	}
 
 	return &pf.ConnectorState{UpdatedJson: stateJSON, MergePatch: true}, nil
+}
+
+// storeQueryTag is the query tag of the queries that apply the staged-file
+// entries of a key range, which names the materialization and the range.
+func storeQueryTag(materializationName, rangeKey string) string {
+	return "materialization_name:" + materializationName + " store:" + rangeKey
 }
 
 // runStoreQuery runs one of a state item's MERGE INTO or COPY INTO
