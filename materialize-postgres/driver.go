@@ -335,6 +335,7 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				NewTransactor:       newTransactor,
 				ConcurrentApply:     false,
 				NoFlowDocument:      cfg.Advanced.NoFlowDocument,
+				MultiShard:          false,
 				Options: m.MaterializeOptions{
 					DBTJobTrigger: &cfg.DBTJobTrigger,
 				},

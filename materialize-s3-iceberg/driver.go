@@ -407,6 +407,7 @@ func (d *materialization) Config() boilerplate.MaterializeCfg {
 		CaseInsensitiveFields: true,
 		ConcurrentApply:       true,
 		NoTruncateResources:   true,
+		MultiShard:            false,
 		MaterializeOptions: m.MaterializeOptions{
 			AckSchedule: &m.AckScheduleOption{
 				Config: m.ScheduleConfig{

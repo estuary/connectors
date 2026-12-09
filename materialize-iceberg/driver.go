@@ -218,6 +218,7 @@ func (d *materialization) Config() boilerplate.MaterializeCfg {
 		MaxFieldLength:        255,
 		CaseInsensitiveFields: true,
 		NoTruncateResources:   true,
+		MultiShard:            false,
 		MaterializeOptions: m.MaterializeOptions{
 			ExtendedLogging: true,
 			AckSchedule: &m.AckScheduleOption{

@@ -244,6 +244,7 @@ func (d *materialization) Config() boilerplate.MaterializeCfg {
 	return boilerplate.MaterializeCfg{
 		NoCreateNamespaces:  true,
 		NoTruncateResources: true,
+		MultiShard:          false,
 	}
 }
 

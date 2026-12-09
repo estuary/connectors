@@ -313,6 +313,7 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				CreateTableTemplate: templates.createTargetTable,
 				NewTransactor:       newTransactor,
 				ConcurrentApply:     false,
+				MultiShard:          false,
 			}, nil
 		},
 		PreReqs: preReqs,
