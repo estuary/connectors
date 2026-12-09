@@ -1,5 +1,11 @@
 # materialize-snowflake
 
+## 2026-12-09
+
+### Fixed
+- After a restart during a commit, the connector no longer loses rows or
+  writes duplicate rows by re-running a store query that is still running.
+
 ## 2026-12-08
 
 ### Changed
