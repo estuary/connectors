@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-09
+
+### Fixed
+- Signing in with Microsoft in the web app now completes instead of stopping after the sign-in window closes.
+
 ## 2026-12-07
 
 ### Added
