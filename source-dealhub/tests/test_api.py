@@ -120,17 +120,70 @@ async def test_line_items_one_doc_per_line_tagged_with_quote(
     with caplog.at_level(logging.WARNING):
         docs = await collect(api.snapshot_line_items(http, BASE, LOG))  # type: ignore[arg-type]
 
-    assert [(d.dealhub_quote_id, d.id, d.sku) for d in docs] == [
+    dumped = [d.model_dump(exclude={"meta_"}) for d in docs]
+    assert [(d["dealhub_quote_id"], d["id"], d["sku"]) for d in dumped] == [
         (rows[0]["dealhub_quote_id"], "1", "a"),
         (rows[0]["dealhub_quote_id"], "2", "b"),
     ]
-    assert docs[0].model_dump(exclude={"meta_"})["net_price"] == 10.0
+    assert dumped[0]["net_price"] == 10.0
     detail_calls = [p for url, p in http.calls if "/api/v2/quote/" in url]
     assert all(p == {"feature": api.LINE_ITEMS_FEATURE} for p in detail_calls)
     assert api.LINE_ITEMS_FEATURE not in api.QUOTE_FEATURES
 
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
+
+
+@pytest.mark.parametrize("snapshot", ["snapshot_quotes", "snapshot_line_items"])
+@pytest.mark.asyncio
+async def test_refusal_for_every_quote_fails_instead_of_emptying_snapshot(
+    snapshot: str,
+):
+    rows = [quote_row(i) for i in range(3)]
+    responses: dict[tuple[str, int | None], Any] = {
+        (api.QUOTES_PATH, 0): page("quotes", rows, 0, 50, False)
+    }
+    for row in rows:
+        responses[(f"/api/v2/quote/{row['dealhub_quote_id']}", None)] = (
+            DETAILS_UNAVAILABLE
+        )
+    with pytest.raises(RuntimeError, match="all 3 quotes"):
+        await collect(getattr(api, snapshot)(FakeHTTP(responses), BASE, LOG))
+
+
+@pytest.mark.asyncio
+async def test_odd_rows_and_detail_bodies_do_not_fail_validation():
+    row = quote_row(0)
+    http = FakeHTTP(
+        {
+            (api.QUOTES_PATH, 0): page("quotes", [row], 0, 50, False),
+            # No status in the details body, and a line item with a numeric id
+            # and no SKU (a custom fee line, say).
+            (f"/api/v2/quote/{row['dealhub_quote_id']}", None): {
+                "summary": {},
+                "line_items": [{"id": 1, "sku": None}],
+            },
+        }
+    )
+    quotes = await collect(api.snapshot_quotes(http, BASE, LOG))  # type: ignore[arg-type]
+    assert quotes[0].status == "Won" and quotes[0].details_available
+    lines = await collect(api.snapshot_line_items(http, BASE, LOG))  # type: ignore[arg-type]
+    assert lines[0].model_dump()["id"] == 1
+
+
+def test_base_url_trailing_slash_is_dropped():
+    from source_dealhub.models import EndpointConfig
+
+    config = EndpointConfig.model_validate(
+        {
+            "credentials": {
+                "credentials_title": "Private App Credentials",
+                "access_token": "x",
+            },
+            "advanced": {"base_url": "https://api.dealhub.io/"},
+        }
+    )
+    assert config.advanced.base_url == "https://api.dealhub.io"
 
 
 @pytest.mark.parametrize(
@@ -187,7 +240,10 @@ async def test_products_only_for_active_versions():
         }
     )
     docs = await collect(api.snapshot_products(http, BASE, LOG))  # type: ignore[arg-type]
-    assert [(d.version_id, d.sku) for d in docs] == [(2, "a"), (2, "b")]
+    assert [(d.version_id, d.model_dump()["sku"]) for d in docs] == [
+        (2, "a"),
+        (2, "b"),
+    ]
 
 
 @pytest.mark.asyncio

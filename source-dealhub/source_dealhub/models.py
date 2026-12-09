@@ -4,7 +4,7 @@ from typing import Literal
 from estuary_cdk.capture import common
 from estuary_cdk.capture.common import BaseDocument, ResourceState
 from estuary_cdk.flow import AccessToken
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 DEFAULT_BASE_URL = "https://api.dealhub.io"
 DEFAULT_INTERVAL = timedelta(hours=1)
@@ -17,6 +17,12 @@ class EndpointConfig(BaseModel):
             title="Base URL",
             description="DealHub API host. Leave as is unless DealHub support says otherwise.",
         )
+
+        @field_validator("base_url")
+        @classmethod
+        def _strip_trailing_slash(cls, v: str) -> str:
+            # Paths are appended with a leading slash.
+            return v.rstrip("/")
 
     credentials: AccessToken = Field(
         title="Authentication",
@@ -77,6 +83,12 @@ class QuoteListItem(BaseModel, extra="allow"):
     status: str
 
 
+# The details response holds the parts asked for with `feature`; nothing in it
+# is required, since the list row already carries the quote's id and status.
+class QuoteDetails(BaseModel, extra="allow"):
+    pass
+
+
 class Quote(BaseDocument, extra="allow"):
     dealhub_quote_id: str
     status: str
@@ -86,16 +98,13 @@ class Quote(BaseDocument, extra="allow"):
 
 
 class LineItem(BaseDocument, extra="allow"):
-    # `id` is unique only within its quote.
-    id: str
-    sku: str
     # Not in DealHub's line item: the connector adds it, since line items are
     # read per quote.
     dealhub_quote_id: str | None = None
 
 
 class User(BaseDocument, extra="allow"):
-    id: str
+    pass
 
 
 class Version(BaseDocument, extra="allow"):
@@ -104,7 +113,6 @@ class Version(BaseDocument, extra="allow"):
 
 
 class Product(BaseDocument, extra="allow"):
-    sku: str
     # Not in DealHub's response: the connector adds it, since products are
     # listed per price-book version.
     version_id: str | int | None = None

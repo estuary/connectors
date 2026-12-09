@@ -14,6 +14,7 @@ from .models import (
     Product,
     ProductsPage,
     Quote,
+    QuoteDetails,
     QuoteLineItemsResponse,
     QuoteListItem,
     QuotesPage,
@@ -60,15 +61,17 @@ async def snapshot_quotes(
     http: HTTPSession, base_url: str, log: Logger
 ) -> AsyncGenerator[Quote, None]:
     """Every quote, each with its details where DealHub returns them."""
-    unavailable = 0
+    total = unavailable = 0
     async for batch in _quote_batches(http, base_url, log):
         quotes = await asyncio.gather(
             *(_fetch_quote_details(log, http, base_url, item) for item in batch)
         )
         for doc in quotes:
+            total += 1
             unavailable += not doc.details_available
             yield doc
 
+    _fail_if_all_refused(total, unavailable, "details")
     if unavailable:
         log.warning(
             "DealHub refused the details request for some quotes; they were captured with list fields only.",
@@ -80,18 +83,20 @@ async def snapshot_line_items(
     http: HTTPSession, base_url: str, log: Logger
 ) -> AsyncGenerator[LineItem, None]:
     """One document per product line on every quote, tagged with its quote."""
-    unavailable = 0
+    total = unavailable = 0
     async for batch in _quote_batches(http, base_url, log):
         per_quote = await asyncio.gather(
             *(_fetch_line_items(log, http, base_url, item) for item in batch)
         )
         for line_items in per_quote:
+            total += 1
             if line_items is None:
                 unavailable += 1
                 continue
             for line_item in line_items:
                 yield line_item
 
+    _fail_if_all_refused(total, unavailable, "line items")
     if unavailable:
         log.warning(
             "DealHub refused the line items request for some quotes; their line items are missing.",
@@ -197,7 +202,7 @@ async def _fetch_quote_details(
             )
         raise
 
-    details = QuoteListItem.model_validate_json(body)
+    details = QuoteDetails.model_validate_json(body)
     return Quote.model_validate(
         {**item.model_dump(), **details.model_dump(), "details_available": True}
     )
@@ -226,6 +231,17 @@ def _next_offset(info: PageInfo, offset: int) -> int | None:
     if not info.more_results_matching_the_request:
         return None
     return offset + info.limit
+
+
+def _fail_if_all_refused(total: int, unavailable: int, what: str) -> None:
+    """Refusals for every quote point at the token or plan, not at single
+    quotes. Committing that snapshot would replace every stored row, so fail
+    before the CDK commits it."""
+    if total and unavailable == total:
+        raise RuntimeError(
+            f"DealHub refused the {what} request for all {total} quotes. "
+            "Check the API token's permissions with a DealHub CPQ administrator."
+        )
 
 
 def _is_details_unavailable(err: HTTPError) -> bool:
