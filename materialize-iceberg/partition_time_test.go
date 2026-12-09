@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	realBoilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	"github.com/segmentio/encoding/json"
 	"github.com/stretchr/testify/require"
 )
@@ -13,9 +14,12 @@ import (
 // timePartitionCase is a partition spec of time transforms, with the
 // partition each timestamp belongs in.
 type timePartitionCase struct {
-	name       string
+	name string
+	// transforms are added with ALTER TABLE, one statement each.
 	transforms []string
-	partition  func(ts time.Time) int64
+	// partitionBy is the same spec as a binding's partition_by.
+	partitionBy string
+	partition   func(ts time.Time) int64
 }
 
 func yearOf(ts time.Time) int64  { return int64(ts.Year()) }
@@ -26,18 +30,19 @@ func dayOf(ts time.Time) int64   { return ts.Unix() / 86400 }
 // transform, so 3-hour blocks truncate a column of whole hours since the
 // epoch.
 var timePartitionCases = []timePartitionCase{
-	{"year", []string{"year(`ts`)"}, yearOf},
-	{"month", []string{"month(`ts`)"}, monthOf},
-	{"day", []string{"day(`ts`)"}, dayOf},
-	{"year_month", []string{"year(`ts`)", "month(`ts`)"}, monthOf},
-	{"year_month_day", []string{"year(`ts`)", "month(`ts`)", "day(`ts`)"}, dayOf},
-	{"hour", []string{"hour(`ts`)"}, func(ts time.Time) int64 { return ts.Unix() / 3600 }},
-	{"three_hours", []string{"truncate(3, `hr`)"}, func(ts time.Time) int64 { return ts.Unix() / 3600 / 3 }},
+	{"year", []string{"year(`ts`)"}, "years(ts)", yearOf},
+	{"month", []string{"month(`ts`)"}, "months(ts)", monthOf},
+	{"day", []string{"day(`ts`)"}, "days(ts)", dayOf},
+	{"year_month", []string{"year(`ts`)", "month(`ts`)"}, "years(ts), months(ts)", monthOf},
+	{"year_month_day", []string{"year(`ts`)", "month(`ts`)", "day(`ts`)"}, "years(ts), months(ts), days(ts)", dayOf},
+	{"hour", []string{"hour(`ts`)"}, "hours(ts)", func(ts time.Time) int64 { return ts.Unix() / 3600 }},
+	{"three_hours", []string{"truncate(3, `hr`)"}, "truncate(3, hr)", func(ts time.Time) int64 { return ts.Unix() / 3600 / 3 }},
 }
 
 // TestTimePartitionedTable runs the connector's merge and load against
-// tables whose partition spec is made of time transforms added in Spark
-// after the connector created them. It pins that merges write every row into
+// tables whose partition spec is made of time transforms, either set through
+// the binding's partition_by or added in Spark after the connector created
+// the table. It pins that merges write every row into
 // the partition of its timestamp, that an update moving a row's timestamp
 // moves the row to its new partition without leaving the old copy, and that
 // loads return the right documents.
@@ -48,14 +53,17 @@ func TestTimePartitionedTable(t *testing.T) {
 		suffix := fmt.Sprintf("_flow_test_%d", time.Now().Unix())
 
 		for _, tc := range timePartitionCases {
-			t.Run(tc.name, func(t *testing.T) {
-				runTimePartitionedTable(t, h, tc, tc.name+suffix)
+			t.Run(tc.name+"/altered", func(t *testing.T) {
+				runTimePartitionedTable(t, h, tc, false, tc.name+"_altered"+suffix)
+			})
+			t.Run(tc.name+"/created", func(t *testing.T) {
+				runTimePartitionedTable(t, h, tc, true, tc.name+"_created"+suffix)
 			})
 		}
 	})
 }
 
-func runTimePartitionedTable(t *testing.T, h *partitionHarness, tc timePartitionCase, table string) {
+func runTimePartitionedTable(t *testing.T, h *partitionHarness, tc timePartitionCase, created bool, table string) {
 	ctx := t.Context()
 	query := func(q string) [][]any {
 		rows, err := h.query(ctx, q)
@@ -68,15 +76,24 @@ func runTimePartitionedTable(t *testing.T, h *partitionHarness, tc timePartition
 		return s
 	}
 
-	mb, path := createPartitionTable(t, h, table,
+	extra := []realBoilerplate.MappedProjection[mapped]{
 		h.projectTimestamp("ts", "/ts"),
 		h.project("hr", "/hr", []string{"integer"}, false),
-	)
-	// Each ALTER commits a new spec, so the last one has this ID.
-	for _, transform := range tc.transforms {
-		require.NoError(t, h.exec(ctx, fmt.Sprintf("ALTER TABLE %s ADD PARTITION FIELD %s", fqn(path), transform)))
 	}
-	specID := fmt.Sprintf("%d", len(tc.transforms))
+	var mb partitionBinding
+	var path []string
+	var specID string
+	if created {
+		mb, path = createPartitionTableBy(t, h, table, tc.partitionBy, extra...)
+		specID = "0"
+	} else {
+		mb, path = createPartitionTable(t, h, table, extra...)
+		// Each ALTER commits a new spec, so the last one has this ID.
+		for _, transform := range tc.transforms {
+			require.NoError(t, h.exec(ctx, fmt.Sprintf("ALTER TABLE %s ADD PARTITION FIELD %s", fqn(path), transform)))
+		}
+		specID = fmt.Sprintf("%d", len(tc.transforms))
+	}
 
 	// Sixty rows 47 minutes apart, from 2024-12-31T00:20Z, cross a year, a
 	// month and a day boundary, and share hours and 3-hour blocks.

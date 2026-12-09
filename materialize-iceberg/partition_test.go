@@ -44,7 +44,8 @@ import (
 //     plan is the evidence that the load prunes.
 func TestPartitionedTable(t *testing.T) {
 	forEachLocalConfig(t, func(t *testing.T, _ string, cfg config) {
-		runPartitionedTable(t, cfg)
+		t.Run("altered", func(t *testing.T) { runPartitionedTable(t, cfg, false) })
+		t.Run("created", func(t *testing.T) { runPartitionedTable(t, cfg, true) })
 	})
 }
 
@@ -52,7 +53,9 @@ func TestPartitionedTable(t *testing.T) {
 // keeps the runtime filter from being trivially satisfied.
 const partitionBuckets = 8
 
-func runPartitionedTable(t *testing.T, cfg config) {
+// runPartitionedTable partitions the table through its binding's
+// partition_by if created, and with ALTER TABLE after its creation if not.
+func runPartitionedTable(t *testing.T, cfg config, created bool) {
 	ctx := t.Context()
 	h, err := newPartitionHarness(ctx, cfg, "acmeCo/tests/partitioned")
 	require.NoError(t, err)
@@ -81,11 +84,20 @@ func runPartitionedTable(t *testing.T, cfg config) {
 	}
 
 	// The control table stays unpartitioned so the plans can be compared.
-	partitioned, partitionedPath := createPartitionTable(t, h, "partitioned"+suffix)
+	var partitioned partitionBinding
+	var partitionedPath []string
+	// specID is the spec the merges write under: the table's first, or the
+	// one the ALTER adds after the unpartitioned spec 0.
+	specID := "1"
+	if created {
+		partitioned, partitionedPath = createPartitionTableBy(t, h, "partitioned"+suffix, fmt.Sprintf("bucket(%d, id)", partitionBuckets))
+		specID = "0"
+	} else {
+		partitioned, partitionedPath = createPartitionTable(t, h, "partitioned"+suffix)
+		require.NoError(t, h.exec(ctx, fmt.Sprintf("ALTER TABLE %s ADD PARTITION FIELD bucket(%d, `id`)", fqn(partitionedPath), partitionBuckets)))
+	}
 	control, _ := createPartitionTable(t, h, "control"+suffix)
-
-	require.NoError(t, h.exec(ctx, fmt.Sprintf("ALTER TABLE %s ADD PARTITION FIELD bucket(%d, `id`)", fqn(partitionedPath), partitionBuckets)))
-	require.Contains(t, partitionSpec(partitionedPath), fmt.Sprintf("bucket[%d]", partitionBuckets), "the catalog must accept the spec change")
+	require.Contains(t, partitionSpec(partitionedPath), fmt.Sprintf("bucket[%d]", partitionBuckets), "the table must have the bucket spec")
 
 	// rows are the fifty documents merged into both tables, keyed k00..k49.
 	var rows []partitionRow
@@ -96,13 +108,12 @@ func runPartitionedTable(t *testing.T, cfg config) {
 	merge(partitioned, rows)
 	merge(control, rows)
 
-	// Every file the merge wrote belongs to the bucket spec, which is spec
-	// 1 after the unpartitioned spec 0 the table was created with.
+	// Every file the merge wrote belongs to the bucket spec.
 	files := query(fmt.Sprintf("SELECT spec_id, partition.id_bucket_%d FROM %s.files", partitionBuckets, fqn(partitionedPath)))
 	require.NotEmpty(t, files)
 	bucketsSeen := map[string]struct{}{}
 	for _, f := range files {
-		require.JSONEq(t, "1", string(f[0].(json.RawMessage)), "data file written under the unpartitioned spec")
+		require.JSONEq(t, specID, string(f[0].(json.RawMessage)), "data file written under the unpartitioned spec")
 		require.NotNil(t, f[1], "data file without a bucket partition value")
 		bucketsSeen[string(f[1].(json.RawMessage))] = struct{}{}
 	}
@@ -185,7 +196,13 @@ func forEachLocalConfig(t *testing.T, fn func(t *testing.T, name string, cfg con
 // createPartitionTable creates a table through the harness and drops it when
 // the test ends.
 func createPartitionTable(t *testing.T, h *partitionHarness, table string, extra ...realBoilerplate.MappedProjection[mapped]) (partitionBinding, []string) {
-	mb, path, err := h.createTable(t.Context(), table, extra...)
+	return createPartitionTableBy(t, h, table, "", extra...)
+}
+
+// createPartitionTableBy is createPartitionTable with the binding's
+// partition_by set to partitionBy.
+func createPartitionTableBy(t *testing.T, h *partitionHarness, table, partitionBy string, extra ...realBoilerplate.MappedProjection[mapped]) (partitionBinding, []string) {
+	mb, path, err := h.createTable(t.Context(), resource{Table: table, PartitionBy: partitionBy}, extra...)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		// The test's context is already canceled when cleanups run.
@@ -282,10 +299,10 @@ func (h *partitionHarness) projectTimestamp(field, ptr string) realBoilerplate.M
 	return realBoilerplate.MappedProjection[mapped]{Projection: p, Mapped: mt}
 }
 
-// createTable creates a table keyed on a string id with an integer n, and
-// the extra value columns.
-func (h *partitionHarness) createTable(ctx context.Context, table string, extra ...realBoilerplate.MappedProjection[mapped]) (partitionBinding, []string, error) {
-	res := resource{Table: table}.WithDefaults(h.cfg)
+// createTable creates the table of res, keyed on a string id with an integer
+// n, and the extra value columns.
+func (h *partitionHarness) createTable(ctx context.Context, res resource, extra ...realBoilerplate.MappedProjection[mapped]) (partitionBinding, []string, error) {
+	res = res.WithDefaults(h.cfg)
 	path, _, err := res.Parameters()
 	if err != nil {
 		return partitionBinding{}, nil, err

@@ -823,6 +823,7 @@ type resource struct {
 	Table                     string            `json:"table" jsonschema:"title=Table,description=Name of the database table." jsonschema_extras:"x-collection-name=true"`
 	Namespace                 string            `json:"namespace,omitempty" jsonschema:"title=Alternative Namespace,description=Alternative Namespace for this table (optional)." jsonschema_extras:"x-schema-name=true"`
 	AdditionalTableProperties map[string]string `json:"additional_table_properties,omitempty" jsonschema:"title=Additional Table Properties,description=Additional Iceberg table properties to set when the table is created. These are set only at creation time and cannot be changed afterwards. Example: {'write.parquet.compression-codec': 'zstd'}"`
+	PartitionBy               string            `json:"partition_by,omitempty" jsonschema:"title=Partition By,description=Partition spec for the table\\, as a comma-separated list of Flow field names and transforms in Spark's PARTITIONED BY syntax. For example: days(created_at)\\, bucket(16\\, id). The transforms are years\\, months\\, days\\, hours\\, bucket(N\\, field) and truncate(W\\, field). Quote a field name in backticks if it contains a comma\\, a parenthesis or whitespace. The spec is set when the connector creates the table." jsonschema_extras:"advanced=true"`
 
 	// tableIdentifierCase is populated from the endpoint config in WithDefaults
 	// so that Parameters can case the elements of the resource path.
@@ -837,6 +838,10 @@ func (r resource) Validate() error {
 		if req[1] == "" {
 			return fmt.Errorf("missing '%s'", req[0])
 		}
+	}
+
+	if _, err := parsePartitionBy(r.PartitionBy); err != nil {
+		return err
 	}
 
 	return nil

@@ -419,12 +419,26 @@ func (d *materialization) CreateResource(ctx context.Context, res boilerplate.Ma
 		properties[formatVersionProperty] = "3"
 	}
 
-	return fmt.Sprintf("created table %q.%q as %s", ns, name, schema.String()), func(ctx context.Context) error {
+	spec, err := parsePartitionBy(res.Config.PartitionBy)
+	if err != nil {
+		return "", nil, err
+	}
+	partitionFields, err := buildPartitionFields(spec, schema, selectedColumn(res))
+	if err != nil {
+		return "", nil, cerrors.NewUserError(err, fmt.Sprintf("invalid partition_by for table %q.%q", ns, name))
+	}
+
+	desc := fmt.Sprintf("created table %q.%q as %s", ns, name, schema.String())
+	if len(spec) > 0 {
+		desc += fmt.Sprintf(" partitioned by %s", spec)
+	}
+
+	return desc, func(ctx context.Context) error {
 		// The list of IdentifierFieldIDs will be empty for delta updates
 		// tables. For standard updates it is populated in collection key order.
 		// Collection keys are never allowed to change, and neither are the keys
 		// that were initially selected for a materialization.
-		if err := d.catalog.CreateTable(ctx, ns, name, schema, schema.IdentifierFieldIDs, nil, location, properties); err != nil {
+		if err := d.catalog.CreateTable(ctx, ns, name, schema, schema.IdentifierFieldIDs, partitionFields, location, properties); err != nil {
 			return errorWithVariantHint(err, hasVariant)
 		}
 
@@ -530,6 +544,18 @@ func (d *materialization) TruncateResource(ctx context.Context, path []string) (
 
 func (d *materialization) MustRecreateResource(req *pm.Request_Apply, lastBinding, newBinding *pf.MaterializationSpec_Binding) (bool, error) {
 	return false, nil
+}
+
+// selectedColumn returns the column of a selected field of the binding.
+func selectedColumn(b boilerplate.MappedBinding[config, resource, mapped]) func(field string) (string, bool) {
+	return func(field string) (string, bool) {
+		for _, p := range b.SelectedProjections() {
+			if p.Field == field {
+				return p.Mapped.Name, true
+			}
+		}
+		return "", false
+	}
 }
 
 func (d *materialization) UpdateResource(
