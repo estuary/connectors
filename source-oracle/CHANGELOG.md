@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-09
+
+### Fixed
+- Captures no longer crash with `strings: negative Repeat count` when an integer `NUMBER` key column holds a negative value that uses every digit, such as -12345 in a `NUMBER(5)` column.
+
 ## 2026-12-08
 
 ### Fixed
