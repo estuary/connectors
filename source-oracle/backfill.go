@@ -479,6 +479,23 @@ func (db *oracleDatabase) buildScanQuery(start bool, info *sqlcapture.DiscoveryI
 			arg = fmt.Sprintf("NLSSORT(%s, 'NLS_SORT=BINARY')", arg)
 		} else {
 			pkey = append(pkey, quotedName)
+
+			// Resume keys hold the text castColumn wrote for the column, and zoned types
+			// were written in UTC. Converting the text back to the column's own type lets
+			// the comparison use an index on the column.
+			var dataType = columnTypes[colName].Original
+			if format, ok := dateTimeFormat(dataType); ok {
+				switch {
+				case dataType == "DATE":
+					arg = fmt.Sprintf("TO_DATE(%s, %s)", arg, format)
+				case strings.Contains(dataType, "LOCAL TIME ZONE"):
+					arg = fmt.Sprintf("CAST(FROM_TZ(TO_TIMESTAMP(%s, %s), 'UTC') AS TIMESTAMP WITH LOCAL TIME ZONE)", arg, format)
+				case strings.Contains(dataType, "TIME ZONE"):
+					arg = fmt.Sprintf("FROM_TZ(TO_TIMESTAMP(%s, %s), 'UTC')", arg, format)
+				default:
+					arg = fmt.Sprintf("TO_TIMESTAMP(%s, %s)", arg, format)
+				}
+			}
 		}
 		args = append(args, arg)
 	}
