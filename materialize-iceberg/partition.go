@@ -7,6 +7,7 @@ import (
 	"unicode"
 
 	"github.com/apache/iceberg-go"
+	"github.com/apache/iceberg-go/table"
 	"github.com/estuary/connectors/materialize-iceberg/catalog"
 )
 
@@ -332,4 +333,16 @@ func specHasFields(spec iceberg.PartitionSpec, fields []catalog.PartitionField) 
 		}
 	}
 	return true
+}
+
+// partitionSources returns the IDs of the columns that any of a table's
+// partition specs uses.
+func partitionSources(md table.Metadata) []int {
+	var out []int
+	for _, spec := range md.PartitionSpecs() {
+		for _, f := range spec.Fields() {
+			out = append(out, f.SourceIDs...)
+		}
+	}
+	return out
 }

@@ -658,23 +658,56 @@ func selectedColumn(b boilerplate.MappedBinding[config, resource, mapped]) func(
 
 // partitionUpdate returns the requirements and updates that move a table's
 // default partition spec to its binding's partition_by, and a description of
-// the change. It returns no updates when the partition_by is the one last
-// applied to the table, so a spec changed outside the connector stays until
-// the partition_by changes.
-func partitionUpdate(md table.Metadata, sch *iceberg.Schema, b boilerplate.MappedBinding[config, resource, mapped]) ([]catalog.TableRequirement, []catalog.TableUpdate, string, error) {
+// the change. When the partition_by is the one last applied to the table, the
+// default spec is kept, so a spec changed outside the connector stays until
+// the partition_by changes. A field of either spec on a column that moved
+// maps to a replacement column is moved to the replacement.
+func partitionUpdate(md table.Metadata, sch *iceberg.Schema, b boilerplate.MappedBinding[config, resource, mapped], moved map[int]iceberg.NestedField) ([]catalog.TableRequirement, []catalog.TableUpdate, string, error) {
 	spec, err := parsePartitionBy(b.Config.PartitionBy)
 	if err != nil {
 		return nil, nil, "", err
-	} else if spec.String() == md.Properties()[partitionByProperty] {
-		return nil, nil, "", nil
-	} else if md.Version() < 2 {
-		return nil, nil, "", cerrors.NewUserError(nil, fmt.Sprintf("partition_by cannot change the partition spec of format version %d table %q", md.Version(), b.ResourcePath))
+	}
+	changed := spec.String() != md.Properties()[partitionByProperty]
+
+	var fields []catalog.PartitionField
+	if changed {
+		if fields, err = buildPartitionFields(spec, sch, selectedColumn(b)); err != nil {
+			return nil, nil, "", cerrors.NewUserError(err, fmt.Sprintf("invalid partition_by for table %q", b.ResourcePath))
+		}
+	} else {
+		current := md.PartitionSpec()
+		for _, f := range current.Fields() {
+			fields = append(fields, catalog.PartitionField{Name: f.Name, Transform: f.Transform.String(), SourceID: f.SourceIDs[0], FieldID: f.FieldID})
+		}
 	}
 
-	fields, err := buildPartitionFields(spec, sch, selectedColumn(b))
-	if err != nil {
-		return nil, nil, "", cerrors.NewUserError(err, fmt.Sprintf("invalid partition_by for table %q", b.ResourcePath))
+	var movedFields []string
+	for i, f := range fields {
+		to, ok := moved[f.SourceID]
+		if !ok {
+			continue
+		} else if !transformAccepts(f.Transform, to.Type) {
+			return nil, nil, "", cerrors.NewUserError(nil, fmt.Sprintf("partition field %q of table %q cannot apply %s to the column's new type %s; change the binding's partition_by or backfill it", f.Name, b.ResourcePath, f.Transform, to.Type))
+		}
+		fields[i].SourceID = to.ID
+		movedFields = append(movedFields, f.Name)
 	}
+
+	// A spec field named after a column must be an identity of it, and a
+	// table keeps every spec it has had.
+	for _, spec := range md.PartitionSpecs() {
+		for _, f := range spec.Fields() {
+			if to, ok := moved[f.SourceIDs[0]]; ok && f.Name == strings.TrimSuffix(to.Name, migrateFieldSuffix) {
+				return nil, nil, "", cerrors.NewUserError(nil, fmt.Sprintf("cannot migrate column %q of table %q, because its partition field %q is named after it; backfill the binding", f.Name, b.ResourcePath, f.Name))
+			}
+		}
+	}
+	if !changed && len(movedFields) == 0 {
+		return nil, nil, "", nil
+	} else if md.Version() < 2 {
+		return nil, nil, "", cerrors.NewUserError(nil, fmt.Sprintf("cannot change the partition spec of format version %d table %q", md.Version(), b.ResourcePath))
+	}
+
 	// An unpartitioned table has assigned no partition field IDs, which
 	// Iceberg records as 999.
 	lastPartitionID := 999
@@ -683,6 +716,9 @@ func partitionUpdate(md table.Metadata, sch *iceberg.Schema, b boilerplate.Mappe
 	}
 	reqs, upds := evolvePartitionSpec(md.PartitionSpecs(), md.DefaultPartitionSpec(), lastPartitionID, fields)
 
+	if !changed {
+		return reqs, upds, fmt.Sprintf("moved partition fields %q of table %q to their migrated columns", movedFields, b.ResourcePath), nil
+	}
 	desc := "unpartitioned"
 	if len(spec) > 0 {
 		desc = spec.String()
@@ -691,6 +727,25 @@ func partitionUpdate(md table.Metadata, sch *iceberg.Schema, b boilerplate.Mappe
 		upds = append(upds, catalog.RemovePropertiesUpdate(partitionByProperty))
 	}
 	return reqs, upds, fmt.Sprintf("set partition spec of table %q to %s", b.ResourcePath, desc), nil
+}
+
+// migratedColumns maps the ID of each column that update's migrations replace
+// in current, including the temporary column of an earlier attempt, to its
+// replacement in next.
+func migratedColumns(current, next *iceberg.Schema, update boilerplate.BindingUpdate[config, resource, mapped]) map[int]iceberg.NestedField {
+	out := map[int]iceberg.NestedField{}
+	for _, m := range update.FieldsToMigrate {
+		to, ok := next.FindFieldByName(m.To.Mapped.Name + migrateFieldSuffix)
+		if !ok {
+			continue
+		}
+		for _, name := range []string{m.From.Name, m.From.Name + migrateFieldSuffix} {
+			if from, ok := current.FindFieldByName(name); ok && from.ID != to.ID {
+				out[from.ID] = to
+			}
+		}
+	}
+	return out
 }
 
 // partitionSpecOf parses the partition_by of a binding's resource config.
@@ -722,6 +777,7 @@ func (d *materialization) UpdateResource(
 
 	md := existing.Meta.(table.Metadata)
 	current := md.CurrentSchema()
+	partitioned := func(id int) bool { return slices.Contains(partitionSources(md), id) }
 	schemaChange := len(update.NewProjections) > 0 || len(update.NewlyNullableFields) > 0 || len(update.FieldsToMigrate) > 0
 
 	next := current
@@ -736,7 +792,7 @@ func (d *materialization) UpdateResource(
 		}
 	}
 	if schemaChange {
-		next = computeSchemaForUpdatedTable(md.LastColumnID(), current, update)
+		next = computeSchemaForUpdatedTable(md.LastColumnID(), current, update, partitioned)
 		reqs = append(reqs, catalog.AssertCurrentSchemaID(current.ID))
 		// A variant column is only valid in format v3. Upgrading in the same
 		// request as the schema change keeps the table valid throughout.
@@ -753,8 +809,11 @@ func (d *materialization) UpdateResource(
 	}
 
 	// The partition spec evolves in the same request as the schema, so that
-	// it may partition by a column the schema change adds.
-	partReqs, partUpds, partAction, err := partitionUpdate(md, next, update.Binding)
+	// it may partition by a column the schema change adds, and so that the
+	// migration job rewrites the table's data under a spec of the columns
+	// that outlive the migration.
+	moved := migratedColumns(current, next, update)
+	partReqs, partUpds, partAction, err := partitionUpdate(md, next, update.Binding, moved)
 	if err != nil {
 		return "", nil, err
 	}
@@ -789,7 +848,7 @@ func (d *materialization) UpdateResource(
 		// ensure that no other process comes in and modifies the table schema
 		// while this is happening. If the schema IDs aren't as expected, the
 		// connector will crash and start over, which should work fine.
-		afterMigrate := computeSchemaForCompletedMigrations(next, update.FieldsToMigrate)
+		afterMigrate := computeSchemaForCompletedMigrations(next, update.FieldsToMigrate, partitioned)
 		afterMigrateReqs = []catalog.TableRequirement{catalog.AssertCurrentSchemaID(next.ID)}
 		afterMigrateUpds = []catalog.TableUpdate{catalog.AddSchemaUpdate(afterMigrate), catalog.SetCurrentSchemaUpdate(afterMigrate.ID)}
 		actions[0] = fmt.Sprintf("updated table %q.%q schema from %s to %s", ns, name, current.String(), afterMigrate.String())
