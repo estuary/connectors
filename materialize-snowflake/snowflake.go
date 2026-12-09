@@ -630,9 +630,10 @@ const MaxConcurrentQueries = 5
 // thousand bindings.
 const loadStageBlockSize = 64 << 10
 
-type loadDoc struct {
-	binding  int
-	document json.RawMessage
+// bindingLoad is a binding's load query.
+type bindingLoad struct {
+	binding int
+	query   string
 }
 
 func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) error) (returnErr error) {
@@ -657,7 +658,7 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		return it.Err()
 	}
 
-	var subqueries = make(map[int]string)
+	var loads []bindingLoad
 	var filesToCleanup []string
 	for i, b := range d.bindings {
 		if b.streaming || b.streamingV2 || !b.load.stage.started {
@@ -677,9 +678,10 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 
 			var bounds = b.load.mergeBounds.Build()
 			profile.SetBounds(i, bounds)
-			if subqueries[i], err = renderBoundedQueryTemplate(loadTemplate, b.target, dir, bounds); err != nil {
+			if query, err := renderBoundedQueryTemplate(loadTemplate, b.target, dir, bounds); err != nil {
 				return fmt.Errorf("loadQuery template: %w", err)
 			} else {
+				loads = append(loads, bindingLoad{binding: i, query: query})
 				filesToCleanup = append(filesToCleanup, dir)
 			}
 		}
@@ -694,116 +696,68 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		}
 	}()
 
-	if len(subqueries) == 0 {
-		return nil // Nothing to load.
-	}
-
-	loadCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	var loadCh = make(chan *loadDoc)
-
-	loadGroup, loadGroupCtx := errgroup.WithContext(loadCtx)
-	loadGroup.Go(func() error {
-		defer cancel()
-		return d.loadDocuments(loadGroupCtx, loadCh, loaded)
+	// Each binding's join of its target table and (now staged) load keys runs
+	// as its own query, on a connection of its own.
+	//
+	// NB: The queries don't use the context of EvaluateLoads, since the Go
+	// Snowflake driver retains contexts internally and that one is cancelled
+	// once the loads return.
+	return m.EvaluateLoads(it, d.be, MaxConcurrentQueries, loads, loaded, func(_ context.Context, load bindingLoad, loaded func(int, json.RawMessage) error) error {
+		return d.loadBinding(ctx, profile, load, loaded)
 	})
-
-	group, groupCtx := errgroup.WithContext(loadCtx)
-	group.SetLimit(MaxConcurrentQueries)
-
-	// In order for the concurrent requests below to be actually run concurrently we need
-	// a separate connection for each
-	for i, queryLoop := range subqueries {
-		var query = queryLoop
-		group.Go(func() (err error) {
-			log.WithFields(log.Fields{
-				"query": query,
-			}).Debug("querying Load documents")
-			start := time.Now()
-
-			var queryCtx, trace = profile.Trace(ctx, i, "load")
-			defer func() { trace.Finish(err) }()
-
-			// Issue a join of the target table and (now staged) load keys,
-			// and send results to the load channel.
-			//
-			// NB: Not using groupCtx here since the Go Snowflake driver
-			// retains contexts internally, and the group context is cancelled
-			// after group.Wait() returns.
-			rows, err := d.db.QueryContext(queryCtx, query)
-			trace.Executed()
-			if err != nil {
-				return fmt.Errorf("querying Load documents: %w", err)
-			}
-			defer rows.Close()
-
-			var binding int
-			var document stdsql.RawBytes
-
-			log.WithFields(log.Fields{
-				"query":           query,
-				"requestDuration": time.Since(start).String(),
-			}).Debug("sending Loaded documents from query")
-
-			rowsProcessed := 0
-			for rows.Next() {
-				if err = rows.Scan(&binding, &document); err != nil {
-					return fmt.Errorf("scanning Load document(%d): %w", rowsProcessed, err)
-				}
-				rowsProcessed += 1
-
-				message := slices.Clone(document)
-				trace.AddDocument(len(message))
-				doc := &loadDoc{binding: binding, document: json.RawMessage(message)}
-				select {
-				case <-groupCtx.Done():
-					return groupCtx.Err()
-				case loadCh <- doc:
-				}
-			}
-
-			if err = rows.Err(); err != nil {
-				return fmt.Errorf("querying Loads(%d): %w", rowsProcessed, err)
-			}
-
-			return nil
-		})
-	}
-
-	if err := group.Wait(); err != nil {
-		return err
-	}
-	close(loadCh)
-
-	if err := loadGroup.Wait(); err != nil {
-		return err
-	}
-
-	return returnErr
 }
 
-func (d *transactor) loadDocuments(ctx context.Context, ch chan *loadDoc, loaded func(int, json.RawMessage) error) error {
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case doc, ok := <-ch:
-			if !ok {
-				return nil
-			}
-			loadDoc := doc.document
-			if b := d.bindings[doc.binding]; len(b.nullFieldsToStrip) > 0 {
-				var err error
-				if loadDoc, err = sql.StripNullFields(loadDoc, b.nullFieldsToStrip); err != nil {
-					return fmt.Errorf("stripping null fields: %w", err)
-				}
-			}
-			if err := loaded(doc.binding, loadDoc); err != nil {
-				return fmt.Errorf("sending loaded document for table %q: %w", d.bindings[doc.binding].target.Identifier, err)
+// loadBinding runs the binding's load query and passes the documents it
+// matches to loaded.
+func (d *transactor) loadBinding(ctx context.Context, profile *boilerplate.QueryProfile, load bindingLoad, loaded func(int, json.RawMessage) error) (err error) {
+	log.WithFields(log.Fields{
+		"query": load.query,
+	}).Debug("querying Load documents")
+	start := time.Now()
+
+	var queryCtx, trace = profile.Trace(ctx, load.binding, "load")
+	defer func() { trace.Finish(err) }()
+
+	rows, err := d.db.QueryContext(queryCtx, load.query)
+	trace.Executed()
+	if err != nil {
+		return fmt.Errorf("querying Load documents: %w", err)
+	}
+	defer rows.Close()
+
+	var binding int
+	var document stdsql.RawBytes
+
+	log.WithFields(log.Fields{
+		"query":           load.query,
+		"requestDuration": time.Since(start).String(),
+	}).Debug("sending Loaded documents from query")
+
+	rowsProcessed := 0
+	for rows.Next() {
+		if err = rows.Scan(&binding, &document); err != nil {
+			return fmt.Errorf("scanning Load document(%d): %w", rowsProcessed, err)
+		}
+		rowsProcessed += 1
+
+		var doc = json.RawMessage(slices.Clone(document))
+		trace.AddDocument(len(doc))
+
+		if b := d.bindings[binding]; len(b.nullFieldsToStrip) > 0 {
+			if doc, err = sql.StripNullFields(doc, b.nullFieldsToStrip); err != nil {
+				return fmt.Errorf("stripping null fields: %w", err)
 			}
 		}
+		if err = loaded(binding, doc); err != nil {
+			return err
+		}
 	}
+
+	if err = rows.Err(); err != nil {
+		return fmt.Errorf("querying Loads(%d): %w", rowsProcessed, err)
+	}
+
+	return nil
 }
 
 func (d *transactor) pipeExists(ctx context.Context, pipeName string) (bool, error) {
