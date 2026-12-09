@@ -234,6 +234,7 @@ func NewDriver() *driver {
 				NewTransactor:       newTransactor,
 				ConcurrentApply:     false,
 				NoFlowDocument:      cfg.Advanced.NoFlowDocument,
+				MultiShard:          false,
 				Options: m.MaterializeOptions{
 					ExtendedLogging: true,
 					AckSchedule: &m.AckScheduleOption{

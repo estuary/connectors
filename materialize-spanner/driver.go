@@ -167,6 +167,7 @@ var sqlDriver = &sql.Driver[config, tableConfig]{
 			NewTransactor:       newTransactor,
 			ConcurrentApply:     false,
 			NoFlowDocument:      cfg.Advanced.NoFlowDocument,
+			MultiShard:          false,
 		}, nil
 	},
 	PreReqs: preReqs,
