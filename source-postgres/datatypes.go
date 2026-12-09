@@ -382,6 +382,57 @@ func oversizePlaceholderJSON(orig []byte) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"flow_truncated":true,"original_size":%d}`, len(orig)))
 }
 
+// maxJSONDepth is the number of levels of a JSON value that truncateDeeplyNestedJSON
+// keeps. Flow's runtime empties any object or array nested more than 126 levels deep
+// in a document, and a column value in /_meta/before starts 3 levels down. So a
+// placeholder at level 123 of the value is the deepest one that survives.
+const maxJSONDepth = 122
+
+// truncateDeeplyNestedJSON replaces each object or array nested more than maxDepth
+// levels deep in value with `{"flow_truncated":true}`. It returns value itself if
+// nothing is that deep.
+func truncateDeeplyNestedJSON(value json.RawMessage, maxDepth int) json.RawMessage {
+	// Each level takes at least an opening and a closing bracket.
+	if len(value) < 2*(maxDepth+1) {
+		return value
+	}
+
+	var out []byte // Stays nil until the first cut
+	var copied = 0 // Bytes of value before this index are already in out or were cut
+	var depth = 0  // Nesting level at the current byte
+	var inString = false
+	for i := 0; i < len(value); i++ {
+		if inString {
+			switch value[i] {
+			case '\\':
+				i++ // Skip the escaped byte, which might be a quote
+			case '"':
+				inString = false
+			}
+			continue
+		}
+		switch value[i] {
+		case '"':
+			inString = true
+		case '{', '[':
+			depth++
+			if depth == maxDepth+1 {
+				out = append(out, value[copied:i]...)
+				out = append(out, `{"flow_truncated":true}`...)
+			}
+		case '}', ']':
+			if depth == maxDepth+1 {
+				copied = i + 1
+			}
+			depth--
+		}
+	}
+	if out == nil {
+		return value
+	}
+	return append(out, value[copied:]...)
+}
+
 // translateRecordField "translates" a value from the PostgreSQL driver into
 // an appropriate JSON-encodeable output format. As a concrete example, the
 // PostgreSQL `cidr` type becomes a `*net.IPNet`, but the default JSON
