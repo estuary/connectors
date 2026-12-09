@@ -486,45 +486,46 @@ func setupInferredDeletes(b *boilerplate.MappedBinding[config, resource, mappedT
 // backfill. The error is a clause stating why no field qualifies, suited for
 // an operator to act on.
 func publishedAtField(b *boilerplate.MappedBinding[config, resource, mappedType]) (string, error) {
-	var reason error
+	var err error
 	for i := range b.Values {
 		var p = &b.Values[i]
 		if p.Ptr != "/_meta/uuid" {
 			continue
 		}
-		var err = boilerplate.PublishedAtMismatch(&p.Projection.Projection)
-		if err != nil {
-			reason = err
+		pubErr := boilerplate.PublishedAtMismatch(&p.Projection.Projection)
+		if pubErr != nil {
+			err = pubErr
 			continue
 		}
 		return p.Field, nil
 	}
-	if reason == nil {
-		reason = boilerplate.ErrPublishedAtExcluded
+	if err == nil {
+		err = boilerplate.ErrPublishedAtExcluded
 	}
-	return "", reason
+	return "", err
 }
 
 // metaOpField returns the name of the selected field that projects /_meta/op
 // as a string, for soft inferred deletes. The error is a clause stating why no
 // field qualifies, suited for an operator to act on.
 func metaOpField(b *boilerplate.MappedBinding[config, resource, mappedType]) (string, error) {
-	var reason error
+	var err error
 	for i := range b.Values {
 		var p = &b.Values[i]
 		if p.Ptr != "/_meta/op" {
 			continue
 		}
-		if err := boilerplate.MetaOpMismatch(&p.Projection.Projection); err != nil {
-			reason = err
+		opErr := boilerplate.MetaOpMismatch(&p.Projection.Projection)
+		if opErr != nil {
+			err = opErr
 			continue
 		}
 		return p.Field, nil
 	}
-	if reason == nil {
-		reason = boilerplate.ErrMetaOpExcluded
+	if err == nil {
+		err = boilerplate.ErrMetaOpExcluded
 	}
-	return "", reason
+	return "", err
 }
 
 func (d *materialization) ListTestTasks(ctx context.Context) ([]string, error)        { return nil, nil }
