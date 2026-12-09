@@ -147,6 +147,7 @@ class ProjectEntity[T: PostHogPrimaryKey](BasePostHogEntity[T], metaclass=ABCMet
     """Entity fetched from project-scoped REST API endpoint."""
 
     api_path: ClassVar[str]
+    list_order: ClassVar[str] = "-updated_at"
 
     @classmethod
     def get_api_endpoint_url(cls, base_url: str, project_id: int) -> str:
@@ -158,7 +159,7 @@ class ProjectEntity[T: PostHogPrimaryKey](BasePostHogEntity[T], metaclass=ABCMet
                 "projects/",
                 f"{project_id}/",
                 f"{cls.api_path}/",
-                "?order=-updated_at",
+                f"?order={cls.list_order}",
             ],
         )
 
@@ -328,6 +329,9 @@ class Insight(ProjectScopedMixin, ProjectEntity[int]):
 
     resource_name: ClassVar[str] = "Insights"
     api_path: ClassVar[str] = "insights"
+    # The insights list rejects `-updated_at` with a 400. `id` never changes,
+    # so offset paging cannot skip or repeat an insight edited mid-read.
+    list_order: ClassVar[str] = "id"
 
 
 class PropertyDefinition(ProjectScopedMixin, ProjectEntity[str], metaclass=ABCMeta):
@@ -338,7 +342,7 @@ class PropertyDefinition(ProjectScopedMixin, ProjectEntity[str], metaclass=ABCMe
     binding rather than one binding with a type column.
     """
 
-    # ProjectEntity's builder appends "/" and "?order=-updated_at". That would
+    # ProjectEntity's builder appends "/" and "?order=...". That would
     # replace the query string on the event and person paths and double the
     # session path's trailing slash, so build the URL from `api_path` as written.
     @classmethod

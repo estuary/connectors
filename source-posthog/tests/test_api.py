@@ -635,8 +635,8 @@ def test_insights_carry_the_project_they_were_listed_from():
     fake: Any = FakeRestApi(
         {
             "api/organizations/org/projects/": [{"id": 1}, {"id": 2}],
-            "api/projects/1/insights/?order=-updated_at": [{"id": 10, "result": [1, 2]}],
-            "api/projects/2/insights/?order=-updated_at": [{"id": 20, "result": None}],
+            "api/projects/1/insights/?order=id": [{"id": 10, "result": [1, 2]}],
+            "api/projects/2/insights/?order=id": [{"id": 20, "result": None}],
         }
     )
     config: Any = SimpleNamespace(
