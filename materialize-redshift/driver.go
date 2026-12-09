@@ -10,8 +10,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"text/template"
 	"time"
 
@@ -34,7 +32,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	log "github.com/sirupsen/logrus"
-	"golang.org/x/sync/errgroup"
 
 	// Imported for side-effects (registers the required stdsql driver)
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -669,61 +666,10 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	}
 
 	// Temporary tables are scoped to a session, so each binding loads on a
-	// connection of its own. One goroutine sends their documents, since Loaded
-	// responses are written in sequence.
-	var loadCtx, cancel = context.WithCancel(ctx)
-	defer cancel()
-	var docs = make(chan loadDoc)
-	var sendErr = make(chan error, 1)
-	go func() {
-		var err = d.sendLoaded(docs, loaded)
-		if err != nil {
-			cancel()
-		}
-		sendErr <- err
-	}()
-
-	d.be.StartedEvaluatingLoads()
-	var evaluating atomic.Int32
-	evaluating.Store(int32(len(loads)))
-
-	var group, groupCtx = errgroup.WithContext(loadCtx)
-	group.SetLimit(maxConcurrentLoads)
-	for _, load := range loads {
-		group.Go(func() error {
-			var finishEvaluating = sync.OnceFunc(func() {
-				if evaluating.Add(-1) == 0 {
-					d.be.FinishedEvaluatingLoads()
-				}
-			})
-			defer finishEvaluating()
-			return d.loadBinding(groupCtx, profile, load, docs, finishEvaluating)
-		})
-	}
-
-	var queryErr = group.Wait()
-	close(docs)
-	if err := <-sendErr; err != nil {
-		return err
-	}
-	return queryErr
-}
-
-// sendLoaded strips null fields from loaded documents and passes them to
-// loaded, in the order they arrive.
-func (d *transactor) sendLoaded(docs <-chan loadDoc, loaded func(int, json.RawMessage) error) error {
-	for doc := range docs {
-		if b := d.bindings[doc.binding]; len(b.nullFieldsToStrip) > 0 {
-			var err error
-			if doc.document, err = sql.StripNullFields(doc.document, b.nullFieldsToStrip); err != nil {
-				return fmt.Errorf("stripping null fields: %w", err)
-			}
-		}
-		if err := loaded(doc.binding, doc.document); err != nil {
-			return err
-		}
-	}
-	return nil
+	// connection of its own.
+	return m.EvaluateLoads(it, d.be, maxConcurrentLoads, loads, loaded, func(ctx context.Context, load bindingLoad, loaded func(int, json.RawMessage) error) error {
+		return d.loadBinding(ctx, profile, load, loaded)
+	})
 }
 
 // maxConcurrentLoads is how many bindings' load queries run at once.
@@ -737,15 +683,9 @@ type bindingLoad struct {
 	maxStringLength int
 }
 
-type loadDoc struct {
-	binding  int
-	document json.RawMessage
-}
-
 // loadBinding copies the binding's staged load keys into a temporary table on
-// a connection of its own and sends the documents they match to docs. It calls
-// queried once its load query returns.
-func (d *transactor) loadBinding(ctx context.Context, profile *boilerplate.QueryProfile, load bindingLoad, docs chan<- loadDoc, queried func()) (returnErr error) {
+// a connection of its own and passes the documents they match to loaded.
+func (d *transactor) loadBinding(ctx context.Context, profile *boilerplate.QueryProfile, load bindingLoad, loaded func(int, json.RawMessage) error) (returnErr error) {
 	var b = d.bindings[load.binding]
 
 	conn, err := pgx.Connect(ctx, d.cfg.toURI())
@@ -779,7 +719,6 @@ func (d *transactor) loadBinding(ctx context.Context, profile *boilerplate.Query
 	var _, trace = profile.Trace(ctx, load.binding, "load")
 	defer func() { trace.Finish(returnErr) }()
 	rows, err := txn.Query(ctx, b.loadQuerySQL)
-	queried()
 	if err != nil {
 		return fmt.Errorf("querying load documents for '%s': %w", b.target.Identifier, err)
 	}
@@ -788,15 +727,20 @@ func (d *transactor) loadBinding(ctx context.Context, profile *boilerplate.Query
 	for rows.Next() {
 		// pgx returns from Query before the results begin to arrive.
 		trace.Executed()
-		var doc loadDoc
-		if err = rows.Scan(&doc.binding, &doc.document); err != nil {
+		var binding int
+		var doc json.RawMessage
+		if err = rows.Scan(&binding, &doc); err != nil {
 			return fmt.Errorf("scanning load document: %w", err)
 		}
-		trace.AddDocument(len(doc.document))
-		select {
-		case docs <- doc:
-		case <-ctx.Done():
-			return ctx.Err()
+		trace.AddDocument(len(doc))
+
+		if len(b.nullFieldsToStrip) > 0 {
+			if doc, err = sql.StripNullFields(doc, b.nullFieldsToStrip); err != nil {
+				return fmt.Errorf("stripping null fields: %w", err)
+			}
+		}
+		if err := loaded(binding, doc); err != nil {
+			return err
 		}
 	}
 	if err = rows.Err(); err != nil {
