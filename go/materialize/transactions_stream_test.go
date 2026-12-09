@@ -2,10 +2,16 @@ package materialize
 
 import (
 	"context"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/estuary/connectors/go/dbt"
 	"github.com/estuary/connectors/go/schedule"
+	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	log "github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
@@ -87,4 +93,58 @@ func TestAckDelayExtendedLog(t *testing.T) {
 	var entry = hook.LastEntry()
 	require.Equal(t, "Waiting for the next scheduled sync at 2026-10-31 14:30:00 UTC (every 30m). Disable and re-enable the task to sync and apply config changes now.", entry.Message)
 	require.Equal(t, log.Fields{"round": 3}, entry.Data)
+}
+
+// dbtTransactor is a scriptedTransactor configured to trigger a dbt job.
+type dbtTransactor struct {
+	scriptedTransactor
+	dbt *dbt.JobConfig
+}
+
+func (t *dbtTransactor) NewTransactor(_ context.Context, _ pm.Request_Open, be *BindingEvents) (Transactor, *pm.Response_Opened, *MaterializeOptions, error) {
+	t.be = be
+	return t, &pm.Response_Opened{}, &MaterializeOptions{DBTJobTrigger: t.dbt}, nil
+}
+
+func TestDBTJobTriggerOnlyFromPrimaryShard(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		rng   *pf.RangeSpec
+		calls int32
+	}{
+		{"primary", &pf.RangeSpec{KeyBegin: 0, KeyEnd: math.MaxUint32 / 2, RClockEnd: math.MaxUint32}, 1},
+		{"non-primary", &pf.RangeSpec{KeyBegin: math.MaxUint32/2 + 1, KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32}, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+			var server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				_, _ = w.Write([]byte(`{"status":{"code":200,"is_success":true}}`))
+			}))
+			defer server.Close()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			var tr = &dbtTransactor{
+				scriptedTransactor: scriptedTransactor{bindings: twoBindings},
+				dbt: &dbt.JobConfig{
+					JobID:     "1",
+					AccountID: "1",
+					AccessURL: server.URL,
+					APIKey:    "key",
+					Mode:      dbt.ModeIgnore,
+				},
+			}
+			var stream = &scriptedStream{requests: scriptRequests([]txn{{}})}
+			require.NoError(t, RunTransactions(ctx, tr, stream, openRequest(twoBindings, tt.rng), log.InfoLevel))
+
+			if tt.calls > 0 {
+				require.Eventually(t, func() bool { return calls.Load() == tt.calls }, 5*time.Second, 10*time.Millisecond)
+			}
+			// The trigger runs asynchronously, so give a stray call time to land.
+			time.Sleep(500 * time.Millisecond)
+			require.Equal(t, tt.calls, calls.Load())
+		})
+	}
 }
