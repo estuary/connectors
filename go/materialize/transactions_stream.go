@@ -97,13 +97,15 @@ type transactionsStream struct {
 }
 
 // newTransactionsStream wraps a base stream MaterializeStream with extra
-// capabilities via specific handling for events.
+// capabilities via specific handling for events. Only a primary shard triggers
+// the dbt job, so that a task split across shards triggers it once per commit.
 func newTransactionsStream(
 	ctx context.Context,
 	stream Stream,
 	lvl log.Level,
 	options MaterializeOptions,
 	be *BindingEvents,
+	primary bool,
 ) (*transactionsStream, error) {
 	s := &transactionsStream{stream: stream, ctx: ctx, be: be, dbtJobTriggerCh: make(chan struct{})}
 
@@ -127,7 +129,7 @@ func newTransactionsStream(
 		s.ackSchedule = sched
 	}
 
-	if options.DBTJobTrigger != nil && options.DBTJobTrigger.Enabled() {
+	if primary && options.DBTJobTrigger != nil && options.DBTJobTrigger.Enabled() {
 		s.dbtJobTriggerConfig = options.DBTJobTrigger
 	}
 
