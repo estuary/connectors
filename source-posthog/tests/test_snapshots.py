@@ -61,7 +61,7 @@ def test_capture(request, snapshot):
             "1",
             # The Events backfill reads one day per query, starting from the
             # pinned start date. 30s is not enough time to reach the first
-            # test event, which is approximately three weeks later.
+            # test event, which is approximately three days later.
             "--delay",
             "90s",
         ],
