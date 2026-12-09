@@ -31,8 +31,10 @@ def test_capture(request, snapshot):
     # These fields drift independently of connector behavior: `stats` and
     # `features` are server-side aggregates/flags Sentry toggles over time, and
     # the event-aggregate timestamps move as seeded events age out of the
-    # retention window. Redact every occurrence at any nesting depth (e.g.
-    # `stats` also appears under `lifetime`).
+    # retention window. `access` lists the permissions the test account has on
+    # each project and team, and Sentry adds new ones over time. Redact every
+    # occurrence at any nesting depth (e.g. `stats` also appears under
+    # `lifetime`).
     FIELDS_TO_REDACT = {
         "stats",
         "features",
@@ -40,6 +42,7 @@ def test_capture(request, snapshot):
         "lastEvent",
         "firstSeen",
         "lastSeen",
+        "access",
     }
 
     def redact(value):
