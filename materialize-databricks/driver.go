@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"text/template"
 	"time"
 
@@ -421,11 +420,6 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		}
 	}
 
-	var loadTemplate = d.templates.loadQuery
-	if d.cfg.Advanced.NoFlowDocument {
-		loadTemplate = d.templates.loadQueryNoFlowDocument
-	}
-
 	var loads []bindingLoad
 	var toDelete []string
 	for idx, b := range d.bindings {
@@ -451,91 +445,67 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		return it.Err()
 	}
 
-	if len(loads) == 0 {
-		return nil
-	}
-
 	// Each binding's join of its target table and (now staged) load keys runs
-	// as its own query, so the warehouse can run them at once. One goroutine
-	// sends their documents, since Loaded responses are written in sequence.
-	var loadCtx, cancel = context.WithCancel(ctx)
-	defer cancel()
-	var docs = make(chan loadedDoc)
-	var sendErr = make(chan error, 1)
-	go func() {
-		var err = d.sendLoaded(docs, loaded)
-		if err != nil {
-			cancel()
-		}
-		sendErr <- err
-	}()
+	// as its own query, so the warehouse can run them at once.
+	return m.EvaluateLoads(it, d.be, maxConcurrentLoads, loads, loaded, func(ctx context.Context, load bindingLoad, loaded func(int, json.RawMessage) error) error {
+		return d.loadBinding(ctx, db, profile, load, loaded)
+	})
+}
 
-	d.be.StartedEvaluatingLoads()
-	var evaluating atomic.Int32
-	evaluating.Store(int32(len(loads)))
-
-	var group, groupCtx = errgroup.WithContext(loadCtx)
-	group.SetLimit(maxConcurrentLoads)
-	for _, load := range loads {
-		group.Go(func() (err error) {
-			var finishEvaluating = sync.OnceFunc(func() {
-				if evaluating.Add(-1) == 0 {
-					d.be.FinishedEvaluatingLoads()
-				}
-			})
-			defer finishEvaluating()
-
-			if d.twoPhaseLoads {
-				if matched, err := d.matchLoadFiles(groupCtx, db, profile, load); err != nil {
-					return err
-				} else if !matched {
-					return nil
-				}
-			}
-			query, err := renderTemplate(loadTemplate, load.data)
-			if err != nil {
-				return fmt.Errorf("loadQuery template: %w", err)
-			}
-
-			var queryCtx, trace = profile.Trace(groupCtx, load.binding, "load")
-			defer func() { trace.Finish(err) }()
-
-			rows, err := db.QueryContext(queryCtx, query)
-			trace.Executed()
-			finishEvaluating()
-			if err != nil {
-				return fmt.Errorf("querying Load documents: %w", err)
-			}
-			defer rows.Close()
-
-			for rows.Next() {
-				var doc loadedDoc
-				if err := rows.Scan(&doc.binding, &doc.document); err != nil {
-					return fmt.Errorf("scanning Load document: %w", err)
-				} else if doc.binding < 0 {
-					continue
-				}
-				trace.AddDocument(len(doc.document))
-				select {
-				case docs <- doc:
-				case <-groupCtx.Done():
-					return groupCtx.Err()
-				}
-			}
-			if err := rows.Err(); err != nil {
-				return fmt.Errorf("querying Loads: %w", err)
-			}
+// loadBinding runs the binding's load query and passes the documents it
+// matches to loaded.
+func (d *transactor) loadBinding(ctx context.Context, db *stdsql.DB, profile *boilerplate.QueryProfile, load bindingLoad, loaded func(int, json.RawMessage) error) (err error) {
+	if d.twoPhaseLoads {
+		if matched, err := d.matchLoadFiles(ctx, db, profile, load); err != nil {
+			return err
+		} else if !matched {
 			return nil
-		})
+		}
 	}
 
-	var queryErr = group.Wait()
-	close(docs)
-	// A failure to send cancels the queries, so it's the cause of theirs.
-	if err := <-sendErr; err != nil {
-		return err
+	var loadTemplate = d.templates.loadQuery
+	if d.cfg.Advanced.NoFlowDocument {
+		loadTemplate = d.templates.loadQueryNoFlowDocument
 	}
-	return queryErr
+	query, err := renderTemplate(loadTemplate, load.data)
+	if err != nil {
+		return fmt.Errorf("loadQuery template: %w", err)
+	}
+
+	var queryCtx, trace = profile.Trace(ctx, load.binding, "load")
+	defer func() { trace.Finish(err) }()
+
+	rows, err := db.QueryContext(queryCtx, query)
+	trace.Executed()
+	if err != nil {
+		return fmt.Errorf("querying Load documents: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var binding int
+		var document string
+		if err := rows.Scan(&binding, &document); err != nil {
+			return fmt.Errorf("scanning Load document: %w", err)
+		} else if binding < 0 {
+			continue
+		}
+		trace.AddDocument(len(document))
+
+		var doc = json.RawMessage(document)
+		if b := d.bindings[binding]; len(b.nullFieldsToStrip) > 0 {
+			if doc, err = sql.StripNullFields(doc, b.nullFieldsToStrip); err != nil {
+				return fmt.Errorf("stripping null fields: %w", err)
+			}
+		}
+		if err := loaded(binding, doc); err != nil {
+			return err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("querying Loads: %w", err)
+	}
+	return nil
 }
 
 // bindingLoad is the load query parameters of a binding.
@@ -609,29 +579,6 @@ func queryStrings(ctx context.Context, db *stdsql.DB, query string) ([]string, e
 		out = append(out, value)
 	}
 	return out, rows.Err()
-}
-
-// loadedDoc is a document read by a binding's load query.
-type loadedDoc struct {
-	binding  int
-	document string
-}
-
-// sendLoaded sends each of docs as a Loaded response.
-func (d *transactor) sendLoaded(docs <-chan loadedDoc, loaded func(int, json.RawMessage) error) error {
-	for doc := range docs {
-		var raw = json.RawMessage(doc.document)
-		if b := d.bindings[doc.binding]; len(b.nullFieldsToStrip) > 0 {
-			var err error
-			if raw, err = sql.StripNullFields(raw, b.nullFieldsToStrip); err != nil {
-				return fmt.Errorf("stripping null fields: %w", err)
-			}
-		}
-		if err := loaded(doc.binding, raw); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // stateItem is one binding's staged-but-not-yet-committed work: the files
