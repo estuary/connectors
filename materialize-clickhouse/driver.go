@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	chproto "github.com/ClickHouse/ch-go/proto"
@@ -1033,7 +1034,7 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 		// on a slow service.
 		var drainedMu sync.Mutex
 		var group, groupCtx = errgroup.WithContext(ctx)
-		group.SetLimit(sessionStartConcurrency)
+		group.SetLimit(bindingConcurrency)
 		for _, b := range t.bindings {
 			group.Go(func() error {
 				return t.prepareBinding(groupCtx, b, shouldProcess, func(stateKey string) {
@@ -1048,6 +1049,10 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 		}
 		close(t.ensured)
 	case <-t.ensured: // ensured channel is closed
+		// Each binding moves partitions between its own tables, so bindings
+		// commit concurrently.
+		var group, groupCtx = errgroup.WithContext(ctx)
+		group.SetLimit(bindingConcurrency)
 		for stateKey, si := range t.state {
 			if !shouldProcess(stateKey) {
 				continue
@@ -1061,10 +1066,16 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 			if !found {
 				continue
 			}
-			if err := t.moveStorePartitionsToTarget(ctx, b, si, false); err != nil {
-				return nil, fmt.Errorf("moving stage to target %s: %w", b.target.Identifier, err)
-			}
 			drained = append(drained, stateKey)
+			group.Go(func() error {
+				if err := t.moveStorePartitionsToTarget(groupCtx, b, si, false); err != nil {
+					return fmt.Errorf("moving stage to target %s: %w", b.target.Identifier, err)
+				}
+				return nil
+			})
+		}
+		if err := group.Wait(); err != nil {
+			return nil, err
 		}
 	}
 	t.recovery = false
@@ -1095,10 +1106,10 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 	return &pf.ConnectorState{UpdatedJson: checkpointJSON, MergePatch: true}, nil
 }
 
-// sessionStartConcurrency bounds how many bindings are prepared at once when
-// a session starts. It stays under maxOpenConns so that no worker queues on
+// bindingConcurrency bounds how many bindings are prepared, verified or
+// committed at once. It stays under maxOpenConns so that no worker queues on
 // the pool.
-const sessionStartConcurrency = 8
+const bindingConcurrency = 8
 
 // prepareBinding recovers a binding's pending commit, when one is requested,
 // and ensures its persistent temp tables. drained is called with the
@@ -1219,6 +1230,9 @@ func (t *transactor) queryStoreParts(ctx context.Context, b *binding) (parts []s
 // checkpoint has no way to tell those missing rows from ones a prior process had
 // legitimately already moved.
 func (t *transactor) verifyStagedRows(ctx context.Context, stateKeys []string) error {
+	var short atomic.Bool
+	var group, groupCtx = errgroup.WithContext(ctx)
+	group.SetLimit(bindingConcurrency)
 	for _, stateKey := range stateKeys {
 		si, ok := t.state[stateKey]
 		if !ok {
@@ -1246,7 +1260,11 @@ func (t *transactor) verifyStagedRows(ctx context.Context, stateKeys []string) e
 		}
 		si.MovePartitions, si.Verified = parts, true
 	}
-	return nil
+	var err = group.Wait()
+	if short.Load() {
+		t.discardFailedTransactionRows(ctx, stateKeys)
+	}
+	return err
 }
 
 // discardFailedTransactionRows empties the stage tables of a transaction that is
