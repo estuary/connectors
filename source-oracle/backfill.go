@@ -354,7 +354,7 @@ var columnBinaryKeyComparison = map[string]bool{
 // type and format we expect for that column (e.g. for timestamps we expect a certain format with UTC timezone, etc.)
 func castColumn(col sqlcapture.ColumnInfo) string {
 	var dataType = col.DataType.(oracleColumnType).Original
-	var isDateTime = dataType == "DATE" || strings.HasPrefix(dataType, "TIMESTAMP")
+	var format, isDateTime = dateTimeFormat(dataType)
 	var isInterval = dataType == "INTERVAL"
 
 	if !isDateTime && !isInterval {
@@ -363,6 +363,22 @@ func castColumn(col sqlcapture.ColumnInfo) string {
 
 	if isInterval {
 		return fmt.Sprintf("TO_CHAR(%s) AS %s", quoteColumnName(col.Name), quoteColumnName(col.Name))
+	}
+
+	var out = fmt.Sprintf("TO_CHAR(%s", quoteColumnName(col.Name))
+	if strings.Contains(dataType, "TIME ZONE") {
+		out = out + " AT TIME ZONE 'UTC'"
+	}
+
+	out = out + fmt.Sprintf(", %s) AS %s", format, quoteColumnName(col.Name))
+	return out
+}
+
+// dateTimeFormat returns the TO_CHAR format castColumn reads a DATE or TIMESTAMP
+// column with, and false for any other type.
+func dateTimeFormat(dataType string) (string, bool) {
+	if dataType != "DATE" && !strings.HasPrefix(dataType, "TIMESTAMP") {
+		return "", false
 	}
 
 	var dataScale int
@@ -375,22 +391,12 @@ func castColumn(col sqlcapture.ColumnInfo) string {
 		}
 	}
 
-	var out = fmt.Sprintf("TO_CHAR(%s", quoteColumnName(col.Name))
-	var format string
 	if strings.Contains(dataType, "TIME ZONE") && !strings.Contains(dataType, "LOCAL TIME ZONE") {
-		format = `'YYYY-MM-DD"T"HH24:MI:SS.FF"Z"'`
+		return `'YYYY-MM-DD"T"HH24:MI:SS.FF"Z"'`, true
 	} else if dataScale > 0 {
-		format = `'YYYY-MM-DD"T"HH24:MI:SS.FF'`
-	} else {
-		format = `'YYYY-MM-DD"T"HH24:MI:SS'`
+		return `'YYYY-MM-DD"T"HH24:MI:SS.FF'`, true
 	}
-
-	if strings.Contains(dataType, "TIME ZONE") {
-		out = out + " AT TIME ZONE 'UTC'"
-	}
-
-	out = out + fmt.Sprintf(", %s) AS %s", format, quoteColumnName(col.Name))
-	return out
+	return `'YYYY-MM-DD"T"HH24:MI:SS'`, true
 }
 
 func base64cmp(a, b string) int {
