@@ -1,0 +1,102 @@
+info:
+  name: submit hourly
+  type: http
+  seq: 3
+
+http:
+  method: POST
+  url: "{{reporting_url}}/GenerateReport/Submit"
+  headers:
+    - name: CustomerId
+      value: "{{customer_id}}"
+    - name: CustomerAccountId
+      value: "{{account_id}}"
+  body:
+    type: json
+    data: |-
+      {
+        "ReportRequest": {
+          "Type": "CampaignPerformanceReportRequest",
+          "Format": "Csv",
+          "FormatVersion": "2.0",
+          "ReportName": "custom_report_probe",
+          "ExcludeColumnHeaders": false,
+          "ExcludeReportHeader": true,
+          "ExcludeReportFooter": true,
+          "ReturnOnlyCompleteData": false,
+          "Columns": [
+            "AccountId",
+            "TimePeriod",
+            "CampaignId",
+            "Impressions",
+            "Clicks",
+            "Spend"
+          ],
+          "Scope": {
+            "AccountIds": [
+              "555638908"
+            ]
+          },
+          "Time": {
+            "CustomDateRangeStart": "SET_BY_SCRIPT",
+            "CustomDateRangeEnd": "SET_BY_SCRIPT",
+            "ReportTimeZone": "GreenwichMeanTimeDublinEdinburghLisbonLondon"
+          },
+          "Aggregation": "Hourly"
+        }
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        // Dates relative to today's UTC day, like the connector's windows.
+        const day = (back) => {
+          const d = new Date(Date.now() - back * 86400000);
+          return { Day: d.getUTCDate(), Month: d.getUTCMonth() + 1, Year: d.getUTCFullYear() };
+        };
+        const body = req.getBody();
+        body.ReportRequest.Time.CustomDateRangeStart = day(1);
+        body.ReportRequest.Time.CustomDateRangeEnd = day(0);
+        req.setBody(body);
+    - type: after-response
+      code: |-
+        // Chain the job into `Seeding / poll`. Not a credential.
+        bru.setVar("report_request_id", res.getBody()?.ReportRequestId || "");
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://learn.microsoft.com/en-us/advertising/reporting-service/submitgeneratereport?view=bingads-13
+
+  **WHY:** a custom report with `Hourly` aggregation.
+  A submit starts a report job, so the request is filed under `Seeding/`,
+  but it changes no account data.
+
+  **VERIFIED (2026-12-07):** the submit returned a `ReportRequestId`, and the
+  poll returned `Success` with a null `ReportDownloadUrl`
+  (`Seeding / poll`, example `200 - success, no rows`). The sandbox has no
+  data for this report, so the rows are not checked.
+
+examples:
+  - name: 200 - job accepted
+    request:
+      url: "{{reporting_url}}/GenerateReport/Submit"
+      method: POST
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "ReportRequestId": "520696792086478849_1796674989453"
+          }

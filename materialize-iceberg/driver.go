@@ -218,6 +218,7 @@ func (d *materialization) Config() boilerplate.MaterializeCfg {
 		MaxFieldLength:        255,
 		CaseInsensitiveFields: true,
 		NoTruncateResources:   true,
+		MultiShard:            false,
 		MaterializeOptions: m.MaterializeOptions{
 			ExtendedLogging: true,
 			AckSchedule: &m.AckScheduleOption{
@@ -675,10 +676,6 @@ func (d *materialization) NewTransactor(
 	mappedBindings []boilerplate.MappedBinding[config, resource, mapped],
 	be *m.BindingEvents,
 ) (m.Transactor, error) {
-	if err := boilerplate.RequireSingleShard(req); err != nil {
-		return nil, err
-	}
-
 	pyFiles, err := d.putPyFiles(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("putting PySpark scripts: %w", err)

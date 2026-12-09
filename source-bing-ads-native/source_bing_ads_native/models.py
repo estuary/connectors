@@ -1,9 +1,17 @@
 from dataclasses import dataclass
+from enum import StrEnum
 from datetime import datetime, timedelta, UTC
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar
 from urllib import parse
 
-from pydantic import AwareDatetime, BaseModel, Field, ValidationInfo, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    model_validator,
+)
 
 from estuary_cdk.capture.common import (
     BaseDocument,
@@ -14,6 +22,8 @@ from estuary_cdk.capture.common import (
 from estuary_cdk.capture.common import (
     ConnectorState as GenericConnectorState,
 )
+
+from estuary_cdk.incremental_csv_processor import BaseCSVRow
 
 from .errors import FaultError
 
@@ -116,13 +126,114 @@ def default_start_date():
 AccountId = Annotated[str, Field(pattern=r"^[0-9]+$")]
 
 
+# The report types a custom report can use: every `<name>ReportRequest` that
+# takes an `Aggregation` and has a `TimePeriod` column. Their rows fit the
+# windows and keys of the report pipeline. The types left out have another
+# time column or no time bucket, such as `BudgetSummary` (a built-in report),
+# `CallDetail` and `SearchCampaignChangeHistory`.
+# https://learn.microsoft.com/en-us/advertising/guides/report-types?view=bingads-13
+class ReportType(StrEnum):
+    ACCOUNT_PERFORMANCE = "AccountPerformance"
+    AD_DYNAMIC_TEXT_PERFORMANCE = "AdDynamicTextPerformance"
+    AD_EXTENSION_BY_AD = "AdExtensionByAd"
+    AD_EXTENSION_BY_KEYWORD = "AdExtensionByKeyword"
+    AD_EXTENSION_DETAIL = "AdExtensionDetail"
+    AD_GROUP_PERFORMANCE = "AdGroupPerformance"
+    AD_PERFORMANCE = "AdPerformance"
+    AGE_GENDER_AUDIENCE = "AgeGenderAudience"
+    APPS_PERFORMANCE = "AppsPerformance"
+    ASSET_GROUP_PERFORMANCE = "AssetGroupPerformance"
+    ASSET_PERFORMANCE = "AssetPerformance"
+    AUDIENCE_PERFORMANCE = "AudiencePerformance"
+    BID_STRATEGY = "BidStrategy"
+    CAMPAIGN_PERFORMANCE = "CampaignPerformance"
+    COMBINATION_PERFORMANCE = "CombinationPerformance"
+    CONVERSION_PERFORMANCE = "ConversionPerformance"
+    DESTINATION_URL_PERFORMANCE = "DestinationUrlPerformance"
+    DSA_AUTO_TARGET_PERFORMANCE = "DSAAutoTargetPerformance"
+    DSA_CATEGORY_PERFORMANCE = "DSACategoryPerformance"
+    DSA_SEARCH_QUERY_PERFORMANCE = "DSASearchQueryPerformance"
+    FEED_ITEM_PERFORMANCE = "FeedItemPerformance"
+    GEOGRAPHIC_PERFORMANCE = "GeographicPerformance"
+    GOALS_AND_FUNNELS = "GoalsAndFunnels"
+    HOTEL_DIMENSION_PERFORMANCE = "HotelDimensionPerformance"
+    HOTEL_GROUP_PERFORMANCE = "HotelGroupPerformance"
+    KEYWORD_PERFORMANCE = "KeywordPerformance"
+    PRODUCT_DIMENSION_PERFORMANCE = "ProductDimensionPerformance"
+    PRODUCT_PARTITION_PERFORMANCE = "ProductPartitionPerformance"
+    PRODUCT_PARTITION_UNIT_PERFORMANCE = "ProductPartitionUnitPerformance"
+    PRODUCT_SEARCH_QUERY_PERFORMANCE = "ProductSearchQueryPerformance"
+    PROFESSIONAL_DEMOGRAPHICS_AUDIENCE = "ProfessionalDemographicsAudience"
+    PUBLISHER_USAGE_PERFORMANCE = "PublisherUsagePerformance"
+    SEARCH_INSIGHT_PERFORMANCE = "SearchInsightPerformance"
+    SEARCH_QUERY_PERFORMANCE = "SearchQueryPerformance"
+    SEARCH_TERM_LANDING_PAGE = "SearchTermLandingPage"
+    SHARE_OF_VOICE = "ShareOfVoice"
+    USER_LOCATION_PERFORMANCE = "UserLocationPerformance"
+
+
+# The aggregations whose rows each cover one time period, which the key
+# needs. `Summary`, `Yearly`, `DayOfWeek` and `HourOfDay` are left out: a
+# summary row has no time period, and the others cut across the date windows
+# the connector requests.
+# https://learn.microsoft.com/en-us/advertising/reporting-service/reportaggregation?view=bingads-13
+class ReportAggregation(StrEnum):
+    HOURLY = "Hourly"
+    DAILY = "Daily"
+    WEEKLY = "Weekly"
+    WEEKLY_STARTING_MONDAY = "WeeklyStartingMonday"
+    MONTHLY = "Monthly"
+
+
+# A custom report's stream is named with this prefix, so a report name can
+# never be the same as a built-in stream.
+CUSTOM_REPORT_NAME_PREFIX = "custom_report_"
+
+ReportColumn = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9]*$")]
+
+
+class CustomReport(BaseModel):
+    model_config = ConfigDict(
+        title="Custom Report",
+        json_schema_extra={"description": "A report with the report type, aggregation and columns you choose."},
+    )
+
+    name: str = Field(
+        title="Report Name",
+        description="Lowercase letters, digits and underscores, starting with a letter. The report is captured into a collection named custom_report_ followed by this name.",
+        pattern=r"^[a-z][a-z0-9_]*$",
+        json_schema_extra={"order": 0},
+    )
+    report_type: ReportType = Field(
+        title="Report Type",
+        description="The Microsoft Advertising report to request. The name is the report request type without the ReportRequest suffix.",
+        json_schema_extra={"order": 1},
+    )
+    aggregation: ReportAggregation = Field(
+        default=ReportAggregation.DAILY,
+        title="Aggregation",
+        description="The time period that each row covers. Weekly rows start on Sunday. If you change the aggregation, reset the collection and backfill the binding.",
+        json_schema_extra={"order": 2},
+    )
+    columns: list[ReportColumn] = Field(
+        title="Columns",
+        description="The report columns to request, as Microsoft names them, such as CampaignId or Clicks. TimePeriod is always requested. The attribute columns become part of the collection key. A name or status is not part of the key. The ID column of what it describes is added to the report and used in its place, where the report type has one (CampaignId for CampaignName). If you change the attribute columns, the key changes, so you must reset the collection and backfill the binding.",
+        min_length=1,
+        json_schema_extra={"order": 3},
+    )
+
+    @property
+    def stream_name(self) -> str:
+        return CUSTOM_REPORT_NAME_PREFIX + self.name
+
+
 class EndpointConfig(BaseModel):
     credentials: OAuth2Credentials = Field(
         discriminator="credentials_title",
         title="Authentication",
     )
     start_date: AwareDatetime = Field(
-        description="UTC date and time in the format YYYY-MM-DDTHH:MM:SSZ. Any data generated before this date will not be replicated. If left blank, the start date will be set to 30 days before the present. Reports start no earlier than Microsoft keeps them: 36 months, or 24 for the budget summary report.",
+        description="UTC date and time in the format YYYY-MM-DDTHH:MM:SSZ. Any data generated before this date will not be replicated. If left blank, the start date will be set to 30 days before the present. Reports start no earlier than Microsoft keeps them: 36 months, or 24 for the budget summary report. Some custom reports are kept for less, as little as 14 days for hourly rows. A weekly or monthly report starts with the whole week or month that holds this date.",
         title="Start Date",
         default_factory=default_start_date,
         ge=EPOCH,
@@ -131,6 +242,12 @@ class EndpointConfig(BaseModel):
         default=[],
         title="Account IDs",
         description="The numeric Account IDs to capture, not the 8-character account numbers. If left blank, every account the authenticated user can access is captured.",
+    )
+
+    reports: list[CustomReport] = Field(
+        default=[],
+        title="Custom Reports",
+        description="Reports to capture in addition to the built-in reports. Each one becomes its own collection.",
     )
 
     class Advanced(BaseModel):
@@ -211,6 +328,44 @@ class AssetGroup(StampedDocument):
     Id: str
     AccountId: str
     CampaignId: str
+
+
+class ReportRow(BaseCSVRow):
+    """A row of a downloaded report. Values are passed through as Microsoft
+    writes them, as strings; only an empty value becomes null."""
+
+    AccountId: str
+
+
+class CustomReportRow(ReportRow):
+    """A row of a custom report.
+
+    A blank cell in a key column stays an empty string. A custom report can
+    key on columns that are often blank, such as `City` in a geographic
+    report, and a null key value is not allowed in a collection.
+
+    Some report types have no `AccountId` column. Their rows get the ID of
+    the account the report was requested for, since a report covers one
+    account. The ID arrives as the validation context, so one model serves
+    every account."""
+
+    KEY_COLUMNS: ClassVar[frozenset[str]] = frozenset()
+    ADD_ACCOUNT_ID: ClassVar[bool] = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def handle_null_values(cls, data: Any, info: ValidationInfo) -> Any:
+        if not isinstance(data, dict):
+            return data
+        row = {
+            key: None
+            if isinstance(value, str) and value in cls.NULL_VALUES and key not in cls.KEY_COLUMNS
+            else value
+            for key, value in data.items()
+        }
+        if cls.ADD_ACCOUNT_ID and isinstance(info.context, str):
+            row.setdefault("AccountId", info.context)
+        return row
 
 
 # API response shapes.

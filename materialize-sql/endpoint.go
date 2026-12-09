@@ -163,6 +163,9 @@ type Endpoint[EC boilerplate.EndpointConfiger] struct {
 	// KeyChangeInPlace indicates that a backfill with a changed collection key
 	// does not require re-creating the resource.
 	KeyChangeInPlace bool
+	// MultiShard indicates that the endpoint supports tasks split into multiple
+	// shards. If false (the default), a split shard is refused on Open.
+	MultiShard bool
 	// Options are general materialization options that apply to this task.
 	Options m.MaterializeOptions
 }

@@ -8,6 +8,11 @@
   applies every shard's staged files, and combines the shards' MERGE INTO
   statements into one per table.
 
+### Changed
+- Load and merge queries split the bound of an integer key into up to 8
+  ranges at the widest gaps between its values, so a few outlying keys no
+  longer widen the scan over everything in between.
+
 ### Fixed
 - Tasks on the v2 materialization runtime that run on more than one shard now
   fail at startup only if a delta-updates binding writes through

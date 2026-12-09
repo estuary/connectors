@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-08
+
+### Fixed
+- Backfills no longer fail with `ORA-01861` or `ORA-01843` after their first chunk when the backfill key includes a `DATE` or `TIMESTAMP` column.
+
 ## 2026-12-03
 
 ### Fixed

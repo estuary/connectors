@@ -8,9 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/bradleyjkemp/cupaloy"
 	"github.com/databricks/databricks-sql-go/driverctx"
 
 	m "github.com/estuary/connectors/go/materialize"
@@ -128,6 +130,11 @@ func TestIntegration(t *testing.T) {
 			sql.RunApplyDrainTest(t, NewDriver(), cfg, res, seedPending, verifyDrained)
 		})
 	})
+	t.Run("no-flow-document-rebuilt-document", func(t *testing.T) {
+		testutil.RunTestAllTasks(t, "testdata/apply.flow.yaml", func(t *testing.T, _ []byte, taskName string, cfg config) {
+			testRebuiltDocument(t, cfg, taskName)
+		})
+	})
 	t.Run("migrate", func(t *testing.T) {
 		sql.RunMigrationTest(t, NewDriver(), "testdata/migrate.flow.yaml", makeResourceFn, sanitizers)
 	})
@@ -188,4 +195,87 @@ func stageDrainSeed(t *testing.T, cfg config, b *pf.MaterializationSpec_Binding,
 	_, err = db.ExecContext(driverctx.NewContextWithStagingInfo(ctx, []string{local}),
 		fmt.Sprintf("PUT %s INTO %s OVERWRITE", quoteLiteral(file), quoteLiteral(remote)))
 	require.NoError(t, err)
+}
+
+// testRebuiltDocument snapshots the values of columns as they're stored and as
+// they appear in a document rebuilt by to_json from their uncast values, as a
+// no_flow_document Load rebuilds it.
+func testRebuiltDocument(t *testing.T, cfg config, taskName string) {
+	t.Helper()
+
+	var columns = []struct {
+		field  string
+		types  []string
+		stored any
+	}{
+		{"object", []string{"object"}, `{"nested":{"deep":"value"},"quoted":"say \"hi\"\\n"}`},
+		{"array", []string{"array"}, `[1,"two",{"three":[3]}]`},
+		{"multipleString", []string{"string", "integer"}, `"text"`},
+		{"multipleObject", []string{"object", "integer"}, `{"a":true}`},
+		{"multipleNull", []string{"object", "integer"}, nil},
+		// An unquoted date-time, as a timestamp column migrated to STRING
+		// holds, isn't JSON and stays a string.
+		{"notJSON", []string{"string", "integer"}, `2024-02-29T12:00:00.000000000Z`},
+	}
+
+	var shape = sql.TableShape{
+		Path:    sql.TablePath{cfg.SchemaName, "rebuilt_document"},
+		Binding: 0,
+		Keys: []sql.Projection{{Projection: pf.Projection{
+			Field:     "id",
+			Ptr:       "/id",
+			Inference: pf.Inference{Types: []string{"integer"}, Exists: pf.Inference_MUST},
+		}}},
+	}
+	for _, c := range columns {
+		shape.Values = append(shape.Values, sql.Projection{Projection: pf.Projection{
+			Field:     c.field,
+			Ptr:       "/" + c.field,
+			Inference: pf.Inference{Types: c.types, Exists: pf.Inference_MAY},
+		}})
+	}
+	table, err := sql.ResolveTable(shape, testDialect)
+	require.NoError(t, err)
+
+	var uncast = testTemplates.loadQueryNoFlowDocument.Lookup("uncast")
+	var values, aliases, fields []string
+	for i, col := range table.Values {
+		var rendered strings.Builder
+		require.NoError(t, uncast.Execute(&rendered, sql.ColumnWithAlias{Column: col, Alias: "t"}))
+		fields = append(fields, rendered.String()+" AS "+quoteIdentifier(col.RootProperty()))
+		aliases = append(aliases, col.Identifier)
+		if stored := columns[i].stored; stored == nil {
+			values = append(values, "CAST(NULL AS "+col.BareDDL+")")
+		} else {
+			values = append(values, testDialect.Literal(stored))
+		}
+	}
+
+	var query = fmt.Sprintf("SELECT to_json(struct(%s)) FROM VALUES (%s) AS t(%s)",
+		strings.Join(fields, ", "), strings.Join(values, ", "), strings.Join(aliases, ", "))
+
+	uri, err := cfg.ToURI(taskName)
+	require.NoError(t, err)
+	db, err := stdsql.Open("databricks", uri)
+	require.NoError(t, err)
+	defer db.Close()
+
+	var doc string
+	require.NoError(t, db.QueryRowContext(context.Background(), query).Scan(&doc), query)
+
+	var rebuilt map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(doc), &rebuilt), doc)
+
+	var snap strings.Builder
+	for i, col := range table.Values {
+		var stored, value = "NULL", "(absent)"
+		if s := columns[i].stored; s != nil {
+			stored = s.(string)
+		}
+		if v, ok := rebuilt[col.RootProperty()]; ok {
+			value = string(v)
+		}
+		fmt.Fprintf(&snap, "%s %s\n  stored:  %s\n  rebuilt: %s\n", col.Field, col.DDL, stored, value)
+	}
+	cupaloy.SnapshotT(t, snap.String())
 }

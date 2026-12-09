@@ -26,8 +26,7 @@ type MergeBound struct {
 	// used.
 	LiteralUpper string
 	// Ranges, when set, split LiteralLower..LiteralUpper at gaps between the
-	// observed values: every observed value lies within one of them. See
-	// WithDatetimeRanges and WithStringRanges.
+	// observed values: every observed value lies within one of them.
 	Ranges []MergeRange
 }
 
@@ -48,10 +47,21 @@ type MergeBoundsBuilder struct {
 	// exactDatetime reports whether a date-time key column can be bounded by
 	// the observed values themselves rather than by whole dates.
 	exactDatetime func(Column) bool
-	// datetimeRanges and stringRanges are whether an exact date-time bound
-	// and a string bound split into ranges.
+	// datetimeRanges, stringRanges and integerRanges are whether an exact
+	// date-time bound, a string bound and an integer bound split into ranges.
 	datetimeRanges bool
 	stringRanges   bool
+	integerRanges  bool
+	// stringRangeColumn, when set, limits stringRanges to the key columns
+	// that satisfy it.
+	stringRangeColumn func(Column) bool
+	// withoutBounds reports whether a key column gets no bound.
+	withoutBounds func(Column) bool
+	// caseInsensitive reports whether a string key column is bounded by the
+	// lowercase of its values, and lowercase marks those columns. It is nil
+	// if there are none.
+	caseInsensitive func(Column) bool
+	lowercase       []bool
 	// maxRanges is the most ranges a bound splits into.
 	maxRanges int
 	// datetime marks the date-time key columns.
@@ -92,6 +102,31 @@ func WithStringRanges() MergeBoundsOption {
 	return func(b *MergeBoundsBuilder) { b.stringRanges = true }
 }
 
+// WithStringRangesFor is WithStringRanges for the key columns that satisfy
+// fn, for an endpoint that orders only some string column types byte by byte.
+func WithStringRangesFor(fn func(Column) bool) MergeBoundsOption {
+	return func(b *MergeBoundsBuilder) { b.stringRanges, b.stringRangeColumn = true, fn }
+}
+
+// WithIntegerRanges splits the bound of an integer key into ranges at the
+// widest gaps between its observed values.
+func WithIntegerRanges() MergeBoundsOption {
+	return func(b *MergeBoundsBuilder) { b.integerRanges = true }
+}
+
+// WithoutBounds leaves the key columns that satisfy fn without a bound, for a
+// column that orders values in a way their keys can't be compared by.
+func WithoutBounds(fn func(Column) bool) MergeBoundsOption {
+	return func(b *MergeBoundsBuilder) { b.withoutBounds = fn }
+}
+
+// WithCaseInsensitiveStringBounds bounds the string key columns that satisfy
+// fn by the lowercase of their values, for a column that orders values
+// without regard to letter case, as their lowercase text orders.
+func WithCaseInsensitiveStringBounds(fn func(Column) bool) MergeBoundsOption {
+	return func(b *MergeBoundsBuilder) { b.caseInsensitive = fn }
+}
+
 func NewMergeBoundsBuilder(keyColumns []Column, literaler func(any) string, opts ...MergeBoundsOption) *MergeBoundsBuilder {
 	var b = &MergeBoundsBuilder{
 		keyColumns: keyColumns,
@@ -112,11 +147,20 @@ func NewMergeBoundsBuilder(keyColumns []Column, literaler func(any) string, opts
 			if b.datetimeRanges && b.exactDatetime != nil && b.exactDatetime(col) {
 				b.spans[idx] = &spanSet{limit: limit, scale: instantScale{}}
 			}
+		case ft == INTEGER && b.integerRanges:
+			b.spans[idx] = &spanSet{limit: limit, scale: integerScale{}, sortKey: integerSortKey}
 		case ft != STRING || !b.stringRanges:
+		case b.stringRangeColumn != nil && !b.stringRangeColumn(col):
 		case isDateColumn(col):
 			b.spans[idx] = &spanSet{limit: limit, scale: instantScale{}, sortKey: dateSortKey}
 		default:
 			b.spans[idx] = &spanSet{limit: limit, scale: new(byteAlphabet), sortKey: stringSortKey}
+		}
+		if ft == STRING && !b.datetime[idx] && b.caseInsensitive != nil && b.caseInsensitive(col) {
+			if b.lowercase == nil {
+				b.lowercase = make([]bool, len(keyColumns))
+			}
+			b.lowercase[idx] = true
 		}
 	}
 	return b
@@ -132,6 +176,15 @@ func (b *MergeBoundsBuilder) NextKey(key []any) error {
 	for idx, k := range key {
 		if k == nil {
 			return fmt.Errorf("key field %q is null", b.keyColumns[idx].Field)
+		}
+	}
+
+	if b.lowercase != nil {
+		key = slices.Clone(key)
+		for idx, k := range key {
+			if s, ok := k.(string); ok && b.lowercase[idx] {
+				key[idx] = strings.ToLower(s)
+			}
 		}
 	}
 
@@ -233,15 +286,28 @@ func minKey(k1 any, k2 any) any {
 		return false
 	case string:
 		return min(k1, k2.(string))
-	case int64:
-		return min(k1, k2.(int64))
-	case uint64:
-		return min(k1, k2.(uint64))
+	case int64, uint64:
+		if integerLess(k2, k1) {
+			return k2
+		}
+		return k1
 	case float64:
 		return min(k1, k2.(float64))
 	default:
 		panic(fmt.Sprintf("minKey unhandled key type %T (value: %v)", k1, k1))
 	}
+}
+
+// integerLess compares two integer keys, either of which may be an int64 or a
+// uint64: a key above the largest int64 is decoded as a uint64, so one column
+// can hold both.
+func integerLess(k1 any, k2 any) bool {
+	s1, ok1 := integerSortKey(k1)
+	s2, ok2 := integerSortKey(k2)
+	if !ok1 || !ok2 {
+		panic(fmt.Sprintf("comparing integer key with %T and %T", k1, k2))
+	}
+	return s1 < s2
 }
 
 func maxKey(k1 any, k2 any) any {
@@ -251,10 +317,11 @@ func maxKey(k1 any, k2 any) any {
 		return false
 	case string:
 		return max(k1, k2.(string))
-	case int64:
-		return max(k1, k2.(int64))
-	case uint64:
-		return max(k1, k2.(uint64))
+	case int64, uint64:
+		if integerLess(k1, k2) {
+			return k2
+		}
+		return k1
 	case float64:
 		return max(k1, k2.(float64))
 	default:
@@ -323,7 +390,7 @@ func (b *MergeBoundsBuilder) Build() MergeBounds {
 			// the complexity and overhead of comparing their binary values is
 			// probably not worth it.
 			continue
-		} else if b.unbounded[idx] {
+		} else if b.unbounded[idx] || (b.withoutBounds != nil && b.withoutBounds(col)) {
 			continue
 		} else if b.datetime[idx] && (b.exactDatetime == nil || !b.exactDatetime(col)) {
 			// Endpoints compare a date-time literal to a stored value with
@@ -430,6 +497,82 @@ func dateSortKey(key any) (string, bool) {
 	var s, _ = key.(string)
 	var day, err = time.Parse(time.DateOnly, s)
 	return datetimeSortKey(day), err == nil
+}
+
+// integerSortKey is the sort key of an integer key: the key plus 2^63, as a
+// 9-byte number.
+//
+// Adding 2^63 moves every key up so that the smallest int64 becomes 0:
+//
+//	negative int64 keys   become  0 to 2^63-1
+//	other int64 keys      become  2^63 to 2^64-1
+//	larger uint64 keys    become  2^64 and up
+//
+// No shifted key is negative, so their bytes order as the keys do. The last
+// group is too large for 8 bytes, which is what the ninth is for: it is the
+// first byte of the sort key, 1 for that group and 0 for the others.
+func integerSortKey(key any) (string, bool) {
+	const shift = 1 << 63 // 2^63
+
+	// carry is 1 if the shifted key is 2^64 or more, and low is the shifted
+	// key less the 2^64 that carry stands for.
+	var carry byte
+	var low uint64
+	switch k := key.(type) {
+	case int64:
+		if k < 0 {
+			// Counting up from the smallest int64 gives 0 to 2^63-1.
+			low = uint64(k - math.MinInt64)
+		} else {
+			low = uint64(k) + shift
+		}
+	case uint64:
+		if k < shift {
+			low = k + shift
+		} else {
+			// k + 2^63 is 2^64 or more. Taking 2^64 off leaves k - 2^63.
+			carry = 1
+			low = k - shift
+		}
+	default:
+		return "", false
+	}
+
+	var out [9]byte
+	out[0] = carry
+	binary.BigEndian.PutUint64(out[1:], low)
+	return string(out[:]), true
+}
+
+// integerScale measures the sort keys of integerSortKey by how many integers
+// lie between theirs, so that consecutive integers have no gap to split at.
+type integerScale struct{}
+
+func (integerScale) observe(string) bool { return false }
+
+func (integerScale) reset() {}
+
+// distance is how far the sort key x is from the greater sort key y.
+func (integerScale) distance(x, y string) (float64, bool) {
+	// A sort key is a carry byte and then the low 64 bits of its number.
+	// The number is low, plus 2^64 if the carry is 1.
+	var xCarry, yCarry = x[0], y[0]
+	var xLow = binary.BigEndian.Uint64([]byte(x[1:]))
+	var yLow = binary.BigEndian.Uint64([]byte(y[1:]))
+
+	var difference float64
+	if xCarry == yCarry {
+		// The 2^64 of each cancels out, or neither has one.
+		difference = float64(yLow - xLow)
+	} else {
+		// y is the greater, so it is y that has the carry:
+		// (2^64 + yLow) - xLow. Taking xLow from 2^64 as integers keeps
+		// the difference of two near keys exact.
+		difference = float64(yLow) + float64(math.MaxUint64-xLow) + 1
+	}
+
+	var between = difference - 1
+	return math.Log2(between), true
 }
 
 // spanSet is the observed keys of a key column as sorted, disjoint spans.
@@ -632,7 +775,8 @@ func (b *MergeBoundsBuilder) rangesOf(set *spanSet) []MergeRange {
 	}
 	var minGap = whole - math.Log2(minRangeGapDivisor)
 	for i := 0; i+1 < len(spans); {
-		if spans[i].gap < minGap {
+		// A gap of negative infinity has no value between its spans.
+		if spans[i].gap < minGap || math.IsInf(spans[i].gap, -1) {
 			spans = mergeSpans(spans, i)
 		} else {
 			i++

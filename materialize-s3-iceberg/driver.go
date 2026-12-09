@@ -407,6 +407,7 @@ func (d *materialization) Config() boilerplate.MaterializeCfg {
 		CaseInsensitiveFields: true,
 		ConcurrentApply:       true,
 		NoTruncateResources:   true,
+		MultiShard:            false,
 		MaterializeOptions: m.MaterializeOptions{
 			AckSchedule: &m.AckScheduleOption{
 				Config: m.ScheduleConfig{
@@ -570,10 +571,6 @@ func (d *materialization) NewTransactor(
 	mappedBindings []boilerplate.MappedBinding[config, resource, mappedType],
 	be *m.BindingEvents,
 ) (m.Transactor, error) {
-	if err := boilerplate.RequireSingleShard(req); err != nil {
-		return nil, err
-	}
-
 	var resourcePaths [][]string
 	var bindings []binding
 
