@@ -1,5 +1,10 @@
 # materialize-snowflake
 
+## 2026-12-09
+
+### Fixed
+- A task split across shards triggers the dbt Cloud job once per sync instead of once per shard.
+
 ## 2026-12-08
 
 ### Changed
