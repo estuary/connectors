@@ -250,3 +250,86 @@ func buildPartitionFields(spec partitionSpec, sch *iceberg.Schema, columnOf func
 	}
 	return out, nil
 }
+
+// partitionByProperty is the table property holding the partition_by the
+// connector last applied to the table, in its parsed form. A table without
+// it has no partition_by applied.
+const partitionByProperty = "estuary.partition-by"
+
+// evolvePartitionSpec returns the requirements and updates that make a spec
+// of the desired fields the default spec of a table that has specs, default
+// spec defaultID, and last assigned partition field ID lastPartitionID. A
+// field matching one of an earlier spec keeps that field's ID and name, as
+// Iceberg requires, and a new field takes the next unassigned ID. A table
+// whose specs already include the desired spec has it made the default
+// again. It returns no updates if the desired spec is already the default.
+func evolvePartitionSpec(specs []iceberg.PartitionSpec, defaultID, lastPartitionID int, desired []catalog.PartitionField) ([]catalog.TableRequirement, []catalog.TableUpdate) {
+	next := lastPartitionID
+	fields := make([]catalog.PartitionField, 0, len(desired))
+	for _, d := range desired {
+		f := d
+		f.FieldID = 0
+		for _, spec := range specs {
+			for _, pf := range spec.Fields() {
+				if f.FieldID == 0 && len(pf.SourceIDs) == 1 && pf.SourceIDs[0] == d.SourceID && pf.Transform.String() == d.Transform {
+					f.FieldID, f.Name = pf.FieldID, pf.Name
+				}
+			}
+		}
+		if f.FieldID == 0 {
+			next++
+			f.FieldID = next
+			if nameTaken(specs, f.Name) {
+				f.Name = fmt.Sprintf("%s_%d", f.Name, f.FieldID)
+			}
+		}
+		fields = append(fields, f)
+	}
+
+	reqs := []catalog.TableRequirement{
+		catalog.AssertDefaultSpecID(defaultID),
+		catalog.AssertLastAssignedPartitionID(lastPartitionID),
+	}
+	maxSpecID := 0
+	for _, spec := range specs {
+		maxSpecID = max(maxSpecID, spec.ID())
+		if !specHasFields(spec, fields) {
+			continue
+		} else if spec.ID() == defaultID {
+			return nil, nil
+		}
+		return reqs, []catalog.TableUpdate{catalog.SetDefaultSpecUpdate(spec.ID())}
+	}
+	return reqs, []catalog.TableUpdate{
+		catalog.AddSpecUpdate(maxSpecID+1, fields),
+		catalog.SetDefaultSpecUpdate(-1),
+	}
+}
+
+// nameTaken reports whether a field of any of specs is named name. Iceberg
+// requires a name to belong to one partition field ID across all of a
+// table's specs.
+func nameTaken(specs []iceberg.PartitionSpec, name string) bool {
+	for _, spec := range specs {
+		for _, f := range spec.Fields() {
+			if f.Name == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// specHasFields reports whether spec is exactly fields, in order.
+func specHasFields(spec iceberg.PartitionSpec, fields []catalog.PartitionField) bool {
+	if spec.NumFields() != len(fields) {
+		return false
+	}
+	for i, f := range fields {
+		pf := spec.Field(i)
+		if pf.FieldID != f.FieldID || pf.Transform.String() != f.Transform || len(pf.SourceIDs) != 1 || pf.SourceIDs[0] != f.SourceID {
+			return false
+		}
+	}
+	return true
+}

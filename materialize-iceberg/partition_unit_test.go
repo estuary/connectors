@@ -227,3 +227,89 @@ func TestConstrainPartitionFields(t *testing.T) {
 		require.ErrorContains(t, constrain(binding("nothing", 2), lastSpec("nothing", 1), validated()), `"nothing" cannot be materialized`)
 	})
 }
+
+func TestEvolvePartitionSpec(t *testing.T) {
+	sch := iceberg.NewSchema(0,
+		iceberg.NestedField{ID: 1, Name: "id", Type: iceberg.StringType{}, Required: true},
+		iceberg.NestedField{ID: 2, Name: "ts", Type: iceberg.TimestampTzType{}, Required: true},
+	)
+	day := iceberg.PartitionField{SourceIDs: []int{2}, FieldID: 1000, Name: "ts_day", Transform: iceberg.DayTransform{}}
+	bucket := iceberg.PartitionField{SourceIDs: []int{1}, FieldID: 1001, Name: "id_bucket_4", Transform: iceberg.BucketTransform{NumBuckets: 4}}
+	unpartitioned := iceberg.NewPartitionSpecID(0)
+	spec1 := iceberg.NewPartitionSpecID(1, day)
+	spec2 := iceberg.NewPartitionSpecID(2, day, bucket)
+	fields := func(expr string) []catalog.PartitionField {
+		spec, err := parsePartitionBy(expr)
+		require.NoError(t, err)
+		got, err := buildPartitionFields(spec, sch, func(f string) (string, bool) { return f, true })
+		require.NoError(t, err)
+		return got
+	}
+	asserts := func(defaultID, lastID int) []catalog.TableRequirement {
+		return []catalog.TableRequirement{catalog.AssertDefaultSpecID(defaultID), catalog.AssertLastAssignedPartitionID(lastID)}
+	}
+
+	t.Run("partitions an unpartitioned table", func(t *testing.T) {
+		reqs, upds := evolvePartitionSpec([]iceberg.PartitionSpec{unpartitioned}, 0, 999, fields("days(ts)"))
+		require.Equal(t, asserts(0, 999), reqs)
+		require.Equal(t, []catalog.TableUpdate{
+			catalog.AddSpecUpdate(1, []catalog.PartitionField{{Name: "ts_day", Transform: "day", SourceID: 2, FieldID: 1000}}),
+			catalog.SetDefaultSpecUpdate(-1),
+		}, upds)
+	})
+
+	t.Run("unchanged", func(t *testing.T) {
+		reqs, upds := evolvePartitionSpec([]iceberg.PartitionSpec{unpartitioned, spec1}, 1, 1000, fields("days(ts)"))
+		require.Nil(t, reqs)
+		require.Nil(t, upds)
+	})
+
+	t.Run("adds a field and keeps the existing one's ID", func(t *testing.T) {
+		_, upds := evolvePartitionSpec([]iceberg.PartitionSpec{unpartitioned, spec1}, 1, 1000, fields("bucket(4, id), days(ts)"))
+		require.Equal(t, []catalog.TableUpdate{
+			catalog.AddSpecUpdate(2, []catalog.PartitionField{
+				{Name: "id_bucket_4", Transform: "bucket[4]", SourceID: 1, FieldID: 1001},
+				{Name: "ts_day", Transform: "day", SourceID: 2, FieldID: 1000},
+			}),
+			catalog.SetDefaultSpecUpdate(-1),
+		}, upds)
+	})
+
+	t.Run("reuses an earlier spec", func(t *testing.T) {
+		specs := []iceberg.PartitionSpec{unpartitioned, spec1, spec2}
+		reqs, upds := evolvePartitionSpec(specs, 2, 1001, fields("days(ts)"))
+		require.Equal(t, asserts(2, 1001), reqs)
+		require.Equal(t, []catalog.TableUpdate{catalog.SetDefaultSpecUpdate(1)}, upds)
+
+		_, upds = evolvePartitionSpec(specs, 2, 1001, nil)
+		require.Equal(t, []catalog.TableUpdate{catalog.SetDefaultSpecUpdate(0)}, upds)
+	})
+
+	t.Run("renames a new field whose name an earlier spec uses", func(t *testing.T) {
+		// The earlier spec's bucket field is on a column that a migration
+		// has since replaced.
+		replaced := iceberg.PartitionField{SourceIDs: []int{9}, FieldID: 1001, Name: "id_bucket_4", Transform: iceberg.BucketTransform{NumBuckets: 4}}
+		specs := []iceberg.PartitionSpec{iceberg.NewPartitionSpecID(0, replaced)}
+		_, upds := evolvePartitionSpec(specs, 0, 1001, fields("bucket(4, id)"))
+		require.Equal(t, []catalog.TableUpdate{
+			catalog.AddSpecUpdate(1, []catalog.PartitionField{{Name: "id_bucket_4_1002", Transform: "bucket[4]", SourceID: 1, FieldID: 1002}}),
+			catalog.SetDefaultSpecUpdate(-1),
+		}, upds)
+	})
+
+	t.Run("reuses a field's ID and name from an earlier spec", func(t *testing.T) {
+		// The field was named by another writer, and the default spec has
+		// dropped it.
+		renamed := bucket
+		renamed.Name = "id_b"
+		specs := []iceberg.PartitionSpec{iceberg.NewPartitionSpecID(0, renamed), iceberg.NewPartitionSpecID(1, day)}
+		_, upds := evolvePartitionSpec(specs, 1, 1001, fields("hours(ts), bucket(4, id)"))
+		require.Equal(t, []catalog.TableUpdate{
+			catalog.AddSpecUpdate(2, []catalog.PartitionField{
+				{Name: "ts_hour", Transform: "hour", SourceID: 2, FieldID: 1002},
+				{Name: "id_b", Transform: "bucket[4]", SourceID: 1, FieldID: 1001},
+			}),
+			catalog.SetDefaultSpecUpdate(-1),
+		}, upds)
+	})
+}

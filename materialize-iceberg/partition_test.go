@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apache/iceberg-go/table"
 	"github.com/estuary/connectors/go/blob"
 	"github.com/estuary/connectors/go/common"
 	realBoilerplate "github.com/estuary/connectors/materialize-boilerplate"
@@ -527,4 +528,17 @@ func (h *partitionHarness) load(ctx context.Context, mb partitionBinding, ids []
 		got[parsed.ID] = parsed.N
 	}
 	return got, nil
+}
+
+// repartition applies mb with its partition_by set to partitionBy through the
+// connector's update path, against the table metadata md.
+func (h *partitionHarness) repartition(ctx context.Context, mb partitionBinding, md table.Metadata, partitionBy string) (partitionBinding, error) {
+	mb.Config.PartitionBy = partitionBy
+	_, apply, err := h.mat.UpdateResource(ctx, mb.ResourcePath, realBoilerplate.ExistingResource{Meta: md}, realBoilerplate.BindingUpdate[config, resource, mapped]{Binding: mb})
+	if err != nil {
+		return mb, err
+	} else if apply == nil {
+		return mb, nil
+	}
+	return mb, apply(ctx)
 }

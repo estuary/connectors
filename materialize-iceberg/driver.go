@@ -513,6 +513,9 @@ func (d *materialization) CreateResource(ctx context.Context, res boilerplate.Ma
 	if err != nil {
 		return "", nil, cerrors.NewUserError(err, fmt.Sprintf("invalid partition_by for table %q.%q", ns, name))
 	}
+	if len(spec) > 0 {
+		properties[partitionByProperty] = spec.String()
+	}
 
 	desc := fmt.Sprintf("created table %q.%q as %s", ns, name, schema.String())
 	if len(spec) > 0 {
@@ -644,6 +647,43 @@ func selectedColumn(b boilerplate.MappedBinding[config, resource, mapped]) func(
 	}
 }
 
+// partitionUpdate returns the requirements and updates that move a table's
+// default partition spec to its binding's partition_by, and a description of
+// the change. It returns no updates when the partition_by is the one last
+// applied to the table, so a spec changed outside the connector stays until
+// the partition_by changes.
+func partitionUpdate(md table.Metadata, sch *iceberg.Schema, b boilerplate.MappedBinding[config, resource, mapped]) ([]catalog.TableRequirement, []catalog.TableUpdate, string, error) {
+	spec, err := parsePartitionBy(b.Config.PartitionBy)
+	if err != nil {
+		return nil, nil, "", err
+	} else if spec.String() == md.Properties()[partitionByProperty] {
+		return nil, nil, "", nil
+	} else if md.Version() < 2 {
+		return nil, nil, "", cerrors.NewUserError(nil, fmt.Sprintf("partition_by cannot change the partition spec of format version %d table %q", md.Version(), b.ResourcePath))
+	}
+
+	fields, err := buildPartitionFields(spec, sch, selectedColumn(b))
+	if err != nil {
+		return nil, nil, "", cerrors.NewUserError(err, fmt.Sprintf("invalid partition_by for table %q", b.ResourcePath))
+	}
+	// An unpartitioned table has assigned no partition field IDs, which
+	// Iceberg records as 999.
+	lastPartitionID := 999
+	if id := md.LastPartitionSpecID(); id != nil {
+		lastPartitionID = *id
+	}
+	reqs, upds := evolvePartitionSpec(md.PartitionSpecs(), md.DefaultPartitionSpec(), lastPartitionID, fields)
+
+	desc := "unpartitioned"
+	if len(spec) > 0 {
+		desc = spec.String()
+		upds = append(upds, catalog.SetPropertiesUpdate(map[string]string{partitionByProperty: desc}))
+	} else {
+		upds = append(upds, catalog.RemovePropertiesUpdate(partitionByProperty))
+	}
+	return reqs, upds, fmt.Sprintf("set partition spec of table %q to %s", b.ResourcePath, desc), nil
+}
+
 // partitionSpecOf parses the partition_by of a binding's resource config.
 func partitionSpecOf(resourceConfigJSON json.RawMessage) (partitionSpec, error) {
 	var res resource
@@ -671,7 +711,41 @@ func (d *materialization) UpdateResource(
 		needsGlueOptimizers = signingName == "glue"
 	}
 
-	if len(update.NewProjections) == 0 && len(update.NewlyNullableFields) == 0 && len(update.FieldsToMigrate) == 0 {
+	md := existing.Meta.(table.Metadata)
+	current := md.CurrentSchema()
+	schemaChange := len(update.NewProjections) > 0 || len(update.NewlyNullableFields) > 0 || len(update.FieldsToMigrate) > 0
+
+	next := current
+	var reqs []catalog.TableRequirement
+	var upds []catalog.TableUpdate
+	var actions []string
+	if schemaChange {
+		next = computeSchemaForUpdatedTable(md.LastColumnID(), current, update)
+		reqs = append(reqs, catalog.AssertCurrentSchemaID(current.ID))
+		// A variant column is only valid in format v3. Upgrading in the same
+		// request as the schema change keeps the table valid throughout.
+		if schemaHasVariant(next) && !schemaHasVariant(current) {
+			if err := checkFormatVersionProperty(update.Binding.Config.AdditionalTableProperties); err != nil {
+				return "", nil, err
+			}
+			if md.Version() < 3 {
+				upds = append(upds, catalog.UpgradeFormatVersionUpdate(3))
+			}
+		}
+		upds = append(upds, catalog.AddSchemaUpdate(next), catalog.SetCurrentSchemaUpdate(next.ID))
+		actions = append(actions, fmt.Sprintf("updated table %q.%q schema from %s to %s", ns, name, current.String(), next.String()))
+	}
+
+	// The partition spec evolves in the same request as the schema, so that
+	// it may partition by a column the schema change adds.
+	partReqs, partUpds, partAction, err := partitionUpdate(md, next, update.Binding)
+	if err != nil {
+		return "", nil, err
+	}
+	reqs = append(reqs, partReqs...)
+	upds = append(upds, partUpds...)
+
+	if !schemaChange && len(partUpds) == 0 {
 		if !needsGlueOptimizers {
 			return "", nil, nil
 		}
@@ -683,25 +757,6 @@ func (d *materialization) UpdateResource(
 			return configureTableOptimizers(ctx, glueClient, d.cfg.Warehouse, ns, name, d.cfg.GlueOptimizers)
 		}, nil
 	}
-
-	table := existing.Meta.(table.Metadata)
-	current := table.CurrentSchema()
-	next := computeSchemaForUpdatedTable(table.LastColumnID(), current, update)
-	reqs := []catalog.TableRequirement{catalog.AssertCurrentSchemaID(current.ID)}
-	var upds []catalog.TableUpdate
-	// A variant column is only valid in format v3. Upgrading in the same
-	// request as the schema change keeps the table valid throughout.
-	introducesVariant := schemaHasVariant(next) && !schemaHasVariant(current)
-	if introducesVariant {
-		if err := checkFormatVersionProperty(update.Binding.Config.AdditionalTableProperties); err != nil {
-			return "", nil, err
-		}
-		if table.Version() < 3 {
-			upds = append(upds, catalog.UpgradeFormatVersionUpdate(3))
-		}
-	}
-	upds = append(upds, catalog.AddSchemaUpdate(next), catalog.SetCurrentSchemaUpdate(next.ID))
-	action := fmt.Sprintf("updated table %q.%q schema from %s to %s", ns, name, current.String(), next.String())
 
 	var afterMigrateReqs []catalog.TableRequirement
 	var afterMigrateUpds []catalog.TableUpdate
@@ -721,8 +776,12 @@ func (d *materialization) UpdateResource(
 		afterMigrate := computeSchemaForCompletedMigrations(next, update.FieldsToMigrate)
 		afterMigrateReqs = []catalog.TableRequirement{catalog.AssertCurrentSchemaID(next.ID)}
 		afterMigrateUpds = []catalog.TableUpdate{catalog.AddSchemaUpdate(afterMigrate), catalog.SetCurrentSchemaUpdate(afterMigrate.ID)}
-		action = fmt.Sprintf("updated table %q.%q schema from %s to %s", ns, name, current.String(), afterMigrate.String())
+		actions[0] = fmt.Sprintf("updated table %q.%q schema from %s to %s", ns, name, current.String(), afterMigrate.String())
 	}
+	if partAction != "" {
+		actions = append(actions, partAction)
+	}
+	action := strings.Join(actions, "; ")
 
 	return action, func(ctx context.Context) error {
 		if err := d.catalog.UpdateTable(ctx, ns, name, reqs, upds); err != nil {
