@@ -393,10 +393,6 @@ func newTransactor(
 	is *boilerplate.InfoSchema,
 	be *m.BindingEvents,
 ) (m.Transactor, error) {
-	if err := boilerplate.RequireSingleShard(open); err != nil {
-		return nil, err
-	}
-
 	var t = &transactor{
 		cfg:                    ep.Config,
 		dialect:                ep.Dialect,
