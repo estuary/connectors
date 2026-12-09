@@ -68,12 +68,13 @@ func TestAckDelayLogs(t *testing.T) {
 			var be = NewBindingEvents()
 			be.status = newStatusTracker(&pm.Request_Open{})
 			var s = &transactionsStream{
-				ctx:           ctx,
-				be:            be,
-				handler:       func(transactionsEvent) {},
-				ackSchedule:   schedule.NewPeriodicSchedule(30 * time.Minute),
-				lastAckTime:   tt.lastAckTime,
-				storedHistory: tt.storedHistory,
+				ctx:               ctx,
+				be:                be,
+				handler:           func(transactionsEvent) {},
+				ackSchedule:       schedule.NewPeriodicSchedule(30 * time.Minute),
+				lastAckTime:       tt.lastAckTime,
+				storedHistory:     tt.storedHistory,
+				backfillThreshold: storeBackfillThreshold,
 			}
 			_ = s.maybeDelayAcknowledgement()
 
@@ -219,6 +220,7 @@ func TestBacklogThresholdIsPerTask(t *testing.T) {
 			for _, e := range hook.AllEntries() {
 				if strings.HasPrefix(e.Message, "Not waiting for the sync schedule while catching up on a backlog.") {
 					backlog = true
+					require.True(t, strings.HasSuffix(e.Message, " fewer than 500,000 documents on this shard."), e.Message)
 				}
 			}
 			require.Equal(t, tt.backlog, backlog)

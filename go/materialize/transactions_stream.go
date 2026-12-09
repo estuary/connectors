@@ -9,6 +9,7 @@ import (
 
 	"github.com/estuary/connectors/go/dbt"
 	"github.com/estuary/connectors/go/schedule"
+	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	log "github.com/sirupsen/logrus"
 )
@@ -91,23 +92,40 @@ type transactionsStream struct {
 	ackSchedule   schedule.Schedule
 	lastAckTime   time.Time
 	storedHistory []int
+	// backfillThreshold is storeBackfillThreshold scaled to this shard's
+	// share of the key range, because a shard stores about that share of
+	// the task's documents.
+	backfillThreshold int
 
 	dbtJobTriggerConfig *dbt.JobConfig
 	dbtJobTriggerCh     chan struct{}
 }
 
 // newTransactionsStream wraps a base stream MaterializeStream with extra
-// capabilities via specific handling for events. Only a primary shard triggers
-// the dbt job, so that a task split across shards triggers it once per commit.
+// capabilities via specific handling for events. Only the shard whose key
+// range begins at 0 triggers the dbt job, so that a task split across shards
+// triggers it once per commit.
 func newTransactionsStream(
 	ctx context.Context,
 	stream Stream,
 	lvl log.Level,
 	options MaterializeOptions,
 	be *BindingEvents,
-	primary bool,
+	keyRange *pf.RangeSpec,
 ) (*transactionsStream, error) {
-	s := &transactionsStream{stream: stream, ctx: ctx, be: be, dbtJobTriggerCh: make(chan struct{})}
+	s := &transactionsStream{
+		stream:            stream,
+		ctx:               ctx,
+		be:                be,
+		dbtJobTriggerCh:   make(chan struct{}),
+		backfillThreshold: storeBackfillThreshold,
+	}
+	var primary = true
+	if keyRange != nil {
+		primary = keyRange.KeyBegin == 0
+		var width = uint64(keyRange.KeyEnd) - uint64(keyRange.KeyBegin) + 1
+		s.backfillThreshold = int(storeBackfillThreshold * width >> 32)
+	}
 
 	var loggingHandler func(transactionsEvent)
 	if options.ExtendedLogging {
@@ -218,7 +236,7 @@ func (l *transactionsStream) storedHistoryHandler(delegate func(transactionsEven
 					l.storedHistory = l.storedHistory[1:]
 				}
 				count = 0
-				l.be.status.setBacklog(slices.ContainsFunc(l.storedHistory, isBackfillSize))
+				l.be.status.setBacklog(slices.ContainsFunc(l.storedHistory, l.isBackfillSize))
 			}
 		}
 		delegate(event)
@@ -270,7 +288,7 @@ func (l *transactionsStream) event(ev transactionsEvent, binding int) {
 	l.be.status.event(ev, binding)
 }
 
-func isBackfillSize(stored int) bool { return stored >= storeBackfillThreshold }
+func (l *transactionsStream) isBackfillSize(stored int) bool { return stored >= l.backfillThreshold }
 
 func (l *transactionsStream) triggerDBTJob() error {
 	if l.dbtJobTriggerConfig != nil {
@@ -297,8 +315,12 @@ func (l *transactionsStream) maybeDelayAcknowledgement() error {
 		// The acknowledgement delay applies only once `storedHistorySize`
 		// transactions have completed and none of them were large enough to
 		// suggest we are still in the midst of a backfill.
-		if slices.ContainsFunc(l.storedHistory, isBackfillSize) {
-			ll.Infof("Not waiting for the sync schedule while catching up on a backlog. The schedule applies again once the last %d transactions have each stored fewer than %s documents.", storedHistorySize, formatCount(storeBackfillThreshold))
+		if slices.ContainsFunc(l.storedHistory, l.isBackfillSize) {
+			var onShard string
+			if l.backfillThreshold < storeBackfillThreshold {
+				onShard = " on this shard"
+			}
+			ll.Infof("Not waiting for the sync schedule while catching up on a backlog. The schedule applies again once the last %d transactions have each stored fewer than %s documents%s.", storedHistorySize, formatCount(l.backfillThreshold), onShard)
 		} else if len(l.storedHistory) < storedHistorySize {
 			ll.Infof("Not waiting for the sync schedule because the task started recently. The schedule applies once %d transactions have stored data since it started (%d so far).", storedHistorySize, len(l.storedHistory))
 		} else if d <= 0 {
