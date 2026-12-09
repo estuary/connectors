@@ -424,7 +424,7 @@ func (d *materialization) CreateResource(ctx context.Context, res boilerplate.Ma
 		// tables. For standard updates it is populated in collection key order.
 		// Collection keys are never allowed to change, and neither are the keys
 		// that were initially selected for a materialization.
-		if err := d.catalog.CreateTable(ctx, ns, name, schema, schema.IdentifierFieldIDs, location, properties); err != nil {
+		if err := d.catalog.CreateTable(ctx, ns, name, schema, schema.IdentifierFieldIDs, nil, location, properties); err != nil {
 			return errorWithVariantHint(err, hasVariant)
 		}
 
