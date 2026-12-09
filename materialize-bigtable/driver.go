@@ -38,9 +38,9 @@ var featureFlagDefaults = map[string]common.FlagDefault{
 	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
-// inferredDeletesEnabled reports whether flags permit deleting the rows
-// published before a completed backfill. Retaining existing data on backfill
-// forbids it, since those rows are exactly the data being retained.
+// inferredDeletesEnabled reports whether flags permit inferred deletes.
+// Retaining existing data on backfill forbids them, since the rows published
+// before a backfill are exactly the data being retained.
 func inferredDeletesEnabled(flags map[string]bool) bool {
 	return flags["inferred_deletes"] && !flags["retain_existing_data_on_backfill"]
 }
@@ -464,9 +464,8 @@ func (d *materialization) NewTransactor(
 
 // setupInferredDeletes returns the names of the selected fields that inferred
 // deletes need: the publication time, and with soft deletes the /_meta/op
-// field they set to 'd'. opField is empty with hard deletes, which don't need
-// it. The error is a clause stating why the binding can't apply inferred
-// deletes, suited for an operator to act on.
+// field. opField is empty with hard deletes. The error is a clause stating why
+// the binding can't apply inferred deletes, suited for an operator to act on.
 func setupInferredDeletes(b *boilerplate.MappedBinding[config, resource, mappedType], hardDelete bool) (pubField, opField string, err error) {
 	pubField, err = publishedAtField(b)
 	if err != nil {
@@ -507,8 +506,8 @@ func publishedAtField(b *boilerplate.MappedBinding[config, resource, mappedType]
 }
 
 // metaOpField returns the name of the selected field that projects /_meta/op
-// as a string, which soft inferred deletes set to 'd'. The error is a clause
-// stating why no field qualifies, suited for an operator to act on.
+// as a string, for soft inferred deletes. The error is a clause stating why no
+// field qualifies, suited for an operator to act on.
 func metaOpField(b *boilerplate.MappedBinding[config, resource, mappedType]) (string, error) {
 	var reason error
 	for i := range b.Values {

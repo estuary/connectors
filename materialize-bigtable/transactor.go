@@ -54,7 +54,7 @@ type binding struct {
 	// a completed backfill.
 	publishedAtField string
 	// metaOpField is the column qualifier of the selected field that projects
-	// /_meta/op as a string. Empty with hard deletes, which don't need it.
+	// /_meta/op as a string, for soft inferred deletes. Empty with hard deletes.
 	metaOpField string
 	// inferredDeletesErr explains why the binding can't apply inferred
 	// deletes, when a field they need is empty.
@@ -348,19 +348,19 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 	}
 
 	// Inferred deletes run after the stores, so the scan sees each row's
-	// post-store publication time and doesn't delete rows this transaction
-	// just refreshed.
+	// post-store publication time and skips rows this transaction just
+	// refreshed.
 	for binding, boundary := range t.inferredDeletes {
 		b := &t.bindings[binding]
-		deleted, err := applyInferredDeletes(ctx, b, boundary, t.hardDelete, ts)
+		applied, err := applyInferredDeletes(ctx, b, boundary, t.hardDelete, ts)
 		if err != nil {
 			return nil, fmt.Errorf("applying inferred deletes to table %q: %w", b.tableName, err)
 		}
 		boilerplate.LogInferredDeletes(map[string]any{
 			"table":    b.path,
 			"boundary": boundary,
-		}, deleted, t.hardDelete)
-		t.be.ReportRowStats(round, b.path, m.TotalRowStats(0).WithTruncated(deleted))
+		}, applied, t.hardDelete)
+		t.be.ReportRowStats(round, b.path, m.TotalRowStats(0).WithTruncated(applied))
 	}
 	clear(t.inferredDeletes)
 
@@ -396,13 +396,14 @@ func (t *transactor) storeWorker(ctx context.Context, batches <-chan storeBatch,
 
 func (t *transactor) Destroy() {}
 
-// applyInferredDeletes deletes the rows of b's table whose latest
-// publishedAtField value predates boundary, or with soft deletes sets their
-// metaOpField to 'd' at timestamp ts, returning how many rows it deleted or
-// marked. A row with no value for the publication time is left alone, as is a
-// row already marked deleted, so later backfills don't rewrite or count it
-// again. It scans the whole table because Bigtable has no secondary index on
-// the publication time.
+// applyInferredDeletes applies inferred deletes to the rows of b's table whose
+// latest publishedAtField value predates boundary, returning how many rows it
+// applied them to. With hard deletes it deletes those rows, and with soft
+// deletes it sets their metaOpField to 'd' at timestamp ts. A row with no
+// value for the publication time is left alone, as is a row whose metaOpField
+// is already 'd', so later backfills don't rewrite or count it again. It scans
+// the whole table because Bigtable has no secondary index on the publication
+// time.
 func applyInferredDeletes(ctx context.Context, b *binding, boundary time.Time, hardDelete bool, ts bigtable.Timestamp) (int64, error) {
 	// The runtime always formats publication times as UTC with nine
 	// fractional digits, matching publishedAtLayout, so they sort
@@ -442,11 +443,11 @@ func applyInferredDeletes(ctx context.Context, b *binding, boundary time.Time, h
 
 	batches := make(chan []string)
 	group, groupCtx := errgroup.WithContext(ctx)
-	var deleted atomic.Int64
+	var applied atomic.Int64
 
 	for range concurrentWorkers {
 		group.Go(func() error {
-			return deleteWorker(groupCtx, b, mutation, batches, &deleted)
+			return inferredDeleteWorker(groupCtx, b, mutation, batches, &applied)
 		})
 	}
 
@@ -486,12 +487,12 @@ func applyInferredDeletes(ctx context.Context, b *binding, boundary time.Time, h
 	})
 
 	err := group.Wait()
-	return deleted.Load(), err
+	return applied.Load(), err
 }
 
-// deleteWorker applies mutation to each batch of row keys read from batches,
-// counting the rows applied.
-func deleteWorker(ctx context.Context, b *binding, mutation func() *bigtable.Mutation, batches <-chan []string, deleted *atomic.Int64) error {
+// inferredDeleteWorker applies mutation to each batch of row keys read from
+// batches, counting the rows applied.
+func inferredDeleteWorker(ctx context.Context, b *binding, mutation func() *bigtable.Mutation, batches <-chan []string, applied *atomic.Int64) error {
 	for {
 		select {
 		case <-ctx.Done():
@@ -514,7 +515,7 @@ func deleteWorker(ctx context.Context, b *binding, mutation func() *bigtable.Mut
 					return fmt.Errorf("ApplyBulk inferred delete of row %q on table %q: %w", rowKeys[i], b.tableName, e)
 				}
 			}
-			deleted.Add(int64(len(rowKeys)))
+			applied.Add(int64(len(rowKeys)))
 		}
 	}
 }

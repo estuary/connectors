@@ -75,10 +75,10 @@ func TestIntegration(t *testing.T) {
 
 		// The fixture stores ids 1-3 with _meta/op 'c', then re-stores only id
 		// 1 with 'u' during a backfill. Only inferred_deletes_standard has
-		// both flow_published_at and _meta/op selected, so only it deletes,
-		// or with soft deletes marks 'd', the ids the backfill didn't re-send.
-		// Hard deletes don't need _meta/op, so inferred_deletes_no_meta_op
-		// also loses those ids with them.
+		// both flow_published_at and _meta/op selected, so only it applies
+		// inferred deletes to the ids the backfill didn't re-send. Hard deletes
+		// don't need _meta/op, so with them inferred_deletes_no_meta_op applies
+		// them too.
 		for _, tc := range []struct {
 			hardDelete bool
 			want       map[string]map[int64]string
