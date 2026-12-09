@@ -116,12 +116,69 @@ func (Driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Respo
 	if err != nil {
 		return nil, err
 	}
+	var evolving [][]string
 	for i, rb := range req.Bindings {
 		if err := constrainPartitionFields(rb, req.BindingCollection(rb), req.LastMaterialization, resp.Bindings[i]); err != nil {
+			return nil, err
+		} else if ok, err := evolvesPartitionSpec(rb, resp.Bindings[i].ResourcePath, req.LastMaterialization); err != nil {
+			return nil, err
+		} else if ok {
+			evolving = append(evolving, resp.Bindings[i].ResourcePath)
+		}
+	}
+	if len(evolving) > 0 {
+		var cfg config
+		if err := boilerplate.UnmarshalStrict(req.ConfigJson, &cfg); err != nil {
+			return nil, err
+		}
+		cat, err := cfg.toCatalog(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("creating catalog: %w", err)
+		}
+		if err := refuseFormatV1(ctx, cat, evolving); err != nil {
 			return nil, err
 		}
 	}
 	return resp, nil
+}
+
+// evolvesPartitionSpec reports whether applying the binding would change the
+// partition spec of an existing table at path: its partition_by differs from
+// the last spec's, and no backfill re-creates the table. A binding new to the
+// task sets the spec of any table it adopts.
+func evolvesPartitionSpec(rb *pm.Request_Validate_Binding, path []string, lastSpec *pf.MaterializationSpec) (bool, error) {
+	spec, err := partitionSpecOf(rb.ResourceConfigJson)
+	if err != nil {
+		return false, err
+	}
+	last := boilerplate.FindLastBinding(path, lastSpec)
+	if last == nil {
+		return len(spec) > 0, nil
+	} else if rb.Backfill != last.Backfill {
+		return false, nil
+	}
+	lastPartitions, err := partitionSpecOf(last.ResourceConfigJson)
+	if err != nil {
+		return false, fmt.Errorf("last binding: %w", err)
+	}
+	return !slices.Equal(spec, lastPartitions), nil
+}
+
+// refuseFormatV1 refuses the format version 1 tables among paths, whose
+// partition specs the connector cannot change. A table that doesn't exist
+// yet is created with the spec.
+func refuseFormatV1(ctx context.Context, cat *catalog.Catalog, paths [][]string) error {
+	for _, path := range paths {
+		tbl, err := cat.GetTable(ctx, path[0], path[1])
+		if errors.Is(err, catalog.ErrTableNotFound) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("getting table %q: %w", path, err)
+		} else if v := tbl.Metadata.Version(); v < 2 {
+			return cerrors.NewUserError(nil, fmt.Sprintf("cannot change the partition spec of format version %d table %q; backfill the binding, or leave its partition_by unchanged", v, path))
+		}
+	}
+	return nil
 }
 
 // constrainPartitionFields requires the fields a binding's partition_by

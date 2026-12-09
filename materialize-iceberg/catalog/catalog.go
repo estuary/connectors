@@ -25,8 +25,9 @@ import (
 )
 
 var (
-	// ErrTableNotFound may be returned when attempting to get metadata for a
-	// non-Iceberg table present in a Glue catalog.
+	// ErrTableNotFound is returned when attempting to get metadata for a
+	// table the catalog doesn't have, or for a non-Iceberg table present in a
+	// Glue catalog.
 	ErrTableNotFound = fmt.Errorf("table not found")
 
 	// ErrAlreadyExists is returned when a POST to create a table or namespace
@@ -577,7 +578,9 @@ func (c *Catalog) GetTable(ctx context.Context, ns string, name string) (*Table,
 	}
 
 	res, err := doGet[resp](ctx, c, fmt.Sprintf("/namespaces/%s/tables/%s", ns, name))
-	if err != nil {
+	if re, ok := errors.AsType[*RequestError](err); ok && re.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("%w: %w", ErrTableNotFound, err)
+	} else if err != nil {
 		return nil, err
 	}
 
@@ -771,7 +774,7 @@ func doGet[T any](ctx context.Context, client *Catalog, path string, params ...[
 		if e.Error.Type == "IcebergTableNotFoundException" {
 			return nil, ErrTableNotFound
 		}
-		return nil, fmt.Errorf("failed to GET %s: %s %s", got.Request.URL, got.Status(), e)
+		return nil, &RequestError{StatusCode: got.StatusCode(), msg: fmt.Sprintf("failed to GET %s: %s %s", got.Request.URL, got.Status(), e)}
 	}
 
 	return &res, nil

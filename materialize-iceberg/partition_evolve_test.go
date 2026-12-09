@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -194,5 +195,24 @@ func TestColumnNamedLikePartitionField(t *testing.T) {
 		after, err := h.mat.catalog.GetTable(ctx, path[0], path[1])
 		require.NoError(t, err)
 		require.Equal(t, before.Metadata.CurrentSchema().ID, after.Metadata.CurrentSchema().ID)
+	})
+}
+
+// TestRefuseFormatV1 checks that Validate's format version check refuses a
+// format version 1 table and passes a later version or a missing table.
+func TestRefuseFormatV1(t *testing.T) {
+	forEachLocalConfig(t, func(t *testing.T, _ string, cfg config) {
+		ctx := t.Context()
+		h, err := newPartitionHarness(ctx, cfg, "acmeCo/tests/partition-format-v1")
+		require.NoError(t, err)
+		suffix := fmt.Sprintf("_flow_test_%d", time.Now().Unix())
+
+		_, v2 := createPartitionTable(t, h, "v2"+suffix)
+		v1 := []string{v2[0], "v1" + suffix}
+		require.NoError(t, h.exec(ctx, fmt.Sprintf("CREATE TABLE %s (`id` string) USING iceberg TBLPROPERTIES ('format-version'='1')", fqn(v1))))
+		t.Cleanup(func() { _ = h.exec(context.Background(), fmt.Sprintf("DROP TABLE %s", fqn(v1))) })
+
+		require.NoError(t, refuseFormatV1(ctx, h.mat.catalog, [][]string{v2, {v2[0], "missing" + suffix}}))
+		require.ErrorContains(t, refuseFormatV1(ctx, h.mat.catalog, [][]string{v2, v1}), "format version 1 table")
 	})
 }

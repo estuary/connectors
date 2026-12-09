@@ -228,6 +228,39 @@ func TestConstrainPartitionFields(t *testing.T) {
 	})
 }
 
+func TestEvolvesPartitionSpec(t *testing.T) {
+	path := []string{"ns", "t"}
+	binding := func(partitionBy string, backfill uint32) *pm.Request_Validate_Binding {
+		b, err := json.Marshal(resource{Table: "t", PartitionBy: partitionBy})
+		require.NoError(t, err)
+		return &pm.Request_Validate_Binding{ResourceConfigJson: b, Backfill: backfill}
+	}
+	lastSpec := func(partitionBy string, backfill uint32) *pf.MaterializationSpec {
+		return &pf.MaterializationSpec{Bindings: []*pf.MaterializationSpec_Binding{{
+			ResourceConfigJson: binding(partitionBy, 0).ResourceConfigJson,
+			ResourcePath:       path,
+			Backfill:           backfill,
+		}}}
+	}
+	for _, tt := range []struct {
+		name string
+		next *pm.Request_Validate_Binding
+		last *pf.MaterializationSpec
+		want bool
+	}{
+		{"new binding without partition_by", binding("", 0), nil, false},
+		{"new binding with partition_by", binding("days(ts)", 0), nil, true},
+		{"unchanged", binding("DAYS(ts)", 1), lastSpec("days(ts)", 1), false},
+		{"changed", binding("hours(ts)", 1), lastSpec("days(ts)", 1), true},
+		{"removed", binding("", 1), lastSpec("days(ts)", 1), true},
+		{"changed with a backfill", binding("hours(ts)", 2), lastSpec("days(ts)", 1), false},
+	} {
+		got, err := evolvesPartitionSpec(tt.next, path, tt.last)
+		require.NoError(t, err)
+		require.Equal(t, tt.want, got, tt.name)
+	}
+}
+
 func TestEvolvePartitionSpec(t *testing.T) {
 	sch := iceberg.NewSchema(0,
 		iceberg.NestedField{ID: 1, Name: "id", Type: iceberg.StringType{}, Required: true},
