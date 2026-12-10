@@ -443,9 +443,6 @@ jobs:
             "source-s3",
             "source-sftp"
             ]'), matrix.connector.name)
-        env:
-          GCP_SERVICE_ACCOUNT_KEY: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
-
         run: VERSION=local ./tests/run.sh;
 
       # On failure, hand back what the capture actually produced. A snapshot

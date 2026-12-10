@@ -6,14 +6,13 @@ export RESOURCE="{ \"stream\": \"${TEST_STREAM}\", \"syncMode\": \"incremental\"
 # set ID_TYPE to string because parsing CSV files will always result in string values.
 export ID_TYPE=string
 
-export GCP_SERVICE_ACCOUNT_KEY_QUOTED=$(echo ${GCP_SERVICE_ACCOUNT_KEY} | jq 'tojson')
-
-config_json_template='{
-    "googleCredentials": ${GCP_SERVICE_ACCOUNT_KEY_QUOTED},
-    "bucket": "${TEST_STREAM}"
-}'
-
-export CONNECTOR_CONFIG="$(echo "$config_json_template" | envsubst | jq -c)"
+# In CI, the "Authenticate with GCloud" step writes short-lived workload identity
+# credentials for storage-testing@ to GOOGLE_APPLICATION_CREDENTIALS. source-gcs
+# accepts their external_account type, so the test needs no service account key.
+# run.sh sources this file after `||`, where bash ignores `set -e`, so failures
+# here have to return on their own.
+CONNECTOR_CONFIG="$(jq -c --arg bucket "${TEST_STREAM}" '{googleCredentials: tojson, bucket: $bucket}' "${GOOGLE_APPLICATION_CREDENTIALS}")" || return 1
+export CONNECTOR_CONFIG
 
 gsutil mb "gs://${TEST_STREAM}"
 gsutil label ch -l "drataexclude:test-equipment" "gs://${TEST_STREAM}"
