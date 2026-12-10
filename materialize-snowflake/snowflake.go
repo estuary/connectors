@@ -16,6 +16,7 @@ import (
 	snowflake_auth "github.com/estuary/connectors/go/auth/snowflake"
 	cerrors "github.com/estuary/connectors/go/connector-errors"
 	m "github.com/estuary/connectors/go/materialize"
+	"github.com/estuary/connectors/go/writer"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	sql "github.com/estuary/connectors/materialize-sql"
 	"github.com/estuary/flow/go/gazette/consumer/protocol"
@@ -576,7 +577,7 @@ func (d *transactor) addBinding(ctx context.Context, target sql.Table, is *boile
 		}
 	}
 
-	b.load.stage = newStagedFile(os.TempDir(), d.uploads)
+	b.load.stage = newStagedFile(os.TempDir(), d.uploads, writer.WithJsonCompressionBlockSize(loadStageBlockSize))
 	b.store.mergeStage = newStagedFile(os.TempDir(), d.uploads)
 	b.store.copyStage = newStagedFile(os.TempDir(), d.uploads)
 
@@ -621,6 +622,13 @@ func setupInferredDeletes(target sql.Table, hardDelete bool) (string, error) {
 }
 
 const MaxConcurrentQueries = 5
+
+// loadStageBlockSize is the compression block size of Load key files, and so the
+// size of the buffer each open file holds. Load keeps the file of every binding
+// that receives a key open until the last key, so the buffer is held once per
+// binding, and the 1 MiB default would exceed the container's memory with a
+// thousand bindings.
+const loadStageBlockSize = 64 << 10
 
 type loadDoc struct {
 	binding  int

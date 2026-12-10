@@ -1,5 +1,10 @@
 # materialize-snowflake
 
+## 2026-12-10
+
+### Changed
+- Tasks with hundreds of standard-updates bindings use less memory when many of those bindings receive data in the same transaction.
+
 ## 2026-12-09
 
 ### Fixed
