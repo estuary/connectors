@@ -275,6 +275,8 @@ func (drv *BatchSQLDriver) Pull(open *pc.Request_Open, stream *boilerplate.PullO
 			resource: &res,
 			index:    idx,
 			stateKey: boilerplate.StateKey(binding.StateKey),
+
+			shouldEmitBackfillSignals: shouldEmitBackfillSignals(&cfg, &res),
 		})
 	}
 
@@ -326,6 +328,13 @@ func updateResourceStates(prevState captureState, bindings []bindingInfo) (captu
 		if stream == nil {
 			stream = &streamState{CursorNames: res.Cursor}
 		}
+		if stream.IsAwaitingBackfillComplete != nil && !binding.shouldEmitBackfillSignals {
+			// This binding no longer sends backfill signals, so the BackfillComplete
+			// it's awaiting must never be sent. The binding's next checkpoint saves
+			// the cleared field.
+			log.WithField("name", res.Name).Warn("binding no longer sends backfill signals, its backfill will not send a BackfillComplete")
+			stream.IsAwaitingBackfillComplete = nil
+		}
 		newState.Streams[sk] = stream
 	}
 	return newState, nil
@@ -352,6 +361,26 @@ type bindingInfo struct {
 	resource *Resource
 	index    int
 	stateKey boilerplate.StateKey
+
+	// Whether this binding's backfills are bracketed by BackfillBegin and
+	// BackfillComplete. Decided once at startup by shouldEmitBackfillSignals.
+	shouldEmitBackfillSignals bool
+}
+
+// shouldEmitBackfillSignals reports whether backfills of the resource should be
+// bracketed by BackfillBegin and BackfillComplete. That requires emit_backfill_signals.
+// It also requires a backfill that's certain to capture every row of the source,
+// unless ignore_config_for_backfill_signals is set.
+func shouldEmitBackfillSignals(cfg *Config, res *Resource) bool {
+	if !cfg.Advanced.parsedFeatureFlags["emit_backfill_signals"] {
+		return false
+	}
+	if cfg.Advanced.parsedFeatureFlags["ignore_config_for_backfill_signals"] {
+		return true
+	}
+	// The default templates' first query reads the whole table without a filter.
+	// A template override might not.
+	return res.Template == ""
 }
 
 type captureState struct {
@@ -362,6 +391,11 @@ type streamState struct {
 	CursorNames  []string
 	CursorValues []any
 	LastPolled   time.Time
+
+	// True from when BackfillBegin is sent until BackfillComplete is sent, or until
+	// the configuration says backfill signals should no longer be sent. It's what
+	// tells a poll resuming an incremental backfill to send BackfillComplete.
+	IsAwaitingBackfillComplete *bool
 }
 
 func (s *captureState) Validate() error {
@@ -593,6 +627,23 @@ func (c *capture) poll(ctx context.Context, binding *bindingInfo) error {
 		}
 	}
 
+	// Begin only when the query starts from the first row. A second BackfillBegin
+	// while resuming an incremental backfill would move the inferred deletes
+	// boundary past the rows already captured, and materializations would delete
+	// them at BackfillComplete.
+	//
+	// Begin is also sent only now that the query is running, so a query which
+	// can't start doesn't mark the collection's documents as stale.
+	var isInitialBackfill = len(cursorValues) == 0
+	if binding.shouldEmitBackfillSignals && isInitialBackfill {
+		var isAwaiting = true
+		state.IsAwaitingBackfillComplete = &isAwaiting
+		var begin = &pc.Response{BackfillBegin: &pc.Response_BackfillBegin{Binding: uint32(binding.index)}}
+		if err := c.sendBackfillSignal(begin, stateKey, state); err != nil {
+			return fmt.Errorf("error emitting backfill begin: %w", err)
+		}
+	}
+
 	var columnValues = make([]any, len(columnNames))
 	var columnPointers = make([]any, len(columnValues))
 	for i := range columnPointers {
@@ -714,6 +765,44 @@ func (c *capture) poll(ctx context.Context, binding *bindingInfo) error {
 	}
 	if err := c.streamStateCheckpoint(stateKey, state); err != nil {
 		return err
+	}
+
+	// No need to check shouldEmitBackfillSignals here. updateResourceStates clears
+	// IsAwaitingBackfillComplete at startup when shouldEmitBackfillSignals is false.
+	if state.IsAwaitingBackfillComplete != nil {
+		state.IsAwaitingBackfillComplete = nil
+		var complete = &pc.Response{BackfillComplete: &pc.Response_BackfillComplete{Binding: uint32(binding.index)}}
+		if err := c.sendBackfillSignal(complete, stateKey, state); err != nil {
+			return fmt.Errorf("error emitting backfill complete: %w", err)
+		}
+	}
+	return nil
+}
+
+// sendBackfillSignal sends a BackfillBegin or BackfillComplete, followed by a
+// checkpoint of the stream's state.
+//
+// The runtime fails the task unless a signal is the only output in its
+// checkpoint, and other polls' documents can be waiting on a checkpoint when a
+// signal is ready. An empty checkpoint right before the signal commits them, and
+// the lock is held until the signal's own checkpoint so nothing is sent in between.
+func (c *capture) sendBackfillSignal(signal *pc.Response, sk boilerplate.StateKey, state *streamState) error {
+	var checkpointJSON, err = marshalStreamState(sk, state)
+	if err != nil {
+		return err
+	}
+	var checkpoint = func(patch json.RawMessage) *pc.Response {
+		return &pc.Response{Checkpoint: &pc.Response_Checkpoint{
+			State: &pf.ConnectorState{UpdatedJson: patch, MergePatch: true},
+		}}
+	}
+
+	c.Output.Lock()
+	defer c.Output.Unlock()
+	for _, msg := range []*pc.Response{checkpoint(json.RawMessage("{}")), signal, checkpoint(checkpointJSON)} {
+		if err := c.Output.Send(msg); err != nil {
+			return err
+		}
 	}
 	return nil
 }
