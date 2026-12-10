@@ -39,7 +39,7 @@ func evaluationEvents(t *testing.T) (*BindingEvents, func() (started, finished i
 	}
 }
 
-func TestEvaluateLoads(t *testing.T) {
+func TestEvaluateLoadsConcurrently(t *testing.T) {
 	var it = &LoadIterator{ctx: context.Background()}
 	var doc = json.RawMessage(`{"a":1}`)
 	var discard = func(int, json.RawMessage) error { return nil }
