@@ -66,6 +66,12 @@ def _configure_http(log: Logger, http: BingAdsHTTPMixin, config: EndpointConfig)
     )
     http.token_source = TokenSource(oauth_spec=oauth_spec, credentials=config.credentials)
     developer_token = config.credentials.developer_token
+    if not developer_token:
+        # Flow adds the token from the connector's `oauth2_injected_values`
+        # when the sign-in is saved. Without it no request can succeed.
+        raise ValidationError(
+            ["The Microsoft Advertising developer token is missing. Sign in with Microsoft again."]
+        )
     http.developer_token = developer_token
     # Never log the token itself.
     log.info(

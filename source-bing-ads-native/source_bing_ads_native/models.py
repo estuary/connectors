@@ -89,15 +89,27 @@ OAUTH2_SPEC = OAuth2Spec(
 # Rotating credentials save each new refresh token back to the config, so
 # the stored one never gets that old. The cost: the CDK only rotates at startup, so the task
 # restarts each time its hour-long access token expires.
+def _secret_without_default(schema: dict[str, Any]) -> None:
+    schema.pop("default", None)
+    schema["secret"] = True
+
+
 class BingAdsOAuth2Credentials(RotatingOAuth2Credentials):
     # Estuary's developer token, like the OAuth app's client ID and secret,
     # is Estuary's rather than the user's, so Flow adds it to the credentials
     # from the connector's `oauth2_injected_values` instead of asking for it.
+    #
+    # Flow adds it only when the config is encrypted, after the sign-in. The
+    # web app counts a sign-in as finished only once every required
+    # credentials field has a value, so a required developer token would
+    # never let the sign-in finish. The schema leaves it optional, with no
+    # default the form could fill in, and `_configure_http` refuses an empty
+    # one.
     developer_token: str = Field(
-        min_length=1,
+        default="",
         title="Developer Token",
         description="Injected by Flow.",
-        json_schema_extra={"secret": True},
+        json_schema_extra=_secret_without_default,
     )
 
 

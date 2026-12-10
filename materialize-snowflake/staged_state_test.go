@@ -160,6 +160,8 @@ func stagedTransactor(t *testing.T, rangeKey string, stateKeys ...string) *trans
 		templates: testTemplates,
 		version:   "v1",
 		stateKeys: make(map[string]bool),
+		// Recovery is done, so that Acknowledge runs only the entries' queries.
+		didRecovery: true,
 	}
 	d.store.conn = conn
 	d.profiler = boilerplate.NewQueryProfiler(nil, time.Hour, nil, nil, nil)
@@ -634,7 +636,8 @@ func TestStagedDirsPattern(t *testing.T) {
 
 // A restarted primary recovers every shard's entries from the task's state
 // and applies them, combined, in its recovery Acknowledge, which carries no
-// state patches. A replay of entries whose clearing wasn't committed runs the
+// state patches. It first waits for any earlier attempt's queries of every
+// shard's range. A replay of entries whose clearing wasn't committed runs the
 // same statements again.
 func TestRecoveryAppliesEveryShardsEntries(t *testing.T) {
 	const sk = "a_table.v1"
@@ -655,6 +658,7 @@ func TestRecoveryAppliesEveryShardsEntries(t *testing.T) {
 
 	var acknowledge = func(rangeKey, state string, stateKeys []string) (*transactor, *pf.ConnectorState, []string) {
 		var d = stagedTransactor(t, rangeKey, sk)
+		d.didRecovery = false
 		d.bindings[0].inferredDeletesSQL = deleteSQL
 		require.NoError(t, d.UnmarshalState(json.RawMessage(state)))
 		update, err := d.Acknowledge(context.Background(), nil, stateKeys)
@@ -664,13 +668,21 @@ func TestRecoveryAppliesEveryShardsEntries(t *testing.T) {
 
 	d, update, statements := acknowledge(lowerRangeKey, state, nil)
 	var queries = recordedQueries()
-	require.Len(t, queries, 3, "one MERGE, one COPY, then the inferred deletes")
+	require.Len(t, queries, 5, "two waits, one MERGE, one COPY, then the inferred deletes")
+	for _, q := range queries[:2] {
+		require.Contains(t, q, "QUERY_HISTORY_BY_USER")
+	}
+	require.ElementsMatch(t, [][]any{
+		{storeQueryTag(d.materializationName, lowerRangeKey)},
+		{storeQueryTag(d.materializationName, upperRangeKey)},
+	}, recorded.args[:2])
+	queries = queries[2:]
 	require.Contains(t, queries[0], "FROM "+stagedDirsPath(mergeDirs)+" (PATTERN => '"+stagedDirsPattern(mergeDirs)+"')")
 	require.Contains(t, queries[0], "LEAST(1::INTEGER, 10::INTEGER)")
 	require.Contains(t, queries[0], "GREATEST(5::INTEGER, 20::INTEGER)")
 	require.Contains(t, queries[1], "FROM "+stagedDirsPath(copyDirs)+"\n) PATTERN = '"+stagedDirsPattern(copyDirs)+"';")
 	require.Equal(t, deleteSQL, queries[2])
-	require.Equal(t, []any{boundary.UTC().Format(time.RFC3339Nano)}, recorded.args[2])
+	require.Equal(t, []any{boundary.UTC().Format(time.RFC3339Nano)}, recorded.args[4])
 	require.ElementsMatch(t, []string{
 		"REMOVE @flow_v1/X_A-1111", "REMOVE @flow_v1/X_A-1112", "REMOVE @flow_v1/X_A-2221", "REMOVE @flow_v1/X_A-2222",
 	}, slices.DeleteFunc(slices.Clone(statements), func(s string) bool { return !strings.HasPrefix(s, "REMOVE ") }))
@@ -680,8 +692,9 @@ func TestRecoveryAppliesEveryShardsEntries(t *testing.T) {
 
 	t.Run("a replay before the clear commits runs the same statements", func(t *testing.T) {
 		_, replayed, again := acknowledge(lowerRangeKey, state, nil)
-		require.Equal(t, statements[:3], again[:3])
-		require.ElementsMatch(t, statements[3:], again[3:])
+		require.ElementsMatch(t, statements[:2], again[:2])
+		require.Equal(t, statements[2:5], again[2:5])
+		require.ElementsMatch(t, statements[5:], again[5:])
 		require.JSONEq(t, string(update.UpdatedJson), string(replayed.UpdatedJson))
 	})
 
@@ -700,7 +713,8 @@ func TestRecoveryAppliesEveryShardsEntries(t *testing.T) {
 
 	t.Run("the Apply drain applies the requested state keys", func(t *testing.T) {
 		_, applied, again := acknowledge(fullRangeKey, state, []string{sk})
-		require.Equal(t, statements[:3], again[:3])
+		require.ElementsMatch(t, statements[:2], again[:2])
+		require.Equal(t, statements[2:5], again[2:5])
 		require.JSONEq(t, drainedStagedState, reduce(t, state, applied.UpdatedJson))
 
 		d, skipped, none := acknowledge(fullRangeKey, state, []string{"other.v1"})

@@ -58,7 +58,6 @@
             },
             "developer_token": {
               "description": "Injected by Flow.",
-              "minLength": 1,
               "secret": true,
               "title": "Developer Token",
               "type": "string"
@@ -69,8 +68,7 @@
             "client_secret",
             "refresh_token",
             "access_token",
-            "access_token_expires_at",
-            "developer_token"
+            "access_token_expires_at"
           ],
           "title": "OAuth",
           "type": "object",

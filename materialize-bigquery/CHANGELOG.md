@@ -1,5 +1,11 @@
 # materialize-bigquery
 
+## 2026-12-09
+
+### Fixed
+- A task split across shards triggers the dbt Cloud job once per sync instead of once per shard.
+- A task split across shards no longer waits for its sync schedule while catching up on a backlog.
+
 ## 2026-12-08
 
 ### Changed
