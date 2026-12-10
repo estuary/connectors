@@ -74,42 +74,18 @@ func TestIntegration(t *testing.T) {
 	})
 
 	t.Run("inferred-deletes", func(t *testing.T) {
-		if testutil.RuntimeV1() {
-			t.Skip("backfill signals require runtime-next")
-		}
-		testutil.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
-			var ctx = context.Background()
-			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn, sql.RuntimeConfig{})
-			var db = cfg.openDB()
-			defer db.Close()
-
-			testutil.RunFlowctl(t, "raw", "preview-next",
-				"--name", task.Name,
-				"--source", task.SourcePath,
-				"--fixture", "testdata/inferred-deletes.fixture.json",
-				"--shards", "1",
-				"--timeout", "5m",
-				"--network", "flow-test",
-			)
-
-			// The fixture stores ids 1-3, then re-stores only id 1 during a
-			// backfill. Only a standard table with a flow_published_at column
-			// loses the rows published before the backfill, or with soft
-			// deletes has them marked deleted ("d").
-			var tables = map[string][]string{
-				"inferred_deletes_standard":        {"1"},
-				"inferred_deletes_delta":           {"1", "1", "2", "3"},
-				"inferred_deletes_no_published_at": {"1", "2", "3"},
-			}
-			if !cfg.HardDelete {
-				tables = map[string][]string{"inferred_deletes_soft": {"1", "2d", "3d"}}
-			}
-			for table, want := range tables {
-				var rows, err = db.QueryContext(ctx, `SELECT id, "_meta/op" FROM `+task.Resource(t, table)+" ORDER BY id")
+		sql.InferredDeletesTest[config, tableConfig]{
+			Driver:       NewDriver(),
+			MakeResource: makeResourceFn,
+			Network:      "flow-test",
+			ReadRows: func(t *testing.T, cfg config, task testutil.TestTask, table string, _ bool) []string {
+				var db = cfg.openDB()
+				defer db.Close()
+				rows, err := db.QueryContext(t.Context(), `SELECT id, "_meta/op" FROM `+task.Resource(t, table)+" ORDER BY id")
 				require.NoError(t, err)
-				require.Equal(t, want, sql.ScanInferredDeletesRows(t, rows), table)
-			}
-		})
+				return sql.ScanInferredDeletesRows(t, rows)
+			},
+		}.Run(t)
 	})
 
 	// A string without a maxLength is a VARCHAR2 until a value doesn't fit,
