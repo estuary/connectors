@@ -20,10 +20,10 @@ import (
 	_ "github.com/sijms/go-ora/v2"
 )
 
-var featureFlagDefaults = map[string]bool{
+var featureFlagDefaults = map[string]common.FlagDefault{
 	// When set, discovered collection schemas will be emitted as SourcedSchema messages
 	// so that Flow can have access to 'official' schema information from the source DB.
-	"emit_sourced_schemas": true,
+	"emit_sourced_schemas": common.FlagEnabled,
 }
 
 // Config tells the connector how to connect to and interact with the source database.
@@ -65,13 +65,16 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	// Strictly speaking this feature-flag parsing isn't validation at all, but it's a convenient
-	// method that we can be sure always gets called before the config is used.
-	c.Advanced.parsedFeatureFlags = common.ParseFeatureFlags(c.Advanced.FeatureFlags, featureFlagDefaults)
+	return nil
+}
+
+// resolveFeatureFlags resolves the feature flags of a task created on createdAt.
+// It must be called before parsedFeatureFlags is read.
+func (c *Config) resolveFeatureFlags(createdAt common.CreatedAt) {
+	c.Advanced.parsedFeatureFlags = common.ResolveFlags(c.Advanced.FeatureFlags, featureFlagDefaults, createdAt)
 	if c.Advanced.FeatureFlags != "" {
 		log.WithField("flags", c.Advanced.parsedFeatureFlags).Info("parsed feature flags")
 	}
-	return nil
 }
 
 // SetDefaults fills in the default values for unset optional parameters.
