@@ -54,6 +54,7 @@ func TestStateCarriesInferredDeletes(t *testing.T) {
 	var d = &transactor{
 		bindings:        []*binding{newBinding("deleted"), newBinding("untouched")},
 		rangeKey:        fullRangeKey,
+		primary:         true,
 		inferredDeletes: map[int]time.Time{0: boundary},
 	}
 
@@ -79,6 +80,7 @@ func TestMergeBoundsCoverOnlyTheirRound(t *testing.T) {
 	var d = &transactor{
 		bindings:  []*binding{b},
 		rangeKey:  fullRangeKey,
+		primary:   true,
 		templates: testTemplates,
 		profiler:  newQueryProfiler(nil, []*binding{b}),
 	}
@@ -168,4 +170,36 @@ func TestSetupInferredDeletes(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// A shard that covers part of the key range records the bounds of its MERGE
+// INTO in the entry, and the shard that covers all of it does not.
+func TestMergeBoundsRecordedByPartialRangeShard(t *testing.T) {
+	var key = sql.Column{
+		Projection: sql.Projection{Projection: pf.Projection{
+			Field:     "id",
+			Inference: pf.Inference{Types: []string{"string"}, Exists: pf.Inference_MUST},
+		}},
+		Identifier: "ID",
+	}
+	var staged = func(rangeKey string) *stateStagedFile {
+		var b = &binding{target: sql.Table{StateKey: "t", Identifier: "T", Keys: []sql.Column{key}}}
+		b.store.mergeBounds = sql.NewMergeBoundsBuilder(b.target.Keys, testDialect.Literal)
+		b.store.mergeStage = &stagedFile{started: true, finished: true, group: &errgroup.Group{}}
+		b.store.copyStage = &stagedFile{group: &errgroup.Group{}}
+		b.store.mergeBounds.NextKey([]any{"m"})
+		var d = &transactor{
+			bindings:  []*binding{b},
+			rangeKey:  rangeKey,
+			primary:   true,
+			templates: testTemplates,
+			profiler:  newQueryProfiler(nil, []*binding{b}),
+		}
+		_, err := d.buildState(t.Context(), nil, 0)
+		require.NoError(t, err)
+		return d.state.StagedFile["t"][rangeKey]
+	}
+
+	require.Empty(t, staged(fullRangeKey).Bounds)
+	require.Equal(t, []mergeBoundLiterals{{Lower: "'m'", Upper: "'m'"}}, staged(lowerRangeKey).Bounds)
 }
