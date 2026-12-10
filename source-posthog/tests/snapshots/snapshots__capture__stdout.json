@@ -251,7 +251,7 @@
       "last_modified_at": "2026-02-03T11:44:48.309221Z",
       "last_modified_by": null,
       "last_refresh": "redacted",
-      "last_viewed_at": "2026-03-16T12:25:10.029762Z",
+      "last_viewed_at": "redacted",
       "name": "Daily active users (DAUs)",
       "next_allowed_client_refresh": "redacted",
       "order": null,
@@ -453,73 +453,7 @@
       "available_error_tracking_ai_features": [
         "issue_summaries"
       ],
-      "available_setup_task_ids": [
-        "ingest_first_event",
-        "set_up_reverse_proxy",
-        "create_first_insight",
-        "create_first_dashboard",
-        "track_custom_events",
-        "define_actions",
-        "set_up_cohorts",
-        "explore_trends_insight",
-        "create_funnel",
-        "explore_retention_insight",
-        "explore_paths_insight",
-        "explore_stickiness_insight",
-        "explore_lifecycle_insight",
-        "add_authorized_domain",
-        "set_up_web_vitals",
-        "review_web_analytics_dashboard",
-        "filter_web_analytics",
-        "set_up_web_analytics_conversion_goals",
-        "visit_web_vitals_dashboard",
-        "setup_session_recordings",
-        "watch_session_recording",
-        "configure_recording_settings",
-        "create_recording_playlist",
-        "enable_console_logs",
-        "create_feature_flag",
-        "implement_flag_in_code",
-        "update_feature_flag_release_conditions",
-        "create_multivariate_flag",
-        "set_up_flag_payloads",
-        "set_up_flag_evaluation_runtimes",
-        "create_experiment",
-        "implement_experiment_variants",
-        "launch_experiment",
-        "review_experiment_results",
-        "create_survey",
-        "launch_survey",
-        "collect_survey_responses",
-        "connect_source",
-        "run_first_query",
-        "join_external_data",
-        "create_saved_view",
-        "enable_error_tracking",
-        "upload_source_maps",
-        "view_first_error",
-        "resolve_first_error",
-        "ingest_first_llm_event",
-        "view_first_trace",
-        "track_costs",
-        "set_up_llm_evaluation",
-        "run_ai_playground",
-        "enable_log_capture",
-        "view_first_logs",
-        "create_first_workflow",
-        "set_up_first_workflow_channel",
-        "configure_workflow_trigger",
-        "add_workflow_action",
-        "launch_workflow",
-        "create_first_endpoint",
-        "configure_endpoint",
-        "test_endpoint",
-        "create_early_access_feature",
-        "update_feature_stage",
-        "use_posthog_ai",
-        "use_posthog_mcp",
-        "use_posthog_in_slack"
-      ],
+      "available_setup_task_ids": "redacted",
       "base_currency": "USD",
       "business_model": null,
       "capture_console_log_opt_in": true,
@@ -659,68 +593,7 @@
       "primary_dashboard": 1199499,
       "proactive_tasks_enabled": null,
       "product_description": null,
-      "product_intents": [
-        {
-          "created_at": "redacted",
-          "onboarding_completed_at": null,
-          "product_type": "experiments",
-          "updated_at": "redacted"
-        },
-        {
-          "created_at": "redacted",
-          "onboarding_completed_at": null,
-          "product_type": "error_tracking",
-          "updated_at": "redacted"
-        },
-        {
-          "created_at": "redacted",
-          "onboarding_completed_at": "2026-02-03T11:45:07.393882Z",
-          "product_type": "product_analytics",
-          "updated_at": "redacted"
-        },
-        {
-          "created_at": "redacted",
-          "onboarding_completed_at": null,
-          "product_type": "surveys",
-          "updated_at": "redacted"
-        },
-        {
-          "created_at": "redacted",
-          "onboarding_completed_at": null,
-          "product_type": "feature_flags",
-          "updated_at": "redacted"
-        },
-        {
-          "created_at": "redacted",
-          "onboarding_completed_at": null,
-          "product_type": "data_warehouse",
-          "updated_at": "redacted"
-        },
-        {
-          "created_at": "redacted",
-          "onboarding_completed_at": null,
-          "product_type": "llm_analytics",
-          "updated_at": "redacted"
-        },
-        {
-          "created_at": "redacted",
-          "onboarding_completed_at": null,
-          "product_type": "session_replay",
-          "updated_at": "redacted"
-        },
-        {
-          "created_at": "redacted",
-          "onboarding_completed_at": null,
-          "product_type": "web_analytics",
-          "updated_at": "redacted"
-        },
-        {
-          "created_at": "redacted",
-          "onboarding_completed_at": null,
-          "product_type": "self_driving",
-          "updated_at": "redacted"
-        }
-      ],
+      "product_intents": "redacted",
       "project_id": 304748,
       "realtime_cohorts": {
         "access": "off",

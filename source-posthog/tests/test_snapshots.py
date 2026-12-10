@@ -8,6 +8,10 @@ from estuary_cdk.utils import compare_capture_records
 
 FIELDS_TO_REDACT = [
     "available_product_features",
+    # PostHog's own catalog of setup tasks, and what the project has been used
+    # for; both change without any change to the connector.
+    "available_setup_task_ids",
+    "product_intents",
     "created_at",
     "last_calculation",
     "last_seen_at",
@@ -25,6 +29,7 @@ FIELDS_TO_REDACT = [
     "hogql",
     "is_cached",
     "last_refresh",
+    "last_viewed_at",
     "next_allowed_client_refresh",
     "query_status",
     "resolved_date_range",
