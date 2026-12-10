@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"strings"
 	"text/template"
 
@@ -170,7 +171,7 @@ const tableQueryTemplateCursor = `{{if .CursorFields -}}
 	    {{$k}} > :{{add $i 1}}
 	  {{- end -}}
 	  )
-    {{- end}} ORDER BY {{range $i, $k := $.CursorFields}}{{if gt $i 0}}, {{end}}{{$k}}{{end}}
+    {{- end}} ORDER BY {{range $i, $k := $.CursorFields}}{{if gt $i 0}}, {{end}}{{$k}}{{if index $.CursorNullsFirst $i}} NULLS FIRST{{end}}{{end}}
 {{- else -}}
   SELECT * FROM {{quoteTableName .Owner .TableName}}
 {{- end}}`
@@ -178,10 +179,69 @@ const tableQueryTemplateCursor = `{{if .CursorFields -}}
 func selectQueryTemplate(res *Resource) (string, error) {
 	if res.Template != "" {
 		return res.Template, nil
-	} else if len(res.Cursor) == 1 && res.Cursor[0] == "TXID" {
+	} else if isRowSCNCursor(res.Cursor) {
 		return tableQueryTemplateSCN, nil
 	}
 	return tableQueryTemplateCursor, nil
+}
+
+// isRowSCNCursor reports whether the cursor is ORA_ROWSCN, which
+// tableQueryTemplateSCN selects as TXID.
+func isRowSCNCursor(cursor []string) bool {
+	return len(cursor) == 1 && cursor[0] == "TXID"
+}
+
+// cursorNullsFirst reports which cursor columns tableQueryTemplateCursor has to
+// sort with NULLS FIRST. Rows with a NULL cursor value must be captured before
+// the first checkpoint, because a query which resumes from one never returns
+// them, and Oracle sorts NULL last by default.
+//
+// NULLS FIRST keeps Oracle from reading an index on the cursor column in order,
+// so it's left off where no NULL can be returned: the leading cursor column of a
+// query after the first, and a column which is NOT NULL.
+func cursorNullsFirst(ctx context.Context, db *sql.DB, res *Resource, state *streamState) ([]bool, error) {
+	var isFirstQuery = len(state.CursorValues) == 0
+	var nullsFirst = make([]bool, len(state.CursorNames))
+	for i := range nullsFirst {
+		nullsFirst[i] = isFirstQuery || i > 0
+	}
+	if res.Template != "" || isRowSCNCursor(res.Cursor) || !slices.Contains(nullsFirst, true) {
+		return nullsFirst, nil // Nothing depends on which columns are NOT NULL
+	}
+
+	var notNull, err = notNullColumns(ctx, db, res.Owner, res.TableName)
+	if err != nil {
+		return nil, err
+	}
+	for i, cursorName := range state.CursorNames {
+		if slices.Contains(notNull, cursorName) {
+			nullsFirst[i] = false
+		}
+	}
+	return nullsFirst, nil
+}
+
+// notNullColumns returns the columns of a table or view which Oracle reports as
+// NOT NULL. It reports that only where a validated NOT NULL or primary key
+// constraint means no row has a NULL in the column. Every other column might have
+// one, and so might every column of a table or view which isn't found.
+func notNullColumns(ctx context.Context, db *sql.DB, owner, tableName string) ([]string, error) {
+	const query = `SELECT column_name FROM all_tab_columns WHERE owner = :1 AND table_name = :2 AND nullable = 'N'`
+	var rows, err = db.QueryContext(ctx, query, owner, tableName)
+	if err != nil {
+		return nil, fmt.Errorf("error executing query %q: %w", query, err)
+	}
+	defer rows.Close()
+
+	var columns []string
+	for rows.Next() {
+		var columnName string
+		if err := rows.Scan(&columnName); err != nil {
+			return nil, fmt.Errorf("error scanning result row: %w", err)
+		}
+		columns = append(columns, columnName)
+	}
+	return columns, rows.Err()
 }
 
 func quoteTableName(schema, table string) string {
