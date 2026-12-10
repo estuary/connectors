@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/estuary/connectors/go/blob"
+	"github.com/estuary/connectors/go/common"
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
 )
@@ -28,6 +29,10 @@ type StagedFileClient interface {
 	// for the specific key.
 	NewKey(keyParts []string) string
 }
+
+// uploadMemoryPerWriter is the most an open bucket writer buffers: S3 holds up
+// to six 5 MiB parts, GCS one 16 MiB chunk.
+const uploadMemoryPerWriter = 32 << 20
 
 type StagedFiles struct {
 	client             StagedFileClient
@@ -53,7 +58,8 @@ type StagedFiles struct {
 // current file being written. Any further writes to that same binding will
 // start a new file, so this should usually only be enabled for writing rows
 // received from Store requests, where the documents are always in monotonic
-// order with respect to their binding index.
+// order with respect to their binding index. With it, at most one file is open
+// at a time, and that file draws from the process-wide upload budget.
 //
 // prefixFiles generates an additional random UUID to prefix each file name,
 // which is unique for each binding and each transaction cycle. This can be used
@@ -93,6 +99,7 @@ func (sf *StagedFiles) AddBinding(binding int, fields []string) {
 		fileSizeLimit: sf.fileSizeLimit,
 		bucketPath:    sf.bucketPath,
 		prefixFiles:   sf.prefixFiles,
+		budgeted:      sf.flushOnNextBinding,
 		fields:        fields,
 	})
 }
@@ -158,6 +165,8 @@ type stagedFile struct {
 	fileSizeLimit int
 	bucketPath    string
 	prefixFiles   bool
+	budgeted      bool
+	release       func()
 	uuidPrefix    string
 	fields        []string
 	writer        Writer
@@ -173,7 +182,9 @@ func (f *stagedFile) writeRow(ctx context.Context, row []any) error {
 	}
 
 	if f.writer == nil {
-		f.newFile(ctx)
+		if err := f.newFile(ctx); err != nil {
+			return err
+		}
 	}
 
 	if err := f.writer.Write(row); err != nil {
@@ -203,7 +214,15 @@ func (f *stagedFile) flush() ([]string, error) {
 	return uploaded, nil
 }
 
-func (f *stagedFile) newFile(ctx context.Context) {
+func (f *stagedFile) newFile(ctx context.Context) error {
+	if f.budgeted {
+		release, err := common.UploadBudget().Acquire(ctx, uploadMemoryPerWriter)
+		if err != nil {
+			return err
+		}
+		f.release = release
+	}
+
 	var nameParts []string
 	if f.bucketPath != "" {
 		nameParts = append(nameParts, f.bucketPath)
@@ -216,6 +235,7 @@ func (f *stagedFile) newFile(ctx context.Context) {
 	key := f.client.NewKey(nameParts)
 	f.uploaded = append(f.uploaded, key)
 	f.writer = f.client.NewWriter(f.bucket.NewWriter(ctx, key), f.fields)
+	return nil
 }
 
 func (f *stagedFile) flushFile() error {
@@ -224,7 +244,12 @@ func (f *stagedFile) flushFile() error {
 	}
 
 	fileSize := f.writer.Written()
-	if err := f.writer.Close(); err != nil {
+	err := f.writer.Close()
+	if f.release != nil {
+		f.release()
+		f.release = nil
+	}
+	if err != nil {
 		return fmt.Errorf("closing writer: %w", err)
 	}
 

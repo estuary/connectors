@@ -16,7 +16,6 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/snowflakedb/gosnowflake/v2"
 	"golang.org/x/sync/errgroup"
-	"golang.org/x/sync/semaphore"
 )
 
 // fileBuffer provides Close() for a *bufio.Writer writing to an *os.File. Close() will flush the
@@ -85,9 +84,6 @@ type stagedFile struct {
 	// temporary directory to store local files
 	tempdir string
 
-	// Bounds in-flight PUTs across every stagedFile of the transactor.
-	uploads *semaphore.Weighted
-
 	// The full directory path of local files for this binding formed by joining tempdir and uuid.
 	dir string
 
@@ -112,11 +108,8 @@ type stagedFile struct {
 	groupCtx context.Context // Used to check for group cancellation upon the worker returning an error.
 }
 
-func newStagedFile(tempdir string, uploads *semaphore.Weighted) *stagedFile {
-	return &stagedFile{
-		tempdir: tempdir,
-		uploads: uploads,
-	}
+func newStagedFile(tempdir string) *stagedFile {
+	return &stagedFile{tempdir: tempdir}
 }
 
 const MaxConcurrentUploads = 5
@@ -132,20 +125,13 @@ const stagedFileSizeLimit = 64 << 20
 // reads one part up front and keeps a pool of uploadParallel+1 parts, so every
 // in-flight PUT to an S3-backed stage holds about uploadMemoryPerFile of heap
 // (measured at 29-30 MiB; 205 MiB with the driver's 64 MiB default). GCS-backed
-// stages stream the file and hold nothing. uploadBudgetPercent of the container
-// memory limit is divided by that cost to bound how many PUTs may run at once
-// across all bindings.
+// stages stream the file and hold nothing. Each PUT takes that cost from the
+// process-wide upload budget.
 const (
 	uploadPartSize      = 8 << 20
 	uploadParallel      = 1
 	uploadMemoryPerFile = 32 << 20
-	uploadBudgetPercent = 50
 )
-
-func newUploadLimiter() *semaphore.Weighted {
-	slots := common.MemoryLimit() * uploadBudgetPercent / 100 / uploadMemoryPerFile
-	return semaphore.NewWeighted(max(1, slots))
-}
 
 func (f *stagedFile) start(ctx context.Context, db *stdsql.DB) error {
 	if f.started {
@@ -256,11 +242,12 @@ func (f *stagedFile) putWorker(ctx context.Context, db *stdsql.DB, filePaths <-c
 			file = f
 		}
 
-		if err := f.uploads.Acquire(ctx, 1); err != nil {
+		release, err := common.UploadBudget().Acquire(ctx, uploadMemoryPerFile)
+		if err != nil {
 			return err
 		}
-		err := f.put(ctx, db, file)
-		f.uploads.Release(1)
+		err = f.put(ctx, db, file)
+		release()
 		if err != nil {
 			return err
 		}
