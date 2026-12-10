@@ -48,7 +48,8 @@ async def validate_credentials(log: Logger, http: HTTPMixin, config: EndpointCon
         ])
 
     try:
-        authorized = [a.prefix for a in await fetch_authorized_prefixes(log, http)]
+        # Retry briefly: a long backoff would hang the UI's connection test.
+        authorized = [a.prefix for a in await fetch_authorized_prefixes(log, http, max_attempts=2)]
     except HTTPError as err:
         if err.code == 401:
             msg = f"Invalid API key. Please confirm the provided API key is correct and has not expired.\n\n{err.message}"

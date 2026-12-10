@@ -1,4 +1,5 @@
 import asyncio
+import random
 from datetime import UTC, datetime, timedelta
 from logging import Logger
 from typing import Any, AsyncGenerator, TypeVar
@@ -52,9 +53,10 @@ async def graphql_request(
     query: str,
     variables: dict[str, Any],
     data_model: type[DataT],
+    max_attempts: int = MAX_ATTEMPTS,
 ) -> DataT:
     """POST a query and return its `data` as `data_model`, raising GraphQLError
-    on any GraphQL error. Pool timeouts are retried first.
+    on any GraphQL error. Pool timeouts are retried up to `max_attempts`.
 
     A provisional authorization failure is an HTTP 307 back to /api/graphql;
     aiohttp follows it with the same method, body and Authorization header.
@@ -73,11 +75,12 @@ async def graphql_request(
         errors = [e.message for e in response.errors]
         if not errors:
             break
-        if attempt == MAX_ATTEMPTS or not all(POOL_TIMEOUT in e for e in errors):
+        if attempt >= max_attempts or not all(POOL_TIMEOUT in e for e in errors):
             raise GraphQLError(f"Estuary API returned errors: {errors}")
 
         log.warning("Estuary API pool timed out (will retry)", {"attempt": attempt})
-        await asyncio.sleep(min(2**attempt, 60))
+        # Jitter spreads out bindings that hit the same pool exhaustion.
+        await asyncio.sleep(random.uniform(0, min(2**attempt, 60)))
 
     if response.data is None:
         raise GraphQLError("Estuary API returned no data")
@@ -93,9 +96,13 @@ query AuthorizedPrefixes {
 """
 
 
-async def fetch_authorized_prefixes(log: Logger, http: HTTPSession) -> list[AuthorizedPrefix]:
+async def fetch_authorized_prefixes(
+    log: Logger, http: HTTPSession, max_attempts: int = MAX_ATTEMPTS
+) -> list[AuthorizedPrefix]:
     # `prefixes` returns every row when `first` is omitted.
-    data = await graphql_request(log, http, AUTHORIZED_PREFIXES_QUERY, {}, AuthorizedPrefixesData)
+    data = await graphql_request(
+        log, http, AUTHORIZED_PREFIXES_QUERY, {}, AuthorizedPrefixesData, max_attempts
+    )
     return [edge.node for edge in data.prefixes.edges]
 
 
