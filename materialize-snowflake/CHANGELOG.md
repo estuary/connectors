@@ -5,6 +5,8 @@
 ### Fixed
 - After a restart during a commit, the connector no longer loses rows or
   writes duplicate rows by re-running a store query that is still running.
+- A task split across shards triggers the dbt Cloud job once per sync instead of once per shard.
+- A task split across shards no longer waits for its sync schedule while catching up on a backlog.
 
 ## 2026-12-08
 
