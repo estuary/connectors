@@ -15,6 +15,10 @@ services:
       KAFKA_INTER_BROKER_LISTENER_NAME: 'PLAINTEXT'
       KAFKA_CONTROLLER_LISTENER_NAMES: 'CONTROLLER'
       KAFKA_LOG_DIRS: '/tmp/kraft-combined-logs'
+      # -1 turns off age-based retention. The tests' messages have fixed
+      # timestamps from 1970, and if age-based retention was on, Kafka would
+      # see those messages as expired and delete them.
+      KAFKA_LOG_RETENTION_MS: -1
       KAFKA_REST_HOST_NAME: rest-proxy
       KAFKA_REST_BOOTSTRAP_SERVERS: 'db:29092'
       KAFKA_REST_LISTENERS: "http://0.0.0.0:8082"
