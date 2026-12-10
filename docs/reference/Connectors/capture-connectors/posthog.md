@@ -34,7 +34,7 @@ The connector automatically discovers and captures data from all projects within
 
 ### Notes on specific resources
 
-- **Persons** documents include `distinct_ids`, the sorted list of distinct ids that belong to each person. When PostHog merges an id into a person, the merge does not change the person's `last_seen_at`. The new id arrives on the next poll if the person was seen in the last hour or two, and otherwise the next time `last_seen_at` changes.
+- **Persons** documents include `distinct_ids`, the sorted list of distinct ids that belong to each person. When PostHog merges an id into a person (`$identify`, `$create_alias` or `$merge_dangerously`), the merge does not change the person's `last_seen_at`, so the connector also reads the persons named on merge events and the new id arrives on the next poll. A merge event with a timestamp more than about an hour in the past is not seen this way. Other changes to an existing person, such as new properties, are captured only when its `last_seen_at` changes.
 - **Projects** documents include each project's full settings. The two credentials PostHog returns with them, `heatmaps_screenshot_secret` and `live_events_token`, are left out.
 - **Insights** documents include the results PostHog last computed and cached for each insight. The connector never asks PostHog to compute results, so `result` is null when PostHog has no cached results.
 

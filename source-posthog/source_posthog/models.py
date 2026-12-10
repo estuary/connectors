@@ -403,6 +403,14 @@ class Person(HogQLEntity[str]):
     cursor_columns: ClassVar[list[str]] = ["last_seen_at", "created_at"]
     tiebreak_column: ClassVar[str] = "id"
     joined_columns: ClassVar[list[str]] = ["distinct_ids"]
+    # The events through which PostHog merges distinct ids into a person
+    # (https://posthog.com/docs/product-analytics/identify). A merge does not
+    # change the person's `last_seen_at`.
+    merge_events: ClassVar[tuple[str, ...]] = (
+        "$identify",
+        "$create_alias",
+        "$merge_dangerously",
+    )
 
     created_at: AwareDatetime
     last_seen_at: AwareDatetime | None

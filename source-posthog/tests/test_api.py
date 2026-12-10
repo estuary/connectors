@@ -54,6 +54,8 @@ class FakePostHog:
         self.rows = rows
         # person id -> its distinct ids, in the order PostHog stored them.
         self.distinct_ids = distinct_ids or {}
+        # person id -> (event name, timestamp) of events naming that person.
+        self.person_events: dict[str, list[tuple[str, datetime]]] = {}
         self.queries: list[str] = []
 
     def _cursor(self, row: dict[str, Any]) -> datetime:
@@ -68,6 +70,9 @@ class FakePostHog:
         self.queries.append(query)
         if query == f"SELECT * FROM {self.table} LIMIT 0":
             return {"columns": self.columns, "results": []}
+
+        if "SELECT DISTINCT distinct_id FROM events" in query:
+            return self._answer_merged_persons(query)
 
         # The page's own clause is the last WHERE; Persons repeats it earlier
         # inside the join that groups distinct ids.
@@ -109,6 +114,43 @@ class FakePostHog:
         if "ids.distinct_ids" in query:
             for row, r in zip(results, selected[:limit]):
                 row.append(self._joined_ids(query, r["id"]))
+        return {"columns": self.columns, "results": results}
+
+    def _answer_merged_persons(self, query: str) -> dict[str, Any]:
+        """Answer the Persons query that selects persons by their events.
+
+        Reads the event names, the [start, end) timestamp bounds, the id
+        position and the LIMIT back out of the query.
+        """
+        assert self.table == "persons"
+        outer = query.rsplit("AS ids ON ids.person_id = persons.id ", 1)[1]
+        m = re.fullmatch(
+            r"WHERE id IN \(SELECT person_id FROM person_distinct_ids "
+            + r"WHERE distinct_id IN \(SELECT DISTINCT distinct_id FROM events "
+            + rf"WHERE timestamp >= {_TS} AND timestamp < {_TS} "
+            + r"AND event IN \(([^)]*)\)\)\) "
+            + r"(?:AND toString\(id\) > '([^']*)' )?"
+            + r"ORDER BY toString\(id\) ASC LIMIT (\d+)",
+            outer,
+        )
+        assert m, f"unexpected merged-persons clause: {outer}"
+        start, end = _ts(m.group(1)), _ts(m.group(2))
+        names = set(re.findall(r"'([^']*)'", m.group(3)))
+        after_id, limit = m.group(4), int(m.group(5))
+
+        def named(row: dict[str, Any]) -> bool:
+            return any(
+                name in names and start <= ts < end
+                for name, ts in self.person_events.get(row["id"], [])
+            )
+
+        selected = sorted(
+            (r for r in self.rows if named(r) and (after_id is None or r["id"] > after_id)),
+            key=lambda r: r["id"],
+        )[:limit]
+        results = [[r[c] for c in self.columns] for r in selected]
+        for row, r in zip(results, selected):
+            row.append(self._joined_ids(query, r["id"]))
         return {"columns": self.columns, "results": results}
 
     def _joined_ids(self, query: str, person_id: str) -> list[str]:
@@ -328,6 +370,76 @@ def test_persons_written_late_for_the_previous_hour_are_captured():
     fake.rows.append(_person(0, hour - timedelta(hours=1), hour - timedelta(hours=1)))
     ids, _ = _poll_persons(fake, cursor)
     assert ids == [fake.rows[0]["id"]]
+
+
+def test_an_id_merged_into_an_older_person_arrives_on_the_next_poll():
+    # A merge adds a distinct id without moving `last_seen_at`, so the person
+    # is outside the `last_seen_at` window and only its merge event finds it.
+    hour = _this_hour()
+    old = hour - timedelta(days=2)
+    person = _person(0, old, old)
+    fake: Any = FakePostHog(
+        "persons",
+        ["id", "created_at", "last_seen_at"],
+        [person],
+        {person["id"]: ["anon-0", "user-0"]},
+    )
+    cursor = datetime.now(tz=UTC) - timedelta(seconds=1)
+
+    ids, cursor = _poll_persons(fake, cursor)
+    assert ids == []
+
+    fake.distinct_ids[person["id"]].append("merged-0")
+    fake.person_events[person["id"]] = [("$identify", datetime.now(tz=UTC))]
+    items = _run(api.fetch_persons(fake, _config(T0), PROJECT_ID, LOG, cursor))
+    persons = [i for i in items if isinstance(i, Person)]
+    assert [p.id for p in persons] == [person["id"]]
+    assert persons[0].model_dump()["distinct_ids"] == ["anon-0", "merged-0", "user-0"]
+    assert isinstance(items[-1], datetime)
+
+
+def test_only_merge_events_bring_in_an_older_person():
+    hour = _this_hour()
+    old = hour - timedelta(days=2)
+    persons = [_person(i, old, old) for i in range(4)]
+    fake: Any = FakePostHog("persons", ["id", "created_at", "last_seen_at"], persons)
+    now = datetime.now(tz=UTC)
+    fake.person_events = {
+        persons[0]["id"]: [("$pageview", now)],
+        persons[1]["id"]: [("$identify", now)],
+        persons[2]["id"]: [("$create_alias", now)],
+        persons[3]["id"]: [("$merge_dangerously", now)],
+    }
+
+    ids, _ = _poll_persons(fake, now - timedelta(minutes=5))
+    assert sorted(ids) == sorted(p["id"] for p in persons[1:])
+
+
+def test_merged_persons_page_by_id():
+    # Seven merged persons, three to a page, so the id position carries over.
+    hour = _this_hour()
+    old = hour - timedelta(days=2)
+    persons = [_person(i, old, old) for i in range(7)]
+    fake: Any = FakePostHog("persons", ["id", "created_at", "last_seen_at"], persons)
+    now = datetime.now(tz=UTC)
+    fake.person_events = {p["id"]: [("$identify", now)] for p in persons}
+
+    ids, _ = _poll_persons(fake, now - timedelta(minutes=5))
+    assert ids == sorted(p["id"] for p in persons)
+    merged_queries = [q for q in fake.queries if "DISTINCT distinct_id FROM events" in q]
+    assert len(merged_queries) == 3
+
+
+def test_a_merge_event_outside_the_window_is_not_read():
+    hour = _this_hour()
+    old = hour - timedelta(days=2)
+    person = _person(0, old, old)
+    fake: Any = FakePostHog("persons", ["id", "created_at", "last_seen_at"], [person])
+    # Before the window, which opens an hour before the cursor's hour.
+    fake.person_events = {person["id"]: [("$identify", hour - timedelta(hours=3))]}
+
+    ids, _ = _poll_persons(fake, datetime.now(tz=UTC) - timedelta(minutes=5))
+    assert ids == []
 
 
 def test_the_persons_cursor_is_the_time_of_the_poll():
