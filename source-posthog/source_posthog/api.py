@@ -966,12 +966,14 @@ async def _fetch_merged_persons(
     log: Logger,
 ) -> AsyncGenerator[Person]:
     """Yield, once each, the persons named on merge events timestamped in [start, end)."""
-    person_ids = [
-        person_id
-        async for person_id in _merged_person_ids(
-            start, end, base_url, project_id, http, log
-        )
-    ]
+    person_ids = sorted(
+        {
+            person_id
+            async for person_id in _merged_person_ids(
+                start, end, base_url, project_id, http, log
+            )
+        }
+    )
     if not person_ids:
         return
 
@@ -1000,12 +1002,34 @@ async def _merged_person_ids(
 ) -> AsyncGenerator[str]:
     """Yield the ids of the persons named on merge events in [start, end).
 
-    An event's `person_id` is the person its ids were merged into.
+    An event's `person_id` is the person its ids were merged into. A person
+    named in more than one day of the window comes once per day.
     """
+    # One day per query, like the Events backfill, so a long window after a
+    # pause still fits PostHog's 10 second query limit.
+    day_start = start
+    while day_start < end:
+        day_end = min(day_start + EVENTS_BACKFILL_WINDOW, end)
+        async for person_id in _merged_person_ids_in_day(
+            day_start, day_end, base_url, project_id, http, log
+        ):
+            yield person_id
+        day_start = day_end
+
+
+async def _merged_person_ids_in_day(
+    start: datetime,
+    end: datetime,
+    base_url: str,
+    project_id: int,
+    http: HTTPSession,
+    log: Logger,
+) -> AsyncGenerator[str]:
     merge_events = ", ".join(_hogql_string(e) for e in Person.merge_events)
     after_id: str | None = None
 
     while True:
+        page_start = after_id
         log.debug(
             "Querying HogQL",
             {
@@ -1043,6 +1067,13 @@ async def _merged_person_ids(
 
         if batch_count < HOGQL_PAGE_SIZE:
             break
+
+        # A full page that does not move the position would repeat forever.
+        if after_id == page_start:
+            raise RuntimeError(
+                f"HogQL paging on merge events did not advance past {after_id} "
+                + f"in project {project_id}"
+            )
 
 
 async def fetch_persons(

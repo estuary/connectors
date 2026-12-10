@@ -465,6 +465,51 @@ def test_the_merge_window_is_inclusive_at_start_and_exclusive_at_the_poll():
     assert ids == [persons[0]["id"]]
 
 
+def test_a_long_merge_window_is_read_one_day_per_query():
+    # After a three-day pause, the window spans four days. A person named on
+    # two of them is emitted once.
+    old = _this_hour() - timedelta(days=10)
+    persons = [_person(i, old, old) for i in range(2)]
+    fake: Any = FakePostHog("persons", ["id", "created_at", "last_seen_at"], persons)
+    cursor = datetime.now(tz=UTC) - timedelta(days=3)
+    fake.person_events = {
+        persons[0]["id"]: [
+            ("$identify", cursor),
+            ("$identify", cursor + timedelta(days=2)),
+        ],
+        persons[1]["id"]: [("$create_alias", datetime.now(tz=UTC) - timedelta(minutes=1))],
+    }
+
+    ids, _ = _poll_persons(fake, cursor)
+    assert sorted(ids) == sorted(p["id"] for p in persons)
+    for query in fake.queries:
+        if m := re.search(rf"timestamp >= {_TS} AND timestamp < {_TS}", query):
+            assert _ts(m.group(2)) - _ts(m.group(1)) <= api.EVENTS_BACKFILL_WINDOW
+    assert len([q for q in fake.queries if "AS id FROM events" in q]) == 4
+
+
+class StuckMergeIdsPostHog(FakePostHog):
+    """Ignores the id position in the merge-event query, as a broken server might."""
+
+    def _answer_merged_person_ids(self, query: str) -> dict[str, Any]:
+        query = re.sub(r"AND toString\(person_id\) > '[^']*' ", "", query)
+        return super()._answer_merged_person_ids(query)
+
+
+def test_a_merge_event_page_that_does_not_advance_raises(monkeypatch):
+    monkeypatch.setattr(api, "HOGQL_PAGE_SIZE", 1)
+    old = _this_hour() - timedelta(days=2)
+    persons = [_person(i, old, old) for i in range(2)]
+    fake: Any = StuckMergeIdsPostHog(
+        "persons", ["id", "created_at", "last_seen_at"], persons
+    )
+    now = datetime.now(tz=UTC)
+    fake.person_events = {p["id"]: [("$identify", now)] for p in persons}
+
+    with pytest.raises(RuntimeError, match="did not advance"):
+        _poll_persons(fake, now - timedelta(minutes=5))
+
+
 def test_a_merge_event_outside_the_window_is_not_read():
     hour = _this_hour()
     old = hour - timedelta(days=2)
