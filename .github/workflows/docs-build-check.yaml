@@ -82,7 +82,7 @@ jobs:
 
       - name: Check out this PR
         if: steps.gate.outputs.build == 'true'
-        uses: actions/checkout@v4.4.0
+        uses: actions/checkout@v7.0.1
         with:
           path: connectors
 
@@ -98,7 +98,7 @@ jobs:
 
       - name: Check out estuary/docs at main
         if: steps.gate.outputs.build == 'true'
-        uses: actions/checkout@v4.4.0
+        uses: actions/checkout@v7.0.1
         with:
           repository: estuary/docs
           ref: main
