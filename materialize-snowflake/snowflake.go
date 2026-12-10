@@ -25,7 +25,6 @@ import (
 	log "github.com/sirupsen/logrus"
 	sf "github.com/snowflakedb/gosnowflake/v2"
 	"golang.org/x/sync/errgroup"
-	"golang.org/x/sync/semaphore"
 )
 
 type tableConfig struct {
@@ -272,7 +271,6 @@ type transactor struct {
 	}
 	templates templates
 	bindings  []*binding
-	uploads   *semaphore.Weighted
 	be        *m.BindingEvents
 	state     connectorState
 	// stateKeys are the state keys of the bindings of the task's spec.
@@ -375,7 +373,6 @@ func newTransactor(
 		version:             open.Version,
 		be:                  be,
 		rangeKey:            stateRangeKey(open.Range.KeyBegin, open.Range.KeyEnd),
-		uploads:             newUploadLimiter(),
 
 		inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
 	}
@@ -576,9 +573,9 @@ func (d *transactor) addBinding(ctx context.Context, target sql.Table, is *boile
 		}
 	}
 
-	b.load.stage = newStagedFile(os.TempDir(), d.uploads)
-	b.store.mergeStage = newStagedFile(os.TempDir(), d.uploads)
-	b.store.copyStage = newStagedFile(os.TempDir(), d.uploads)
+	b.load.stage = newStagedFile(os.TempDir())
+	b.store.mergeStage = newStagedFile(os.TempDir())
+	b.store.copyStage = newStagedFile(os.TempDir())
 
 	if b.target.DeltaUpdates && d.cfg.Credentials.AuthType == snowflake_auth.JWT {
 		var keyBegin = fmt.Sprintf("%08x", d._range.KeyBegin)

@@ -50,7 +50,7 @@ func TestStateSplitsExistingAndNewRows(t *testing.T) {
 	})
 
 	t.Run("only new rows", func(t *testing.T) {
-		var d = newTransactor(newStagedFile("", nil), staged("copied"))
+		var d = newTransactor(newStagedFile(""), staged("copied"))
 		stateJSON, err := d.buildState(t.Context(), nil, 3)
 		require.NoError(t, err)
 
@@ -62,7 +62,7 @@ func TestStateSplitsExistingAndNewRows(t *testing.T) {
 	})
 
 	t.Run("only existing rows", func(t *testing.T) {
-		var d = newTransactor(staged("merged"), newStagedFile("", nil))
+		var d = newTransactor(staged("merged"), newStagedFile(""))
 		_, err := d.buildState(t.Context(), nil, 3)
 		require.NoError(t, err)
 
