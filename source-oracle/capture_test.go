@@ -762,6 +762,34 @@ func TestPrimaryKeyUpdateFromNull(t *testing.T) {
 	cupaloy.SnapshotT(t, cs.Summary())
 }
 
+// TestPrimaryKeyUpdateOfKeylessBinding verifies that key-changing updates are
+// captured as delete/insert pairs when a table without a primary key is
+// backfilled in `Without Primary Key` mode into a collection with its own key.
+func TestPrimaryKeyUpdateOfKeylessBinding(t *testing.T) {
+	var tb, ctx = oracleTestBackend(t), context.Background()
+	var uniqueID = "82046113"
+	var tableName = tb.CreateTable(ctx, t, uniqueID, "(id INTEGER, data VARCHAR(32))")
+
+	var cs = tb.CaptureSpec(ctx, t, regexp.MustCompile(uniqueID))
+	cs.Validator = &st.OrderedCaptureValidator{}
+	sqlcapture.TestShutdownAfterCaughtUp = true
+	t.Cleanup(func() { sqlcapture.TestShutdownAfterCaughtUp = false })
+
+	// Discovery suggests `Without Primary Key` mode, which the binding keeps.
+	cs.Bindings[0].Collection.Key = []string{"/ID"}
+
+	// Initial backfill
+	tb.Insert(ctx, t, tableName, [][]any{{0, "zero"}, {1, "one"}, {2, "two"}})
+	cs.Capture(ctx, t, nil)
+
+	// Key updates
+	tb.Update(ctx, t, tableName, "id", 1, "id", 6)
+	tb.Update(ctx, t, tableName, "id", 2, "id", 7)
+	cs.Capture(ctx, t, nil)
+
+	cupaloy.SnapshotT(t, cs.Summary())
+}
+
 // TestLogArchivedOnlyToAnotherDestination verifies that the connector can read a
 // redo log whose only archived copy is in destination 2 after Oracle has reused
 // the log's online file.

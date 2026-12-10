@@ -1,5 +1,10 @@
 # source-sqlserver-ct
 
+## 2026-12-10
+
+### Fixed
+- Bindings in `Without Primary Key` mode work when their collection key is the table's primary key.
+
 ## 2026-11-30
 
 ### Added
