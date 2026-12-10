@@ -667,7 +667,7 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 
 	// Temporary tables are scoped to a session, so each binding loads on a
 	// connection of its own.
-	return m.EvaluateLoads(it, d.be, maxConcurrentLoads, loads, loaded, func(ctx context.Context, load bindingLoad, loaded func(int, json.RawMessage) error) error {
+	return m.EvaluateLoadsConcurrently(it, d.be, maxConcurrentLoads, loads, loaded, func(ctx context.Context, load bindingLoad, loaded func(int, json.RawMessage) error) error {
 		return d.loadBinding(ctx, profile, load, loaded)
 	})
 }

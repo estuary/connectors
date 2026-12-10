@@ -699,10 +699,10 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	// Each binding's join of its target table and (now staged) load keys runs
 	// as its own query, on a connection of its own.
 	//
-	// NB: The queries don't use the context of EvaluateLoads, since the Go
-	// Snowflake driver retains contexts internally and that one is cancelled
-	// once the loads return.
-	return m.EvaluateLoads(it, d.be, MaxConcurrentQueries, loads, loaded, func(_ context.Context, load bindingLoad, loaded func(int, json.RawMessage) error) error {
+	// NB: The queries don't use the context of EvaluateLoadsConcurrently, since
+	// the Go Snowflake driver retains contexts internally and that one is
+	// cancelled once the loads return.
+	return m.EvaluateLoadsConcurrently(it, d.be, MaxConcurrentQueries, loads, loaded, func(_ context.Context, load bindingLoad, loaded func(int, json.RawMessage) error) error {
 		return d.loadBinding(ctx, profile, load, loaded)
 	})
 }

@@ -61,7 +61,7 @@ func TestEvaluateLoads(t *testing.T) {
 		var atLimit = make(chan struct{})
 		var reachedLimit = sync.OnceFunc(func() { close(atLimit) })
 
-		var err = EvaluateLoads(it, be, limit, loads, func(binding int, got json.RawMessage) error {
+		var err = EvaluateLoadsConcurrently(it, be, limit, loads, func(binding int, got json.RawMessage) error {
 			defer sending.Add(-1)
 			if sending.Add(1) != 1 {
 				return errors.New("loaded was called concurrently")
@@ -102,7 +102,7 @@ func TestEvaluateLoads(t *testing.T) {
 		var be, signals = evaluationEvents(t)
 		var errLoaded = errors.New("loaded failed")
 
-		var err = EvaluateLoads(it, be, 2, []int{0, 1, 2}, func(int, json.RawMessage) error {
+		var err = EvaluateLoadsConcurrently(it, be, 2, []int{0, 1, 2}, func(int, json.RawMessage) error {
 			return errLoaded
 		}, func(ctx context.Context, binding int, loaded func(int, json.RawMessage) error) error {
 			for {
@@ -122,7 +122,7 @@ func TestEvaluateLoads(t *testing.T) {
 		var otherRunning = make(chan struct{})
 
 		// Loads 2 and 3 wait for one of the two slots when load 0 fails.
-		var err = EvaluateLoads(it, be, 2, []int{0, 1, 2, 3}, discard, func(ctx context.Context, binding int, _ func(int, json.RawMessage) error) error {
+		var err = EvaluateLoadsConcurrently(it, be, 2, []int{0, 1, 2, 3}, discard, func(ctx context.Context, binding int, _ func(int, json.RawMessage) error) error {
 			ran.Add(1)
 			switch binding {
 			case 0:
@@ -149,7 +149,7 @@ func TestEvaluateLoads(t *testing.T) {
 			return nil
 		}
 
-		var err = EvaluateLoads(it, be, 2, []int{0, 1}, discard, func(ctx context.Context, binding int, loaded func(int, json.RawMessage) error) error {
+		var err = EvaluateLoadsConcurrently(it, be, 2, []int{0, 1}, discard, func(ctx context.Context, binding int, loaded func(int, json.RawMessage) error) error {
 			if binding == 0 {
 				defer close(firstPassed)
 				if err := loaded(binding, doc); err != nil {
@@ -173,7 +173,7 @@ func TestEvaluateLoads(t *testing.T) {
 
 	t.Run("load without documents", func(t *testing.T) {
 		var be, signals = evaluationEvents(t)
-		var err = EvaluateLoads(it, be, 2, []int{0, 1}, discard, func(ctx context.Context, binding int, loaded func(int, json.RawMessage) error) error {
+		var err = EvaluateLoadsConcurrently(it, be, 2, []int{0, 1}, discard, func(ctx context.Context, binding int, loaded func(int, json.RawMessage) error) error {
 			if binding == 0 {
 				return nil
 			}
@@ -191,7 +191,7 @@ func TestEvaluateLoads(t *testing.T) {
 			var ran atomic.Int32
 			var done = make(chan error, 1)
 			go func() {
-				done <- EvaluateLoads(it, be, 2, []int{0, 1}, discard, func(ctx context.Context, binding int, loaded func(int, json.RawMessage) error) error {
+				done <- EvaluateLoadsConcurrently(it, be, 2, []int{0, 1}, discard, func(ctx context.Context, binding int, loaded func(int, json.RawMessage) error) error {
 					ran.Add(1)
 					return loaded(binding, doc)
 				})
@@ -210,7 +210,7 @@ func TestEvaluateLoads(t *testing.T) {
 
 	t.Run("no loads", func(t *testing.T) {
 		var be, signals = evaluationEvents(t)
-		var err = EvaluateLoads(it, be, 2, nil, discard, func(context.Context, int, func(int, json.RawMessage) error) error {
+		var err = EvaluateLoadsConcurrently(it, be, 2, nil, discard, func(context.Context, int, func(int, json.RawMessage) error) error {
 			return errors.New("ran a load")
 		})
 		require.NoError(t, err)
