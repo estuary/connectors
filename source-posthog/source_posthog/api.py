@@ -35,6 +35,11 @@ from .models import (
 P = ParamSpec("P")
 
 HOGQL_PAGE_SIZE = 50_000
+
+# Persons read per query when reading persons named on merge events. Each id
+# is written into the query, so this bounds the query's length.
+MERGED_PERSONS_CHUNK = 1_000
+
 BACKFILL_TIMEOUT_PERIOD = timedelta(minutes=5)
 
 # PostHog stops each query after 10 seconds
@@ -960,44 +965,81 @@ async def _fetch_merged_persons(
     http: HTTPSession,
     log: Logger,
 ) -> AsyncGenerator[Person]:
-    """Yield each person named on a merge event timestamped in [start, end).
+    """Yield, once each, the persons named on merge events timestamped in [start, end)."""
+    person_ids = [
+        person_id
+        async for person_id in _merged_person_ids(
+            start, end, base_url, project_id, http, log
+        )
+    ]
+    if not person_ids:
+        return
 
-    Each person comes once, with its distinct ids as they are now, and is the
-    person the event's distinct id belongs to after the merge.
-    """
     column_names = await _cached_hogql_columns(
         Person, base_url, project_id, http, log
     )
-    merge_events = ", ".join(_hogql_string(e) for e in Person.merge_events)
-    # By distinct id, not the events' own `person_id`: HogQL can resolve that
-    # only once per query, and the distinct-ids join repeats this clause. Each
-    # id maps to the person it belongs to now, after the merge.
-    merged = (
-        "id IN (SELECT person_id FROM person_distinct_ids "
-        + "WHERE distinct_id IN (SELECT DISTINCT distinct_id FROM events "
-        + f"WHERE timestamp >= {_hogql_datetime(start)} "
-        + f"AND timestamp < {_hogql_datetime(end)} "
-        + f"AND event IN ({merge_events}))) "
-    )
-    after_id: str | None = None
-
-    while True:
-        after = (
-            f"AND toString(id) > {_hogql_string(after_id)} "
-            if after_id is not None
-            else ""
-        )
+    for i in range(0, len(person_ids), MERGED_PERSONS_CHUNK):
+        chunk = person_ids[i : i + MERGED_PERSONS_CHUNK]
         page_clause = (
-            f"WHERE {merged}{after}"
-            + f"ORDER BY toString(id) ASC LIMIT {HOGQL_PAGE_SIZE}"
+            f"WHERE id IN ({', '.join(_hogql_string(c) for c in chunk)}) "
+            + f"ORDER BY toString(id) ASC LIMIT {len(chunk)}"
         )
-        batch_count = 0
         async for person in _query_hogql_page(
             Person, column_names, page_clause, base_url, project_id, http, log
         ):
-            batch_count += 1
-            after_id = person.id
             yield person
+
+
+async def _merged_person_ids(
+    start: datetime,
+    end: datetime,
+    base_url: str,
+    project_id: int,
+    http: HTTPSession,
+    log: Logger,
+) -> AsyncGenerator[str]:
+    """Yield the ids of the persons named on merge events in [start, end).
+
+    An event's `person_id` is the person its ids were merged into.
+    """
+    merge_events = ", ".join(_hogql_string(e) for e in Person.merge_events)
+    after_id: str | None = None
+
+    while True:
+        log.debug(
+            "Querying HogQL",
+            {
+                "table": "events",
+                "project_id": project_id,
+                "start": start,
+                "after_id": after_id,
+                "end": end,
+            },
+        )
+        after = (
+            f"AND toString(person_id) > {_hogql_string(after_id)} "
+            if after_id is not None
+            else ""
+        )
+        query = (
+            "SELECT DISTINCT toString(person_id) AS id FROM events "
+            + f"WHERE timestamp >= {_hogql_datetime(start)} "
+            + f"AND timestamp < {_hogql_datetime(end)} "
+            + f"AND event IN ({merge_events}) "
+            + after
+            + f"ORDER BY id ASC LIMIT {HOGQL_PAGE_SIZE}"
+        )
+        _, body = await http.request_stream(
+            log,
+            Person.get_api_endpoint_url(base_url, project_id),
+            method="POST",
+            json={"query": {"kind": "HogQLQuery", "query": query}},
+        )
+        batch_count = 0
+        async for row in IncrementalJsonProcessor(body(), "results.item", HogQLRow):
+            batch_count += 1
+            after_id = str(row.root[0])
+            yield after_id
 
         if batch_count < HOGQL_PAGE_SIZE:
             break

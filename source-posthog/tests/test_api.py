@@ -71,8 +71,10 @@ class FakePostHog:
         if query == f"SELECT * FROM {self.table} LIMIT 0":
             return {"columns": self.columns, "results": []}
 
-        if "SELECT DISTINCT distinct_id FROM events" in query:
-            return self._answer_merged_persons(query)
+        if query.startswith("SELECT DISTINCT toString(person_id) AS id FROM events "):
+            return self._answer_merged_person_ids(query)
+        if re.search(r"persons\.id WHERE id IN \('", query):
+            return self._answer_persons_by_id(query)
 
         # The page's own clause is the last WHERE; Persons repeats it earlier
         # inside the join that groups distinct ids.
@@ -116,38 +118,43 @@ class FakePostHog:
                 row.append(self._joined_ids(query, r["id"]))
         return {"columns": self.columns, "results": results}
 
-    def _answer_merged_persons(self, query: str) -> dict[str, Any]:
-        """Answer the Persons query that selects persons by their events.
+    def _answer_merged_person_ids(self, query: str) -> dict[str, Any]:
+        """Answer the query listing persons named on merge events.
 
-        Reads the event names, the [start, end) timestamp bounds, the id
+        Reads the [start, end) timestamp bounds, the event names, the id
         position and the LIMIT back out of the query.
         """
-        assert self.table == "persons"
-        outer = query.rsplit("AS ids ON ids.person_id = persons.id ", 1)[1]
         m = re.fullmatch(
-            r"WHERE id IN \(SELECT person_id FROM person_distinct_ids "
-            + r"WHERE distinct_id IN \(SELECT DISTINCT distinct_id FROM events "
+            r"SELECT DISTINCT toString\(person_id\) AS id FROM events "
             + rf"WHERE timestamp >= {_TS} AND timestamp < {_TS} "
-            + r"AND event IN \(([^)]*)\)\)\) "
-            + r"(?:AND toString\(id\) > '([^']*)' )?"
-            + r"ORDER BY toString\(id\) ASC LIMIT (\d+)",
-            outer,
+            + r"AND event IN \(([^)]*)\) "
+            + r"(?:AND toString\(person_id\) > '([^']*)' )?"
+            + r"ORDER BY id ASC LIMIT (\d+)",
+            query,
         )
-        assert m, f"unexpected merged-persons clause: {outer}"
+        assert m, f"unexpected merged-person-ids query: {query}"
         start, end = _ts(m.group(1)), _ts(m.group(2))
         names = set(re.findall(r"'([^']*)'", m.group(3)))
         after_id, limit = m.group(4), int(m.group(5))
+        ids = sorted(
+            person_id
+            for person_id, events in self.person_events.items()
+            if any(n in names and start <= ts < end for n, ts in events)
+            and (after_id is None or person_id > after_id)
+        )
+        return {"columns": ["id"], "results": [[i] for i in ids[:limit]]}
 
-        def named(row: dict[str, Any]) -> bool:
-            return any(
-                name in names and start <= ts < end
-                for name, ts in self.person_events.get(row["id"], [])
-            )
-
-        selected = sorted(
-            (r for r in self.rows if named(r) and (after_id is None or r["id"] > after_id)),
-            key=lambda r: r["id"],
-        )[:limit]
+    def _answer_persons_by_id(self, query: str) -> dict[str, Any]:
+        """Answer a Persons page that lists the person ids it wants."""
+        outer = query.rsplit("AS ids ON ids.person_id = persons.id ", 1)[1]
+        m = re.fullmatch(
+            r"WHERE id IN \(([^)]*)\) ORDER BY toString\(id\) ASC LIMIT (\d+)",
+            outer,
+        )
+        assert m, f"unexpected persons-by-id clause: {outer}"
+        wanted = set(re.findall(r"'([^']*)'", m.group(1)))
+        assert int(m.group(2)) == len(wanted)
+        selected = sorted((r for r in self.rows if r["id"] in wanted), key=lambda r: r["id"])
         results = [[r[c] for c in self.columns] for r in selected]
         for row, r in zip(results, selected):
             row.append(self._joined_ids(query, r["id"]))
@@ -415,8 +422,10 @@ def test_only_merge_events_bring_in_an_older_person():
     assert sorted(ids) == sorted(p["id"] for p in persons[1:])
 
 
-def test_merged_persons_page_by_id():
-    # Seven merged persons, three to a page, so the id position carries over.
+def test_merged_persons_are_listed_by_page_and_read_by_chunk(monkeypatch):
+    # Seven merged persons: ids are listed three to a page, then persons are
+    # read two to a query, so both positions carry over.
+    monkeypatch.setattr(api, "MERGED_PERSONS_CHUNK", 2)
     hour = _this_hour()
     old = hour - timedelta(days=2)
     persons = [_person(i, old, old) for i in range(7)]
@@ -426,8 +435,34 @@ def test_merged_persons_page_by_id():
 
     ids, _ = _poll_persons(fake, now - timedelta(minutes=5))
     assert ids == sorted(p["id"] for p in persons)
-    merged_queries = [q for q in fake.queries if "DISTINCT distinct_id FROM events" in q]
-    assert len(merged_queries) == 3
+    id_queries = [q for q in fake.queries if q.startswith("SELECT DISTINCT toString(person_id)")]
+    chunk_queries = [q for q in fake.queries if "persons.id WHERE id IN (" in q]
+    assert len(id_queries) == 3
+    assert len(chunk_queries) == 4
+
+
+def test_no_merges_costs_one_query():
+    fake: Any = FakePostHog("persons", ["id", "created_at", "last_seen_at"], [])
+    _poll_persons(fake, datetime.now(tz=UTC) - timedelta(minutes=5))
+    assert not [q for q in fake.queries if "persons.id WHERE id IN (" in q]
+
+
+def test_the_merge_window_is_inclusive_at_start_and_exclusive_at_the_poll():
+    # The window opens an hour before the cursor's hour, like the
+    # `last_seen_at` pass, and ends at the time of the poll.
+    old = _this_hour() - timedelta(days=2)
+    persons = [_person(i, old, old) for i in range(3)]
+    fake: Any = FakePostHog("persons", ["id", "created_at", "last_seen_at"], persons)
+    cursor = datetime.now(tz=UTC) - timedelta(minutes=5)
+    start = cursor.replace(minute=0, second=0, microsecond=0) - api.PERSONS_REREAD
+    fake.person_events = {
+        persons[0]["id"]: [("$identify", start)],
+        persons[1]["id"]: [("$identify", start - timedelta(microseconds=1))],
+        persons[2]["id"]: [("$identify", datetime.now(tz=UTC) + timedelta(minutes=1))],
+    }
+
+    ids, _ = _poll_persons(fake, cursor)
+    assert ids == [persons[0]["id"]]
 
 
 def test_a_merge_event_outside_the_window_is_not_read():

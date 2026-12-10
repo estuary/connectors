@@ -4,7 +4,7 @@
 
 ### Added
 
-- `Persons` documents include `distinct_ids`, the sorted list of distinct ids that belong to each person. Merges do not change `last_seen_at`, so each poll also reads the persons named on merge events (`$identify`, `$create_alias`, `$merge_dangerously`), and a merged id arrives on the next poll.
+- `Persons` documents include `distinct_ids`, the sorted list of distinct ids that belong to each person. Merges do not change `last_seen_at`, so each poll also reads the persons named on merge events (`$identify`, `$create_alias`, `$merge_dangerously`), and a merged id arrives on the next poll. A merge event timestamped more than an hour or two in the past, such as one sent late by an offline device, is not seen this way.
 - New `Insights` binding: saved insights from every project, with the results PostHog last computed for each. The connector never asks PostHog to compute results, so `result` is null when PostHog has no cached results for an insight. Each run re-reads every insight, because PostHog changes an insight's results without changing `last_modified_at`. Needs the `insight:read` scope.
 - New `EventPropertyDefinitions`, `PersonPropertyDefinitions` and `SessionPropertyDefinitions` bindings: the properties PostHog has seen in every project, with each one's data type, and its description where PostHog returns one. Each run re-reads the full lists. The event and person bindings need the `property_definition:read` scope; the session binding needs `query:read`.
 
