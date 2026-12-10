@@ -9,9 +9,9 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// EvaluateLoads waits for the prior transaction to be acknowledged, so that
-// loads read what it committed, and then runs load for each of loads, at most
-// limit at a time. The first error cancels the rest.
+// EvaluateLoadsConcurrently waits for the prior transaction to be
+// acknowledged, so that loads read what it committed, and then runs load for
+// each of loads, at most limit at a time. The first error cancels the rest.
 //
 // The loaded it hands to load is safe for concurrent use: one goroutine passes
 // the documents on to the transactor's loaded, and a call returns once that
@@ -20,7 +20,7 @@ import (
 //
 // It reports the evaluation of loads as started, and as finished once every
 // load has passed its first document or has returned.
-func EvaluateLoads[T any](
+func EvaluateLoadsConcurrently[T any](
 	it *LoadIterator,
 	be *BindingEvents,
 	limit int,

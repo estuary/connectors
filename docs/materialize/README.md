@@ -293,9 +293,9 @@ If the document key does not exist in the destination, then the connector does
 not send any response for that key.
 
 A connector that looks up each binding with a query of its own runs the queries
-through `m.EvaluateLoads` (`go/materialize/evaluate_loads.go`). It waits for the
-prior transaction to be acknowledged, runs a bounded number of bindings at
-once, and sends their documents to the runtime from one goroutine.
+through `m.EvaluateLoadsConcurrently` (`go/materialize/evaluate_loads.go`). It
+waits for the prior transaction to be acknowledged, runs a bounded number of
+bindings at once, and sends their documents to the runtime from one goroutine.
 
 ## Request.Flush
 

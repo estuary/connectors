@@ -447,7 +447,7 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 
 	// Each binding's join of its target table and (now staged) load keys runs
 	// as its own query, so the warehouse can run them at once.
-	return m.EvaluateLoads(it, d.be, maxConcurrentLoads, loads, loaded, func(ctx context.Context, load bindingLoad, loaded func(int, json.RawMessage) error) error {
+	return m.EvaluateLoadsConcurrently(it, d.be, maxConcurrentLoads, loads, loaded, func(ctx context.Context, load bindingLoad, loaded func(int, json.RawMessage) error) error {
 		return d.loadBinding(ctx, db, profile, load, loaded)
 	})
 }
