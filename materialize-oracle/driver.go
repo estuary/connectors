@@ -10,10 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"text/template"
 	"time"
 	"unicode/utf8"
@@ -366,7 +368,8 @@ type transactor struct {
 	be       *m.BindingEvents
 
 	load struct {
-		conn *stdsql.Conn
+		conns  []*loadConn
+		connOf []int // The connection that each binding loads on.
 	}
 	store struct {
 		conn  *stdsql.Conn
@@ -412,8 +415,14 @@ func prepareNewTransactor(
 
 		var err error
 		t.db = ep.Config.openDB()
-		if t.load.conn, err = t.db.Conn(ctx); err != nil {
-			return nil, fmt.Errorf("load db.Conn: %w", err)
+		var loadConns int
+		loadConns, t.load.connOf = sql.LoadConnections(bindings, maxConcurrentLoads)
+		for range loadConns {
+			conn, err := t.db.Conn(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("load db.Conn: %w", err)
+			}
+			t.load.conns = append(t.load.conns, &loadConn{Conn: conn})
 		}
 		if t.store.conn, err = t.db.Conn(ctx); err != nil {
 			return nil, fmt.Errorf("store db.Conn: %w", err)
@@ -424,7 +433,7 @@ func prepareNewTransactor(
 		// A user without SELECT on SYS.V_$PARAMETER can't read the prefix
 		// (ORA-00942), and it is taken to be the default.
 		t.tempTablePrefix = defaultTempTablePrefix
-		if err := t.load.conn.QueryRowContext(ctx, tempTablePrefixQuery).Scan(&t.tempTablePrefix); err != nil && oracleErrorCode(err) != 942 {
+		if err := t.load.conns[0].QueryRowContext(ctx, tempTablePrefixQuery).Scan(&t.tempTablePrefix); err != nil && oracleErrorCode(err) != 942 {
 			return nil, fmt.Errorf("querying PRIVATE_TEMP_TABLE_PREFIX: %w", err)
 		}
 
@@ -482,7 +491,7 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table, templates
 
 	// Only standard bindings are loaded.
 	if !target.DeltaUpdates {
-		if _, err := t.load.conn.ExecContext(ctx, createLoadTable); oracleErrorCode(err) == 903 {
+		if _, err := t.load.conns[t.load.connOf[target.Binding]].ExecContext(ctx, createLoadTable); oracleErrorCode(err) == 903 {
 			// The name is invalid only if it has the wrong prefix.
 			return cerrors.NewUserError(err, "unable to create the temporary load table: its name must start with the database's PRIVATE_TEMP_TABLE_PREFIX, which isn't the default "+
 				defaultTempTablePrefix+" and which the user can't read. Grant the user SELECT on SYS.V_$PARAMETER")
@@ -571,7 +580,7 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	var batches = make(map[int]*pending)
 	insert := func(binding int, p *pending) error {
 		var b = t.bindings[binding]
-		if _, err := t.load.conn.ExecContext(ctx, b.loadInsertSQL, arrayArgs(p.rows)...); err != nil {
+		if _, err := t.load.conns[t.load.connOf[binding]].ExecContext(ctx, b.loadInsertSQL, arrayArgs(p.rows)...); err != nil {
 			return fmt.Errorf("inserting Load keys of %s: %w", b.target.Identifier, err)
 		}
 		p.rows, p.bytes = p.rows[:0], 0
@@ -606,10 +615,11 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		return nil
 	}
 
-	// The iterator drained only once the prior commit was acknowledged, so
-	// the documents can be loaded now.
-	t.be.StartedEvaluatingLoads()
-	for binding, p := range batches {
+	return m.EvaluateLoadsConcurrently(it, t.be, maxConcurrentLoads, slices.Sorted(maps.Keys(batches)), loaded, func(ctx context.Context, binding int, loaded func(int, json.RawMessage) error) error {
+		var p, conn = batches[binding], t.load.conns[t.load.connOf[binding]]
+		conn.Lock()
+		defer conn.Unlock()
+
 		var b = t.bindings[binding]
 		if len(p.rows) != 0 {
 			if err := insert(binding, p); err != nil {
@@ -617,11 +627,10 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 			}
 		}
 
-		rows, err := t.load.conn.QueryContext(ctx, b.loadSQL)
+		rows, err := conn.QueryContext(ctx, b.loadSQL)
 		if err != nil {
 			return fmt.Errorf("querying Load documents of %s: %w", b.target.Identifier, err)
 		}
-		// Next closes rows when it returns false, before the next query.
 		defer rows.Close()
 
 		for rows.Next() {
@@ -636,12 +645,21 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 			return fmt.Errorf("reading Load documents of %s: %w", b.target.Identifier, err)
 		}
 
-		if _, err := t.load.conn.ExecContext(ctx, b.loadClearSQL); err != nil {
+		if _, err := conn.ExecContext(ctx, b.loadClearSQL); err != nil {
 			return fmt.Errorf("clearing Load keys of %s: %w", b.target.Identifier, err)
 		}
-	}
-	t.be.FinishedEvaluatingLoads()
-	return nil
+		return nil
+	})
+}
+
+// maxConcurrentLoads is how many connections evaluate loads at once.
+const maxConcurrentLoads = 4
+
+// loadConn is a load connection. It runs one query at a time, so the bindings
+// that load on it take turns.
+type loadConn struct {
+	*stdsql.Conn
+	sync.Mutex
 }
 
 // storeBatch accumulates one binding's array-bound statements.
@@ -938,7 +956,9 @@ func arrayArgs(rows [][]any) []any {
 }
 
 func (t *transactor) Destroy() {
-	t.load.conn.Close()
+	for _, conn := range t.load.conns {
+		conn.Close()
+	}
 	t.store.conn.Close()
 	t.db.Close()
 }
