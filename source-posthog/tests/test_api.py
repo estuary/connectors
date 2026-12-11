@@ -11,7 +11,14 @@ import estuary_cdk.emitted_changes_cache as cache
 import pytest
 
 from source_posthog import api
-from source_posthog.models import Event, Person
+from source_posthog.models import (
+    Event,
+    EventPropertyDefinition,
+    Insight,
+    Person,
+    PersonPropertyDefinition,
+    SessionPropertyDefinition,
+)
 
 LOG = logging.getLogger("test")
 BASE_URL = "https://posthog.test/"
@@ -35,10 +42,20 @@ class FakePostHog:
     it does with an answer.
     """
 
-    def __init__(self, table: str, columns: list[str], rows: list[dict[str, Any]]):
+    def __init__(
+        self,
+        table: str,
+        columns: list[str],
+        rows: list[dict[str, Any]],
+        distinct_ids: dict[str, list[str]] | None = None,
+    ):
         self.table = table
         self.columns = columns
         self.rows = rows
+        # person id -> its distinct ids, in the order PostHog stored them.
+        self.distinct_ids = distinct_ids or {}
+        # person id -> (event name, timestamp) of events naming that person.
+        self.person_events: dict[str, list[tuple[str, datetime]]] = {}
         self.queries: list[str] = []
 
     def _cursor(self, row: dict[str, Any]) -> datetime:
@@ -54,7 +71,14 @@ class FakePostHog:
         if query == f"SELECT * FROM {self.table} LIMIT 0":
             return {"columns": self.columns, "results": []}
 
-        where = query.split(" WHERE ", 1)[1].split(" ORDER BY ", 1)[0]
+        if query.startswith("SELECT DISTINCT toString(person_id) AS id FROM events "):
+            return self._answer_merged_person_ids(query)
+        if re.search(r"persons\.id WHERE id IN \('", query):
+            return self._answer_persons_by_id(query)
+
+        # The page's own clause is the last WHERE; Persons repeats it earlier
+        # inside the join that groups distinct ids.
+        where = query.rsplit(" WHERE ", 1)[1].split(" ORDER BY ", 1)[0]
         limit_match = re.search(r"LIMIT (\d+)$", query)
         assert limit_match
         limit = int(limit_match.group(1))
@@ -89,7 +113,69 @@ class FakePostHog:
         ]
         selected.sort(key=lambda r: (self._cursor(r), self._id(r)))
         results = [[r[c] for c in self.columns] for r in selected[:limit]]
+        if "ids.distinct_ids" in query:
+            for row, r in zip(results, selected[:limit]):
+                row.append(self._joined_ids(query, r["id"]))
         return {"columns": self.columns, "results": results}
+
+    def _answer_merged_person_ids(self, query: str) -> dict[str, Any]:
+        """Answer the query listing persons named on merge events.
+
+        Reads the [start, end) timestamp bounds, the event names, the id
+        position and the LIMIT back out of the query.
+        """
+        m = re.fullmatch(
+            r"SELECT DISTINCT toString\(person_id\) AS id FROM events "
+            + rf"WHERE timestamp >= {_TS} AND timestamp < {_TS} "
+            + r"AND event IN \(([^)]*)\) "
+            + r"(?:AND toString\(person_id\) > '([^']*)' )?"
+            + r"ORDER BY id ASC LIMIT (\d+)",
+            query,
+        )
+        assert m, f"unexpected merged-person-ids query: {query}"
+        start, end = _ts(m.group(1)), _ts(m.group(2))
+        names = set(re.findall(r"'([^']*)'", m.group(3)))
+        after_id, limit = m.group(4), int(m.group(5))
+        ids = sorted(
+            person_id
+            for person_id, events in self.person_events.items()
+            if any(n in names and start <= ts < end for n, ts in events)
+            and (after_id is None or person_id > after_id)
+        )
+        return {"columns": ["id"], "results": [[i] for i in ids[:limit]]}
+
+    def _answer_persons_by_id(self, query: str) -> dict[str, Any]:
+        """Answer a Persons page that lists the person ids it wants."""
+        outer = query.rsplit("AS ids ON ids.person_id = persons.id ", 1)[1]
+        m = re.fullmatch(
+            r"WHERE id IN \(([^)]*)\) ORDER BY toString\(id\) ASC LIMIT (\d+)",
+            outer,
+        )
+        assert m, f"unexpected persons-by-id clause: {outer}"
+        wanted = set(re.findall(r"'([^']*)'", m.group(1)))
+        assert int(m.group(2)) == len(wanted)
+        selected = sorted((r for r in self.rows if r["id"] in wanted), key=lambda r: r["id"])
+        results = [[r[c] for c in self.columns] for r in selected]
+        for row, r in zip(results, selected):
+            row.append(self._joined_ids(query, r["id"]))
+        return {"columns": self.columns, "results": results}
+
+    def _joined_ids(self, query: str, person_id: str) -> list[str]:
+        """Answer the Persons join the way PostHog would, from `distinct_ids`.
+
+        The join must key on the person and group ids for the same page the
+        outer query reads. groupArray keeps no order, so ids come back
+        reversed unless the query sorts them.
+        """
+        assert "AS ids ON ids.person_id = persons.id " in query
+        inner = re.search(r"IN \(SELECT id FROM persons (.*?)\) GROUP BY", query)
+        assert inner, f"join is not limited to the page: {query}"
+        outer = query.rsplit("AS ids ON ids.person_id = persons.id ", 1)[1]
+        assert inner.group(1) == outer
+        ids = list(reversed(self.distinct_ids.get(person_id, [])))
+        if "arraySort(groupArray(distinct_id))" in query:
+            ids.sort()
+        return ids
 
     async def request(self, *_: Any, json: dict[str, Any], **__: Any) -> bytes:
         return _dumps(self._answer(json["query"]["query"]))
@@ -190,6 +276,29 @@ def test_persons_backfill_pages_through_one_hour_of_persons():
     assert len(_ids(items)) == len(rows)
 
 
+def test_persons_carry_their_distinct_ids():
+    rows = [_person(i, T0 + timedelta(minutes=i), T0) for i in range(2)]
+    ids = {rows[0]["id"]: ["anon-a", "user-a"], rows[1]["id"]: ["user-b"]}
+    fake: Any = FakePostHog("persons", ["id", "created_at", "last_seen_at"], rows, ids)
+
+    items = _run(
+        api.backfill_persons(
+            fake,
+            _config(T0 - timedelta(days=1)),
+            PROJECT_ID,
+            LOG,
+            None,
+            T0 + timedelta(hours=1),
+        )
+    )
+
+    persons = {i.id: i for i in items if isinstance(i, Person)}
+    assert persons[rows[0]["id"]].model_dump()["distinct_ids"] == ["anon-a", "user-a"]
+    assert persons[rows[1]["id"]].model_dump()["distinct_ids"] == ["user-b"]
+    page_queries = [q for q in fake.queries if "WHERE" in q]
+    assert all("FROM person_distinct_ids" in q for q in page_queries)
+
+
 def test_single_cursor_column_is_not_wrapped_in_coalesce():
     fake: Any = FakePostHog("events", ["uuid", "timestamp"], [_event(0, T0)])
 
@@ -268,6 +377,149 @@ def test_persons_written_late_for_the_previous_hour_are_captured():
     fake.rows.append(_person(0, hour - timedelta(hours=1), hour - timedelta(hours=1)))
     ids, _ = _poll_persons(fake, cursor)
     assert ids == [fake.rows[0]["id"]]
+
+
+def test_an_id_merged_into_an_older_person_arrives_on_the_next_poll():
+    # A merge adds a distinct id without moving `last_seen_at`, so the person
+    # is outside the `last_seen_at` window and only its merge event finds it.
+    hour = _this_hour()
+    old = hour - timedelta(days=2)
+    person = _person(0, old, old)
+    fake: Any = FakePostHog(
+        "persons",
+        ["id", "created_at", "last_seen_at"],
+        [person],
+        {person["id"]: ["anon-0", "user-0"]},
+    )
+    cursor = datetime.now(tz=UTC) - timedelta(seconds=1)
+
+    ids, cursor = _poll_persons(fake, cursor)
+    assert ids == []
+
+    fake.distinct_ids[person["id"]].append("merged-0")
+    fake.person_events[person["id"]] = [("$identify", datetime.now(tz=UTC))]
+    items = _run(api.fetch_persons(fake, _config(T0), PROJECT_ID, LOG, cursor))
+    persons = [i for i in items if isinstance(i, Person)]
+    assert [p.id for p in persons] == [person["id"]]
+    assert persons[0].model_dump()["distinct_ids"] == ["anon-0", "merged-0", "user-0"]
+    assert isinstance(items[-1], datetime)
+
+
+def test_only_merge_events_bring_in_an_older_person():
+    hour = _this_hour()
+    old = hour - timedelta(days=2)
+    persons = [_person(i, old, old) for i in range(4)]
+    fake: Any = FakePostHog("persons", ["id", "created_at", "last_seen_at"], persons)
+    now = datetime.now(tz=UTC)
+    fake.person_events = {
+        persons[0]["id"]: [("$pageview", now)],
+        persons[1]["id"]: [("$identify", now)],
+        persons[2]["id"]: [("$create_alias", now)],
+        persons[3]["id"]: [("$merge_dangerously", now)],
+    }
+
+    ids, _ = _poll_persons(fake, now - timedelta(minutes=5))
+    assert sorted(ids) == sorted(p["id"] for p in persons[1:])
+
+
+def test_merged_persons_are_listed_by_page_and_read_by_chunk(monkeypatch):
+    # Seven merged persons: ids are listed three to a page, then persons are
+    # read two to a query, so both positions carry over.
+    monkeypatch.setattr(api, "MERGED_PERSONS_CHUNK", 2)
+    hour = _this_hour()
+    old = hour - timedelta(days=2)
+    persons = [_person(i, old, old) for i in range(7)]
+    fake: Any = FakePostHog("persons", ["id", "created_at", "last_seen_at"], persons)
+    now = datetime.now(tz=UTC)
+    fake.person_events = {p["id"]: [("$identify", now)] for p in persons}
+
+    ids, _ = _poll_persons(fake, now - timedelta(minutes=5))
+    assert ids == sorted(p["id"] for p in persons)
+    id_queries = [q for q in fake.queries if q.startswith("SELECT DISTINCT toString(person_id)")]
+    chunk_queries = [q for q in fake.queries if "persons.id WHERE id IN (" in q]
+    assert len(id_queries) == 3
+    assert len(chunk_queries) == 4
+
+
+def test_no_merges_costs_one_query():
+    fake: Any = FakePostHog("persons", ["id", "created_at", "last_seen_at"], [])
+    _poll_persons(fake, datetime.now(tz=UTC) - timedelta(minutes=5))
+    assert not [q for q in fake.queries if "persons.id WHERE id IN (" in q]
+
+
+def test_the_merge_window_is_inclusive_at_start_and_exclusive_at_the_poll():
+    # The window opens an hour before the cursor's hour, like the
+    # `last_seen_at` pass, and ends at the time of the poll.
+    old = _this_hour() - timedelta(days=2)
+    persons = [_person(i, old, old) for i in range(3)]
+    fake: Any = FakePostHog("persons", ["id", "created_at", "last_seen_at"], persons)
+    cursor = datetime.now(tz=UTC) - timedelta(minutes=5)
+    start = cursor.replace(minute=0, second=0, microsecond=0) - api.PERSONS_REREAD
+    fake.person_events = {
+        persons[0]["id"]: [("$identify", start)],
+        persons[1]["id"]: [("$identify", start - timedelta(microseconds=1))],
+        persons[2]["id"]: [("$identify", datetime.now(tz=UTC) + timedelta(minutes=1))],
+    }
+
+    ids, _ = _poll_persons(fake, cursor)
+    assert ids == [persons[0]["id"]]
+
+
+def test_a_long_merge_window_is_read_one_day_per_query():
+    # After a three-day pause, the window spans four days. A person named on
+    # two of them is emitted once.
+    old = _this_hour() - timedelta(days=10)
+    persons = [_person(i, old, old) for i in range(2)]
+    fake: Any = FakePostHog("persons", ["id", "created_at", "last_seen_at"], persons)
+    cursor = datetime.now(tz=UTC) - timedelta(days=3)
+    fake.person_events = {
+        persons[0]["id"]: [
+            ("$identify", cursor),
+            ("$identify", cursor + timedelta(days=2)),
+        ],
+        persons[1]["id"]: [("$create_alias", datetime.now(tz=UTC) - timedelta(minutes=1))],
+    }
+
+    ids, _ = _poll_persons(fake, cursor)
+    assert sorted(ids) == sorted(p["id"] for p in persons)
+    for query in fake.queries:
+        if m := re.search(rf"timestamp >= {_TS} AND timestamp < {_TS}", query):
+            assert _ts(m.group(2)) - _ts(m.group(1)) <= api.EVENTS_BACKFILL_WINDOW
+    assert len([q for q in fake.queries if "AS id FROM events" in q]) == 4
+
+
+class StuckMergeIdsPostHog(FakePostHog):
+    """Ignores the id position in the merge-event query, as a broken server might."""
+
+    def _answer_merged_person_ids(self, query: str) -> dict[str, Any]:
+        query = re.sub(r"AND toString\(person_id\) > '[^']*' ", "", query)
+        return super()._answer_merged_person_ids(query)
+
+
+def test_a_merge_event_page_that_does_not_advance_raises(monkeypatch):
+    monkeypatch.setattr(api, "HOGQL_PAGE_SIZE", 1)
+    old = _this_hour() - timedelta(days=2)
+    persons = [_person(i, old, old) for i in range(2)]
+    fake: Any = StuckMergeIdsPostHog(
+        "persons", ["id", "created_at", "last_seen_at"], persons
+    )
+    now = datetime.now(tz=UTC)
+    fake.person_events = {p["id"]: [("$identify", now)] for p in persons}
+
+    with pytest.raises(RuntimeError, match="did not advance"):
+        _poll_persons(fake, now - timedelta(minutes=5))
+
+
+def test_a_merge_event_outside_the_window_is_not_read():
+    hour = _this_hour()
+    old = hour - timedelta(days=2)
+    person = _person(0, old, old)
+    fake: Any = FakePostHog("persons", ["id", "created_at", "last_seen_at"], [person])
+    # Before the window, which opens an hour before the cursor's hour.
+    fake.person_events = {person["id"]: [("$identify", hour - timedelta(hours=3))]}
+
+    ids, _ = _poll_persons(fake, datetime.now(tz=UTC) - timedelta(minutes=5))
+    assert ids == []
 
 
 def test_the_persons_cursor_is_the_time_of_the_poll():
@@ -497,3 +749,117 @@ def test_a_lookback_poll_shorter_than_the_interval_reads_nothing():
     # No cursor, so the CDK sleeps a full interval before the next poll.
     assert items == []
     assert fake.queries == []
+
+
+class FakeProjectsApi:
+    """Answers the project list and each project's settings endpoint."""
+
+    def __init__(self, listed: list[dict[str, Any]], settings: dict[int, dict[str, Any]]):
+        self.listed = listed
+        self.settings = settings
+        self.urls: list[str] = []
+
+    async def request(self, _log: Any, url: str, **_: Any) -> bytes:
+        self.urls.append(url)
+        project_id = int(url.rstrip("/").rsplit("/", 1)[1])
+        return _dumps(self.settings[project_id])
+
+    async def request_stream(self, _log: Any, url: str, **_: Any):
+        self.urls.append(url)
+        body = _dumps({"next": None, "results": self.listed})
+
+        async def gen() -> AsyncGenerator[bytes, None]:
+            yield body
+
+        return None, gen
+
+
+def test_projects_snapshot_reads_full_settings_without_secrets():
+    org = "org-1"
+    fake: Any = FakeProjectsApi(
+        listed=[{"id": 7, "name": "Web"}, {"id": 8, "name": "App"}],
+        settings={
+            project_id: {
+                "id": project_id,
+                "name": name,
+                "app_urls": [f"https://{name.lower()}.test"],
+                "test_account_filters": [],
+                "heatmaps_screenshot_secret": "secret",
+                "live_events_token": "token",
+            }
+            for project_id, name in [(7, "Web"), (8, "App")]
+        },
+    )
+    list_url = f"{BASE_URL}api/organizations/{org}/projects/"
+
+    projects = _run(api.snapshot_projects(fake, list_url, LOG))
+
+    assert fake.urls == [list_url, f"{list_url}7/", f"{list_url}8/"]
+    assert [p.id for p in projects] == [7, 8]
+    for project in projects:
+        doc = project.model_dump(by_alias=True)
+        assert "app_urls" in doc and "test_account_filters" in doc
+        assert "heatmaps_screenshot_secret" not in doc
+        assert "live_events_token" not in doc
+
+
+# Insights and property definitions
+
+
+class FakeRestApi:
+    """Answers REST list calls from pages held in memory, keyed by URL."""
+
+    def __init__(self, pages: dict[str, list[dict[str, Any]]]):
+        self.pages = pages
+        self.urls: list[str] = []
+
+    async def request_stream(self, _log: Any, url: str, **_: Any):
+        self.urls.append(url)
+        body = _dumps({"next": None, "results": self.pages[url.removeprefix(BASE_URL)]})
+
+        async def gen() -> AsyncGenerator[bytes, None]:
+            yield body
+
+        return None, gen
+
+
+def test_insights_carry_the_project_they_were_listed_from():
+    fake: Any = FakeRestApi(
+        {
+            "api/organizations/org/projects/": [{"id": 1}, {"id": 2}],
+            "api/projects/1/insights/?order=id": [{"id": 10, "result": [1, 2]}],
+            "api/projects/2/insights/?order=id": [{"id": 20, "result": None}],
+        }
+    )
+    config: Any = SimpleNamespace(
+        organization_id="org", advanced=SimpleNamespace(base_url=BASE_URL)
+    )
+
+    items = _run(api.fetch_project_entity(Insight, fake, config, LOG))
+
+    assert [(i.id, i.meta_.project_id) for i in items] == [(10, 1), (20, 2)]
+
+
+@pytest.mark.parametrize(
+    "model, path",
+    [
+        (EventPropertyDefinition, "property_definitions/?type=event&limit=1000"),
+        (PersonPropertyDefinition, "property_definitions/?type=person&limit=1000"),
+        (SessionPropertyDefinition, "sessions/property_definitions/"),
+    ],
+)
+def test_property_definitions_are_read_per_kind_and_project(model: Any, path: str):
+    fake: Any = FakeRestApi(
+        {
+            "api/organizations/org/projects/": [{"id": 1}, {"id": 2}],
+            f"api/projects/1/{path}": [{"id": "a", "name": "$browser"}],
+            f"api/projects/2/{path}": [{"id": "b", "name": "plan"}],
+        }
+    )
+    config: Any = SimpleNamespace(
+        organization_id="org", advanced=SimpleNamespace(base_url=BASE_URL)
+    )
+
+    items = _run(api.fetch_project_entity(model, fake, config, LOG))
+
+    assert [(i.id, i.meta_.project_id) for i in items] == [("a", 1), ("b", 2)]

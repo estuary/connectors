@@ -19,6 +19,10 @@ captures:
         interval: PT5M
       target: acmeCo/Cohorts
     - resource:
+        name: Insights
+        interval: PT5M
+      target: acmeCo/Insights
+    - resource:
         name: Organizations
         interval: PT5M
       target: acmeCo/Organizations
@@ -26,6 +30,18 @@ captures:
         name: Projects
         interval: PT5M
       target: acmeCo/Projects
+    - resource:
+        name: EventPropertyDefinitions
+        interval: PT5M
+      target: acmeCo/EventPropertyDefinitions
+    - resource:
+        name: PersonPropertyDefinitions
+        interval: PT5M
+      target: acmeCo/PersonPropertyDefinitions
+    - resource:
+        name: SessionPropertyDefinitions
+        interval: PT5M
+      target: acmeCo/SessionPropertyDefinitions
     - resource:
         name: Events
         interval: PT5M

@@ -33,6 +33,7 @@ from .api import (
     fetch_project_ids,
     fetch_sessions,
     fetch_token_scopes,
+    snapshot_projects,
 )
 from .models import (
     Annotation,
@@ -40,13 +41,17 @@ from .models import (
     Cohort,
     EndpointConfig,
     Event,
+    EventPropertyDefinition,
     FeatureFlag,
+    Insight,
     Organization,
     Person,
+    PersonPropertyDefinition,
     Project,
     ResourceConfig,
     ResourceState,
     Session,
+    SessionPropertyDefinition,
 )
 
 # Standard tombstone for snapshot resources (CDK convention)
@@ -59,6 +64,10 @@ RESOURCE_REQUIRED_SCOPES: dict[str, str] = {
     "Cohorts": "cohort:read",
     "FeatureFlags": "feature_flag:read",
     "Annotations": "annotation:read",
+    "Insights": "insight:read",
+    "EventPropertyDefinitions": "property_definition:read",
+    "PersonPropertyDefinitions": "property_definition:read",
+    "SessionPropertyDefinitions": "query:read",
     "Events": "query:read",
     "Persons": "query:read",
     "Sessions": "query:read",
@@ -76,8 +85,12 @@ PostHogSnapshotResource = SnapshotResource[
 SNAPSHOT_RESOURCES = [
     Annotation,
     Cohort,
+    Insight,
     Organization,
     Project,
+    EventPropertyDefinition,
+    PersonPropertyDefinition,
+    SessionPropertyDefinition,
 ]
 
 
@@ -153,10 +166,22 @@ def snapshot_resources(
 
     snapshot_fetchers = {
         "Organizations": functools.partial(fetch_entity, Organization, http, config),
-        "Projects": functools.partial(fetch_entity, Project, http, config),
+        "Projects": functools.partial(
+            snapshot_projects, http, Project.get_api_endpoint_url(config)
+        ),
         "Cohorts": functools.partial(fetch_project_entity, Cohort, http, config),
         "Annotations": functools.partial(
             fetch_project_entity, Annotation, http, config
+        ),
+        "Insights": functools.partial(fetch_project_entity, Insight, http, config),
+        "EventPropertyDefinitions": functools.partial(
+            fetch_project_entity, EventPropertyDefinition, http, config
+        ),
+        "PersonPropertyDefinitions": functools.partial(
+            fetch_project_entity, PersonPropertyDefinition, http, config
+        ),
+        "SessionPropertyDefinitions": functools.partial(
+            fetch_project_entity, SessionPropertyDefinition, http, config
         ),
     }
 

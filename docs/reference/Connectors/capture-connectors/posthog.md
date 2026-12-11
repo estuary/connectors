@@ -1,5 +1,5 @@
 ---
-description: Use the PostHog connector to capture organizations, projects, persons, cohorts, annotations, events, and feature flags, using API key authentication.
+description: Use the PostHog connector to capture organizations, projects, persons, cohorts, annotations, insights, property definitions, events, sessions, and feature flags, using API key authentication.
 ---
 
 # PostHog
@@ -14,8 +14,12 @@ The connector captures the following PostHog resources:
 
 - Annotations
 - Cohorts
+- Event Property Definitions
+- Insights
 - Organizations
+- Person Property Definitions
 - Projects
+- Session Property Definitions
 
 **Incremental resources** (cursor-based change tracking):
 
@@ -28,6 +32,12 @@ The connector captures the following PostHog resources:
 The connector automatically discovers and captures data from all projects within the specified organization. You do not need to configure individual projects.
 :::
 
+### Notes on specific resources
+
+- **Persons** documents include `distinct_ids`, the sorted list of distinct ids that belong to each person. When PostHog merges an id into a person (`$identify`, `$create_alias` or `$merge_dangerously`), the merge does not change the person's `last_seen_at`, so the connector also reads the persons named on merge events and the new id arrives on the next poll. A merge event timestamped more than an hour or two in the past, such as one sent late by an offline device, is not seen this way. Other changes to an existing person, such as new properties, are captured when PostHog updates its `last_seen_at` or when it is named on a merge event; otherwise they wait for one of those.
+- **Projects** documents include each project's full settings. The two credentials PostHog returns with them, `heatmaps_screenshot_secret` and `live_events_token`, are left out.
+- **Insights** documents include the results PostHog last computed and cached for each insight. The connector never asks PostHog to compute results, so `result` is null when PostHog has no cached results.
+
 ## Prerequisites
 
 - A PostHog account on [US Cloud](https://app.posthog.com), [EU Cloud](https://eu.posthog.com), or a self-hosted instance.
@@ -39,7 +49,9 @@ The connector automatically discovers and captures data from all projects within
   | `cohort:read`       | Cohorts         |
   | `feature_flag:read` | Feature Flags   |
   | `annotation:read`   | Annotations     |
-  | `query:read`        | Events, Persons, Sessions |
+  | `insight:read`      | Insights        |
+  | `property_definition:read` | Event Property Definitions, Person Property Definitions |
+  | `query:read`        | Events, Persons, Sessions, Session Property Definitions |
 
   A wildcard scope grants access to all resources.
 

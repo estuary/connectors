@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -7,6 +8,10 @@ from estuary_cdk.utils import compare_capture_records
 
 FIELDS_TO_REDACT = [
     "available_product_features",
+    # PostHog's own catalog of setup tasks, and what the project has been used
+    # for; both change without any change to the connector.
+    "available_setup_task_ids",
+    "product_intents",
     "created_at",
     "last_calculation",
     "last_seen_at",
@@ -15,6 +20,22 @@ FIELDS_TO_REDACT = [
     # would break the capture snapshot on every replay.
     "max_inserted_at",
     "pending_version",
+    # An insight's cached results, the fields PostHog derives from them, and
+    # their cache times. They change whenever someone opens the insight in
+    # PostHog or its cache expires, with no change to the insight itself.
+    "cache_target_age",
+    "columns",
+    "hasMore",
+    "hogql",
+    "is_cached",
+    "last_refresh",
+    "last_viewed_at",
+    "next_allowed_client_refresh",
+    "query_status",
+    "resolved_date_range",
+    "result",
+    "timezone",
+    "types",
     "updated_at",
     "version",
 ]
@@ -26,6 +47,23 @@ FIELDS_TO_REDACT = [
 UNORDERED_LIST_FIELDS = [
     "urls",
 ]
+
+
+# Project settings come from the same PostHog endpoint as two credentials,
+# which models.Project drops by name. A credential PostHog adds later would be
+# captured unseen, so the capture test fails on any top-level setting named
+# like one.
+CREDENTIAL_NAME = re.compile(r"secret|token|password|credential|key|webhook", re.I)
+# The project's public key: PostHog puts it in client-side code by design.
+PUBLIC_CREDENTIAL_LIKE_FIELDS = ["api_token"]
+
+
+def credential_like_fields(record: dict) -> list[str]:
+    return [
+        key
+        for key in record
+        if CREDENTIAL_NAME.search(key) and key not in PUBLIC_CREDENTIAL_LIKE_FIELDS
+    ]
 
 
 def redact_nested_fields(value: list | dict) -> None:
@@ -70,6 +108,14 @@ def test_capture(request, snapshot):
     )
     assert result.returncode == 0
     lines = [json.loads(l) for l in result.stdout.splitlines()]
+
+    for collection, record in lines:
+        if collection.endswith("/Projects"):
+            assert not credential_like_fields(record), (
+                f"project {record.get('id')} has credential-like fields "
+                f"{credential_like_fields(record)}; drop them in Project.credential_fields "
+                "or list them in PUBLIC_CREDENTIAL_LIKE_FIELDS if PostHog makes them public"
+            )
 
     unique_stream_lines = []
     seen = set()

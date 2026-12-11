@@ -147,6 +147,7 @@ class ProjectEntity[T: PostHogPrimaryKey](BasePostHogEntity[T], metaclass=ABCMet
     """Entity fetched from project-scoped REST API endpoint."""
 
     api_path: ClassVar[str]
+    list_order: ClassVar[str] = "-updated_at"
 
     @classmethod
     def get_api_endpoint_url(cls, base_url: str, project_id: int) -> str:
@@ -158,7 +159,7 @@ class ProjectEntity[T: PostHogPrimaryKey](BasePostHogEntity[T], metaclass=ABCMet
                 "projects/",
                 f"{project_id}/",
                 f"{cls.api_path}/",
-                "?order=-updated_at",
+                f"?order={cls.list_order}",
             ],
         )
 
@@ -206,12 +207,19 @@ class HogQLEntity[T: PostHogPrimaryKey](
     # Breaks ties between rows that share a cursor value, so a query can page
     # through them in a total order. Unique per row within a project.
     tiebreak_column: ClassVar[str]
+    # Columns `page_query` selects after the table's own, in order.
+    joined_columns: ClassVar[list[str]] = []
 
     @classmethod
     def get_api_endpoint_url(cls, base_url: str, project_id: int) -> str:
         return functools.reduce(
             urljoin, [base_url, "api/", "projects/", f"{project_id}/", "query"]
         )
+
+    @classmethod
+    def page_query(cls, columns: str, page_clause: str) -> str:
+        """HogQL for one page; `page_clause` is its WHERE, ORDER BY and LIMIT."""
+        return f"SELECT {columns} FROM {cls.table_name} {page_clause}"
 
     @abstractmethod
     def get_cursor(self) -> AwareDatetime: ...
@@ -263,6 +271,21 @@ class Project(PostHogEntity[int]):
             ],
         )
 
+    # The project settings endpoint returns these credentials alongside the
+    # settings. They are not settings, so they never reach the collection.
+    credential_fields: ClassVar[tuple[str, ...]] = (
+        "heatmaps_screenshot_secret",
+        "live_events_token",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_credential_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            for field in cls.credential_fields:
+                data.pop(field, None)
+        return data
+
 
 # =============================================================================
 # Project-Scoped REST API Entities
@@ -295,6 +318,62 @@ class Annotation(ProjectEntity[int]):
     api_path: ClassVar[str] = "annotations"
 
 
+class Insight(ProjectScopedMixin, ProjectEntity[int]):
+    """Saved PostHog insight, with the results PostHog has cached for it.
+
+    Listing never starts a calculation: the list's `refresh` defaults to
+    `force_cache`, so `result` is whatever PostHog last computed, or null.
+    Results change without `last_modified_at` or `updated_at` changing, so
+    Insights is captured as a snapshot.
+    """
+
+    resource_name: ClassVar[str] = "Insights"
+    api_path: ClassVar[str] = "insights"
+    # The insights list rejects `-updated_at` with a 400. `id` never changes,
+    # so offset paging cannot skip or repeat an insight edited mid-read.
+    list_order: ClassVar[str] = "id"
+
+
+class PropertyDefinition(ProjectScopedMixin, ProjectEntity[str], metaclass=ABCMeta):
+    """A property PostHog has seen, with its data type and any description.
+
+    PostHog lists event, person and session properties separately, and its
+    built-in virtual properties carry no `type`, so each kind has its own
+    binding rather than one binding with a type column.
+    """
+
+    # ProjectEntity's builder appends "/" and "?order=...". That would
+    # replace the query string on the event and person paths and double the
+    # session path's trailing slash, so build the URL from `api_path` as written.
+    @classmethod
+    @override
+    def get_api_endpoint_url(cls, base_url: str, project_id: int) -> str:
+        return functools.reduce(
+            urljoin, [base_url, "api/", "projects/", f"{project_id}/", cls.api_path]
+        )
+
+
+# `limit` is the page size; paging follows the `next` link PostHog returns.
+class EventPropertyDefinition(PropertyDefinition):
+    resource_name: ClassVar[str] = "EventPropertyDefinitions"
+    api_path: ClassVar[str] = "property_definitions/?type=event&limit=1000"
+
+
+class PersonPropertyDefinition(PropertyDefinition):
+    resource_name: ClassVar[str] = "PersonPropertyDefinitions"
+    api_path: ClassVar[str] = "property_definitions/?type=person&limit=1000"
+
+
+class SessionPropertyDefinition(PropertyDefinition):
+    """Session properties come from their own endpoint, in one unpaged list.
+
+    `property_definitions/?type=session` returns none of them.
+    """
+
+    resource_name: ClassVar[str] = "SessionPropertyDefinitions"
+    api_path: ClassVar[str] = "sessions/property_definitions/"
+
+
 # =============================================================================
 # HogQL Entities
 # =============================================================================
@@ -323,9 +402,42 @@ class Person(HogQLEntity[str]):
     table_name: ClassVar[str] = "persons"
     cursor_columns: ClassVar[list[str]] = ["last_seen_at", "created_at"]
     tiebreak_column: ClassVar[str] = "id"
+    joined_columns: ClassVar[list[str]] = ["distinct_ids"]
+    # The events through which PostHog merges distinct ids into a person
+    # (https://posthog.com/docs/product-analytics/identify). A merge does not
+    # change the person's `last_seen_at`.
+    merge_events: ClassVar[tuple[str, ...]] = (
+        "$identify",
+        "$create_alias",
+        "$merge_dangerously",
+    )
 
     created_at: AwareDatetime
     last_seen_at: AwareDatetime | None
+
+    @override
+    @classmethod
+    def page_query(cls, columns: str, page_clause: str) -> str:
+        """Add each person's distinct ids, the ids its events carry.
+
+        HogQL has no correlated subqueries, so the ids are grouped in a join.
+        The join repeats the page's clause so only this page's persons get an
+        id list. That limits the rows grouped, not the rows read: PostHog
+        builds `person_id` by deduplicating every distinct id in the project,
+        so each page reads the project's whole id table, as `persons` already
+        reads the whole persons table. The ids are sorted because groupArray
+        returns them in no fixed order, which would make an unchanged person
+        look changed.
+        """
+        return (
+            f"SELECT {columns}, ids.distinct_ids AS distinct_ids FROM persons "
+            + "LEFT JOIN (SELECT person_id, "
+            + "arraySort(groupArray(distinct_id)) AS distinct_ids "
+            + "FROM person_distinct_ids "
+            + f"WHERE person_id IN (SELECT id FROM persons {page_clause}) "
+            + "GROUP BY person_id) AS ids ON ids.person_id = persons.id "
+            + page_clause
+        )
 
     @override
     def get_cursor(self) -> AwareDatetime:

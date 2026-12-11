@@ -7,6 +7,10 @@ collections:
     schema: Cohorts.schema.yaml
     key:
     - /_meta/row_id
+  acmeCo/EventPropertyDefinitions:
+    schema: EventPropertyDefinitions.schema.yaml
+    key:
+    - /_meta/row_id
   acmeCo/Events:
     schema: Events.schema.yaml
     key:
@@ -17,8 +21,16 @@ collections:
     key:
     - /_meta/project_id
     - /id
+  acmeCo/Insights:
+    schema: Insights.schema.yaml
+    key:
+    - /_meta/row_id
   acmeCo/Organizations:
     schema: Organizations.schema.yaml
+    key:
+    - /_meta/row_id
+  acmeCo/PersonPropertyDefinitions:
+    schema: PersonPropertyDefinitions.schema.yaml
     key:
     - /_meta/row_id
   acmeCo/Persons:
@@ -28,6 +40,10 @@ collections:
     - /id
   acmeCo/Projects:
     schema: Projects.schema.yaml
+    key:
+    - /_meta/row_id
+  acmeCo/SessionPropertyDefinitions:
+    schema: SessionPropertyDefinitions.schema.yaml
     key:
     - /_meta/row_id
   acmeCo/Sessions:

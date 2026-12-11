@@ -35,6 +35,11 @@ from .models import (
 P = ParamSpec("P")
 
 HOGQL_PAGE_SIZE = 50_000
+
+# Persons read per query when reading persons named on merge events. Each id
+# is written into the query, so this bounds the query's length.
+MERGED_PERSONS_CHUNK = 1_000
+
 BACKFILL_TIMEOUT_PERIOD = timedelta(minutes=5)
 
 # PostHog stops each query after 10 seconds
@@ -164,9 +169,13 @@ async def fetch_project_entity[T: ProjectEntity[str] | ProjectEntity[int]](
 
     async for project in fetch_entity(Project, http, config, log):
         url = model.get_api_endpoint_url(config.advanced.base_url, project.id)
+        # Models with ProjectScopedMixin copy this into _meta.project_id.
+        ctx = ProjectIdValidationContext(project_id=project.id)
         count = 0
 
-        async for item in _fetch_from_url(url, model, http, log):
+        async for item in _fetch_from_url(
+            url, model, http, log, validation_context=ctx
+        ):
             yield item
             count += 1
 
@@ -174,6 +183,25 @@ async def fetch_project_entity[T: ProjectEntity[str] | ProjectEntity[int]](
         total_count += count
 
     log.info(f"Fetched {total_count} total {model.resource_name}")
+
+
+async def snapshot_projects(
+    http: HTTPSession,
+    projects_url: str,
+    log: Logger,
+) -> AsyncGenerator[Project, None]:
+    """Each project with its full settings.
+
+    The list endpoint returns only a basic subset of each project's fields, so
+    each listed project is read again from its own endpoint.
+    """
+    count = 0
+    async for project in _fetch_from_url(projects_url, Project, http, log):
+        response = await http.request(log, urljoin(projects_url, f"{project.id}/"))
+        yield Project.model_validate_json(response)
+        count += 1
+
+    log.info(f"Fetched {count} {Project.resource_name}")
 
 
 async def _get_hogql_columns(
@@ -192,6 +220,23 @@ async def _get_hogql_columns(
     }
     response = await http.request(log, url, method="POST", json=payload)
     return HogQLResponseMeta.model_validate_json(response).columns
+
+
+async def _cached_hogql_columns(
+    model: type[HogQLEntity[str] | HogQLEntity[int]],
+    base_url: str,
+    project_id: int,
+    http: HTTPSession,
+    log: Logger,
+) -> list[str]:
+    cache_key = (model.table_name, project_id)
+    column_names = _hogql_columns_cache.get(cache_key)
+    if column_names is None:
+        column_names = await _get_hogql_columns(
+            model, base_url, project_id, http, log
+        )
+        _hogql_columns_cache[cache_key] = column_names
+    return column_names
 
 
 def _hogql_datetime(when: datetime) -> str:
@@ -236,7 +281,6 @@ async def _query_hogql[T: HogQLEntity[str] | HogQLEntity[int]](
         },
     )
 
-    url = model.get_api_endpoint_url(base_url, project_id)
     cursor = _hogql_cursor(model)
     # Compare as strings: the ORDER BY uses the same expression, so the
     # comparison and the sort always agree, whatever the column's type.
@@ -257,21 +301,39 @@ async def _query_hogql[T: HogQLEntity[str] | HogQLEntity[int]](
         f"AND {cursor} <= {_hogql_datetime(end)} " if end is not None else ""
     )
 
+    page_clause = (
+        f"WHERE {lower_bound} "
+        + upper_bound
+        + f"ORDER BY {cursor} ASC, {tiebreak} ASC "
+        + f"LIMIT {HOGQL_PAGE_SIZE}"
+    )
+    async for item in _query_hogql_page(
+        model, column_names, page_clause, base_url, project_id, http, log
+    ):
+        yield item
+
+
+async def _query_hogql_page[T: HogQLEntity[str] | HogQLEntity[int]](
+    model: type[T],
+    column_names: list[str],
+    page_clause: str,
+    base_url: str,
+    project_id: int,
+    http: HTTPSession,
+    log: Logger,
+) -> AsyncGenerator[T]:
+    """Yield the rows one page clause selects, in the clause's order."""
     payload = {
         "query": {
             "kind": "HogQLQuery",
-            "query": f"SELECT {", ".join(column_names)} "
-            + f"FROM {model.table_name} "
-            + f"WHERE {lower_bound} "
-            + upper_bound
-            + f"ORDER BY {cursor} ASC, {tiebreak} ASC "
-            + f"LIMIT {HOGQL_PAGE_SIZE}",
+            "query": model.page_query(", ".join(column_names), page_clause),
         },
     }
+    selected = column_names + model.joined_columns
 
     _, body = await http.request_stream(
         log,
-        url,
+        model.get_api_endpoint_url(base_url, project_id),
         method="POST",
         json=payload,
     )
@@ -279,7 +341,7 @@ async def _query_hogql[T: HogQLEntity[str] | HogQLEntity[int]](
 
     async for row in processor:
         yield model.model_validate(
-            dict(zip(column_names, row.root, strict=True)),
+            dict(zip(selected, row.root, strict=True)),
             context=ProjectIdValidationContext(project_id),
         )
 
@@ -300,13 +362,7 @@ async def _fetch_hogql_between[T: HogQLEntity[str] | HogQLEntity[int]](
     means no upper bound. Rows come in (cursor, id) order, and each row comes
     once, even when many rows share one cursor value.
     """
-    cache_key = (model.table_name, project_id)
-    column_names = _hogql_columns_cache.get(cache_key)
-    if column_names is None:
-        column_names = await _get_hogql_columns(
-            model, base_url, project_id, http, log
-        )
-        _hogql_columns_cache[cache_key] = column_names
+    column_names = await _cached_hogql_columns(model, base_url, project_id, http, log)
 
     reached = start
     after_id: str | int | None = None
@@ -901,6 +957,125 @@ async def backfill_persons(
         yield new_cursor.isoformat()
 
 
+async def _fetch_merged_persons(
+    start: datetime,
+    end: datetime,
+    base_url: str,
+    project_id: int,
+    http: HTTPSession,
+    log: Logger,
+) -> AsyncGenerator[Person]:
+    """Yield, once each, the persons named on merge events timestamped in [start, end)."""
+    person_ids = sorted(
+        {
+            person_id
+            async for person_id in _merged_person_ids(
+                start, end, base_url, project_id, http, log
+            )
+        }
+    )
+    if not person_ids:
+        return
+
+    column_names = await _cached_hogql_columns(
+        Person, base_url, project_id, http, log
+    )
+    for i in range(0, len(person_ids), MERGED_PERSONS_CHUNK):
+        chunk = person_ids[i : i + MERGED_PERSONS_CHUNK]
+        page_clause = (
+            f"WHERE id IN ({', '.join(_hogql_string(c) for c in chunk)}) "
+            + f"ORDER BY toString(id) ASC LIMIT {len(chunk)}"
+        )
+        async for person in _query_hogql_page(
+            Person, column_names, page_clause, base_url, project_id, http, log
+        ):
+            yield person
+
+
+async def _merged_person_ids(
+    start: datetime,
+    end: datetime,
+    base_url: str,
+    project_id: int,
+    http: HTTPSession,
+    log: Logger,
+) -> AsyncGenerator[str]:
+    """Yield the ids of the persons named on merge events in [start, end).
+
+    An event's `person_id` is the person its ids were merged into. A person
+    named in more than one day of the window comes once per day.
+    """
+    # One day per query, like the Events backfill, so a long window after a
+    # pause still fits PostHog's 10 second query limit.
+    day_start = start
+    while day_start < end:
+        day_end = min(day_start + EVENTS_BACKFILL_WINDOW, end)
+        async for person_id in _merged_person_ids_in_day(
+            day_start, day_end, base_url, project_id, http, log
+        ):
+            yield person_id
+        day_start = day_end
+
+
+async def _merged_person_ids_in_day(
+    start: datetime,
+    end: datetime,
+    base_url: str,
+    project_id: int,
+    http: HTTPSession,
+    log: Logger,
+) -> AsyncGenerator[str]:
+    merge_events = ", ".join(_hogql_string(e) for e in Person.merge_events)
+    after_id: str | None = None
+
+    while True:
+        page_start = after_id
+        log.debug(
+            "Querying HogQL",
+            {
+                "table": "events",
+                "project_id": project_id,
+                "start": start,
+                "after_id": after_id,
+                "end": end,
+            },
+        )
+        after = (
+            f"AND toString(person_id) > {_hogql_string(after_id)} "
+            if after_id is not None
+            else ""
+        )
+        query = (
+            "SELECT DISTINCT toString(person_id) AS id FROM events "
+            + f"WHERE timestamp >= {_hogql_datetime(start)} "
+            + f"AND timestamp < {_hogql_datetime(end)} "
+            + f"AND event IN ({merge_events}) "
+            + after
+            + f"ORDER BY id ASC LIMIT {HOGQL_PAGE_SIZE}"
+        )
+        _, body = await http.request_stream(
+            log,
+            Person.get_api_endpoint_url(base_url, project_id),
+            method="POST",
+            json={"query": {"kind": "HogQLQuery", "query": query}},
+        )
+        batch_count = 0
+        async for row in IncrementalJsonProcessor(body(), "results.item", HogQLRow):
+            batch_count += 1
+            after_id = str(row.root[0])
+            yield after_id
+
+        if batch_count < HOGQL_PAGE_SIZE:
+            break
+
+        # A full page that does not move the position would repeat forever.
+        if after_id == page_start:
+            raise RuntimeError(
+                f"HogQL paging on merge events did not advance past {after_id} "
+                + f"in project {project_id}"
+            )
+
+
 async def fetch_persons(
     http: HTTPSession,
     config: EndpointConfig,
@@ -916,6 +1091,10 @@ async def fetch_persons(
     already emitted; they replace themselves in the collection. The window
     also catches persons written up to an hour late. Persons with a cursor
     value in the future wait until that time arrives.
+
+    Persons with a merge event in the same window are emitted too, so a
+    distinct id merged into an existing person arrives within a poll of its
+    merge event.
     """
     assert isinstance(cursor, datetime)
 
@@ -932,6 +1111,14 @@ async def fetch_persons(
 
     async for item in _fetch_hogql_between(
         Person, start, end, base_url, project_id, http, log, inclusive_start=True
+    ):
+        doc_count += 1
+        yield item
+
+    # A merge adds a distinct id without changing `last_seen_at`, so persons
+    # with a merge event in the same window are emitted too.
+    async for item in _fetch_merged_persons(
+        start, end, base_url, project_id, http, log
     ):
         doc_count += 1
         yield item
