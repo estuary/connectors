@@ -97,12 +97,12 @@ func TestLoadAfterConnectionLossAwaitingFirstKey(t *testing.T) {
 		Materialization: spec.Name,
 		Fence:           1,
 	}
-	d.load.session = &session{db: db}
-	require.NoError(t, d.load.session.connect(ctx, nil))
+	d.load.sessions, d.load.connOf = []*session{{db: db}}, []int{0}
+	require.NoError(t, d.load.sessions[0].connect(ctx, nil))
 	d.store.session = &session{db: db}
 	require.NoError(t, d.store.session.connect(ctx, nil))
 	var spid int
-	require.NoError(t, d.load.session.conn.QueryRowContext(ctx, "SELECT @@SPID;").Scan(&spid))
+	require.NoError(t, d.load.sessions[0].conn.QueryRowContext(ctx, "SELECT @@SPID;").Scan(&spid))
 	var identity = func(s string) string { return s }
 	var is = boilerplate.NewInfoSchema(func(p []string) []string { return p }, identity, identity, false, false)
 	require.NoError(t, d.addBinding(ctx, table, is))
