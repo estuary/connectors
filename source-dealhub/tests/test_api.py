@@ -184,12 +184,12 @@ async def test_refusal_for_every_quote_of_a_small_account_only_warns(
 
 @pytest.mark.parametrize("snapshot", ["snapshot_quotes", "snapshot_line_items"])
 @pytest.mark.asyncio
+@pytest.mark.parametrize("count", [1, api.MIN_QUOTES_TO_FAIL_ON_REFUSAL])
 async def test_not_found_for_every_quote_fails_instead_of_emptying_snapshot(
-    snapshot: str,
+    snapshot: str, count: int
 ):
     # Every quote answering "not found" points at the host or token, not at
     # deletions, so the snapshot must not commit empty.
-    count = api.MIN_QUOTES_TO_FAIL_ON_REFUSAL
     rows = [quote_row(i) for i in range(count)]
     responses: dict[tuple[str, int | None], Any] = {
         (api.QUOTES_PATH, 0): page("quotes", rows, 0, 50, False)
