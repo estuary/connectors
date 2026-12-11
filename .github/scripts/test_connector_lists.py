@@ -171,8 +171,15 @@ class TestDockerfileBaseImage(unittest.TestCase):
     the tag, so the nightly rebuild would leave such an image without the
     Debian security fixes the run's own base-image picked up."""
 
+    # Connectors whose image ships on a distroless image pinned by digest
+    # instead, so it carries no Debian userland. Dependabot bumps their digest.
+    #   source-google-drive: its static binaries need none of base-image.
+    DISTROLESS = {"source-google-drive"}
+
     def test_go_and_rust_images_build_on_the_base_image_argument(self):
         for name in names(GO_LIST) + names(RUST_LIST):
+            if name in self.DISTROLESS:
+                continue
             lines = [
                 line.strip()
                 for line in (REPO_ROOT / name / "Dockerfile").read_text().splitlines()
