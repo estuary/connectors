@@ -375,6 +375,30 @@ func (out *PullOutput) BackfillComplete(binding int, checkpoint json.RawMessage,
 	return out.sendBackfillComplete(binding, checkpoint, merge)
 }
 
+// FlushAndBackfillBegin is BackfillBegin for a connector that sends output from
+// several goroutines at once. It first sends an empty checkpoint, which commits
+// any documents other goroutines haven't checkpointed yet, so the marker is still
+// alone in its checkpoint.
+func (out *PullOutput) FlushAndBackfillBegin(binding int, checkpoint json.RawMessage, merge bool) error {
+	out.Lock()
+	defer out.Unlock()
+	if err := out.sendCheckpoint(json.RawMessage("{}"), true); err != nil {
+		return err
+	}
+	return out.sendBackfillBegin(binding, checkpoint, merge)
+}
+
+// FlushAndBackfillComplete is BackfillComplete with the same empty checkpoint
+// first as FlushAndBackfillBegin.
+func (out *PullOutput) FlushAndBackfillComplete(binding int, checkpoint json.RawMessage, merge bool) error {
+	out.Lock()
+	defer out.Unlock()
+	if err := out.sendCheckpoint(json.RawMessage("{}"), true); err != nil {
+		return err
+	}
+	return out.sendBackfillComplete(binding, checkpoint, merge)
+}
+
 // sendBackfillBegin sends a BackfillBegin and its checkpoint. The caller must hold
 // the lock.
 func (out *PullOutput) sendBackfillBegin(binding int, checkpoint json.RawMessage, merge bool) error {
