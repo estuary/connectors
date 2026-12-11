@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"text/template"
 	"time"
 
 	realBoilerplate "github.com/estuary/connectors/materialize-boilerplate"
@@ -18,7 +19,8 @@ import (
 // it, and that afterwards the table, its metadata tables, its snapshots from
 // before the migration and its maintenance procedures work and merges
 // succeed. It also pins that a migration the spec cannot follow is refused
-// before the table changes.
+// before the table changes, and that a spec an interrupted migration left on
+// its temporary column returns to the column once no migration is needed.
 func TestPartitionColumnMigration(t *testing.T) {
 	forEachLocalConfig(t, func(t *testing.T, configName string, cfg config) {
 		ctx := t.Context()
@@ -38,15 +40,15 @@ func TestPartitionColumnMigration(t *testing.T) {
 			}
 			return out
 		}
-		// migrate applies a migration of column n from long to the type of
-		// a field of types.
-		migrate := func(t *testing.T, mb partitionBinding, path []string, types ...string) (partitionBinding, error) {
+		// migrateWith applies, through m, a migration of column n from long to
+		// the type of a field of types.
+		migrateWith := func(t *testing.T, m *materialization, mb partitionBinding, path []string, types ...string) (partitionBinding, error) {
 			tbl, err := h.mat.catalog.GetTable(ctx, path[0], path[1])
 			require.NoError(t, err)
 			next := mb
 			next.Values = append([]realBoilerplate.MappedProjection[mapped]{}, mb.Values...)
 			next.Values[0] = h.project("n", "/n", types, false)
-			_, apply, err := h.mat.UpdateResource(ctx, path, realBoilerplate.ExistingResource{Meta: tbl.Metadata}, realBoilerplate.BindingUpdate[config, resource, mapped]{
+			_, apply, err := m.UpdateResource(ctx, path, realBoilerplate.ExistingResource{Meta: tbl.Metadata}, realBoilerplate.BindingUpdate[config, resource, mapped]{
 				Binding:         next,
 				FieldsToMigrate: []realBoilerplate.MigrateField[mapped]{{From: realBoilerplate.ExistingField{Name: "n", Type: "long"}, To: next.Values[0]}},
 			})
@@ -54,6 +56,9 @@ func TestPartitionColumnMigration(t *testing.T) {
 				return next, err
 			}
 			return next, apply(ctx)
+		}
+		migrate := func(t *testing.T, mb partitionBinding, path []string, types ...string) (partitionBinding, error) {
+			return migrateWith(t, h.mat, mb, path, types...)
 		}
 		// requireMigrated checks that the default spec has one field, of the
 		// transform, on the current n column of type typ, that the table's
@@ -184,5 +189,32 @@ func TestPartitionColumnMigration(t *testing.T) {
 				requireMigrated(t, path, tc.transform, tc.typ, tc.mor, rows(0, 30))
 			})
 		}
+
+		// The first update of the migration moves the spec onto the temporary
+		// column, and the migration then stops before its job runs. The field
+		// is back at the column's type by the next apply, which therefore
+		// migrates nothing.
+		t.Run("interrupted migration reverted", func(t *testing.T) {
+			mb, path := createPartitionTableBy(t, h, "interrupted"+suffix, "bucket(4, n)")
+			require.NoError(t, h.merge(ctx, mb, rows(0, 10)))
+
+			stopped := *h.mat
+			stopped.templates.migrateQuery = template.Must(template.New("stop").Parse("{{.Stop}}"))
+			_, err := migrateWith(t, &stopped, mb, path, "string")
+			require.Error(t, err)
+			tbl, err := h.mat.catalog.GetTable(ctx, path[0], path[1])
+			require.NoError(t, err)
+			tmp, ok := tbl.Metadata.CurrentSchema().FindFieldByName("n" + migrateFieldSuffix)
+			require.True(t, ok)
+			spec := tbl.Metadata.PartitionSpec()
+			require.Equal(t, tmp.ID, spec.Field(0).SourceIDs[0], "the interrupted migration left the spec where it was")
+
+			_, apply, err := h.mat.UpdateResource(ctx, path, realBoilerplate.ExistingResource{Meta: tbl.Metadata}, realBoilerplate.BindingUpdate[config, resource, mapped]{Binding: mb})
+			require.NoError(t, err)
+			require.NotNil(t, apply, "the apply left the spec on the temporary column")
+			require.NoError(t, apply(ctx))
+			require.NoError(t, h.merge(ctx, mb, rows(10, 20)))
+			requireMigrated(t, path, "bucket[4]", "long", false, rows(0, 20))
+		})
 	})
 }
