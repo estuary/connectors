@@ -1,0 +1,6 @@
+{"class":"FactoryArticles","uuid":"facebf40-14f9-55fa-ac1b-97a2b3ed8427","value":{"active":false,"canary":"wv-a1-v2","details":{"city":"Lima","rank":4},"doc_key":1,"title":"Copper kite revised"},"vector":[]}
+{"class":"FactoryArticles","uuid":"5be34aba-0421-557e-8e46-1202b5e5c71c","value":{"canary":"wv-a3-keep","details":{"city":"Oslo","rank":3},"doc_key":3,"title":"Glass fern"},"vector":[]}
+{"class":"FactoryArticles","uuid":"f36aa110-1633-516d-869c-709616ffa57a","value":{"canary":"wv-a4-new","doc_key":4,"title":"Velvet comet"},"vector":[]}
+{"class":"FactoryEmbeddings","uuid":"003f9948-7618-5a62-9f0a-1e9f91a10b67","value":{"canary":"wv-eu7-keep","embedding":[0.125,0.25,0.5],"region":"eu","seq":7},"vector":[0.125,0.25,0.5]}
+{"class":"FactoryEmbeddings","uuid":"783ca56b-7061-5882-a5eb-c7f8e45436ef","value":{"canary":"wv-eu8-new","embedding":[0.5,0.75,0.25],"region":"eu","seq":8},"vector":[0.5,0.75,0.25]}
+{"class":"FactoryEmbeddings","uuid":"158841b7-3ca8-510c-8ecf-29a9934340fe","value":{"canary":"wv-us7-v2","embedding":[0.75,0.5,0.25],"region":"us","seq":7},"vector":[0.75,0.5,0.25]}
