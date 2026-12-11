@@ -61,10 +61,26 @@ If a table has a `lastmodifieddate` column (or similar date-time field) that isn
 
 ### Delete handling
 
-Estuary captures deletions in two ways:
+Estuary captures deletions in three ways:
 
 - **Via the `DeletedRecord` system table.** For base record tables (such as `Transaction`, `Account`, `Customer`, `Subsidiary`, `Currency`, `Department`, `Employee`, `Item`, and `Vendor`), Estuary reads NetSuite's `DeletedRecord` system table and emits a deletion event to the corresponding collection for each row that appears there. **The `DeletedRecord` binding must itself be enabled in your capture for these events to be emitted.** NetSuite does not record deletions in `DeletedRecord` for many linking and junction tables (notably `transactionLine` and `TransactionAccountingLine`).
-- **Via snapshot diffing.** Snapshot bindings detect deletions by comparing each run's `/_meta/row_id` set to the previous run's. Any row that disappears is emitted as a deletion. This is the only built-in mechanism for capturing deletions on tables that aren't covered by `DeletedRecord`. For paginated-backfill bindings on those tables (for example, `transactionLine`), the connector cannot infer deletions on its own — as a workaround, schedule periodic backfills and run a downstream cleanup query that removes rows older than the most recent backfill start time. Support for inferred deletes in this connector is on the roadmap. It would remove those rows automatically after each backfill.
+- **Via snapshot diffing.** Snapshot bindings detect deletions by comparing each run's `/_meta/row_id` set to the previous run's. Any row that disappears is emitted as a deletion.
+- **Via inferred deletes.** After a backfill that reads a whole table, the connector tells destinations to delete the rows that the backfill didn't capture again. See [Inferred deletes](#inferred-deletes).
+
+#### Inferred deletes
+
+Rows deleted from NetSuite can be removed from the destination when the connector reads a whole table again. Materializations that support inferred deletes then delete, or mark as deleted, the destination rows that the read didn't capture again.
+
+- **Paginated backfill** and **single-shot backfill** bindings do this each time they are [backfilled](/reference/backfilling-data/), including on a [`schedule`](#setting-a-schedule). To remove deleted rows of a table that `DeletedRecord` doesn't cover, such as `transactionLine`, set a `schedule` on its binding.
+- **Incremental** bindings with no `page_cursor` and Single-shot Backfill off don't do this, because they never read the whole table. **Snapshot** bindings don't either, because they emit their own deletions.
+- Bindings whose backfill a `start_date` or an `initial_backfill_cursor` limits don't do this, because the read doesn't return every row. A `start_date` limits a backfill only when it filters the table's rows, and a `start_date` at or before 1970-01-01 counts as unset.
+
+This applies to captures created on or after 2026-12-17. Older captures keep their existing behavior unless `emit_backfill_signals` is added to the capture's [feature flags](/guides/advanced-usage/feature-flags), and adding `no_emit_backfill_signals` turns it off for newer captures. Adding `ignore_config_for_backfill_signals` as well turns it on for bindings that a `start_date` or an `initial_backfill_cursor` limits. The destination then keeps only the rows inside those limits.
+
+:::caution
+- The connector treats the rows that its NetSuite role can see as the whole table. If the role loses access to some rows, the next backfill removes them from the destination. The same happens to rows that NetSuite removes on its own.
+- A backfill leaves rows that change while it runs to incremental sync. Those rows can disappear from the destination until incremental sync captures them again. That takes one incremental sync after a backfill you start, and up to one `interval` after a scheduled backfill.
+:::
 
 ## Prerequisites
 
@@ -224,9 +240,10 @@ Keep [**Automatically keep schemas up to date**](../../../concepts/captures.md#a
 | ---------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | ---------------- |
 | `/advanced/connection_limit` | Connection Limit | The maximum number of concurrent data streams to attempt at once.                                                                                                                                                   | int  | 10 Connections   |
 | `/advanced/task_limit`       | Task Limit       | The maximum number of concurrent tasks to run at once. A task is either a backfill or incremental load. Backfills can load multiple chunks in parallel, so this must be strictly &lt;= `/advanced/connection_limit` | int  | 5 Tasks          |
-| `/advanced/start_date`       | Start Date       | The date that we should attempt to start backfilling from. If not provided, backfill from the beginning.                                                                                                            | date | Not Required     |
+| `/advanced/start_date`       | Start Date       | The date that we should attempt to start backfilling from. If not provided, backfill from the beginning. A date at or before 1970-01-01 counts as not provided.                                                      | date | Not Required     |
 | `/advanced/query_idle_timeout_seconds` | Query Idle Timeout | Maximum time to wait for the next row during query execution. Query will timeout if no rows are received within this duration. | [`ISO8601` Duration](https://www.digi.com/resources/documentation/digidocs/90001488-13/reference/r_iso_8601_duration_format.htm) | `PT30M` |
 | `/advanced/metadata_read_method` | Metadata Read Method | How table and column metadata is read. `Full Catalog Scan` reads each `OA_*` system table in a single query, which is fastest on a healthy account. `Per-Table Batches` reads metadata a table at a time, stitched together with `UNION ALL`. `Per-Table Batches` is slower, but it works when NetSuite cannot serve metadata for some table in the account. | string | `Full Catalog Scan` |
+| `/advanced/feature_flags` | Feature Flags | This property is intended for Estuary internal use. You should only modify this field as directed by Estuary support. | string |  |
 
 #### Bindings
 
@@ -258,7 +275,7 @@ Keep [**Automatically keep schemas up to date**](../../../concepts/captures.md#a
 | Property | Title | Description | Type | Required/Default |
 | --- | --- | --- | --- | --- |
 | `/advanced` | Advanced | Advanced options to customize your binding. | object |  |
-| `/advanced/initial_backfill_cursor` | Initial Backfill Cursor | Manually set the starting cursor value for backfill operations. If specified, the backfill will start from this cursor value instead of the table's minimum value. Useful for partial backfills or resuming from a specific point. Only applies to the initial backfill. | int |  |
+| `/advanced/initial_backfill_cursor` | Initial Backfill Cursor | Manually set the starting cursor value for backfill operations. If specified, every backfill that starts from scratch begins at this cursor value instead of the table's minimum value. Useful for partial backfills or resuming from a specific point. | int |  |
 | `/advanced/exclude_calculated` | Exclude Calculated Columns | Exclude calculated columns from queries. Keys and cursors are never excluded. | boolean | `true` for newly discovered bindings; `false` for bindings from tasks predating column filtering |
 | `/advanced/exclude_custom` | Exclude Custom Columns | Exclude custom columns from queries. Keys and cursors are never excluded. | boolean | `true` for newly discovered bindings; `false` for bindings from tasks predating column filtering |
 | `/advanced/exclude_hidden` | Exclude Hidden Columns | Exclude hidden columns from queries. Keys and cursors are never excluded. | boolean | `true` for newly discovered bindings; `false` for bindings from tasks predating column filtering |
