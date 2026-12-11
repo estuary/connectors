@@ -746,9 +746,9 @@ func (d *materialization) NewTransactor(
 		isServerless:        isServerless,
 		be:                  be,
 		indexToBinding:      indexToBinding,
-		// Retaining existing data on backfill forbids deleting the documents
-		// published before a completed backfill, since those documents are
-		// exactly the data being retained.
+		// Retaining existing data on backfill forbids inferred deletes, since
+		// the documents published before a backfill are exactly the data being
+		// retained.
 		inferredDeletesEnabled: d.featureFlags["inferred_deletes"] && !d.featureFlags["retain_existing_data_on_backfill"],
 	}
 
@@ -765,9 +765,9 @@ func (d *materialization) NewTransactor(
 
 // findPublishedAtField returns the translated field name of the selected
 // projection of /_meta/uuid as a date-time, which holds each document's
-// publication time and is used to delete documents published before a
-// completed backfill. The field must also be mapped as a date. The returned
-// error explains why no field qualifies.
+// publication time and is used to find documents published before a completed
+// backfill. The field must also be mapped as a date. The returned error
+// explains why no field qualifies.
 func findPublishedAtField(ps []boilerplate.MappedProjection[property]) (string, error) {
 	var reason error
 	for i := range ps {

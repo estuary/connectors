@@ -116,7 +116,7 @@ func TestDeleteByQueryResultErr(t *testing.T) {
 					"status": 400
 				}]
 			}`,
-			want: "failed after deleting 3 documents: mapper_parsing_exception: failed to parse",
+			want: "failed after applying to 3 documents: mapper_parsing_exception: failed to parse",
 		},
 		{
 			name: "search failed",
@@ -132,7 +132,7 @@ func TestDeleteByQueryResultErr(t *testing.T) {
 					}
 				}]
 			}`,
-			want: "failed after deleting 5 documents: search_context_missing_exception: no search context found",
+			want: "failed after applying to 5 documents: search_context_missing_exception: no search context found",
 		},
 		{
 			// From Elasticsearch 8.9.0 and OpenSearch 2.13.0, a delete by
@@ -154,7 +154,7 @@ func TestDeleteByQueryResultErr(t *testing.T) {
 					"status": 409
 				}]
 			}`,
-			want: "failed after deleting 3 documents: version_conflict_engine_exception: [437Q66EBUXbhhvU1Fl0n]: version conflict, required seqNo [3], primary term [1]. but no document was found",
+			want: "failed after applying to 3 documents: version_conflict_engine_exception: [437Q66EBUXbhhvU1Fl0n]: version conflict, required seqNo [3], primary term [1]. but no document was found",
 		},
 		{
 			name: "failed without a cause",
@@ -164,7 +164,7 @@ func TestDeleteByQueryResultErr(t *testing.T) {
 					"index": "idx"
 				}]
 			}`,
-			want: "failed after deleting 6 documents",
+			want: "failed after applying to 6 documents",
 		},
 		{
 			name: "timed out",
@@ -173,7 +173,7 @@ func TestDeleteByQueryResultErr(t *testing.T) {
 				"timed_out": true,
 				"failures": []
 			}`,
-			want: "timed out after deleting 4 documents",
+			want: "timed out after applying to 4 documents",
 		},
 		{
 			// From an Elasticsearch 8.9.0 delete by query cancelled while
@@ -190,7 +190,7 @@ func TestDeleteByQueryResultErr(t *testing.T) {
 				"canceled": "by user request",
 				"failures": []
 			}`,
-			want: "was cancelled (by user request) after deleting 2 documents",
+			want: "was cancelled (by user request) after applying to 2 documents",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

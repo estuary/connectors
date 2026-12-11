@@ -561,7 +561,7 @@ func testCancelInferredDeletes(t *testing.T, flowYAML string, users []*testUser)
 
 		running := func(t *testing.T) map[string]string {
 			t.Helper()
-			got, err := admin.listDeleteByQueryTasks(t.Context(), []string{oursPrefix, theirsPrefix, customer})
+			got, err := admin.listInferredDeletesTasks(t.Context(), []string{oursPrefix, theirsPrefix, customer})
 			require.NoError(t, err)
 			return got
 		}

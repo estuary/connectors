@@ -104,14 +104,17 @@ func (c *client) deleteIndex(ctx context.Context, index string) error {
 	return nil
 }
 
-// deleteBefore removes documents from an index whose dateField value is
-// earlier than before, and returns the number deleted. A document with no
-// value for dateField is left alone, since there's no publication time to
-// compare. The delete is tagged with an opaque ID that starts with tagPrefix,
-// which identifies it as this materialization's inferred deletes of index.
-// isServerless is true for a serverless cluster, which doesn't support
-// listing tasks.
-func (c *client) deleteBefore(ctx context.Context, index string, dateField string, before time.Time, tagPrefix string, isServerless bool) (int64, error) {
+// applyInferredDeletes applies inferred deletes to the documents of index
+// whose publishedAtField value is earlier than before, by deleting them, and
+// returns how many documents it applied them to. A document with no value for
+// publishedAtField is left alone, since there's no publication time to
+// compare.
+//
+// The inferred deletes are tagged with an opaque ID that starts with
+// tagPrefix, which identifies them as this materialization's inferred deletes
+// of index. isServerless is true for a serverless cluster, which doesn't
+// support listing tasks.
+func (c *client) applyInferredDeletes(ctx context.Context, index, publishedAtField string, before time.Time, tagPrefix string, isServerless bool) (int64, error) {
 	// DeleteByQuery finds the documents to delete with a search, and a search
 	// only sees the documents as of the index's last refresh. A bulk store is
 	// durable once it's acknowledged, but its documents don't become visible
@@ -137,7 +140,7 @@ func (c *client) deleteBefore(ctx context.Context, index string, dateField strin
 	// applies the inferred deletes again.
 	query := map[string]any{
 		"query": map[string]any{
-			"range": map[string]any{dateField: map[string]any{
+			"range": map[string]any{publishedAtField: map[string]any{
 				"lt":     before.UTC().Format(time.RFC3339Nano),
 				"format": "strict_date_optional_time_nanos",
 			}},
@@ -162,7 +165,7 @@ func (c *client) deleteBefore(ctx context.Context, index string, dateField strin
 	var attempted bool
 	err = requestRetry.Do(ctx, "starting inferred deletes", func(ctx context.Context) error {
 		if attempted && !isServerless {
-			running, err := c.listDeleteByQueryTasks(ctx, []string{tagPrefix})
+			running, err := c.listInferredDeletesTasks(ctx, []string{tagPrefix})
 			if err != nil {
 				return err
 			}
@@ -195,7 +198,7 @@ func (c *client) deleteBefore(ctx context.Context, index string, dateField strin
 				"index":   index,
 				"task":    taskID,
 				"total":   running.total,
-				"deleted": running.deleted,
+				"applied": running.applied,
 				"elapsed": time.Since(started).Truncate(time.Second).String(),
 			}).Info("inferred deletes in progress")
 		}
@@ -231,9 +234,10 @@ func (c *client) refreshIndex(ctx context.Context, index string) error {
 	})
 }
 
-// listDeleteByQueryTasks returns the running delete by query tasks with an
-// opaque ID starting with one of prefixes, as a map of task ID to opaque ID.
-func (c *client) listDeleteByQueryTasks(ctx context.Context, prefixes []string) (map[string]string, error) {
+// listInferredDeletesTasks returns the running delete by query tasks of
+// inferred deletes with an opaque ID starting with one of prefixes, as a map
+// of task ID to opaque ID.
+func (c *client) listInferredDeletesTasks(ctx context.Context, prefixes []string) (map[string]string, error) {
 	r, err := c.es.Tasks.List(
 		c.es.Tasks.List.WithContext(ctx),
 		c.es.Tasks.List.WithActions(deleteByQueryAction),
@@ -381,13 +385,13 @@ func (r *deleteByQueryResult) err() error {
 			cause = r.Failures[0].Reason
 		}
 		if cause == nil {
-			return fmt.Errorf("failed after deleting %d documents", r.Deleted)
+			return fmt.Errorf("failed after applying to %d documents", r.Deleted)
 		}
-		return fmt.Errorf("failed after deleting %d documents: %s: %s", r.Deleted, cause.Type, cause.Reason)
+		return fmt.Errorf("failed after applying to %d documents: %s: %s", r.Deleted, cause.Type, cause.Reason)
 	} else if r.TimedOut {
-		return fmt.Errorf("timed out after deleting %d documents", r.Deleted)
+		return fmt.Errorf("timed out after applying to %d documents", r.Deleted)
 	} else if r.Canceled != "" {
-		return fmt.Errorf("was cancelled (%s) after deleting %d documents", r.Canceled, r.Deleted)
+		return fmt.Errorf("was cancelled (%s) after applying to %d documents", r.Canceled, r.Deleted)
 	}
 	return nil
 }
@@ -462,7 +466,7 @@ func (c *client) checkDeleteByQuery(ctx context.Context, taskID string) (*delete
 		return nil, &taskRunningError{
 			taskID:  taskID,
 			total:   task.Task.Status.Total,
-			deleted: task.Task.Status.Deleted,
+			applied: task.Task.Status.Deleted,
 		}
 	} else if task.Error != nil {
 		return nil, fmt.Errorf("inferred deletes task %s failed: %s: %s", taskID, task.Error.Type, task.Error.Reason)
