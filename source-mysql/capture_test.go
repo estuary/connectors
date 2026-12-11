@@ -625,6 +625,65 @@ func TestPrimaryKeyUpdateOfOnlyChangesBinding(t *testing.T) {
 	cupaloy.SnapshotT(t, cs.Summary())
 }
 
+func TestSetPrimaryKeyUpdate(t *testing.T) {
+	var tb, ctx = mysqlTestBackend(t), context.Background()
+	var uniqueID = "39182746"
+	var tableName = tb.CreateTable(ctx, t, uniqueID, "(tags SET('c', 'a', 'b'), id INTEGER, data TEXT, PRIMARY KEY (tags, id))")
+
+	var cs = tb.CaptureSpec(ctx, t, regexp.MustCompile(uniqueID))
+	cs.Validator = &st.OrderedCaptureValidator{}
+	sqlcapture.TestShutdownAfterCaughtUp = true
+	t.Cleanup(func() { sqlcapture.TestShutdownAfterCaughtUp = false })
+
+	// Initial backfill
+	tb.Insert(ctx, t, tableName, [][]any{{"a", 1, "one"}, {"a,b", 2, "two"}})
+	cs.Capture(ctx, t, nil)
+
+	// Replication, including an update that changes the key
+	tb.Insert(ctx, t, tableName, [][]any{{"c", 3, "three"}})
+	tb.Update(ctx, t, tableName, "id", 1, "tags", "b,c")
+	cs.Capture(ctx, t, nil)
+
+	cupaloy.SnapshotT(t, cs.Summary())
+}
+
+// TestSetKeyWideBackfill backfills tables keyed on a SET one row per chunk. A SET with
+// 53 members is backfilled in full, and one with 54 members fails instead of skipping rows.
+func TestSetKeyWideBackfill(t *testing.T) {
+	var tb, ctx = mysqlTestBackend(t), context.Background()
+	setShutdownAfterCaughtUp(t, true)
+
+	for _, tc := range []struct {
+		name     string
+		uniqueID string
+		members  int
+	}{
+		{"53_members", "71830453", 53},
+		{"54_members", "71830454", 54},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var members []string
+			for i := range tc.members {
+				members = append(members, fmt.Sprintf("'m%d'", i))
+			}
+			var tableName = tb.CreateTable(ctx, t, tc.uniqueID, fmt.Sprintf("(k SET(%s) PRIMARY KEY, data TEXT)", strings.Join(members, ",")))
+			var last = tc.members - 1
+			tb.Insert(ctx, t, tableName, [][]any{
+				{"m0", "one"},
+				{fmt.Sprintf("m%d", last), "two"},
+				{fmt.Sprintf("m0,m%d", last), "three"},
+				{fmt.Sprintf("m1,m%d", last), "four"},
+			})
+
+			var cs = tb.CaptureSpec(ctx, t, regexp.MustCompile(tc.uniqueID))
+			cs.EndpointSpec.(*Config).Advanced.BackfillChunkSize = 1
+			cs.Validator = &st.OrderedCaptureValidator{}
+			cs.Capture(ctx, t, nil)
+			cupaloy.SnapshotT(t, cs.Summary())
+		})
+	}
+}
+
 // TestFeatureFlagEmitSourcedSchemas runs a capture with the `emit_sourced_schemas` feature flag set.
 func TestFeatureFlagEmitSourcedSchemas(t *testing.T) {
 	var tb, ctx = mysqlTestBackend(t), context.Background()

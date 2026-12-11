@@ -20,13 +20,13 @@ compute:
 syncSchedule:
     syncFrequency: ENC[AES256_GCM,data:bAA=,iv:FRdbEyRgG/0stSKsW7LH/DRYedrT+QaoIzUHrCUVXog=,tag:SnjQ0D7s10zuzf1sYkjKNQ==,type:str]
 advanced:
-    feature_flags: ENC[AES256_GCM,data:MyPBwN0tY4h8JX0Vd/1t4Zg0++nAb74W7d+R3+14Ia7JpckR2aQ=,iv:Ys4Zzt2E00tuHscs/NHe62m4ByFo7e6zu5DvmvtTyjw=,tag:AtbRqeBwlp4m5ZqS1tWphQ==,type:str]
+    feature_flags: ENC[AES256_GCM,data:Sj6trqE8iNoCmC5hdwbL0HuR78kD/t1I8zARYd+nXZ2C9kueblERxzZqYv+Hch8yKin2JGfpCTx/,iv:4bmAbZSca5BBgfeFcA5Jg+2antZcKDwPi50XMHpkJmQ=,tag:hDInWpBr509Jh2+utpF9rg==,type:str]
 sops:
     gcp_kms:
         - resource_id: projects/estuary-theatre/locations/us-central1/keyRings/connector-keyring/cryptoKeys/connector-repository
           created_at: "2026-04-09T20:04:02Z"
           enc: CiUAdmEdwmkSqU8mLFGOV3m7/+edlitwIDV8JU7V+SPZ6CBh+liGEkkAJFAC3Sd7Z/bp53Jv4OCZm4/CgTWO4fNTLBlga8ZPGgNwKgCkUpmPGPcx2HJUOUC0ZU/+Fvd6cQuz93w6kKX9U2dzyrNtt06O
-    lastmodified: "2026-04-09T20:04:03Z"
-    mac: ENC[AES256_GCM,data:aqi6vscDxT8Zp9J9WoJHsShLlGSlRGQKDeiVRJiUaTmnq5QHUhwT6BY6jTGd1D7OtRGCJhGgXxXm7n9vTQ+CABrkQrdezv3L0Pm4IKh4cd3uu3oaXxyvn/uPXSxLuX7xaOpNCXhSr/DApOGmInDTkKfRvQ1QaC43Wg90bxX/GNE=,iv:6qa8rOfB12lKwpTJzwpX6OCk33XIWaJ9NIrMNfLbqT0=,tag:NM3sCZ7nN1CWw8bCWpPObQ==,type:str]
+    lastmodified: "2026-12-08T01:08:34Z"
+    mac: ENC[AES256_GCM,data:pCdWW5NWEgkazc3FL90TqVh/PnDELHFzPN+/oK0QJ/ylR2XOzx6fxqcjqZ6Ir+2QXl5zs5JST28n8cGNESB+lWRV8Q+r7v6g803npyvS+ikgdhn0iLdYnaYH58/aM9RhfggbYAJ83/hDcMIQpmI/7pKYTUlN7SgAP/l1JiP67DM=,iv:8LyrUpAOd5cy/lRBCmX7B+Yj/tc+ta6MEtx1SCldgzU=,tag:y0twId1D/fpouJ5X3Y+91w==,type:str]
     unencrypted_suffix: _unencrypted
     version: 3.10.2

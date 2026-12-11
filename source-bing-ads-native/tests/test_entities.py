@@ -25,7 +25,7 @@ from source_bing_ads_native.api import (
     token_exchange_scope,
 )
 from source_bing_ads_native.errors import CredentialsRejected, should_retry
-from source_bing_ads_native.models import EndpointConfig
+from source_bing_ads_native.models import BingAdsOAuth2Credentials, EndpointConfig
 from source_bing_ads_native.resources import validate_credentials
 from source_bing_ads_native.http import BingAdsHTTPMixin, with_developer_token
 
@@ -660,3 +660,39 @@ async def test_validate_reports_rejected_credentials():
 
     with pytest.raises(ValidationError, match="re-authenticate"):
         await validate_credentials(LOG, http, config)
+
+
+def test_the_web_app_can_finish_a_sign_in_without_the_developer_token():
+    # The web app counts a sign-in as finished only when every required
+    # credentials field has a value. Flow adds the developer token later, when
+    # the config is encrypted, so it must not be required. A default would be
+    # filled into the form as an empty token.
+    schema = BingAdsOAuth2Credentials.model_json_schema()
+
+    assert "developer_token" not in schema["required"]
+    assert "default" not in schema["properties"]["developer_token"]
+    assert schema["properties"]["developer_token"]["secret"] is True
+
+
+@pytest.mark.asyncio
+async def test_validate_refuses_a_missing_developer_token():
+    from estuary_cdk.flow import ValidationError
+
+    http = _session({})
+    config = EndpointConfig.model_validate(
+        {
+            "credentials": {
+                "credentials_title": "OAuth Credentials",
+                "client_id": "id",
+                "client_secret": "secret",
+                "refresh_token": "stored",
+                "access_token": "stored",
+                "access_token_expires_at": (datetime.now(tz=UTC) + timedelta(hours=1)).isoformat(),
+            }
+        }
+    )
+
+    with pytest.raises(ValidationError, match="developer token is missing"):
+        await validate_credentials(LOG, http, config)
+    # Nothing is sent to Microsoft without the token.
+    assert http.calls == []

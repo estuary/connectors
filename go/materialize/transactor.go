@@ -221,7 +221,7 @@ func RunTransactions(
 	}
 
 	// Wrap `stream` with additional logging and auxiliary capabilities.
-	stream, err = newTransactionsStream(ctx, stream, lvl, *options, be)
+	stream, err = newTransactionsStream(ctx, stream, lvl, *options, be, open.Range)
 	if err != nil {
 		return fmt.Errorf("creating transactions stream: %w", err)
 	}

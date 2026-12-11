@@ -1,0 +1,59 @@
+info:
+  name: poll
+  type: http
+  seq: 50
+
+http:
+  method: POST
+  url: "{{reporting_url}}/GenerateReport/Poll"
+  headers:
+    - name: CustomerId
+      value: "{{customer_id}}"
+    - name: CustomerAccountId
+      value: "{{account_id}}"
+  body:
+    type: json
+    data: |-
+      {
+        "ReportRequestId": "{{report_request_id}}"
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        if (!bru.getVar("report_request_id")) throw new Error("the last `Seeding / submit ...` request returned no job");
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://learn.microsoft.com/en-us/advertising/reporting-service/pollgeneratereport?view=bingads-13
+
+  **WHY:** polls the job that the last `Seeding / submit ...` request
+  started, to see the final status of a custom report request.
+
+examples:
+  - name: 200 - success, no rows
+    request:
+      url: "{{reporting_url}}/GenerateReport/Poll"
+      method: POST
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "ReportRequestStatus": {
+              "Status": "Success",
+              "ReportDownloadUrl": null
+            }
+          }

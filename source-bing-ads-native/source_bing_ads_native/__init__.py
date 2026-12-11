@@ -15,7 +15,7 @@ from estuary_cdk.capture import (
 from estuary_cdk.capture.common import ResourceConfig
 
 from .http import BingAdsHTTPMixin
-from .resources import all_resources, validate_credentials
+from .resources import all_resources, validate_credentials, validate_custom_reports
 from .models import (
     ConnectorState,
     EndpointConfig,
@@ -52,7 +52,21 @@ class Connector(
         log: Logger,
         validate: request.Validate[EndpointConfig, ResourceConfig],
     ) -> response.Validated:
-        await validate_credentials(log, self, validate.config)
+        contexts = await validate_credentials(log, self, validate.config)
+
+        # Before the resources are built, so that one error lists the
+        # mistakes in the config and Microsoft's rejections together.
+        last = validate.lastCapture
+        await validate_custom_reports(
+            log,
+            self,
+            validate.config,
+            contexts,
+            {b.resourceConfig.name: b.backfill for b in validate.bindings},
+            last.config.config if last else None,
+            {b.resourceConfig.name: b.backfill for b in last.bindings} if last else {},
+        )
+
         resources = await all_resources(log, self, validate.config)
         resolved = common.resolve_bindings(validate.bindings, resources)
         return common.validated(resolved)
@@ -62,6 +76,6 @@ class Connector(
         log: Logger,
         open: request.Open[EndpointConfig, ResourceConfig, ConnectorState],
     ) -> tuple[response.Opened, Callable[[Task], Awaitable[None]]]:
-        resources = await all_resources(log, self, open.capture.config)
+        resources = await all_resources(log, self, open.capture.config, opening=True)
         resolved = common.resolve_bindings(open.capture.bindings, resources)
         return common.open(open, resolved)

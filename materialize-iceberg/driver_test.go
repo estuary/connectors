@@ -31,6 +31,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/segmentio/encoding/json"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // testAll controls whether integration tests run against every catalog
@@ -147,6 +148,41 @@ func TestMain(m *testing.M) {
 		exec.Command("docker", "compose", "-f", composeFile, "-p", composeProject, "down", "-v").Run()
 	}
 	os.Exit(code)
+}
+
+// TestConfigsPinDatedFlags requires every test config to set each flag whose
+// default depends on the task's creation date. A test task has no creation
+// date, so an unpinned flag takes the default for a brand-new task, and moving
+// that default would silently change what the config tests.
+func TestConfigsPinDatedFlags(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping test in short mode, since it decrypts sops configs.")
+	}
+
+	paths, err := filepath.Glob("testdata/config.*.yaml")
+	require.NoError(t, err)
+	require.NotEmpty(t, paths)
+
+	for _, path := range paths {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			bs, err := os.ReadFile(path)
+			require.NoError(t, err)
+			if bytes.Contains(bs, []byte("\nsops:")) {
+				bs, err = boilerplate.DecryptSops(bs, "yaml")
+				require.NoError(t, err)
+			}
+
+			var cfg struct {
+				Advanced struct {
+					FeatureFlags string `yaml:"feature_flags"`
+				} `yaml:"advanced"`
+			}
+			require.NoError(t, yaml.Unmarshal(bs, &cfg))
+
+			pending := common.PendingFlagPins(cfg.Advanced.FeatureFlags, featureFlagDefaults, common.CreatedAt{})
+			require.Emptyf(t, pending, "feature_flags %q must pin these flags explicitly", cfg.Advanced.FeatureFlags)
+		})
+	}
 }
 
 func TestIntegration(t *testing.T) {

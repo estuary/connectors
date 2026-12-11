@@ -43,7 +43,7 @@ jobs:
       run: ${{ steps.matrix.outputs.run }}
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
 
       # Runs here rather than in the classifier's workflow so that it also
       # runs on the change adding a connector.
@@ -66,7 +66,7 @@ jobs:
     if: needs.classify_changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
 
       # Only the binaries the connector jobs use. flowctl runs
       # flow-connector-init, and the file source images copy flow-parser.
@@ -87,7 +87,7 @@ jobs:
     outputs:
       tag: ${{ steps.base_image.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
@@ -104,10 +104,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
 
       - id: go
-        uses: actions/setup-go@v5.6.0
+        uses: actions/setup-go@v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           check-latest: true
@@ -170,7 +170,7 @@ jobs:
       DOCKER_BUILD_RECORD_UPLOAD: false
 
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
@@ -187,7 +187,7 @@ jobs:
       - name: Set up Go
         id: go
         if: hashFiles(format('{0}/*.go', matrix.connector.name)) != ''
-        uses: actions/setup-go@v5.6.0
+        uses: actions/setup-go@v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           check-latest: true
@@ -379,7 +379,7 @@ jobs:
           echo "context=builder=$CTX" >> "$GITHUB_OUTPUT"
 
       - name: Build ${{ matrix.connector.name }} Docker Image
-        uses: docker/build-push-action@v6.19.2
+        uses: docker/build-push-action@v7.4.0
         with:
           context: .
           file: ${{ matrix.connector.name }}/Dockerfile
@@ -443,9 +443,6 @@ jobs:
             "source-s3",
             "source-sftp"
             ]'), matrix.connector.name)
-        env:
-          GCP_SERVICE_ACCOUNT_KEY: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
-
         run: VERSION=local ./tests/run.sh;
 
       # On failure, hand back what the capture actually produced. A snapshot
@@ -552,7 +549,7 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
 
       # Reads the same `run` output the build jobs gate on.
       - uses: $/.github/actions/connectors-gate

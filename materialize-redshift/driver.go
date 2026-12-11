@@ -1,7 +1,6 @@
 package connector
 
 import (
-	"bytes"
 	"context"
 	stdsql "database/sql"
 	"encoding/json"
@@ -11,6 +10,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"text/template"
 	"time"
 
@@ -33,6 +34,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/sync/errgroup"
 
 	// Imported for side-effects (registers the required stdsql driver)
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -286,6 +288,7 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				ConcurrentApply:     true,
 				NoFlowDocument:      cfg.Advanced.NoFlowDocument,
 				KeyChangeInPlace:    true,
+				MultiShard:          true,
 				Options: m.MaterializeOptions{
 					ExtendedLogging: true,
 					AckSchedule: &m.AckScheduleOption{
@@ -310,15 +313,12 @@ type transactor struct {
 	caseSensitiveIdentifierEnabled bool
 	dialect                        sql.Dialect
 
-	rangeKey string
-	// The shard whose key range begins at 0 applies every shard's staged
-	// work; the others only stage.
-	primary          bool
 	checkpointsTable *checkpointsTable
 	// IDs of every stateItem already committed, across the materialization.
 	committedTokens map[string]bool
-	// The whole state: staged transactions not yet applied, from every shard.
-	state connectorState
+	// Staged transactions not yet applied. The shard whose key range begins
+	// at 0 applies every shard's; the others only stage.
+	state *boilerplate.ShardedState[*stateItem]
 	// inferredDeletesEnabled permits deleting the rows published before a
 	// completed backfill.
 	inferredDeletesEnabled bool
@@ -375,8 +375,6 @@ func prepareNewTransactor(
 			cfg:                            cfg,
 			be:                             be,
 			caseSensitiveIdentifierEnabled: caseSensitiveIdentifierEnabled,
-			rangeKey:                       rangeKeyOf(fence.KeyBegin, fence.KeyEnd),
-			primary:                        fence.KeyBegin == 0,
 			dialect:                        ep.Dialect,
 			checkpointsTable: &checkpointsTable{
 				table:           ep.Dialect.Identifier(fence.TablePath...),
@@ -385,9 +383,14 @@ func prepareNewTransactor(
 				keyEnd:          fence.KeyEnd,
 			},
 			committedTokens:        make(map[string]bool),
-			state:                  make(connectorState),
 			inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
 		}
+
+		var stateKeys []string
+		for _, b := range bindings {
+			stateKeys = append(stateKeys, b.StateKey)
+		}
+		d.state = boilerplate.NewShardedState[*stateItem](fence.KeyBegin, fence.KeyEnd, stateKeys)
 
 		client, err := d.cfg.toS3Client(ctx, featureFlags)
 		if err != nil {
@@ -404,9 +407,16 @@ func prepareNewTransactor(
 
 		// The crossover decision below needs the state before the runtime
 		// hands it over separately.
-		state, err := parseState(open.StateJson)
+		recovered, err := d.state.Recover(open.StateJson)
 		if err != nil {
 			return nil, err
+		}
+		// Whether this shard's own entry was still pending.
+		var staged bool
+		for _, bucket := range recovered {
+			if _, ok := bucket[d.state.RangeKey()]; ok {
+				staged = true
+			}
 		}
 
 		conn, err := pgx.Connect(ctx, d.cfg.toURI())
@@ -424,9 +434,6 @@ func prepareNewTransactor(
 		if d.committedTokens, legacyCheckpoint, crossedOver, err = d.checkpointsTable.readAll(ctx, conn); err != nil {
 			return nil, err
 		}
-		if d.primary {
-			d.state = state
-		}
 
 		// A shard's row is authoritative only until it has staged a
 		// transaction: after that the recovery log is, and returning the
@@ -434,7 +441,7 @@ func prepareNewTransactor(
 		// transaction twice. A row this connector has already written to
 		// once is never authoritative again, even though it keeps mirroring
 		// a legacy checkpoint from then on.
-		if legacyCheckpoint != nil && !crossedOver && !state.hasRange(d.rangeKey) {
+		if legacyCheckpoint != nil && !crossedOver && !staged {
 			d.runtimeCheckpoint = legacyCheckpoint
 		}
 
@@ -582,50 +589,8 @@ func (t *transactor) copyFromS3(target string, manifestKey string, truncateColum
 }
 
 func (t *transactor) UnmarshalState(state json.RawMessage) error {
-	if !t.primary {
-		return nil
-	}
-	pending, err := parseState(state)
-	if err != nil {
-		return err
-	}
-	t.state = pending
-	return nil
-}
-
-// mergePeerStatePatches folds the other shards' StartedCommit patches of the
-// just-committed transaction into the primary's state. Runtime v1 never
-// sends any, so the primary's own entries can't come from here: StartCommit
-// records them directly, and runtime v2's echo of them is skipped.
-func (t *transactor) mergePeerStatePatches(patches []json.RawMessage) error {
-	if !t.primary {
-		return nil
-	}
-	for _, patch := range patches {
-		if bytes.Equal(bytes.TrimSpace(patch), []byte("null")) {
-			// The runtime's encoding of a peer's full (non-merge-patch) state
-			// replacement, which no shard here ever produces.
-			return fmt.Errorf("unexpected state reset patch in aggregated shard state")
-		}
-		state, err := parseState(patch)
-		if err != nil {
-			return fmt.Errorf("parsing aggregated state patch: %w", err)
-		}
-		for sk, bucket := range state {
-			for rk, e := range bucket {
-				if rk == t.rangeKey {
-					continue // Own range: already recorded by StartCommit.
-				}
-				// The previous transaction's entry is applied before the next
-				// one's patch arrives, so a collision would lose staged work.
-				if t.state[sk][rk] != nil {
-					return fmt.Errorf("shard %s staged a new transaction for %s while its previous one is still pending", rk, sk)
-				}
-				t.state.add(sk, rk, e)
-			}
-		}
-	}
-	return nil
+	_, err := t.state.Recover(state)
+	return err
 }
 
 func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) error) (returnErr error) {
@@ -683,92 +648,159 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		return nil
 	}
 
+	var loads []bindingLoad
+	var objects []string
+	defer func() { d.store.deleteObjects(ctx, objects) }()
+	for idx, b := range d.bindings {
+		if !b.loadFile.started {
+			continue
+		}
+		files, err := b.loadFile.flush()
+		if err != nil {
+			return fmt.Errorf("flushing load file for binding[%d]: %w", idx, err)
+		}
+		objects = append(objects, files...)
+		manifest, err := d.putManifest(ctx, files)
+		if err != nil {
+			return err
+		}
+		objects = append(objects, manifest)
+		loads = append(loads, bindingLoad{binding: idx, files: files, manifest: manifest, maxStringLength: maxStringLengths[idx]})
+	}
+
+	// Temporary tables are scoped to a session, so each binding loads on a
+	// connection of its own. One goroutine sends their documents, since Loaded
+	// responses are written in sequence.
+	var loadCtx, cancel = context.WithCancel(ctx)
+	defer cancel()
+	var docs = make(chan loadDoc)
+	var sendErr = make(chan error, 1)
+	go func() {
+		var err = d.sendLoaded(docs, loaded)
+		if err != nil {
+			cancel()
+		}
+		sendErr <- err
+	}()
+
+	d.be.StartedEvaluatingLoads()
+	var evaluating atomic.Int32
+	evaluating.Store(int32(len(loads)))
+
+	var group, groupCtx = errgroup.WithContext(loadCtx)
+	group.SetLimit(maxConcurrentLoads)
+	for _, load := range loads {
+		group.Go(func() error {
+			var finishEvaluating = sync.OnceFunc(func() {
+				if evaluating.Add(-1) == 0 {
+					d.be.FinishedEvaluatingLoads()
+				}
+			})
+			defer finishEvaluating()
+			return d.loadBinding(groupCtx, profile, load, docs, finishEvaluating)
+		})
+	}
+
+	var queryErr = group.Wait()
+	close(docs)
+	if err := <-sendErr; err != nil {
+		return err
+	}
+	return queryErr
+}
+
+// sendLoaded strips null fields from loaded documents and passes them to
+// loaded, in the order they arrive.
+func (d *transactor) sendLoaded(docs <-chan loadDoc, loaded func(int, json.RawMessage) error) error {
+	for doc := range docs {
+		if b := d.bindings[doc.binding]; len(b.nullFieldsToStrip) > 0 {
+			var err error
+			if doc.document, err = sql.StripNullFields(doc.document, b.nullFieldsToStrip); err != nil {
+				return fmt.Errorf("stripping null fields: %w", err)
+			}
+		}
+		if err := loaded(doc.binding, doc.document); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// maxConcurrentLoads is how many bindings' load queries run at once.
+const maxConcurrentLoads = 5
+
+// bindingLoad is a binding's load keys, staged for its load query.
+type bindingLoad struct {
+	binding         int
+	files           []string
+	manifest        string
+	maxStringLength int
+}
+
+type loadDoc struct {
+	binding  int
+	document json.RawMessage
+}
+
+// loadBinding copies the binding's staged load keys into a temporary table on
+// a connection of its own and sends the documents they match to docs. It calls
+// queried once its load query returns.
+func (d *transactor) loadBinding(ctx context.Context, profile *boilerplate.QueryProfile, load bindingLoad, docs chan<- loadDoc, queried func()) (returnErr error) {
+	var b = d.bindings[load.binding]
+
 	conn, err := pgx.Connect(ctx, d.cfg.toURI())
 	if err != nil {
 		return fmt.Errorf("load pgx.Connect: %w", err)
 	}
 	defer conn.Close(ctx)
 
-	// Transaction for processing the loads.
 	txn, err := conn.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("load BeginTx: %w", err)
 	}
 	defer txn.Rollback(ctx)
 
-	var subqueries []string
-	for idx, b := range d.bindings {
-		if !b.loadFile.started {
-			// No loads for this binding.
-			continue
-		}
-
-		subqueries = append(subqueries, b.loadQuerySQL)
-
-		var createLoadTableSQL strings.Builder
-		if err := b.createLoadTableTemplate.Execute(&createLoadTableSQL, loadTableParams{
-			Target:        b.target,
-			VarCharLength: maxStringLengths[idx],
-		}); err != nil {
-			return fmt.Errorf("evaluating create load table template: %w", err)
-		} else if _, err := txn.Exec(ctx, createLoadTableSQL.String()); err != nil {
-			return fmt.Errorf("creating load table for target table '%s': %w", b.target.Identifier, err)
-		}
-
-		files, err := b.loadFile.flush()
-		if err != nil {
-			return fmt.Errorf("flushing load file for binding[%d]: %w", idx, err)
-		}
-		manifest, err := d.putManifest(ctx, files)
-		if err != nil {
-			return err
-		}
-		var objects = append(slices.Clone(files), manifest)
-		defer d.store.deleteObjects(ctx, objects)
-
-		if copySQL, err := d.copyFromS3(fmt.Sprintf("flow_temp_table_%d", b.target.Binding), manifest, false); err != nil {
-			return err
-		} else if _, err := d.execTraced(ctx, txn, idx, copySQL); err != nil {
-			return handleCopyIntoErr(ctx, txn, d.dialect, d.cfg.Bucket, files, b.target.Identifier, err)
-		}
+	var createLoadTableSQL strings.Builder
+	if err := b.createLoadTableTemplate.Execute(&createLoadTableSQL, loadTableParams{
+		Target:        b.target,
+		VarCharLength: load.maxStringLength,
+	}); err != nil {
+		return fmt.Errorf("evaluating create load table template: %w", err)
+	} else if _, err := txn.Exec(ctx, createLoadTableSQL.String()); err != nil {
+		return fmt.Errorf("creating load table for target table '%s': %w", b.target.Identifier, err)
 	}
 
-	// Issue a union join of the target tables and their (now staged) load keys,
-	// and send results to the |loaded| callback.
-	loadAllSQL := strings.Join(subqueries, "\nUNION ALL\n") + ";"
-	d.be.StartedEvaluatingLoads()
-	var _, trace = profile.TraceAll(ctx, "load")
+	if copySQL, err := d.copyFromS3(fmt.Sprintf("flow_temp_table_%d", b.target.Binding), load.manifest, false); err != nil {
+		return err
+	} else if _, err := d.execTraced(ctx, txn, load.binding, copySQL); err != nil {
+		return handleCopyIntoErr(ctx, txn, d.dialect, d.cfg.Bucket, load.files, b.target.Identifier, err)
+	}
+
+	var _, trace = profile.Trace(ctx, load.binding, "load")
 	defer func() { trace.Finish(returnErr) }()
-	rows, err := txn.Query(ctx, loadAllSQL)
+	rows, err := txn.Query(ctx, b.loadQuerySQL)
+	queried()
 	if err != nil {
-		return fmt.Errorf("querying load documents: %w", err)
+		return fmt.Errorf("querying load documents for '%s': %w", b.target.Identifier, err)
 	}
 	defer rows.Close()
-	d.be.FinishedEvaluatingLoads()
 
 	for rows.Next() {
 		// pgx returns from Query before the results begin to arrive.
 		trace.Executed()
-		var binding int
-		var document json.RawMessage
-
-		if err = rows.Scan(&binding, &document); err != nil {
+		var doc loadDoc
+		if err = rows.Scan(&doc.binding, &doc.document); err != nil {
 			return fmt.Errorf("scanning load document: %w", err)
 		}
-
-		doc := json.RawMessage(document)
-		trace.AddDocument(len(doc))
-		if b := d.bindings[binding]; len(b.nullFieldsToStrip) > 0 {
-			if doc, err = sql.StripNullFields(doc, b.nullFieldsToStrip); err != nil {
-				return fmt.Errorf("stripping null fields: %w", err)
-			}
-		}
-		if err = loaded(binding, doc); err != nil {
-			return err
+		trace.AddDocument(len(doc.document))
+		select {
+		case docs <- doc:
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
 	if err = rows.Err(); err != nil {
-		return fmt.Errorf("querying Loads: %w", err)
+		return fmt.Errorf("querying Loads for '%s': %w", b.target.Identifier, err)
 	}
 	trace.Executed()
 	setQueryID(ctx, txn, trace)
@@ -776,7 +808,6 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	if err := txn.Commit(ctx); err != nil {
 		return fmt.Errorf("committing load transaction: %w", err)
 	}
-
 	return nil
 }
 
@@ -914,34 +945,25 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 			d.lastRuntimeCheckpoint = raw
 		}
 
-		// Only this transaction's entries: an entry whose state key no longer
-		// has a binding stays pending forever and must not be re-sent. The
-		// primary records its own entries here rather than waiting for
-		// Acknowledge's statePatches to echo them: runtime v1 sends none.
-		var update = make(connectorState)
+		var staged = make(map[string]*stateItem)
 		for _, b := range d.bindings {
-			if b.staged == nil {
-				continue
+			if b.staged != nil {
+				staged[b.target.StateKey] = b.staged
+				b.staged = nil
 			}
-			update.add(b.target.StateKey, d.rangeKey, b.staged)
-			if d.primary {
-				d.state.add(b.target.StateKey, d.rangeKey, b.staged)
-			}
-			b.staged = nil
 		}
-
-		patch, err := json.Marshal(update)
+		state, err := d.state.StartCommit(staged)
 		if err != nil {
-			return nil, m.FinishedOperation(fmt.Errorf("marshalling staged transactions: %w", err))
+			return nil, m.FinishedOperation(err)
 		}
-		return &pf.ConnectorState{UpdatedJson: patch, MergePatch: true}, nil
+		return state, nil
 	}, nil
 }
 
 // Flush records completed backfills on the primary only, since every shard
 // receives the same completions and only the primary applies staged work.
 func (d *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	if !d.primary {
+	if !d.state.Primary() {
 		return nil
 	}
 	d.inferredDeletes = make(map[int]time.Time, len(completes))
@@ -966,64 +988,31 @@ func (d *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 }
 
 func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMessage, stateKeys []string) (*pf.ConnectorState, error) {
-	if err := d.mergePeerStatePatches(statePatches); err != nil {
-		return nil, err
-	}
-	if !d.primary {
-		return nil, nil
-	}
-
-	// Entries of a binding with no live table are left pending. Clearing an
-	// entry from the state is a null at its place.
-	var shouldProcess = m.StateKeyFilter(stateKeys)
-	var pending = make(connectorState)
-	var clear = make(connectorState)
-	var toDelete []string
-	for _, b := range d.bindings {
-		var sk = b.target.StateKey
-		if !shouldProcess(sk) {
-			continue
+	return d.state.Acknowledge(statePatches, stateKeys, func(pending boilerplate.ShardedEntries[*stateItem]) error {
+		// Mirror the runtime checkpoint into the checkpoints row, for a
+		// downgraded connector to resume from, only when this call settles
+		// every pending entry (not a partial, Apply-RPC-scoped commit) and a
+		// StartCommit has actually run in this process to produce one. See
+		// lastRuntimeCheckpoint's comment for the accepted downgrade gap this
+		// leaves open on a recovery Acknowledge.
+		var legacyCheckpoint []byte
+		if pending.Len() == d.state.Pending().Len() {
+			legacyCheckpoint = d.lastRuntimeCheckpoint
 		}
-		for rk, e := range d.state[sk] {
-			pending.add(sk, rk, e)
-			clear.add(sk, rk, nil)
-			toDelete = append(toDelete, e.objects()...)
+
+		if err := d.commit(ctx, pending, legacyCheckpoint); err != nil {
+			return err
 		}
-	}
-	if len(pending) == 0 {
-		return nil, nil
-	}
 
-	// Mirror the runtime checkpoint into the checkpoints row, for a
-	// downgraded connector to resume from, only when this call settles
-	// every pending entry (not a partial, Apply-RPC-scoped commit) and a
-	// StartCommit has actually run in this process to produce one. See
-	// lastRuntimeCheckpoint's comment for the accepted downgrade gap this
-	// leaves open on a recovery Acknowledge.
-	var legacyCheckpoint []byte
-	if pending.entryCount() == d.state.entryCount() {
-		legacyCheckpoint = d.lastRuntimeCheckpoint
-	}
-
-	if err := d.commit(ctx, pending, legacyCheckpoint); err != nil {
-		return nil, err
-	}
-
-	d.store.deleteObjects(ctx, toDelete)
-	for sk, bucket := range pending {
-		for rk := range bucket {
-			delete(d.state[sk], rk)
+		var toDelete []string
+		for _, bucket := range pending {
+			for _, e := range bucket {
+				toDelete = append(toDelete, e.objects()...)
+			}
 		}
-		if len(d.state[sk]) == 0 {
-			delete(d.state, sk)
-		}
-	}
-
-	patch, err := json.Marshal(clear)
-	if err != nil {
-		return nil, fmt.Errorf("marshalling state clearing patch: %w", err)
-	}
-	return &pf.ConnectorState{UpdatedJson: patch, MergePatch: true}, nil
+		d.store.deleteObjects(ctx, toDelete)
+		return nil
+	})
 }
 
 // lastCopyCount is the number of rows the session's most recent COPY loaded.
@@ -1052,7 +1041,7 @@ type commitGroup struct {
 // commit runs the staged transactions of pending as one Redshift
 // transaction, skipping any whose token is already committed. legacyCheckpoint,
 // when non-nil, is mirrored into the checkpoints row alongside the tokens.
-func (d *transactor) commit(ctx context.Context, pending connectorState, legacyCheckpoint []byte) error {
+func (d *transactor) commit(ctx context.Context, pending boilerplate.ShardedEntries[*stateItem], legacyCheckpoint []byte) error {
 	var groups []*commitGroup
 	var tokensMap = make(checkpointTokensMap)
 	for _, b := range d.bindings {
@@ -1077,7 +1066,7 @@ func (d *transactor) commit(ctx context.Context, pending connectorState, legacyC
 			if e.InferredDeletesBefore != nil && (g.merged.InferredDeletesBefore == nil || e.InferredDeletesBefore.After(*g.merged.InferredDeletesBefore)) {
 				g.merged.InferredDeletesBefore = e.InferredDeletesBefore
 			}
-			if rk == d.rangeKey || !g.hasRound {
+			if rk == d.state.RangeKey() || !g.hasRound {
 				g.round, g.hasRound = e.Round, true
 			}
 			for _, column := range e.Widen {

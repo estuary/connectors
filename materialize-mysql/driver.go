@@ -313,6 +313,7 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				NewTransactor:       prepareNewTransactor(templates, product, tzLocation),
 				ConcurrentApply:     false,
 				NoFlowDocument:      cfg.Advanced.NoFlowDocument,
+				MultiShard:          false,
 				Options: m.MaterializeOptions{
 					DBTJobTrigger: &cfg.DBTJobTrigger,
 				},
@@ -474,10 +475,6 @@ func prepareNewTransactor(
 		is *boilerplate.InfoSchema,
 		be *m.BindingEvents,
 	) (m.Transactor, error) {
-		if err := boilerplate.RequireSingleShard(open); err != nil {
-			return nil, err
-		}
-
 		var cfg = ep.Config
 		var d = &transactor{
 			dialect:                ep.Dialect,

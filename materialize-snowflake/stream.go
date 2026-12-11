@@ -288,7 +288,7 @@ func (sm *streamManager) write(ctx context.Context, blobs []*blobMetadata, decry
 		// Always use the rename and re-upload strategy during recovery
 		// commits.
 		//
-		// An exception is for checkpoints that do not yet have a decryptKey,
+		// An exception is for state items that do not yet have a decryptKey,
 		// created by earlier versions of the connector.  If we don't know the
 		// old decryption key we can't rename them, so our only choice is to
 		// attempt to register them with the encryption key ID they were

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-08
+
+### Changed
+- When hard deletes are disabled, inferred deletes now set `_meta/op` to `d` on the rows published before a completed backfill instead of deleting them.
+- When hard deletes are disabled, inferred deletes are no longer applied to bindings that exclude the `_meta/op` field.
+
 ## 2026-12-07
 
 ### Added

@@ -1,5 +1,10 @@
 # source-mysql
 
+## 2026-12-09
+
+### Fixed
+- Captures no longer fail with `failed to encode column of type "set" as backfill key` on tables whose key includes a `SET` column with 53 or fewer members.
+
 ## 2026-11-30
 
 ### Added

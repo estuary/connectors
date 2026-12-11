@@ -318,6 +318,7 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				CreateTableTemplate: templates.createTargetTable,
 				NewTransactor:       prepareNewTransactor(compatibleMajor),
 				ConcurrentApply:     false,
+				MultiShard:          false,
 			}, nil
 		},
 		PreReqs: preReqs,
@@ -401,10 +402,6 @@ func prepareNewTransactor(
 		is *boilerplate.InfoSchema,
 		be *m.BindingEvents,
 	) (m.Transactor, error) {
-		if err := boilerplate.RequireSingleShard(open); err != nil {
-			return nil, err
-		}
-
 		var t = &transactor{
 			cfg:                    ep.Config,
 			dialect:                ep.Dialect,

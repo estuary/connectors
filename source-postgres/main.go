@@ -164,6 +164,11 @@ var featureFlagDefaults = map[string]bool{
 	// with a single large column per row. The 64 MiB document limit still applies.
 	"extended_field_truncation_threshold": false,
 
+	// Replace any part of a json or jsonb value nested more than 122 levels deep with
+	// {"flow_truncated":true}, for captures whose JSON values are nested more deeply
+	// than Flow's runtime can parse or store.
+	"truncate_deeply_nested_json": false,
+
 	// When set, discovered collection schemas will request that schema inference be
 	// used _in addition to_ the full column/types discovery we already do.
 	"use_schema_inference": true,

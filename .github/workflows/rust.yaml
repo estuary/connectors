@@ -38,7 +38,7 @@ jobs:
       run: ${{ steps.matrix.outputs.run }}
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
 
       # Runs here rather than in the classifier's workflow so that it also
       # runs on the change adding a connector.
@@ -61,7 +61,7 @@ jobs:
     if: needs.classify_changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
 
       - name: Fetch Flow binaries
         uses: $/.github/actions/fetch-flow-artifact
@@ -75,7 +75,7 @@ jobs:
     outputs:
       tag: ${{ steps.base_image.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
@@ -107,7 +107,7 @@ jobs:
       CONNECTOR: ${{ matrix.connector.name }}
 
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
@@ -194,7 +194,7 @@ jobs:
         run: cargo test --locked --manifest-path source-kafka/Cargo.toml
 
       - name: Build ${{ matrix.connector.name }} Docker Image
-        uses: docker/build-push-action@v6.19.2
+        uses: docker/build-push-action@v7.4.0
         with:
           context: .
           file: ${{ matrix.connector.name }}/Dockerfile
@@ -292,7 +292,7 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
 
       # Reads the same `run` output the build jobs gate on.
       - uses: $/.github/actions/connectors-gate

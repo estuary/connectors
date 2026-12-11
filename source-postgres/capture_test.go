@@ -397,6 +397,24 @@ func TestCaptureOversizedFields(t *testing.T) {
 	cupaloy.SnapshotT(t, tc.Transcript.String())
 }
 
+func TestCaptureDeepJSON(t *testing.T) {
+	var deepJSON = strings.Repeat(`{"a":`, 200) + `1` + strings.Repeat(`}`, 200)
+
+	var db, tc = blackboxTestSetup(t)
+	require.NoError(t, tc.Capture.EditConfig("advanced.feature_flags", "truncate_deeply_nested_json"))
+	db.CreateTable(t, `<NAME>`, `(id INTEGER PRIMARY KEY, v_text TEXT, v_json JSON, v_jsonb JSONB)`)
+	db.Exec(t, `ALTER TABLE <NAME> REPLICA IDENTITY FULL`)
+	db.QuietExec(t, `INSERT INTO <NAME> VALUES (10, 'backfill', '`+deepJSON+`', '`+deepJSON+`')`)
+	tc.Discover("Discover Tables")
+	tc.Run("Initial Backfill", transactionCountBaseline+1)
+
+	// The update's /_meta/before holds the deepest copies a document can have.
+	db.QuietExec(t, `INSERT INTO <NAME> VALUES (20, 'replication', '`+deepJSON+`', '`+deepJSON+`')`)
+	db.QuietExec(t, `UPDATE <NAME> SET v_text = 'updated' WHERE id = 20`)
+	tc.Run("Replication", transactionCountBaseline)
+	cupaloy.SnapshotT(t, tc.Transcript.String())
+}
+
 func TestCaptureAfterSlotDropped(t *testing.T) {
 	var db, tc = blackboxTestSetup(t)
 	db.CreateTable(t, `<NAME>`, `(id INTEGER PRIMARY KEY, data TEXT)`)
