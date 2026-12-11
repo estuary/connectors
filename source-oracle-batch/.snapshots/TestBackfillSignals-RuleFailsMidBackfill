@@ -1,0 +1,73 @@
+# ================================
+# Collection "acmeCo/test/c__flow_test_batch/backfillsignals_rulefailsmidbackfill_774272": 5 Documents
+# ================================
+{
+  "DATA": "Value for row 5",
+  "ID": "5",
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 999,
+    "source": {
+      "resource": "c__flow_test_batch_backfillsignals_rulefailsmidbackfill_774272",
+      "owner": "C##FLOW_TEST_BATCH",
+      "table": "BACKFILLSIGNALS_RULEFAILSMIDBACKFILL_774272"
+    }
+  }
+}
+{
+  "DATA": "Value for row 6",
+  "ID": "6",
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 999,
+    "source": {
+      "resource": "c__flow_test_batch_backfillsignals_rulefailsmidbackfill_774272",
+      "owner": "C##FLOW_TEST_BATCH",
+      "table": "BACKFILLSIGNALS_RULEFAILSMIDBACKFILL_774272"
+    }
+  }
+}
+{
+  "DATA": "Value for row 7",
+  "ID": "7",
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 999,
+    "source": {
+      "resource": "c__flow_test_batch_backfillsignals_rulefailsmidbackfill_774272",
+      "owner": "C##FLOW_TEST_BATCH",
+      "table": "BACKFILLSIGNALS_RULEFAILSMIDBACKFILL_774272"
+    }
+  }
+}
+{
+  "DATA": "Value for row 8",
+  "ID": "8",
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 999,
+    "source": {
+      "resource": "c__flow_test_batch_backfillsignals_rulefailsmidbackfill_774272",
+      "owner": "C##FLOW_TEST_BATCH",
+      "table": "BACKFILLSIGNALS_RULEFAILSMIDBACKFILL_774272"
+    }
+  }
+}
+{
+  "DATA": "Value for row 9",
+  "ID": "9",
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 999,
+    "source": {
+      "resource": "c__flow_test_batch_backfillsignals_rulefailsmidbackfill_774272",
+      "owner": "C##FLOW_TEST_BATCH",
+      "table": "BACKFILLSIGNALS_RULEFAILSMIDBACKFILL_774272"
+    }
+  }
+}
+# ================================
+# Final State Checkpoint
+# ================================
+{"bindingStateV1":{"c__flow_test_batch_backfillsignals_rulefailsmidbackfill_774272":{"CursorNames":["ID"],"CursorValues":["9"],"LastPolled":"<TIMESTAMP>"}}}
+

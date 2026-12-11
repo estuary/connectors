@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/bradleyjkemp/cupaloy"
+	"github.com/estuary/connectors/go/common"
+	boilerplate "github.com/estuary/connectors/source-boilerplate"
 	st "github.com/estuary/connectors/source-boilerplate/testing"
 	pc "github.com/estuary/flow/go/protocols/capture"
 	pf "github.com/estuary/flow/go/protocols/flow"
@@ -454,6 +456,13 @@ func setShutdownAfterQuery(t testing.TB, setting bool) {
 	t.Cleanup(func() { TestShutdownAfterQuery = oldSetting })
 }
 
+func setDocumentsPerCheckpoint(t testing.TB, setting int) {
+	t.Helper()
+	var oldSetting = documentsPerCheckpoint
+	documentsPerCheckpoint = setting
+	t.Cleanup(func() { documentsPerCheckpoint = oldSetting })
+}
+
 func testCaptureSpec(t testing.TB) *st.CaptureSpec {
 	TestShutdownAfterQuery = true
 
@@ -623,6 +632,433 @@ func TestCaptureWithTwoColumnCursor(t *testing.T) {
 	})
 }
 
+// TestCaptureWithNullCursor exercises the handling of NULL values in cursor columns.
+func TestCaptureWithNullCursor(t *testing.T) {
+	var ctx, cs = context.Background(), testCaptureSpec(t)
+	var control = testControlClient(ctx, t)
+	var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+	createTestTable(ctx, t, control, tableName, `(id INTEGER PRIMARY KEY, data VARCHAR2(200), sort_col INTEGER)`)
+
+	cs.Bindings = discoverStreams(ctx, t, cs, regexp.MustCompile(uniqueID))
+	setResourceCursor(t, cs.Bindings[0], "SORT_COL")
+
+	t.Run("Discovery", func(t *testing.T) { snapshotBindings(t, cs.Bindings) })
+
+	t.Run("Capture", func(t *testing.T) {
+		// First batch with mix of NULL and non-NULL cursor values
+		for _, row := range []string{
+			"(0, 'Value with NULL cursor', NULL)",
+			"(1, 'Value with cursor 10', 10)",
+			"(2, 'Another NULL cursor', NULL)",
+			"(3, 'Value with cursor 20', 20)",
+			"(4, 'Third NULL cursor', NULL)",
+		} {
+			executeControlQuery(ctx, t, control, fmt.Sprintf("INSERT INTO %s (id, data, sort_col) VALUES %s", tableName, row))
+		}
+		cs.Capture(ctx, t, nil)
+
+		// Second batch testing NULL handling after initial cursor
+		for _, row := range []string{
+			"(5, 'Late NULL cursor', NULL)",   // Will not be captured
+			"(6, 'Value with cursor 15', 15)", // Will not be captured (cursor 20 is already seen)
+			"(7, 'Value with cursor 25', 25)",
+			"(8, 'Another late NULL', NULL)", // Will not be captured
+			"(9, 'Final value cursor 30', 30)",
+		} {
+			executeControlQuery(ctx, t, control, fmt.Sprintf("INSERT INTO %s (id, data, sort_col) VALUES %s", tableName, row))
+		}
+		cs.Capture(ctx, t, nil)
+		cupaloy.SnapshotT(t, cs.Summary())
+	})
+}
+
+// streamCheckpoint is the state of a binding as of one checkpoint, with the number
+// of documents the capture had sent by then.
+type streamCheckpoint struct {
+	state     streamState
+	documents int
+}
+
+// captureStreamCheckpoints runs a capture and returns its first binding's state as
+// of each checkpoint which has cursor values, and the total number of documents.
+func captureStreamCheckpoints(ctx context.Context, t *testing.T, cs *st.CaptureSpec) ([]streamCheckpoint, int) {
+	t.Helper()
+	var checkpoints []streamCheckpoint
+	var documents int
+	cs.Capture(ctx, t, func(data json.RawMessage) {
+		var output struct {
+			Meta    json.RawMessage                       `json:"_meta"`
+			Streams map[boilerplate.StateKey]*streamState `json:"bindingStateV1"`
+		}
+		require.NoError(t, json.Unmarshal(data, &output))
+		if output.Meta != nil {
+			documents++
+			return
+		}
+		var stream = output.Streams[boilerplate.StateKey(cs.Bindings[0].StateKey)]
+		if stream != nil && len(stream.CursorValues) > 0 {
+			checkpoints = append(checkpoints, streamCheckpoint{state: *stream, documents: documents})
+		}
+	})
+	require.Empty(t, cs.Errors)
+	return checkpoints, documents
+}
+
+// TestNullCursorNotCheckpointedMidQuery verifies that a partial-progress checkpoint
+// never persists a NULL cursor value, and that a capture resumed from one captures
+// every row the checkpoint doesn't cover.
+func TestNullCursorNotCheckpointedMidQuery(t *testing.T) {
+	var ctx, cs = context.Background(), testCaptureSpec(t)
+	var control = testControlClient(ctx, t)
+	var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+	createTestTable(ctx, t, control, tableName, `(id INTEGER PRIMARY KEY, major INTEGER, minor INTEGER)`)
+	cs.Bindings = discoverStreams(ctx, t, cs, regexp.MustCompile(uniqueID))
+	setResourceCursor(t, cs.Bindings[0], "MAJOR", "MINOR")
+	setDocumentsPerCheckpoint(t, 50)
+
+	// The default template sorts NULL first, so the rows with a NULL major are read
+	// before the others. Each of them has a distinct minor, so every one is a boundary
+	// between cursor values and a partial-progress checkpoint comes due among them.
+	// Without the check, that checkpoint would save a NULL major.
+	const nullRows, nonNullRows = 75, 75
+	executeControlQuery(ctx, t, control, fmt.Sprintf(`BEGIN
+      FOR i IN 0 .. %[2]d LOOP INSERT INTO %[1]s VALUES (i, NULL, i); END LOOP;
+      FOR i IN 0 .. %[3]d LOOP INSERT INTO %[1]s VALUES (%[4]d + i, i, 0); END LOOP;
+    END;`, tableName, nullRows-1, nonNullRows-1, nullRows))
+
+	var checkpoints, totalDocuments = captureStreamCheckpoints(ctx, t, cs)
+	require.Equal(t, nullRows+nonNullRows, totalDocuments)
+
+	var partialCheckpoints []streamCheckpoint
+	for _, checkpoint := range checkpoints {
+		if checkpoint.documents == totalDocuments {
+			continue // The end of the query, which no query resumes from
+		}
+		require.NotContains(t, checkpoint.state.CursorValues, nil, "persisted a NULL cursor value partway through the query")
+		partialCheckpoints = append(partialCheckpoints, checkpoint)
+	}
+	require.NotEmpty(t, partialCheckpoints, "expected a partial-progress checkpoint as well as the final one")
+
+	var resumeFrom = partialCheckpoints[0]
+	var checkpointJSON, err = marshalStreamState(boilerplate.StateKey(cs.Bindings[0].StateKey), &resumeFrom.state)
+	require.NoError(t, err)
+	cs.Checkpoint = checkpointJSON
+	var _, resumedDocuments = captureStreamCheckpoints(ctx, t, cs)
+	require.Equal(t, totalDocuments-resumeFrom.documents, resumedDocuments, "rows captured after resuming from cursor %v", resumeFrom.state.CursorValues)
+}
+
+// TestCursorNullsFirst verifies which cursor columns of the default template sort
+// NULLS FIRST, which depends on the columns Oracle reports as NOT NULL.
+func TestCursorNullsFirst(t *testing.T) {
+	var ctx, cs = context.Background(), testCaptureSpec(t)
+	var control = testControlClient(ctx, t)
+	var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+	createTestTable(ctx, t, control, tableName, `(id INTEGER PRIMARY KEY, required INTEGER NOT NULL, optional INTEGER)`)
+	var res Resource
+	require.NoError(t, json.Unmarshal(discoverStreams(ctx, t, cs, regexp.MustCompile(uniqueID))[0].ResourceConfigJson, &res))
+
+	for _, tt := range []struct {
+		name         string
+		cursor       []string
+		cursorValues []any
+		want         []bool
+	}{
+		{"first query on a primary key", []string{"ID"}, nil, []bool{false}},
+		{"first query on a NOT NULL column", []string{"REQUIRED"}, nil, []bool{false}},
+		{"first query on a nullable column", []string{"OPTIONAL"}, nil, []bool{true}},
+		{"first query on a NOT NULL then a nullable column", []string{"REQUIRED", "OPTIONAL"}, nil, []bool{false, true}},
+		{"later query on a nullable column", []string{"OPTIONAL"}, []any{1}, []bool{false}},
+		{"later query on a nullable then a NOT NULL column", []string{"OPTIONAL", "REQUIRED"}, []any{1, 2}, []bool{false, false}},
+		{"later query on a NOT NULL then a nullable column", []string{"REQUIRED", "OPTIONAL"}, []any{1, 2}, []bool{false, true}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			res.Cursor = tt.cursor
+			var state = &streamState{CursorNames: tt.cursor, CursorValues: tt.cursorValues}
+			var got, err = cursorNullsFirst(ctx, control, &res, state)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+
+	// Nothing is known about the columns of a table which isn't found, so each of
+	// them might be NULL.
+	t.Run("first query on a table which isn't found", func(t *testing.T) {
+		var missing = res
+		missing.TableName, missing.Cursor = "NO_SUCH_TABLE", []string{"ID"}
+		var got, err = cursorNullsFirst(ctx, control, &missing, &streamState{CursorNames: missing.Cursor})
+		require.NoError(t, err)
+		require.Equal(t, []bool{true}, got)
+	})
+}
+
+func TestShouldEmitBackfillSignals(t *testing.T) {
+	// Creation dates on either side of the emit_backfill_signals cutoff.
+	const beforeCutoff, afterCutoff = "2026-01-01", "2099-01-01"
+	for _, tt := range []struct {
+		name      string
+		createdAt string
+		flags     string
+		template  string
+		want      bool
+	}{
+		{"default template", afterCutoff, "", "", true},
+		{"task created before the cutoff", beforeCutoff, "", "", false},
+		{"task created before the cutoff with emit_backfill_signals", beforeCutoff, "emit_backfill_signals", "", true},
+		{"template override", afterCutoff, "", "SELECT * FROM t WHERE x > 0", false},
+		{"template override with ignore_config_for_backfill_signals", afterCutoff, "ignore_config_for_backfill_signals", "SELECT * FROM t WHERE x > 0", true},
+		{"default template with no_emit_backfill_signals", afterCutoff, "no_emit_backfill_signals", "", false},
+		{"template override with both flags", afterCutoff, "no_emit_backfill_signals,ignore_config_for_backfill_signals", "SELECT * FROM t WHERE x > 0", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var createdAt, err = common.ParseCreatedAt(tt.createdAt)
+			require.NoError(t, err)
+			var cfg = &Config{Advanced: advancedConfig{FeatureFlags: tt.flags}}
+			cfg.resolveFeatureFlags(createdAt)
+			var res = &Resource{Name: "t", Owner: "s", TableName: "t", Template: tt.template}
+			require.Equal(t, tt.want, shouldEmitBackfillSignals(cfg, res))
+		})
+	}
+}
+
+// TestBackfillSignals exercises backfill signals with emit_backfill_signals set.
+// Each capture sends its sourced schemas right before its first BackfillBegin, and
+// the test harness fails the capture if a signal doesn't stand alone in its
+// checkpoint.
+func TestBackfillSignals(t *testing.T) {
+	var ctx = context.Background()
+	var control = testControlClient(ctx, t)
+
+	var backfillSignalsCaptureSpec = func(t *testing.T) *st.CaptureSpec {
+		var cs = testCaptureSpec(t)
+		cs.EndpointSpec.(*Config).Advanced.FeatureFlags = "emit_backfill_signals"
+		cs.Validator = &st.OrderedCaptureValidator{IncludeBackfillMarkers: true, PrettyDocuments: true}
+		setShutdownAfterQuery(t, true)
+		return cs
+	}
+	var insertRows = func(t *testing.T, tableName string, from, to int) {
+		executeControlQuery(ctx, t, control, fmt.Sprintf(`BEGIN
+          FOR i IN %d .. %d LOOP INSERT INTO %s VALUES (i, 'Value for row ' || i); END LOOP;
+        END;`, from, to-1, tableName))
+	}
+	var midBackfillCheckpoint = func(cs *st.CaptureSpec) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(
+			`{"bindingStateV1":{%q:{"CursorNames":["ID"],"CursorValues":["4"],"IsAwaitingBackfillComplete":true}}}`,
+			cs.Bindings[0].StateKey,
+		))
+	}
+
+	// Every poll of a full-refresh binding is a complete restatement.
+	t.Run("FullRefresh", func(t *testing.T) {
+		var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+		createTestTable(ctx, t, control, tableName, `(id INTEGER PRIMARY KEY, data VARCHAR2(100))`)
+		var cs = backfillSignalsCaptureSpec(t)
+		cs.Bindings = discoverStreams(ctx, t, cs, regexp.MustCompile(uniqueID))
+		setResourceCursor(t, cs.Bindings[0])
+
+		insertRows(t, tableName, 0, 5)
+		cs.Capture(ctx, t, nil)
+		executeControlQuery(ctx, t, control, fmt.Sprintf("DELETE FROM %s WHERE id IN (1, 3)", tableName))
+		cs.Capture(ctx, t, nil)
+		cupaloy.SnapshotT(t, cs.Summary())
+	})
+
+	// Only the first poll of a binding with the discovered ORA_ROWSCN cursor is a
+	// complete restatement.
+	t.Run("RowSCN", func(t *testing.T) {
+		var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+		// Each row is inserted by its own transaction into a table which tracks
+		// ORA_ROWSCN by row, so every row has its own SCN and the rows are read in
+		// the order they were inserted.
+		createTestTable(ctx, t, control, tableName, `(id INTEGER PRIMARY KEY, data VARCHAR2(100)) ROWDEPENDENCIES`)
+		var cs = backfillSignalsCaptureSpec(t)
+		cs.Bindings = discoverStreams(ctx, t, cs, regexp.MustCompile(uniqueID))
+
+		for i := range 5 {
+			insertRows(t, tableName, i, i+1)
+		}
+		cs.Capture(ctx, t, nil)
+		for i := 5; i < 10; i++ {
+			insertRows(t, tableName, i, i+1)
+		}
+		cs.Capture(ctx, t, nil)
+		cupaloy.SnapshotT(t, cs.Summary())
+	})
+
+	// Only the first poll of an incremental binding is a complete restatement.
+	t.Run("Incremental", func(t *testing.T) {
+		var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+		createTestTable(ctx, t, control, tableName, `(id INTEGER PRIMARY KEY, data VARCHAR2(100))`)
+		var cs = backfillSignalsCaptureSpec(t)
+		cs.Bindings = discoverStreams(ctx, t, cs, regexp.MustCompile(uniqueID))
+		setResourceCursor(t, cs.Bindings[0], "ID")
+
+		insertRows(t, tableName, 0, 5)
+		cs.Capture(ctx, t, nil)
+		insertRows(t, tableName, 5, 10)
+		cs.Capture(ctx, t, nil)
+		cupaloy.SnapshotT(t, cs.Summary())
+	})
+
+	// An incremental backfill resumed partway through must complete without
+	// beginning again. A second BackfillBegin would mark the rows captured before
+	// the resume as stale, and BackfillComplete would then delete them.
+	t.Run("IncrementalResume", func(t *testing.T) {
+		var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+		createTestTable(ctx, t, control, tableName, `(id INTEGER PRIMARY KEY, data VARCHAR2(100))`)
+		var cs = backfillSignalsCaptureSpec(t)
+		cs.Bindings = discoverStreams(ctx, t, cs, regexp.MustCompile(uniqueID))
+		setResourceCursor(t, cs.Bindings[0], "ID")
+
+		insertRows(t, tableName, 0, 10)
+		cs.Checkpoint = midBackfillCheckpoint(cs)
+		cs.Capture(ctx, t, nil)
+		cupaloy.SnapshotT(t, cs.Summary())
+	})
+
+	// A template override added partway through a backfill means the backfill may
+	// not capture the whole table, so it must never send BackfillComplete, even
+	// after the override is removed again.
+	t.Run("RuleFailsMidBackfill", func(t *testing.T) {
+		var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+		createTestTable(ctx, t, control, tableName, `(id INTEGER PRIMARY KEY, data VARCHAR2(100))`)
+		var cs = backfillSignalsCaptureSpec(t)
+		cs.Bindings = discoverStreams(ctx, t, cs, regexp.MustCompile(uniqueID))
+		setResourceCursor(t, cs.Bindings[0], "ID")
+
+		var setTemplate = func(tmpl string) {
+			var res Resource
+			require.NoError(t, json.Unmarshal(cs.Bindings[0].ResourceConfigJson, &res))
+			res.Template = tmpl
+			var bs, err = json.Marshal(res)
+			require.NoError(t, err)
+			cs.Bindings[0].ResourceConfigJson = bs
+		}
+
+		insertRows(t, tableName, 0, 10)
+		cs.Checkpoint = midBackfillCheckpoint(cs)
+		setTemplate(fmt.Sprintf(`SELECT * FROM %s WHERE id > :1 AND id < 8 ORDER BY id`, tableName))
+		cs.Capture(ctx, t, nil)
+
+		setTemplate("")
+		cs.Capture(ctx, t, nil)
+		cupaloy.SnapshotT(t, cs.Summary())
+	})
+
+	// A backfill whose query can't run must not send BackfillBegin, which would
+	// mark the collection's documents as stale with nothing to replace them.
+	t.Run("QueryFails", func(t *testing.T) {
+		var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+		createTestTable(ctx, t, control, tableName, `(id INTEGER PRIMARY KEY, data VARCHAR2(100))`)
+		var cs = backfillSignalsCaptureSpec(t)
+		cs.Bindings = discoverStreams(ctx, t, cs, regexp.MustCompile(uniqueID))
+		setResourceCursor(t, cs.Bindings[0], "UPDATED_AT") // Nonexistent column
+
+		insertRows(t, tableName, 0, 5)
+		cs.Capture(ctx, t, nil)
+		require.Len(t, cs.Errors, 1)
+		require.ErrorContains(t, cs.Errors[0], "error executing query")
+		require.NotContains(t, cs.Summary(), "backfillBegin")
+	})
+
+	// Polls run at the same time as each other, so the documents of one poll can be
+	// waiting on a checkpoint when another poll is ready to send a signal. Here the
+	// second capture polls incremental bindings, which send many documents and no
+	// signals, alongside full-refresh bindings, which send signals on every poll.
+	// Every poll sends enough documents to still be running when the others start.
+	t.Run("ConcurrentPolls", func(t *testing.T) {
+		const incrementalBindings, fullRefreshBindings = 3, 3
+		var cs = backfillSignalsCaptureSpec(t)
+		setDocumentsPerCheckpoint(t, 10)
+		var incrementalTables []string
+		for i := range incrementalBindings + fullRefreshBindings {
+			var tableName, uniqueID = testTableName(t, uniqueTableID(t, fmt.Sprint(i)))
+			createTestTable(ctx, t, control, tableName, `(id INTEGER PRIMARY KEY, data VARCHAR2(100))`)
+			var binding = discoverStreams(ctx, t, cs, regexp.MustCompile(uniqueID))[0]
+			if i < incrementalBindings {
+				insertRows(t, tableName, 0, 5)
+				setResourceCursor(t, binding, "ID")
+				incrementalTables = append(incrementalTables, tableName)
+			} else {
+				insertRows(t, tableName, 0, 1000)
+				setResourceCursor(t, binding)
+			}
+			cs.Bindings = append(cs.Bindings, binding)
+		}
+
+		cs.Capture(ctx, t, nil)
+		require.Empty(t, cs.Errors)
+		var summary = cs.Summary()
+		require.Equal(t, incrementalBindings+fullRefreshBindings, strings.Count(summary, `"backfillBegin"`))
+		require.Equal(t, incrementalBindings+fullRefreshBindings, strings.Count(summary, `"backfillComplete"`))
+
+		for _, tableName := range incrementalTables {
+			insertRows(t, tableName, 5, 1000)
+		}
+		cs.Capture(ctx, t, nil)
+		require.Empty(t, cs.Errors)
+		summary = cs.Summary()
+		require.Equal(t, incrementalBindings+2*fullRefreshBindings, strings.Count(summary, `"backfillBegin"`))
+		require.Equal(t, incrementalBindings+2*fullRefreshBindings, strings.Count(summary, `"backfillComplete"`))
+	})
+}
+
+// recordingCaptureServer is a pc.Connector_CaptureServer which records a
+// description of each response sent to it.
+type recordingCaptureServer struct {
+	pc.Connector_CaptureServer
+	sent []string
+}
+
+func (s *recordingCaptureServer) Send(m *pc.Response) error {
+	switch {
+	case m.Captured != nil:
+		s.sent = append(s.sent, fmt.Sprintf("captured for binding %d", m.Captured.Binding))
+	case m.BackfillBegin != nil:
+		s.sent = append(s.sent, fmt.Sprintf("backfillBegin for binding %d", m.BackfillBegin.Binding))
+	case m.BackfillComplete != nil:
+		s.sent = append(s.sent, fmt.Sprintf("backfillComplete for binding %d", m.BackfillComplete.Binding))
+	case m.Checkpoint != nil:
+		s.sent = append(s.sent, fmt.Sprintf("checkpoint %s, merge patch: %t", m.Checkpoint.State.UpdatedJson, m.Checkpoint.State.MergePatch))
+	default:
+		s.sent = append(s.sent, m.String())
+	}
+	return nil
+}
+
+// TestSendBackfillSignal verifies that a signal is the only output in its
+// checkpoint when another poll's document is waiting on one. It needs no database,
+// so unlike TestBackfillSignals/ConcurrentPolls its result doesn't depend on how
+// the polls happen to interleave.
+func TestSendBackfillSignal(t *testing.T) {
+	var stateKey = boilerplate.StateKey("signalling")
+	var isAwaiting = true
+	var state = &streamState{CursorNames: []string{"ID"}, IsAwaitingBackfillComplete: &isAwaiting}
+	var stateCheckpoint, err = marshalStreamState(stateKey, state)
+	require.NoError(t, err)
+
+	for _, tt := range []struct {
+		name   string
+		signal *pc.Response
+	}{
+		{"backfillBegin", &pc.Response{BackfillBegin: &pc.Response_BackfillBegin{Binding: 0}}},
+		{"backfillComplete", &pc.Response{BackfillComplete: &pc.Response_BackfillComplete{Binding: 0}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var server = &recordingCaptureServer{}
+			var c = &capture{Output: &boilerplate.PullOutput{Connector_CaptureServer: server}}
+
+			require.NoError(t, c.Output.Documents(1, json.RawMessage(`{"id":1}`)))
+			require.NoError(t, c.sendBackfillSignal(tt.signal, stateKey, state))
+			require.Equal(t, []string{
+				"captured for binding 1",
+				"checkpoint {}, merge patch: true",
+				tt.name + " for binding 0",
+				fmt.Sprintf("checkpoint %s, merge patch: true", stateCheckpoint),
+			}, server.sent)
+		})
+	}
+}
+
 // TestQueryTemplates exercises the selection and execution of query templates
 // for various combinations of resource spec and stream state.
 func TestQueryTemplates(t *testing.T) {
@@ -630,13 +1066,17 @@ func TestQueryTemplates(t *testing.T) {
 		name         string
 		cursor       []string
 		cursorValues []any
+		nullsFirst   []bool // As cursorNullsFirst returns for the cursor columns
 	}{
 		{name: "SCNFirstQuery", cursor: []string{"TXID"}},
 		{name: "SCNSubsequentQuery", cursor: []string{"TXID"}, cursorValues: []any{12345}},
-		{name: "SingleCursorFirstQuery", cursor: []string{"AUDIT_ID"}},
-		{name: "SingleCursorSubsequentQuery", cursor: []string{"AUDIT_ID"}, cursorValues: []any{100}},
-		{name: "MultiCursorFirstQuery", cursor: []string{"AUDIT_ID", "TIMESTAMP"}},
-		{name: "MultiCursorSubsequentQuery", cursor: []string{"AUDIT_ID", "TIMESTAMP"}, cursorValues: []any{100, "2024-01-01"}},
+		{name: "SingleCursorFirstQuery", cursor: []string{"AUDIT_ID"}, nullsFirst: []bool{false}},
+		{name: "SingleCursorFirstQueryNullsFirst", cursor: []string{"AUDIT_ID"}, nullsFirst: []bool{true}},
+		{name: "SingleCursorSubsequentQuery", cursor: []string{"AUDIT_ID"}, cursorValues: []any{100}, nullsFirst: []bool{false}},
+		{name: "MultiCursorFirstQuery", cursor: []string{"AUDIT_ID", "TIMESTAMP"}, nullsFirst: []bool{false, false}},
+		{name: "MultiCursorFirstQueryNullsFirst", cursor: []string{"AUDIT_ID", "TIMESTAMP"}, nullsFirst: []bool{true, true}},
+		{name: "MultiCursorSubsequentQuery", cursor: []string{"AUDIT_ID", "TIMESTAMP"}, cursorValues: []any{100, "2024-01-01"}, nullsFirst: []bool{false, false}},
+		{name: "MultiCursorSubsequentQueryNullsFirst", cursor: []string{"AUDIT_ID", "TIMESTAMP"}, cursorValues: []any{100, "2024-01-01"}, nullsFirst: []bool{false, true}},
 	}
 
 	for _, tc := range testCases {
@@ -651,7 +1091,7 @@ func TestQueryTemplates(t *testing.T) {
 				CursorNames:  tc.cursor,
 				CursorValues: tc.cursorValues,
 			}
-			var query, err = oracleDriver.buildQuery(resource, state)
+			var query, err = oracleDriver.buildQuery(resource, state, tc.nullsFirst)
 			require.NoError(t, err)
 			cupaloy.SnapshotT(t, query)
 		})
