@@ -57,7 +57,7 @@ workflows:
         - 'docker/setup-buildx-action@v4.4.1'
         - 'dorny/paths-filter@v2.11.1'
         - 'google-github-actions/auth@v2.1.13'
-        - 'google-github-actions/setup-gcloud@v2.2.1'
+        - 'google-github-actions/setup-gcloud@v3.0.1'
         - 'oras-project/setup-oras@v2.0.4'
         - 'pypa/gh-action-pypi-publish@v1.14.3'
     '.github/workflows/rust.yaml':
@@ -174,6 +174,11 @@ dependencies:
     'google-github-actions/setup-gcloud@v2.2.1':
         ref: 'v2.2.1'
         commit: 'sha1-e427ad8a34f8676edf47cf7d7925499adf3eb74f'
+        owner_id: 71461757
+        repo_id: 219865964
+    'google-github-actions/setup-gcloud@v3.0.1':
+        ref: 'v3.0.1'
+        commit: 'sha1-aa5489c8933f4cc7a4f7d45035b3b1440c9c10db'
         owner_id: 71461757
         repo_id: 219865964
     'oras-project/setup-oras@v2.0.4':
