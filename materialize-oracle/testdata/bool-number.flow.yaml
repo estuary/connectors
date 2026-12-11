@@ -17,9 +17,17 @@ materializations:
         command: ["go", "run", "./cmd/connector"]
         protobuf: true
         config: config.local.yaml
-    bindings:
+    bindings: &bindings
     - resource:
         table: bool_number
       source: tests/bool-number
       fields:
         recommended: true
+
+  acmeCo/tests/materialize-oracle-bool-number-21c:
+    endpoint:
+      local:
+        command: ["go", "run", "./cmd/connector"]
+        protobuf: true
+        config: config.21c.yaml
+    bindings: *bindings
