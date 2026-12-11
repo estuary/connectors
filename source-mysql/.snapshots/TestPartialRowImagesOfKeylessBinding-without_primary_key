@@ -1,0 +1,18 @@
+# ================================
+# Collection "acmeCo/test/test/partialrowimagesofkeylessbinding_without_primary_key_52917365": 6 Documents
+# ================================
+{"_meta":{"op":"c","source":{"schema":"test","snapshot":true,"table":"PartialRowImagesOfKeylessBinding_without_primary_key_52917365","cursor":"backfill:0"}},"data":"zero","id":0,"k":0}
+{"_meta":{"op":"c","source":{"schema":"test","snapshot":true,"table":"PartialRowImagesOfKeylessBinding_without_primary_key_52917365","cursor":"backfill:1"}},"data":"one","id":1,"k":1}
+{"_meta":{"op":"c","source":{"schema":"test","snapshot":true,"table":"PartialRowImagesOfKeylessBinding_without_primary_key_52917365","cursor":"backfill:2"}},"data":"two","id":2,"k":2}
+{"_meta":{"op":"u","source":{"ts_ms":1111111111111,"schema":"test","table":"PartialRowImagesOfKeylessBinding_without_primary_key_52917365","cursor":"binlog.000123:56789:123","txid":"11111111-1111-1111-1111-111111111111:111"},"before":{"data":"one","id":1,"k":1}},"data":"ONE","id":1,"k":1}
+{"_meta":{"op":"d","source":{"ts_ms":1111111111111,"schema":"test","table":"PartialRowImagesOfKeylessBinding_without_primary_key_52917365","cursor":"binlog.000123:56789:123","txid":"11111111-1111-1111-1111-111111111111:111"}},"data":"two","id":2,"k":2}
+{"_meta":{"op":"c","source":{"ts_ms":1111111111111,"schema":"test","table":"PartialRowImagesOfKeylessBinding_without_primary_key_52917365","cursor":"binlog.000123:56789:123","txid":"11111111-1111-1111-1111-111111111111:111"}},"data":"two","id":2,"k":7}
+# ================================
+# Final State Checkpoint
+# ================================
+{"bindingStateV1":{"test%2FPartialRowImagesOfKeylessBinding_without_primary_key_52917365":{"backfilled":3,"metadata":{"charset":"utf8mb4","schema":{"columns":["id","k","data"],"types":{"data":{"charset":"utf8mb4","type":"text"},"id":{"type":"int"},"k":{"type":"int"}}}},"mode":"Active"}},"cursor":"binlog.000123:56789"}
+# ================================
+# Captures Terminated With Errors
+# ================================
+error encoding row key for "test.partialrowimagesofkeylessbinding_without_primary_key_52917365": error encoding row key column "k" at index 1: error serializing FDB value: unencodable element at index 0 (&{}, type *main.omittedRowValue)
+

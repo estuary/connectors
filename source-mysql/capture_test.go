@@ -625,6 +625,81 @@ func TestPrimaryKeyUpdateOfOnlyChangesBinding(t *testing.T) {
 	cupaloy.SnapshotT(t, cs.Summary())
 }
 
+// TestPrimaryKeyUpdateOfKeylessBinding verifies that key-changing updates are
+// captured as delete/insert pairs when a table without a primary key is
+// backfilled in `Without Primary Key` mode into a collection with its own key.
+func TestPrimaryKeyUpdateOfKeylessBinding(t *testing.T) {
+	var tb, ctx = mysqlTestBackend(t), context.Background()
+	var uniqueID = "27384915"
+	var tableName = tb.CreateTable(ctx, t, uniqueID, "(id INTEGER, data TEXT)")
+
+	var cs = tb.CaptureSpec(ctx, t, regexp.MustCompile(uniqueID))
+	cs.Validator = &st.OrderedCaptureValidator{}
+	sqlcapture.TestShutdownAfterCaughtUp = true
+	t.Cleanup(func() { sqlcapture.TestShutdownAfterCaughtUp = false })
+
+	// Discovery suggests `Without Primary Key` mode, which the binding keeps.
+	cs.Bindings[0].Collection.Key = []string{"/id"}
+
+	// Initial backfill
+	tb.Insert(ctx, t, tableName, [][]any{{0, "zero"}, {1, "one"}, {2, "two"}})
+	cs.Capture(ctx, t, nil)
+
+	// Key updates
+	tb.Update(ctx, t, tableName, "id", 1, "id", 6)
+	tb.Update(ctx, t, tableName, "id", 2, "id", 7)
+	cs.Capture(ctx, t, nil)
+
+	cupaloy.SnapshotT(t, cs.Summary())
+}
+
+// TestPartialRowImagesOfKeylessBinding captures `Without Primary Key` bindings whose
+// collection key includes columns that minimal binlog row images can leave out.
+func TestPartialRowImagesOfKeylessBinding(t *testing.T) {
+	var tb, ctx = mysqlTestBackend(t), context.Background()
+	setShutdownAfterCaughtUp(t, true)
+	tb.Query(ctx, t, "SET SESSION binlog_row_image = 'MINIMAL'")
+	t.Cleanup(func() { tb.Query(ctx, t, "SET SESSION binlog_row_image = 'FULL'") })
+
+	for _, tc := range []struct {
+		name     string
+		uniqueID string
+		tableDef string
+	}{
+		{"with_primary_key", "52917364", "(id INTEGER PRIMARY KEY, k INTEGER, data TEXT)"},
+		{"without_primary_key", "52917365", "(id INTEGER, k INTEGER, data TEXT)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var tableName = tb.CreateTable(ctx, t, tc.uniqueID, tc.tableDef)
+			var cs = tb.CaptureSpec(ctx, t, regexp.MustCompile(tc.uniqueID))
+			cs.Validator = &st.OrderedCaptureValidator{}
+
+			var res sqlcapture.Resource
+			require.NoError(t, json.Unmarshal(cs.Bindings[0].ResourceConfigJson, &res))
+			res.Mode = sqlcapture.BackfillModeWithoutKey
+			resJSON, err := json.Marshal(res)
+			require.NoError(t, err)
+			cs.Bindings[0].ResourceConfigJson = resJSON
+			cs.Bindings[0].Collection.Key = []string{"/id", "/k"}
+
+			// Initial backfill
+			tb.Insert(ctx, t, tableName, [][]any{{0, 0, "zero"}, {1, 1, "one"}, {2, 2, "two"}})
+			cs.Capture(ctx, t, nil)
+
+			// An update that changes no key column and an update that changes one
+			tb.Query(ctx, t, fmt.Sprintf("UPDATE %s SET data = 'ONE' WHERE id = 1", tableName))
+			tb.Query(ctx, t, fmt.Sprintf("UPDATE %s SET k = 7 WHERE id = 2", tableName))
+			cs.Capture(ctx, t, nil)
+
+			// An insert that leaves a key column unset
+			tb.Query(ctx, t, fmt.Sprintf("INSERT INTO %s(id, data) VALUES (3, 'three')", tableName))
+			cs.Capture(ctx, t, nil)
+
+			cupaloy.SnapshotT(t, cs.Summary())
+		})
+	}
+}
+
 func TestSetPrimaryKeyUpdate(t *testing.T) {
 	var tb, ctx = mysqlTestBackend(t), context.Background()
 	var uniqueID = "39182746"
