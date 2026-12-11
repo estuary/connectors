@@ -394,7 +394,9 @@ type transactor struct {
 	templates templates
 	// Variables exclusively used by Load.
 	load struct {
-		conn     *stdsql.Conn
+		// Each connection has every binding's temporary table.
+		conns    []*stdsql.Conn
+		connOf   []int // The connection that each binding loads on.
 		unionSQL string
 		infile   *infile
 	}
@@ -488,10 +490,18 @@ func prepareNewTransactor(
 		d.store.fence = fence
 
 		// Establish connections.
-		if db, err := stdsql.Open("mysql", cfg.ToURI()); err != nil {
+		db, err := stdsql.Open("mysql", cfg.ToURI())
+		if err != nil {
 			return nil, fmt.Errorf("load sql.Open: %w", err)
-		} else if d.load.conn, err = db.Conn(ctx); err != nil {
-			return nil, fmt.Errorf("load db.Conn: %w", err)
+		}
+		var loadConns int
+		loadConns, d.load.connOf = sql.LoadConnections(bindings, maxConcurrentLoads)
+		for range loadConns {
+			conn, err := db.Conn(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("load db.Conn: %w", err)
+			}
+			d.load.conns = append(d.load.conns, conn)
 		}
 		if db, err := stdsql.Open("mysql", cfg.ToURI()); err != nil {
 			return nil, fmt.Errorf("store sql.Open: %w", err)
@@ -646,8 +656,10 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boile
 	t.bindings = append(t.bindings, b)
 
 	// Create a binding-scoped temporary table for staged keys to load.
-	if _, err := t.load.conn.ExecContext(ctx, b.createLoadTableSQL); err != nil {
-		return fmt.Errorf("Exec(%s): %w", b.createLoadTableSQL, err)
+	for _, conn := range t.load.conns {
+		if _, err := conn.ExecContext(ctx, b.createLoadTableSQL); err != nil {
+			return fmt.Errorf("Exec(%s): %w", b.createLoadTableSQL, err)
+		}
 	}
 
 	if _, err := t.store.conn.ExecContext(ctx, b.createUpdateTableSQL); err != nil {
@@ -717,12 +729,7 @@ func setupInferredDeletes(b *binding, is *boilerplate.InfoSchema, hardDelete boo
 func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) error) error {
 	var ctx = it.Context()
 
-	var txn, err = d.load.conn.BeginTx(ctx, &stdsql.TxOptions{})
-	if err != nil {
-		return fmt.Errorf("DB.BeginTx: %w", err)
-	}
-	defer txn.Rollback()
-
+	var txns = make([]*stdsql.Tx, len(d.load.conns))
 	var lastBinding = -1
 	for it.Next() {
 		if lastBinding == -1 {
@@ -732,13 +739,21 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		if lastBinding != it.Binding {
 			var b = d.bindings[lastBinding]
 			// Drain the prior binding as naturally-ordered key groupings are cycled through.
-			if _, err := d.load.infile.drain(ctx, txn, b.loadLoadSQL); err != nil {
+			if _, err := d.load.infile.drain(ctx, txns[d.load.connOf[lastBinding]], b.loadLoadSQL); err != nil {
 				return fmt.Errorf("load infile drain on %q: %w", b.target.Identifier, err)
 			}
 			lastBinding = it.Binding
 		}
 
 		var b = d.bindings[it.Binding]
+		var i = d.load.connOf[it.Binding]
+		if txns[i] == nil {
+			var err error
+			if txns[i], err = d.load.conns[i].BeginTx(ctx, &stdsql.TxOptions{}); err != nil {
+				return fmt.Errorf("DB.BeginTx: %w", err)
+			}
+			defer txns[i].Rollback()
+		}
 
 		converted, err := b.target.ConvertKey(it.Key)
 		if err != nil {
@@ -761,14 +776,14 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 					}).Info("column will be altered to VARCHAR(stringLength) to accommodate large string value")
 					b.tempVarcharMetas[idx].maxLength = l
 
-					if _, err := d.load.conn.ExecContext(ctx, fmt.Sprintf(varcharTableAlter, b.tempTableName, varcharMeta.identifier, l)); err != nil {
+					if _, err := d.load.conns[i].ExecContext(ctx, fmt.Sprintf(varcharTableAlter, b.tempTableName, varcharMeta.identifier, l)); err != nil {
 						return fmt.Errorf("altering size for column %s of table %s: %w", varcharMeta.identifier, b.tempTableName, err)
 					}
 				}
 			}
 		}
 
-		if _, err := d.load.infile.write(ctx, converted, txn, b.loadLoadSQL); err != nil {
+		if _, err := d.load.infile.write(ctx, converted, txns[i], b.loadLoadSQL); err != nil {
 			return fmt.Errorf("load writing to infile: %w", err)
 		}
 	}
@@ -779,20 +794,28 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	// Drain the final binding if we processed any loads.
 	if lastBinding != -1 {
 		var b = d.bindings[lastBinding]
-		if _, err := d.load.infile.drain(ctx, txn, b.loadLoadSQL); err != nil {
+		if _, err := d.load.infile.drain(ctx, txns[d.load.connOf[lastBinding]], b.loadLoadSQL); err != nil {
 			return fmt.Errorf("load infile drain on %q: %w", b.target.Identifier, err)
 		}
 	}
 
+	var loads = slices.DeleteFunc(txns, func(txn *stdsql.Tx) bool { return txn == nil })
+	return m.EvaluateLoadsConcurrently(it, d.be, maxConcurrentLoads, loads, loaded, d.loadDocuments)
+}
+
+// maxConcurrentLoads is how many connections evaluate loads at once.
+const maxConcurrentLoads = 4
+
+// loadDocuments passes the documents matching the load keys staged in txn to
+// loaded.
+func (d *transactor) loadDocuments(ctx context.Context, txn *stdsql.Tx, loaded func(int, json.RawMessage) error) error {
 	// Issue a union join of the target tables and their (now staged) load keys,
 	// and send results to the |loaded| callback.
-	d.be.StartedEvaluatingLoads()
 	rows, err := txn.QueryContext(ctx, d.load.unionSQL)
 	if err != nil {
 		return fmt.Errorf("querying Load documents: %w", err)
 	}
 	defer rows.Close()
-	d.be.FinishedEvaluatingLoads()
 
 	for rows.Next() {
 		var binding int
@@ -1050,6 +1073,8 @@ func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 }
 
 func (d *transactor) Destroy() {
-	d.load.conn.Close()
+	for _, conn := range d.load.conns {
+		conn.Close()
+	}
 	d.store.conn.Close()
 }

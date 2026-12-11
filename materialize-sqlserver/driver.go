@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
@@ -364,7 +365,9 @@ type transactor struct {
 	templates templates
 	// Variables exclusively used by Load.
 	load struct {
-		session  *session
+		// Each session has every binding's temporary table.
+		sessions []*session
+		connOf   []int // The session that each binding loads on.
 		unionSQL string
 	}
 	// Variables exclusively used by Store.
@@ -416,9 +419,14 @@ func prepareNewTransactor(
 
 		// Establish connections.
 		db := stdsql.OpenDB(connector)
-		d.load.session = &session{db: db}
-		if err = d.load.session.connect(ctx, nil); err != nil {
-			return nil, fmt.Errorf("connecting the load session: %w", err)
+		var loadConns int
+		loadConns, d.load.connOf = sql.LoadConnections(bindings, maxConcurrentLoads)
+		for range loadConns {
+			var s = &session{db: db}
+			if err = s.connect(ctx, nil); err != nil {
+				return nil, fmt.Errorf("connecting the load session: %w", err)
+			}
+			d.load.sessions = append(d.load.sessions, s)
 		}
 
 		d.store.session = &session{db: db}
@@ -514,8 +522,10 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boile
 	t.bindings = append(t.bindings, b)
 
 	// Create a binding-scoped temporary table for staged keys to load.
-	if _, err := t.load.session.conn.ExecContext(ctx, b.createLoadTableSQL); err != nil {
-		return fmt.Errorf("Exec(%s): %w", b.createLoadTableSQL, err)
+	for _, s := range t.load.sessions {
+		if _, err := s.conn.ExecContext(ctx, b.createLoadTableSQL); err != nil {
+			return fmt.Errorf("Exec(%s): %w", b.createLoadTableSQL, err)
+		}
 	}
 
 	// Create a binding-scoped temporary table for store documents to be merged
@@ -608,16 +618,10 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) error) error {
 	var ctx = it.Context()
 
-	// The transaction begins at the first key, because the wait for that key
-	// is unbounded and a connection is only replaceable between transactions.
-	if !it.Next() {
-		return it.Err()
-	}
-	var txn, err = d.load.session.begin(ctx, d.tempTables(func(b *binding) string { return b.createLoadTableSQL }))
-	if err != nil {
-		return fmt.Errorf("DB.BeginTx: %w", err)
-	}
-	defer txn.Rollback()
+	// A session's transaction begins at its first key, because the wait for
+	// that key is unbounded and a connection is only replaceable between
+	// transactions.
+	var txns = make([]*stdsql.Tx, len(d.load.sessions))
 
 	// The LoadIterator iterates over documents in a natural order, the keys are
 	// not ordered by their binding, but naturally keys from the same binding are
@@ -625,7 +629,7 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	// consecutive keys of the same binding as a bulk insert to minimise roundtrips
 	var lastBinding = -1
 	var batch *stdsql.Stmt
-	for more := true; more; more = it.Next() {
+	for it.Next() {
 		var b = d.bindings[it.Binding]
 
 		if it.Binding != lastBinding {
@@ -638,6 +642,15 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 
 			lastBinding = it.Binding
 
+			var i = d.load.connOf[it.Binding]
+			if txns[i] == nil {
+				var err error
+				if txns[i], err = d.load.sessions[i].begin(ctx, d.tempTables(func(b *binding) string { return b.createLoadTableSQL })); err != nil {
+					return fmt.Errorf("DB.BeginTx: %w", err)
+				}
+				defer txns[i].Rollback()
+			}
+
 			var colNames = []string{}
 			for _, col := range b.target.Keys {
 				// Column names passed here must not be quoted, so we use Field instead
@@ -646,7 +659,7 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 			}
 
 			var err error
-			batch, err = txn.PrepareContext(ctx, mssqldb.CopyIn(b.tempLoadTableName, mssqldb.BulkOptions{}, colNames...))
+			batch, err = txns[i].PrepareContext(ctx, mssqldb.CopyIn(b.tempLoadTableName, mssqldb.BulkOptions{}, colNames...))
 			if err != nil {
 				return fmt.Errorf("load: preparing bulk insert statement on %q: %w", b.tempLoadTableName, err)
 			}
@@ -669,15 +682,23 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		return it.Err()
 	}
 
+	var loads = slices.DeleteFunc(txns, func(txn *stdsql.Tx) bool { return txn == nil })
+	return m.EvaluateLoadsConcurrently(it, d.be, maxConcurrentLoads, loads, loaded, d.loadDocuments)
+}
+
+// maxConcurrentLoads is how many sessions evaluate loads at once.
+const maxConcurrentLoads = 4
+
+// loadDocuments passes the documents matching the load keys staged in txn to
+// loaded.
+func (d *transactor) loadDocuments(ctx context.Context, txn *stdsql.Tx, loaded func(int, json.RawMessage) error) error {
 	// Issue a union join of the target tables and their (now staged) load keys,
 	// and send results to the |loaded| callback.
-	d.be.StartedEvaluatingLoads()
 	rows, err := txn.QueryContext(ctx, d.load.unionSQL)
 	if err != nil {
 		return fmt.Errorf("querying Load documents: %w", err)
 	}
 	defer rows.Close()
-	d.be.FinishedEvaluatingLoads()
 
 	for rows.Next() {
 		var binding int
@@ -898,6 +919,8 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 }
 
 func (d *transactor) Destroy() {
-	d.load.session.close()
+	for _, s := range d.load.sessions {
+		s.close()
+	}
 	d.store.session.close()
 }
