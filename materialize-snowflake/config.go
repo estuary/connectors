@@ -22,8 +22,7 @@ const (
 	flagSnowpipeStreaming = "snowpipe_streaming"
 	// flagSnowpipeStreamingV2 enables the high-performance Snowpipe Streaming
 	// architecture, through its REST API, for delta-updates bindings that
-	// use JWT authentication. It requires the v2 materialization runtime; see
-	// requireStreamingV2Runtime.
+	// use JWT authentication.
 	flagSnowpipeStreamingV2 = "snowpipe_streaming_v2"
 )
 

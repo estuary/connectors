@@ -33,14 +33,11 @@ staged-file path, which wakes a warehouse for every transaction.
 
 A warehouse does run for some DDL tasks.
 
-To turn on Snowpipe Streaming v2 for a task:
-
-1. Add the `snowpipe_streaming_v2` feature flag to the endpoint configuration.
-2. Add the `enable-runtime-v2` shard flag to the task specification.
+To turn on Snowpipe Streaming v2 for a task, add the `snowpipe_streaming_v2`
+feature flag to the endpoint configuration.
 
 Snowpipe Streaming v2 requires key-pair authentication (Snowflake calls this JWT
-authentication). It also requires Estuary Runtime v2, hence the
-`enable-runtime-v2` shard flag. It can only be used with delta updates.
+authentication). It can only be used with delta updates.
 
 ### Glossary
 

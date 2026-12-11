@@ -200,11 +200,6 @@ func prepareNewTransactor(
 			keyBegin, keyEnd = open.Range.KeyBegin, open.Range.KeyEnd
 		}
 
-		primaryShard := true
-		if boilerplate.IsMaterializationSpecRuntimeV2(open.Materialization) {
-			primaryShard = keyBegin == 0
-		}
-
 		t := &transactor{
 			runtimeCheckpoint:      fence.Checkpoint,
 			materializationName:    materializationName,
@@ -216,7 +211,7 @@ func prepareNewTransactor(
 			client:                 client,
 			be:                     be,
 			cp:                     make(checkpoints),
-			primaryShard:           primaryShard,
+			primaryShard:           keyBegin == 0,
 			rangeKey:               fmt.Sprintf("%08x-%08x", keyBegin, keyEnd),
 			inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
 			loadFiles:              boilerplate.NewStagedFiles(stagedFileClient{}, bucket, writer.DefaultJsonFileSizeLimit, cfg.effectiveBucketPath(), false, false),

@@ -371,18 +371,7 @@ To use it, all of the following must be true:
 * The endpoint configuration uses [key-pair (JWT) authentication](#key-pair-authentication).
 * `snowpipe_streaming_v2` is set in the endpoint configuration's `advanced.feature_flags`. This write path builds on
   Snowpipe Streaming, so setting `no_snowpipe_streaming` turns it off as well.
-* The task runs on [Estuary's new runtime](/concepts/advanced/runtime/#runtime-migration), which is selected with the `enable-runtime-v2` shard flag:
 
-  ```yaml
-  materializations:
-    acmeCo/snowflake-materialization:
-      # ...
-      shards:
-        flags:
-          enable-runtime-v2: "true"
-  ```
-
-A task that sets the feature flag without the runtime flag is rejected, with an error that names the runtime flag.
 Contact [Estuary support](mailto:support@estuary.dev) before enabling this write path.
 
 A binding can move onto this write path at any time, and needs no backfill: the existing table is adopted, and the
