@@ -288,7 +288,7 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				return nil, cerrors.NewUserError(err, "unable to connect to database: "+connectError(err, cfg).Error())
 			}
 
-			_, majorVersion, err := queryCompatibleVersion(ctx, db)
+			_, compatibleMajor, err := queryCompatibleVersion(ctx, db)
 			if err != nil {
 				return nil, err
 			}
@@ -307,16 +307,16 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				metaBase = append(metaBase, cfg.Schema)
 			}
 
-			var dialect = newOracleDialect(schema, maxStringBytes, majorVersion)
-			var templates = renderTemplates(dialect, defaultTempTablePrefix, majorVersion)
+			var dialect = newOracleDialect(schema, maxStringBytes, compatibleMajor)
+			var templates = renderTemplates(dialect, defaultTempTablePrefix, compatibleMajor)
 
 			return &sql.Endpoint[config]{
 				Config:              cfg,
 				Dialect:             dialect,
 				MetaCheckpoints:     sql.FlowCheckpointsTable(metaBase),
-				NewClient:           prepareNewClient(majorVersion),
+				NewClient:           prepareNewClient(compatibleMajor),
 				CreateTableTemplate: templates.createTargetTable,
-				NewTransactor:       prepareNewTransactor(majorVersion),
+				NewTransactor:       prepareNewTransactor(compatibleMajor),
 				ConcurrentApply:     false,
 			}, nil
 		},
@@ -388,7 +388,7 @@ type transactor struct {
 var _ m.Transactor = (*transactor)(nil)
 
 func prepareNewTransactor(
-	majorVersion int,
+	compatibleMajor int,
 ) func(context.Context, string, map[string]bool, *sql.Endpoint[config], sql.Fence, []sql.Table, pm.Request_Open, *boilerplate.InfoSchema, *m.BindingEvents) (m.Transactor, error) {
 	return func(
 		ctx context.Context,
@@ -431,7 +431,7 @@ func prepareNewTransactor(
 			return nil, fmt.Errorf("querying PRIVATE_TEMP_TABLE_PREFIX: %w", err)
 		}
 
-		var templates = renderTemplates(ep.Dialect, t.tempTablePrefix, majorVersion)
+		var templates = renderTemplates(ep.Dialect, t.tempTablePrefix, compatibleMajor)
 		var fenceUpdate strings.Builder
 		if err := templates.updateFence.Execute(&fenceUpdate, fence); err != nil {
 			return nil, fmt.Errorf("evaluating fence template: %w", err)

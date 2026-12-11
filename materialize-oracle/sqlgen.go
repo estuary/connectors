@@ -132,11 +132,11 @@ var timestampConverter sql.ElementConverter = sql.StringCastConverter(func(str s
 // PopulateInfoSchema reports it. The driver binds a bool as the number 1 or 0.
 const boolNumberDDL = "NUMBER(1,0)"
 
-func newOracleDialect(defaultSchema string, maxStringBytes int, majorVersion int) sql.Dialect {
+func newOracleDialect(defaultSchema string, maxStringBytes int, compatibleMajor int) sql.Dialect {
 	// A table created before the database had the BOOLEAN type keeps its
 	// NUMBER(1,0) booleans.
 	boolMapping := sql.MapStatic("BOOLEAN", sql.AlsoCompatibleWith(boolNumberDDL))
-	if majorVersion < nativeMajorVersion {
+	if compatibleMajor < nativeMajorVersion {
 		boolMapping = sql.MapStatic(boolNumberDDL)
 	}
 	jsonMapping := sql.MapStatic("CLOB", sql.UsingConverter(sql.ToJsonString))
@@ -336,12 +336,12 @@ type templates struct {
 }
 
 // renderTemplates renders the connector's SQL for a database of major version
-// majorVersion. Only the Load templates use tempTablePrefix.
-func renderTemplates(dialect sql.Dialect, tempTablePrefix string, majorVersion int) templates {
+// compatibleMajor. Only the Load templates use tempTablePrefix.
+func renderTemplates(dialect sql.Dialect, tempTablePrefix string, compatibleMajor int) templates {
 	// Without IF NOT EXISTS, client.CreateTable ignores the error of an
 	// existing table.
 	var createTable = "CREATE TABLE"
-	if majorVersion >= nativeMajorVersion {
+	if compatibleMajor >= nativeMajorVersion {
 		createTable = "CREATE TABLE IF NOT EXISTS"
 	}
 

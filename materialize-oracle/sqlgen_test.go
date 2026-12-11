@@ -26,9 +26,9 @@ func TestSQLGeneration19c(t *testing.T) {
 	cupaloy.SnapshotT(t, sqlGeneration(t, minimumMajorVersion))
 }
 
-func sqlGeneration(t *testing.T, majorVersion int) string {
-	var testDialect = newOracleDialect("FLOW", 4000, majorVersion)
-	var testTemplates = renderTemplates(testDialect, defaultTempTablePrefix, majorVersion)
+func sqlGeneration(t *testing.T, compatibleMajor int) string {
+	var testDialect = newOracleDialect("FLOW", 4000, compatibleMajor)
+	var testTemplates = renderTemplates(testDialect, defaultTempTablePrefix, compatibleMajor)
 	snap, _ := sql.RunSqlGenTests(
 		t,
 		testDialect,

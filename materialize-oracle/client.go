@@ -71,9 +71,9 @@ type client struct {
 
 var _ sql.Client = (*client)(nil)
 
-func prepareNewClient(majorVersion int) func(context.Context, string, *sql.Endpoint[config]) (sql.Client, error) {
+func prepareNewClient(compatibleMajor int) func(context.Context, string, *sql.Endpoint[config]) (sql.Client, error) {
 	return func(_ context.Context, _ string, ep *sql.Endpoint[config]) (sql.Client, error) {
-		return &client{db: ep.Config.openDB(), ep: ep, templates: renderTemplates(ep.Dialect, defaultTempTablePrefix, majorVersion)}, nil
+		return &client{db: ep.Config.openDB(), ep: ep, templates: renderTemplates(ep.Dialect, defaultTempTablePrefix, compatibleMajor)}, nil
 	}
 }
 
