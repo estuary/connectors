@@ -2,6 +2,7 @@ package connector
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"unicode"
@@ -167,9 +168,10 @@ func parsePartitionItem(toks []partitionToken) (partitionField, []partitionToken
 		if len(args) != 3 || !args[1].is(",") || args[0].quoted || args[2].is(",") {
 			return partitionField{}, nil, fmt.Errorf("partition_by: %s takes a width and a field, as in %s(16, field)", head.text, fn)
 		}
-		n, err := strconv.Atoi(args[0].text)
+		// Iceberg defines the width as a 32-bit int.
+		n, err := strconv.ParseInt(args[0].text, 10, 32)
 		if err != nil || n < 1 {
-			return partitionField{}, nil, fmt.Errorf("partition_by: the width of %s must be a positive integer, got %q", head.text, args[0].text)
+			return partitionField{}, nil, fmt.Errorf("partition_by: the width of %s must be an integer from 1 to %d, got %q", head.text, math.MaxInt32, args[0].text)
 		}
 		return partitionField{Field: args[2].text, Transform: fmt.Sprintf("%s[%d]", fn, n)}, rest, nil
 	default:
