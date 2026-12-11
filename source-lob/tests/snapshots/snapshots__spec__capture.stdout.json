@@ -1,0 +1,107 @@
+[
+  {
+    "configSchema": {
+      "$defs": {
+        "ApiKey": {
+          "properties": {
+            "credentials_title": {
+              "const": "API Key",
+              "default": "API Key",
+              "order": 0,
+              "title": "Credentials Title",
+              "type": "string"
+            },
+            "api_key": {
+              "description": "Your Lob API key. Test keys begin with test_ and live keys begin with live_.",
+              "minLength": 1,
+              "order": 1,
+              "secret": true,
+              "title": "API Key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "api_key"
+          ],
+          "title": "ApiKey",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "credentials": {
+          "$ref": "#/$defs/ApiKey",
+          "description": "Your Lob API credentials.",
+          "title": "Authentication"
+        },
+        "start_date": {
+          "default": "2010-01-01T00:00:00Z",
+          "description": "Date and time in RFC3339 format. Mail created before this date is not captured.",
+          "format": "date-time",
+          "title": "Start Date",
+          "type": "string"
+        },
+        "lookback_days": {
+          "default": 30,
+          "description": "Number of days of recent mail to read each poll to capture status changes.",
+          "exclusiveMinimum": 0,
+          "title": "Lookback Days",
+          "type": "integer"
+        },
+        "api_base_url": {
+          "advanced": true,
+          "default": "https://api.lob.com/v1",
+          "description": "Base URL of the Lob API.",
+          "title": "API Base URL",
+          "type": "string"
+        }
+      },
+      "required": [
+        "credentials"
+      ],
+      "title": "EndpointConfig",
+      "type": "object"
+    },
+    "resourceConfigSchema": {
+      "additionalProperties": false,
+      "description": "ResourceConfig is a common resource configuration shape.",
+      "properties": {
+        "_meta": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Meta"
+        },
+        "name": {
+          "description": "Name of this resource",
+          "title": "Name",
+          "type": "string"
+        },
+        "interval": {
+          "default": "PT0S",
+          "description": "Interval between updates for this resource",
+          "format": "duration",
+          "nonsensitive": true,
+          "title": "Interval",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ResourceConfig",
+      "type": "object"
+    },
+    "documentationUrl": "https://go.estuary.dev/source-lob",
+    "resourcePathPointers": [
+      "/name"
+    ],
+    "protocol": 3032023
+  }
+]

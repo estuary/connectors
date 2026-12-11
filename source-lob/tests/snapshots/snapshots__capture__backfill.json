@@ -1,0 +1,421 @@
+{
+  "documents": [
+    [
+      "addresses",
+      {
+        "_meta": {
+          "op": "c",
+          "row_id": 0
+        },
+        "id": "addresses_000000000000001",
+        "canary": "addresses-a-1",
+        "metadata": {
+          "reference": "1"
+        },
+        "description": null
+      }
+    ],
+    [
+      "addresses",
+      {
+        "_meta": {
+          "op": "c",
+          "row_id": 1
+        },
+        "id": "addresses_000000000000002",
+        "canary": "addresses-a-2",
+        "metadata": {
+          "reference": "2"
+        },
+        "description": null
+      }
+    ],
+    [
+      "campaigns",
+      {
+        "_meta": {
+          "op": "c",
+          "row_id": 0
+        },
+        "id": "campaigns_000000000000001",
+        "canary": "campaigns-a-1",
+        "metadata": {
+          "reference": "1"
+        },
+        "description": null
+      }
+    ],
+    [
+      "campaigns",
+      {
+        "_meta": {
+          "op": "c",
+          "row_id": 1
+        },
+        "id": "campaigns_000000000000002",
+        "canary": "campaigns-a-2",
+        "metadata": {
+          "reference": "2"
+        },
+        "description": null
+      }
+    ],
+    [
+      "cards",
+      {
+        "_meta": {
+          "op": "c",
+          "row_id": 0
+        },
+        "id": "cards_000000000000001",
+        "canary": "cards-a-1",
+        "metadata": {
+          "reference": "1"
+        },
+        "description": null
+      }
+    ],
+    [
+      "cards",
+      {
+        "_meta": {
+          "op": "c",
+          "row_id": 1
+        },
+        "id": "cards_000000000000002",
+        "canary": "cards-a-2",
+        "metadata": {
+          "reference": "2"
+        },
+        "description": null
+      }
+    ],
+    [
+      "checks",
+      {
+        "id": "checks_000000000000001",
+        "canary": "checks-a-1",
+        "metadata": {
+          "reference": "1"
+        },
+        "description": null,
+        "date_created": "2026-11-28T12:00:00+00:00",
+        "date_modified": "2026-11-29T12:00:00+00:00",
+        "tracking_events": [],
+        "expected_delivery_date": null,
+        "to": {
+          "address_city": "SAN FRANCISCO",
+          "address_line2": null
+        },
+        "amount": 12.34,
+        "check_number": 1001
+      }
+    ],
+    [
+      "checks",
+      {
+        "id": "checks_000000000000002",
+        "canary": "checks-a-2",
+        "metadata": {
+          "reference": "2"
+        },
+        "description": null,
+        "date_created": "2026-11-28T12:00:00+00:00",
+        "date_modified": "2026-11-29T12:00:00+00:00",
+        "tracking_events": [],
+        "expected_delivery_date": null,
+        "to": {
+          "address_city": "SAN FRANCISCO",
+          "address_line2": null
+        },
+        "amount": 12.34,
+        "check_number": 1002
+      }
+    ],
+    [
+      "letters",
+      {
+        "id": "letters_000000000000001",
+        "canary": "letters-a-1",
+        "metadata": {
+          "reference": "1"
+        },
+        "description": null,
+        "date_created": "2026-10-01T12:00:00+00:00",
+        "date_modified": "2026-11-29T12:00:00+00:00",
+        "tracking_events": [],
+        "expected_delivery_date": null,
+        "to": {
+          "address_city": "SAN FRANCISCO",
+          "address_line2": null
+        }
+      }
+    ],
+    [
+      "letters",
+      {
+        "id": "letters_000000000000002",
+        "canary": "letters-a-2",
+        "metadata": {
+          "reference": "2"
+        },
+        "description": null,
+        "date_created": "2026-11-28T12:00:00+00:00",
+        "date_modified": "2026-11-29T12:00:00+00:00",
+        "tracking_events": [],
+        "expected_delivery_date": null,
+        "to": {
+          "address_city": "SAN FRANCISCO",
+          "address_line2": null
+        }
+      }
+    ],
+    [
+      "letters",
+      {
+        "id": "letters_000000000000003",
+        "canary": "letters-a-3",
+        "metadata": {
+          "reference": "3"
+        },
+        "description": null,
+        "date_created": "2026-11-28T12:00:00+00:00",
+        "date_modified": "2026-11-29T12:00:00+00:00",
+        "tracking_events": [],
+        "expected_delivery_date": null,
+        "to": {
+          "address_city": "SAN FRANCISCO",
+          "address_line2": null
+        }
+      }
+    ],
+    [
+      "postcards",
+      {
+        "id": "postcards_000000000000001",
+        "canary": "postcards-a-1",
+        "metadata": {
+          "reference": "1"
+        },
+        "description": null,
+        "date_created": "2026-11-28T12:00:00+00:00",
+        "date_modified": "2026-11-29T12:00:00+00:00",
+        "tracking_events": [],
+        "expected_delivery_date": null,
+        "to": {
+          "address_city": "SAN FRANCISCO",
+          "address_line2": null
+        }
+      }
+    ],
+    [
+      "postcards",
+      {
+        "id": "postcards_000000000000002",
+        "canary": "postcards-a-2",
+        "metadata": {
+          "reference": "2"
+        },
+        "description": null,
+        "date_created": "2026-11-28T12:00:00+00:00",
+        "date_modified": "2026-11-29T12:00:00+00:00",
+        "tracking_events": [],
+        "expected_delivery_date": null,
+        "to": {
+          "address_city": "SAN FRANCISCO",
+          "address_line2": null
+        }
+      }
+    ],
+    [
+      "snap_packs",
+      {
+        "id": "snap_packs_000000000000001",
+        "canary": "snap_packs-a-1",
+        "metadata": {
+          "reference": "1"
+        },
+        "description": null,
+        "date_created": "2026-11-28T12:00:00+00:00",
+        "date_modified": "2026-11-29T12:00:00+00:00",
+        "tracking_events": [],
+        "expected_delivery_date": null,
+        "to": {
+          "address_city": "SAN FRANCISCO",
+          "address_line2": null
+        }
+      }
+    ],
+    [
+      "snap_packs",
+      {
+        "id": "snap_packs_000000000000002",
+        "canary": "snap_packs-a-2",
+        "metadata": {
+          "reference": "2"
+        },
+        "description": null,
+        "date_created": "2026-11-28T12:00:00+00:00",
+        "date_modified": "2026-11-29T12:00:00+00:00",
+        "tracking_events": [],
+        "expected_delivery_date": null,
+        "to": {
+          "address_city": "SAN FRANCISCO",
+          "address_line2": null
+        }
+      }
+    ],
+    [
+      "templates",
+      {
+        "_meta": {
+          "op": "c",
+          "row_id": 0
+        },
+        "id": "templates_000000000000001",
+        "canary": "templates-a-1",
+        "metadata": {
+          "reference": "1"
+        },
+        "description": null,
+        "versions": [
+          {
+            "engine": "handlebars",
+            "published": true
+          }
+        ]
+      }
+    ],
+    [
+      "templates",
+      {
+        "_meta": {
+          "op": "c",
+          "row_id": 1
+        },
+        "id": "templates_000000000000002",
+        "canary": "templates-a-2",
+        "metadata": {
+          "reference": "2"
+        },
+        "description": null,
+        "versions": [
+          {
+            "engine": "handlebars",
+            "published": true
+          }
+        ]
+      }
+    ],
+    [
+      "uploads",
+      {
+        "_meta": {
+          "op": "c",
+          "row_id": 0
+        },
+        "id": "uploads_000000000000001",
+        "canary": "uploads-a-1",
+        "metadata": {
+          "reference": "1"
+        },
+        "description": null,
+        "dateCreated": "2026-09-01T00:00:00Z",
+        "dateModified": "2026-09-02T00:00:00Z",
+        "totalMailpieces": 2,
+        "optionalAddressColumnMapping": {
+          "address_line2": null
+        }
+      }
+    ],
+    [
+      "uploads",
+      {
+        "_meta": {
+          "op": "c",
+          "row_id": 1
+        },
+        "id": "uploads_000000000000002",
+        "canary": "uploads-a-2",
+        "metadata": {
+          "reference": "2"
+        },
+        "description": null,
+        "dateCreated": "2026-09-01T00:00:00Z",
+        "dateModified": "2026-09-02T00:00:00Z",
+        "totalMailpieces": 2,
+        "optionalAddressColumnMapping": {
+          "address_line2": null
+        }
+      }
+    ]
+  ],
+  "state": {
+    "bindingStateV1": {
+      "letters": {
+        "inc": {
+          "cursor": "2026-11-30T12:00:00Z"
+        },
+        "last_initialized": "2026-11-30T12:00:00Z"
+      },
+      "postcards": {
+        "inc": {
+          "cursor": "2026-11-30T12:00:00Z"
+        },
+        "last_initialized": "2026-11-30T12:00:00Z"
+      },
+      "checks": {
+        "inc": {
+          "cursor": "2026-11-30T12:00:00Z"
+        },
+        "last_initialized": "2026-11-30T12:00:00Z"
+      },
+      "snap_packs": {
+        "inc": {
+          "cursor": "2026-11-30T12:00:00Z"
+        },
+        "last_initialized": "2026-11-30T12:00:00Z"
+      },
+      "addresses": {
+        "last_initialized": "2026-11-30T12:00:00Z",
+        "snapshot": {
+          "updated_at": "2026-11-30T12:00:00Z",
+          "last_count": 2,
+          "last_digest": "2933514304a71f9078c32e103c135844"
+        }
+      },
+      "templates": {
+        "last_initialized": "2026-11-30T12:00:00Z",
+        "snapshot": {
+          "updated_at": "2026-11-30T12:00:00Z",
+          "last_count": 2,
+          "last_digest": "df598dc1dde78dd29d5d659caee52b60"
+        }
+      },
+      "campaigns": {
+        "last_initialized": "2026-11-30T12:00:00Z",
+        "snapshot": {
+          "updated_at": "2026-11-30T12:00:00Z",
+          "last_count": 2,
+          "last_digest": "751a117ee4bf2395a66a8ace8879be58"
+        }
+      },
+      "cards": {
+        "last_initialized": "2026-11-30T12:00:00Z",
+        "snapshot": {
+          "updated_at": "2026-11-30T12:00:00Z",
+          "last_count": 2,
+          "last_digest": "0118e19a2b125843a0f75df7b94eda40"
+        }
+      },
+      "uploads": {
+        "last_initialized": "2026-11-30T12:00:00Z",
+        "snapshot": {
+          "updated_at": "2026-11-30T12:00:00Z",
+          "last_count": 2,
+          "last_digest": "c388b19e03ae37f74743acd7ba293a05"
+        }
+      }
+    }
+  }
+}
