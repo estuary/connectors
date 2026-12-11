@@ -8,6 +8,7 @@ from estuary_cdk.flow import CaptureBinding, ValidationError
 from estuary_cdk.http import HTTPError, HTTPMixin, TokenSource
 
 from source_gong.models import (
+    DateFormat,
     EndpointConfig,
     FilteredGongResource,
     GongResource,
@@ -16,7 +17,7 @@ from source_gong.models import (
     CallTranscript,
     ExtensiveCall,
     User,
-    Scorecard,
+    AnsweredScorecard,
     ScorecardDefinition,
 )
 from source_gong.api import (
@@ -24,15 +25,20 @@ from source_gong.api import (
     snapshot_resource,
     fetch_page,
     fetch_changes,
+    fetch_changes_by_day,
     fetch_changes_with_lookback,
 )
 
 FULL_REFRESH_MODELS: list[type[GongResource]] = [ScorecardDefinition]
-INCREMENTAL_MODELS: list[type[IncrementalGongResource]] = [User, Scorecard]
+INCREMENTAL_MODELS: list[type[IncrementalGongResource]] = [User, AnsweredScorecard]
 
 # Filtered by call date. Gong lists these only once the recording is analysed,
 # so they share the calls lookback window.
-LOOKBACK_MODELS: list[type[FilteredGongResource]] = [Call, ExtensiveCall, CallTranscript]
+LOOKBACK_MODELS: list[type[FilteredGongResource]] = [
+    Call,
+    ExtensiveCall,
+    CallTranscript,
+]
 
 
 async def validate_credentials(
@@ -59,7 +65,9 @@ async def validate_credentials(
                 ]
             )
         else:
-            raise ValidationError([f"Encountered error validating credentials.\n\n{err.message}"])
+            raise ValidationError(
+                [f"Encountered error validating credentials.\n\n{err.message}"]
+            )
 
 
 async def full_refresh_resources(
@@ -101,7 +109,9 @@ async def full_refresh_resources(
             key=cls.KEY,
             model=cls,
             open=functools.partial(open, cls),
-            initial_config=ResourceConfigWithSchedule(name=cls.NAME, interval=timedelta(hours=1)),
+            initial_config=ResourceConfigWithSchedule(
+                name=cls.NAME, interval=timedelta(hours=1)
+            ),
         )
         for cls in FULL_REFRESH_MODELS
     ]
@@ -137,7 +147,9 @@ async def incremental_resources(
                 config.start_date,
             ),
             fetch_changes=functools.partial(
-                fetch_changes,
+                fetch_changes_by_day
+                if cls.DATE_FORMAT == DateFormat.DATE
+                else fetch_changes,
                 cls,
                 http,
                 rate_limiter,
@@ -213,8 +225,12 @@ async def incremental_resources(
                 model=cls,
                 open=functools.partial(open, cls),
                 initial_state=common.ResourceState(
-                    inc=common.ResourceState.Incremental(cursor=int(cutoff.timestamp())),
-                    backfill=common.ResourceState.Backfill(cutoff=cutoff, next_page=None),
+                    inc=common.ResourceState.Incremental(
+                        cursor=int(cutoff.timestamp())
+                    ),
+                    backfill=common.ResourceState.Backfill(
+                        cutoff=cutoff, next_page=None
+                    ),
                 ),
                 initial_config=ResourceConfigWithSchedule(**config_kwargs),
                 schema_inference=True,

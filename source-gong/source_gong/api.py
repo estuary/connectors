@@ -28,6 +28,11 @@ MIN_INCREMENTAL_INTERVAL = timedelta(minutes=1)
 # Lag to account for Gong API eventual consistency.
 LAG = timedelta(minutes=5)
 
+# Date filters match dates in the company's Gong time zone, which can be as
+# far behind UTC as UTC-12. A date is over in every time zone this long after
+# it is over in UTC.
+DATE_END_SPREAD = timedelta(hours=12)
+
 # Gong returns HTTP 404 with a body like
 #   {"errors":["No calls found corresponding to the provided filters"]}
 # when a filtered list query matches zero records, instead of the conventional
@@ -45,6 +50,10 @@ def _dt_to_ts(dt: datetime) -> int:
 
 def _ts_to_dt(ts: int) -> datetime:
     return datetime.fromtimestamp(ts, tz=UTC)
+
+
+def _start_of_day(dt: datetime) -> datetime:
+    return dt.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def _format_date(dt: datetime, fmt: DateFormat) -> str:
@@ -121,7 +130,11 @@ async def _make_request(
             return await http.request(log, url, params=params)
 
         case HttpMethod.POST:
-            body: dict[str, object] = {cls.FROM_PARAM: from_val, cls.TO_PARAM: to_val}
+            body: dict[str, object] = {
+                cls.FROM_PARAM: from_val,
+                cls.TO_PARAM: to_val,
+                **cls.FILTER_EXTRA,
+            }
             if cls.FILTER_WRAPPER:
                 body = {"filter": body}
             body = {**body, **cls.BODY_EXTRA}
@@ -321,3 +334,64 @@ async def fetch_changes(
         yield _dt_to_ts(max_cursor_value + timedelta(seconds=1))
     else:
         yield _dt_to_ts(end_date)
+
+
+async def fetch_changes_by_day(
+    cls: type[IncrementalGongResource],
+    http: HTTPSession,
+    rate_limiter: GongRateLimiter,
+    base_url: str,
+    log: Logger,
+    log_cursor: LogCursor,
+) -> AsyncGenerator[IncrementalGongResource | LogCursor, None]:
+    """
+    Fetch changes from a resource whose filter takes whole dates, one
+    complete date per checkpoint.
+
+    Emits every document the provider files under the date, so none is lost
+    to the difference between the filter's dates, which are in the company's
+    Gong time zone, and the documents' own timestamps. A date is fetched only
+    once it is over in every time zone.
+
+                   start               end              horizon
+    ─────────────────┼──────────────────┼──────────────────┼────▶ date
+                     │                  │                  │
+    FROM_PARAM ──────[══════════════════╪══════════════════╪════▶
+    TO_PARAM ════════╪══════════════════)                  │
+    emitted ─────────[══════════════════)                  │
+                     │                  │                  └─ first date not
+                     │                  │                     yet over in every
+                     │                  │                     time zone
+                     │                  └─ yielded as the next cursor
+                     └─ the cursor's date; a cursor partway
+                        through a date counts from its midnight
+
+    FROM_PARAM is inclusive and TO_PARAM exclusive. The backfill's exclusive
+    TO_PARAM is the cutoff's date, where the first window here starts.
+    """
+    assert isinstance(log_cursor, int)
+
+    start = _start_of_day(_ts_to_dt(log_cursor))
+    horizon = _start_of_day(datetime.now(tz=UTC) - LAG - DATE_END_SPREAD)
+
+    if start >= horizon:
+        return
+
+    end = start + timedelta(days=1)
+    from_val = _format_date(start, cls.DATE_FORMAT)
+    to_val = _format_date(end, cls.DATE_FORMAT)
+
+    cursor: str | None = None
+
+    while True:
+        items, cursor = await _request_items(
+            cls, http, rate_limiter, base_url, from_val, to_val, log, cursor
+        )
+
+        for doc in items:
+            yield doc
+
+        if not cursor:
+            break
+
+    yield _dt_to_ts(end)
