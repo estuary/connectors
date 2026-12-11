@@ -1,9 +1,12 @@
 package connector
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -243,6 +246,89 @@ func TestByQueryResultErr(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestApplyInferredDeletesScriptsDisallowed applies soft inferred deletes
+// against a fake cluster that replays the responses of clusters that disallow
+// their script. The update by query starts, and its task then completes with
+// the error.
+//
+// This test uses a fake server since the script.allowed_types and
+// script.allowed_contexts settings that disallow scripts are static, and
+// change only when the cluster restarts.
+func TestApplyInferredDeletesScriptsDisallowed(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// taskError is the error the completed task reports.
+		taskError string
+		want      bool
+	}{
+		{
+			name:      "elasticsearch inline scripts disallowed",
+			taskError: `{"type": "illegal_argument_exception", "reason": "cannot execute [inline] scripts"}`,
+			want:      true,
+		},
+		{
+			name:      "elasticsearch update_by_query context disallowed",
+			taskError: `{"type": "illegal_argument_exception", "reason": "cannot execute scripts using [update_by_query] context"}`,
+			want:      true,
+		},
+		{
+			name:      "opensearch update context disallowed",
+			taskError: `{"type": "illegal_argument_exception", "reason": "cannot execute scripts using [update] context"}`,
+			want:      true,
+		},
+		{
+			name:      "script compile error",
+			taskError: `{"type": "script_exception", "reason": "compile error"}`,
+			want:      false,
+		},
+		{
+			name:      "other illegal argument",
+			taskError: `{"type": "illegal_argument_exception", "reason": "field [op] not found"}`,
+			want:      false,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var starts int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == "/idx/_refresh":
+					fmt.Fprint(w, `{"_shards": {"total": 1, "successful": 1, "failed": 0}}`)
+				case r.Method == http.MethodPost && r.URL.Path == "/idx/_update_by_query":
+					starts++
+					require.Equal(t, "false", r.URL.Query().Get("wait_for_completion"))
+					fmt.Fprint(w, `{"task": "node:1"}`)
+				case r.Method == http.MethodGet && r.URL.Path == "/_tasks/node:1":
+					fmt.Fprintf(w, `{
+						"completed": true,
+						"task": {
+							"action": "indices:data/write/update/byquery",
+							"status": {"total": 1, "updated": 0, "deleted": 0, "noops": 0}
+						},
+						"error": %s
+					}`, tt.taskError)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+
+			c, err := config{Endpoint: srv.URL}.toClient()
+			require.NoError(t, err)
+
+			applied, err := c.applyInferredDeletes(context.Background(), "idx", "pub", "op", time.Now(), "estuary-truncate:mat:idx:", false)
+			require.Error(t, err)
+			require.Zero(t, applied)
+			require.Equal(t, tt.want, scriptsDisallowed(err), err.Error())
+			require.Equal(t, 1, starts, "a failed task is not started again")
+		})
+	}
+
+	require.False(t, scriptsDisallowed(nil))
+	require.False(t, scriptsDisallowed(&responseError{status: http.StatusBadRequest, msg: "cannot execute [inline] scripts"}))
 }
 
 func TestCancelTaskResponseErr(t *testing.T) {

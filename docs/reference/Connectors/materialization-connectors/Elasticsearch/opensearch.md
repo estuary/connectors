@@ -24,6 +24,11 @@ To use this connector, you'll need:
     apply inferred deletes to the documents published before a backfill once
     the backfill completes. When creating **Index permissions**, you can use
     the index pattern `"*"` to grant the permissions on all indices.
+- The cluster must allow inline Painless scripts in the `update` context,
+  as it does by default: `script.allowed_types` and
+  `script.allowed_contexts` must be unset or include `inline` and `update`.
+  When hard deletes are disabled, a script marks the documents published
+  before a backfill as deleted once the backfill completes.
 - At least one Estuary collection
 
 ## Configuration

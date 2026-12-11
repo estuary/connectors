@@ -400,6 +400,36 @@ type esError struct {
 	Reason string `json:"reason"`
 }
 
+// byQueryTaskError is the error a delete or update by query task completed
+// with, which stopped it before it applied to any documents.
+type byQueryTaskError struct {
+	taskID string
+	err    esError
+}
+
+func (e *byQueryTaskError) Error() string {
+	return fmt.Sprintf("inferred deletes task %s failed: %s: %s", e.taskID, e.err.Type, e.err.Reason)
+}
+
+// scriptsDisallowed reports whether err is an update by query task failing
+// because the cluster doesn't allow its inline script. The script.allowed_types
+// setting can disallow inline scripts, and script.allowed_contexts can
+// disallow scripts in the update context, which Elasticsearch names
+// update_by_query and OpenSearch names update. The script compiles once the
+// task reaches the first document it matches, so the task fails then rather
+// than when it starts.
+func scriptsDisallowed(err error) bool {
+	e, ok := errors.AsType[*byQueryTaskError](err)
+	if !ok || e.err.Type != "illegal_argument_exception" {
+		return false
+	}
+	if e.err.Reason == "cannot execute [inline] scripts" {
+		return true
+	}
+	return strings.HasPrefix(e.err.Reason, "cannot execute scripts using [") &&
+		strings.HasSuffix(e.err.Reason, "] context")
+}
+
 // cancelTaskResponse is a response to cancelling a task.
 type cancelTaskResponse struct {
 	NodeFailures []struct {
@@ -548,7 +578,7 @@ func (c *client) checkByQueryTask(ctx context.Context, taskID string) (*byQueryR
 			applied: task.Task.Status.Deleted + task.Task.Status.Updated,
 		}
 	} else if task.Error != nil {
-		return nil, fmt.Errorf("inferred deletes task %s failed: %s: %s", taskID, task.Error.Type, task.Error.Reason)
+		return nil, &byQueryTaskError{taskID: taskID, err: *task.Error}
 	} else if task.Response == nil {
 		return nil, fmt.Errorf("inferred deletes task %s completed without a response", taskID)
 	}

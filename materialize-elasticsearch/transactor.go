@@ -344,6 +344,9 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		if isForbidden(err) {
 			t.be.Warn(b.index, fmt.Sprintf("Inferred deletes were not applied to index %q because the credentials lack the privileges to do so: %s.", b.index, err))
 			continue
+		} else if scriptsDisallowed(err) {
+			t.be.Warn(b.index, fmt.Sprintf("Inferred deletes were not applied to index %q because the cluster doesn't allow the inline Painless script that sets %q to 'd' in the documents published before the backfill: %s.", b.index, b.metaOpField, err))
+			continue
 		} else if err != nil {
 			return nil, fmt.Errorf("applying inferred deletes to index %q: %w", b.index, err)
 		}

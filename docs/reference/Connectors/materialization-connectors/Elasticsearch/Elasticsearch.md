@@ -23,6 +23,12 @@ To use this connector, you'll need:
     before a backfill once the backfill completes. When creating **Index
     privileges**, you can use a wildcard `"*"` to grant the privileges to all
     indices.
+- The cluster must allow inline Painless scripts in the `update_by_query`
+  context, as it does by default: `script.allowed_types` and
+  `script.allowed_contexts` must be unset or include `inline` and
+  `update_by_query`. When hard deletes are disabled, a script marks the
+  documents published before a backfill as deleted once the backfill
+  completes.
 - At least one Estuary collection
 
 :::tip
