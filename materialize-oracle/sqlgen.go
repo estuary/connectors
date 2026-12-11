@@ -19,6 +19,10 @@ const (
 	// Keys are a VARCHAR2 of this many characters, which always fits in 4000
 	// bytes, at up to 4 bytes per AL32UTF8 character. A field's maxLength
 	// doesn't size the column, since a key column isn't migrated when it grows.
+	//
+	// Before 23ai, a primary key's declared column lengths must fit an index
+	// entry: 6398 bytes with 8 KB blocks (ORA-01450). One string key fits, and
+	// the keys of a table with more need a DDL field config to size them.
 	keyVarcharChars = 1000
 
 	timestampFormat   = `YYYY-MM-DD"T"HH24:MI:SS.FF9TZH:TZM`
@@ -124,7 +128,17 @@ var timestampConverter sql.ElementConverter = sql.StringCastConverter(func(str s
 	return parsed.Format(goTimestampFormat), nil
 })
 
-func newOracleDialect(defaultSchema string, maxStringBytes int) sql.Dialect {
+// boolNumberDDL is the column type of a boolean before 23ai, as
+// PopulateInfoSchema reports it. The driver binds a bool as the number 1 or 0.
+const boolNumberDDL = "NUMBER(1,0)"
+
+func newOracleDialect(defaultSchema string, maxStringBytes int, compatibleMajor int) sql.Dialect {
+	// A table created before the database had the BOOLEAN type keeps its
+	// NUMBER(1,0) booleans.
+	boolMapping := sql.MapStatic("BOOLEAN", sql.AlsoCompatibleWith(boolNumberDDL))
+	if compatibleMajor < nativeMajorVersion {
+		boolMapping = sql.MapStatic(boolNumberDDL)
+	}
 	jsonMapping := sql.MapStatic("CLOB", sql.UsingConverter(sql.ToJsonString))
 	floatMapping := sql.MapStatic("BINARY_DOUBLE", sql.UsingConverter(floatConverter))
 
@@ -136,7 +150,7 @@ func newOracleDialect(defaultSchema string, maxStringBytes int) sql.Dialect {
 		sql.FlatTypeMappings{
 			sql.INTEGER:  sql.MapSignedInt64(mapNumber, numberAsText),
 			sql.NUMBER:   floatMapping,
-			sql.BOOLEAN:  sql.MapStatic("BOOLEAN"),
+			sql.BOOLEAN:  boolMapping,
 			sql.OBJECT:   jsonMapping,
 			sql.ARRAY:    jsonMapping,
 			sql.MULTIPLE: jsonMapping,
@@ -185,6 +199,7 @@ func newOracleDialect(defaultSchema string, maxStringBytes int) sql.Dialect {
 				sql.NewMigrationSpec([]string{"BINARY_DOUBLE"}, sql.WithCastSQL(castTo("TO_BINARY_DOUBLE(%s)")))),
 			"binary_double":               toText(binaryDoubleToText),
 			"boolean":                     toText("LOWER(TO_CHAR(%s))"),
+			"number(1,0)":                 toText("CASE %s WHEN 1 THEN 'true' WHEN 0 THEN 'false' END"),
 			"date":                        toText("TO_CHAR(%s, 'YYYY-MM-DD')"),
 			"timestamp(9) with time zone": toText(`TO_CHAR(SYS_EXTRACT_UTC(%s), 'YYYY-MM-DD"T"HH24:MI:SS.FF9"Z"')`),
 			"varchar2": {
@@ -219,12 +234,13 @@ func newOracleDialect(defaultSchema string, maxStringBytes int) sql.Dialect {
 }
 
 // binaryDoubleToText writes a number as JSON does, in its shortest exact form,
-// and NaN and the infinities as Flow names them.
+// and NaN and the infinities as Flow names them. The number's text is taken
+// out of a JSON object, since 19c has no JSON_SCALAR.
 const binaryDoubleToText = `CASE
 	WHEN %[1]s IS NAN THEN 'NaN'
 	WHEN %[1]s = BINARY_DOUBLE_INFINITY THEN 'Infinity'
 	WHEN %[1]s = -BINARY_DOUBLE_INFINITY THEN '-Infinity'
-	ELSE JSON_SERIALIZE(JSON_SCALAR(%[1]s))
+	ELSE JSON_VALUE(JSON_OBJECT('v' VALUE %[1]s), '$.v')
 END`
 
 func castTo(format string) sql.CastSQLFunc {
@@ -319,12 +335,19 @@ type templates struct {
 	updateFence       *template.Template
 }
 
-// renderTemplates renders the connector's SQL. Only the Load templates use
-// tempTablePrefix.
-func renderTemplates(dialect sql.Dialect, tempTablePrefix string) templates {
+// renderTemplates renders the connector's SQL for a database of major version
+// compatibleMajor. Only the Load templates use tempTablePrefix.
+func renderTemplates(dialect sql.Dialect, tempTablePrefix string, compatibleMajor int) templates {
+	// Without IF NOT EXISTS, client.CreateTable ignores the error of an
+	// existing table.
+	var createTable = "CREATE TABLE"
+	if compatibleMajor >= nativeMajorVersion {
+		createTable = "CREATE TABLE IF NOT EXISTS"
+	}
+
 	var tplAll = sql.MustParseTemplate(dialect, "root", `
 {{ define "createTargetTable" -}}
-CREATE TABLE IF NOT EXISTS {{$.Identifier}} (
+{{ CreateTable }} {{$.Identifier}} (
 	{{- range $ind, $col := $.Columns }}
 	{{- if $ind }},{{ end }}
 	{{$col.Identifier}} {{$col.DDL}}
@@ -448,8 +471,9 @@ UPDATE {{ Identifier $.TablePath }}
 	AND   {{ ColumnIdentifier "fence" }} = {{ $.Fence }}
 {{ end }}
 `, template.FuncMap{
-		"Bind":      bindExpr,
-		"LoadTable": func(binding int) string { return loadTableName(dialect, tempTablePrefix, binding) },
+		"Bind":        bindExpr,
+		"CreateTable": func() string { return createTable },
+		"LoadTable":   func(binding int) string { return loadTableName(dialect, tempTablePrefix, binding) },
 	})
 
 	return templates{

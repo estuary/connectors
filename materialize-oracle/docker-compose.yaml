@@ -1,5 +1,5 @@
 services:
-  oracle:
+  oracle: &oracle
     image: 'gvenzl/oracle-free:23.3-slim-faststart'
     platform: linux/amd64
     environment:
@@ -20,6 +20,21 @@ services:
     ports:
       - "1522:1521"
 
+  # 21c is without the BOOLEAN type and CREATE TABLE IF NOT EXISTS of 23ai, as
+  # is 19c, whose image needs an Oracle registry login.
+  oracle21:
+    <<: *oracle
+    image: 'gvenzl/oracle-xe:21-slim-faststart'
+    volumes:
+      - oracle21_data:/opt/oracle/oradata
+    healthcheck:
+      test: ["CMD-SHELL", "echo 'SELECT 1 FROM dual;' | sqlplus -s -L flow/flowpassword@//localhost/XEPDB1"]
+      interval: 5s
+      timeout: 10s
+      retries: 120
+    ports:
+      - "1523:1521"
+
 networks:
   flow-test:
     name: flow-test
@@ -27,3 +42,4 @@ networks:
 
 volumes:
   oracle_data: {}
+  oracle21_data: {}
