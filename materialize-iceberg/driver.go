@@ -788,7 +788,8 @@ func partitionUpdate(md table.Metadata, sch *iceberg.Schema, b boilerplate.Mappe
 
 // migratedColumns maps the ID of each column that update's migrations replace
 // in current, including the temporary column of an earlier attempt, to its
-// replacement in next.
+// replacement in next. The temporary column of an earlier attempt that no
+// migration of update continues maps back to the column it was to replace.
 func migratedColumns(current, next *iceberg.Schema, update boilerplate.BindingUpdate[config, resource, mapped]) map[int]iceberg.NestedField {
 	out := map[int]iceberg.NestedField{}
 	for _, m := range update.FieldsToMigrate {
@@ -800,6 +801,15 @@ func migratedColumns(current, next *iceberg.Schema, update boilerplate.BindingUp
 			if from, ok := current.FindFieldByName(name); ok && from.ID != to.ID {
 				out[from.ID] = to
 			}
+		}
+	}
+	for _, f := range current.Fields() {
+		if _, ok := out[f.ID]; ok {
+			continue
+		} else if base, ok := strings.CutSuffix(f.Name, migrateFieldSuffix); !ok {
+			continue
+		} else if to, ok := next.FindFieldByName(base); ok {
+			out[f.ID] = to
 		}
 	}
 	return out
