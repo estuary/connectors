@@ -30,6 +30,12 @@ const (
 	nativeMajorVersion = 23
 )
 
+// parseMajor returns the first number of a dotted version, such as 19 of
+// 19.0.0.0.0.
+func parseMajor(version string) (int, error) {
+	return strconv.Atoi(strings.Split(version, ".")[0])
+}
+
 // queryMajorVersion returns the database's release. Releases before 18c have
 // the version column, but not version_full.
 func queryMajorVersion(ctx context.Context, db *stdsql.DB) (string, int, error) {
@@ -39,7 +45,7 @@ func queryMajorVersion(ctx context.Context, db *stdsql.DB) (string, int, error) 
 	).Scan(&version); err != nil {
 		return "", 0, fmt.Errorf("querying the database version: %w", err)
 	}
-	major, err := strconv.Atoi(strings.Split(version, ".")[0])
+	major, err := parseMajor(version)
 	if err != nil {
 		return version, 0, fmt.Errorf("parsing the database version %q: %w", version, err)
 	}
@@ -56,7 +62,7 @@ func queryCompatibleVersion(ctx context.Context, db *stdsql.DB) (string, int, er
 	).Scan(&level); err != nil {
 		return "", 0, fmt.Errorf("querying the database compatibility level: %w", err)
 	}
-	major, err := strconv.Atoi(strings.Split(level, ".")[0])
+	major, err := parseMajor(level)
 	if err != nil {
 		return level, 0, fmt.Errorf("parsing the database compatibility level %q: %w", level, err)
 	}
