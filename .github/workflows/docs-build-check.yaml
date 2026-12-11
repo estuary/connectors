@@ -89,7 +89,7 @@ jobs:
       - name: Mint token for estuary/docs
         id: app-token
         if: steps.gate.outputs.build == 'true'
-        uses: actions/create-github-app-token@v2.2.2
+        uses: actions/create-github-app-token@v3.4.0
         with:
           app-id: ${{ vars.PREVIEW_APP_ID }}
           private-key: ${{ secrets.PREVIEW_APP_PRIVATE_KEY }}
