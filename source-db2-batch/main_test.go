@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/bradleyjkemp/cupaloy"
+	"github.com/estuary/connectors/go/common"
 	st "github.com/estuary/connectors/source-boilerplate/testing"
 	pc "github.com/estuary/flow/go/protocols/capture"
 	pf "github.com/estuary/flow/go/protocols/flow"
@@ -244,6 +245,35 @@ func TestValidateRejectsTemplateWithoutCursor(t *testing.T) {
 	cs.Bindings = []*pf.CaptureSpec_Binding{{ResourceConfigJson: resourceJSON}}
 	_, err = cs.Validate(ctx, t)
 	require.ErrorContains(t, err, "no cursor columns are set")
+}
+
+func TestShouldEmitBackfillSignals(t *testing.T) {
+	// Creation dates on either side of the emit_backfill_signals cutoff.
+	const beforeCutoff, afterCutoff = "2026-01-01", "2099-01-01"
+	for _, tt := range []struct {
+		name      string
+		createdAt string
+		flags     string
+		template  string
+		want      bool
+	}{
+		{"default template", afterCutoff, "", "", true},
+		{"task created before the cutoff", beforeCutoff, "", "", false},
+		{"task created before the cutoff with emit_backfill_signals", beforeCutoff, "emit_backfill_signals", "", true},
+		{"template override", afterCutoff, "", "SELECT * FROM t WHERE x > 0", false},
+		{"template override with ignore_config_for_backfill_signals", afterCutoff, "ignore_config_for_backfill_signals", "SELECT * FROM t WHERE x > 0", true},
+		{"default template with no_emit_backfill_signals", afterCutoff, "no_emit_backfill_signals", "", false},
+		{"template override with both flags", afterCutoff, "no_emit_backfill_signals,ignore_config_for_backfill_signals", "SELECT * FROM t WHERE x > 0", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var createdAt, err = common.ParseCreatedAt(tt.createdAt)
+			require.NoError(t, err)
+			var cfg = &Config{Advanced: advancedConfig{FeatureFlags: tt.flags}}
+			cfg.resolveFeatureFlags(createdAt)
+			var res = &Resource{Name: "t", SchemaName: "s", TableName: "t", Template: tt.template}
+			require.Equal(t, tt.want, shouldEmitBackfillSignals(cfg, res))
+		})
+	}
 }
 
 // TestIncorrectLogin verifies that the connector returns a useful error message

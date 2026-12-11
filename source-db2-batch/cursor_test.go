@@ -2,13 +2,19 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/bradleyjkemp/cupaloy"
+	boilerplate "github.com/estuary/connectors/source-boilerplate"
+	st "github.com/estuary/connectors/source-boilerplate/testing"
+	"github.com/stretchr/testify/require"
 )
 
 // TestBinaryCursorRejected verifies that binary columns cannot be used as cursor columns.
@@ -94,6 +100,45 @@ func TestCaptureWithTwoColumnCursor(t *testing.T) {
 			{11, 4, 1, "v4.1"}, {12, 4, 2, "v4.2"}, {13, 4, 3, "v4.3"},
 		} {
 			executeControlQuery(t, control, fmt.Sprintf("INSERT INTO %s VALUES (?, ?, ?, ?)", tableName), row...)
+		}
+		cs.Capture(ctx, t, nil)
+		cupaloy.SnapshotT(t, cs.Summary())
+	})
+}
+
+// TestCaptureWithNullCursor exercises the handling of NULL values in cursor columns.
+func TestCaptureWithNullCursor(t *testing.T) {
+	var ctx, cs, control = context.Background(), testCaptureSpec(t), testControlClient(t)
+	var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+	createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY NOT NULL, data VARCHAR(100), sort_col INTEGER)")
+
+	cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+	setResourceCursor(t, cs.Bindings[0], "SORT_COL")
+	t.Run("Discovery", func(t *testing.T) { cupaloy.SnapshotT(t, summarizeBindings(t, cs.Bindings)) })
+
+	t.Run("Capture", func(t *testing.T) {
+		setShutdownAfterQuery(t, true)
+		// First batch with mix of NULL and non-NULL cursor values
+		for _, row := range []string{
+			"(0, 'Value with NULL cursor', NULL)",
+			"(1, 'Value with cursor 10', 10)",
+			"(2, 'Another NULL cursor', NULL)",
+			"(3, 'Value with cursor 20', 20)",
+			"(4, 'Third NULL cursor', NULL)",
+		} {
+			executeControlQuery(t, control, fmt.Sprintf("INSERT INTO %s (id, data, sort_col) VALUES %s", tableName, row))
+		}
+		cs.Capture(ctx, t, nil)
+
+		// Second batch testing NULL handling after initial cursor
+		for _, row := range []string{
+			"(5, 'Late NULL cursor', NULL)",   // Will not be captured
+			"(6, 'Value with cursor 15', 15)", // Will not be captured (cursor 20 is already seen)
+			"(7, 'Value with cursor 25', 25)",
+			"(8, 'Another late NULL', NULL)", // Will not be captured
+			"(9, 'Final value cursor 30', 30)",
+		} {
+			executeControlQuery(t, control, fmt.Sprintf("INSERT INTO %s (id, data, sort_col) VALUES %s", tableName, row))
 		}
 		cs.Capture(ctx, t, nil)
 		cupaloy.SnapshotT(t, cs.Summary())
@@ -259,4 +304,119 @@ func TestStringCursorRoundTrip(t *testing.T) {
 	}
 	cs.Capture(ctx, t, nil)
 	cupaloy.SnapshotT(t, cs.Summary())
+}
+
+// captureStreamCheckpoints runs a capture and returns the state of its first
+// binding as of each checkpoint which has cursor values.
+func captureStreamCheckpoints(ctx context.Context, t *testing.T, cs *st.CaptureSpec) []streamState {
+	t.Helper()
+	var checkpoints []streamState
+	cs.Capture(ctx, t, func(data json.RawMessage) {
+		var state captureState
+		if err := json.Unmarshal(data, &state); err != nil || state.Streams == nil {
+			return // Not a checkpoint
+		}
+		var stream = state.Streams[boilerplate.StateKey(cs.Bindings[0].StateKey)]
+		if stream != nil && len(stream.CursorValues) > 0 {
+			checkpoints = append(checkpoints, *stream)
+		}
+	})
+	require.Empty(t, cs.Errors)
+	return checkpoints
+}
+
+func bulkInsertRows(t *testing.T, control *sql.DB, tableName string, rows []string) {
+	t.Helper()
+	for chunk := range slices.Chunk(rows, 500) {
+		executeControlQuery(t, control, fmt.Sprintf("INSERT INTO %s VALUES %s", tableName, strings.Join(chunk, ", ")))
+	}
+}
+
+// TestCheckpointBetweenCursorValues verifies that a partial-progress checkpoint is
+// only taken between two distinct cursor values. A query resumed from a checkpoint
+// taken inside a run of equal cursor values would skip the rest of that run.
+func TestCheckpointBetweenCursorValues(t *testing.T) {
+	var ctx, cs, control = context.Background(), testCaptureSpec(t), testControlClient(t)
+	var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+	createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY NOT NULL, sort_col INTEGER)")
+	cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+	setResourceCursor(t, cs.Bindings[0], "SORT_COL")
+	setShutdownAfterQuery(t, true)
+
+	// Rows come in runs which share a cursor value. A checkpoint comes due in the
+	// middle of the second run, so it has to wait for that run to end.
+	var runLengths = []int{documentsPerCheckpoint / 2, documentsPerCheckpoint, documentsPerCheckpoint / 2}
+	var rows []string
+	var rowsThroughCursor []int64 // The number of rows whose cursor is at most the index
+	for cursor, runLength := range runLengths {
+		for range runLength {
+			rows = append(rows, fmt.Sprintf("(%d, %d)", len(rows), cursor))
+		}
+		rowsThroughCursor = append(rowsThroughCursor, int64(len(rows)))
+	}
+	bulkInsertRows(t, control, tableName, rows)
+
+	var partialCheckpoints int
+	for _, checkpoint := range captureStreamCheckpoints(ctx, t, cs) {
+		// The resume query reads rows whose cursor is greater than the checkpointed
+		// one, so every row up to and including that cursor must be counted already.
+		var cursor = int(checkpoint.CursorValues[0].(float64))
+		require.Equal(t, rowsThroughCursor[cursor], checkpoint.DocumentCount, "checkpoint at cursor %d", cursor)
+		if checkpoint.DocumentCount < int64(len(rows)) {
+			partialCheckpoints++
+		}
+	}
+	require.NotZero(t, partialCheckpoints, "expected a partial-progress checkpoint as well as the final one")
+}
+
+// TestNullCursorNotCheckpointedMidQuery verifies that a partial-progress checkpoint
+// never persists a NULL cursor value, and that a capture resumed from one captures
+// every row the checkpoint doesn't count.
+func TestNullCursorNotCheckpointedMidQuery(t *testing.T) {
+	var ctx, cs, control = context.Background(), testCaptureSpec(t), testControlClient(t)
+	var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+	createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY NOT NULL, major INTEGER, minor INTEGER)")
+	cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+	setResourceCursor(t, cs.Bindings[0], "MAJOR", "MINOR")
+	setShutdownAfterQuery(t, true)
+
+	// The default template sorts NULL first, so the rows with a NULL major are read
+	// before the others. Each of them has a distinct minor, so every one is a boundary
+	// between cursor values and a partial-progress checkpoint comes due among them.
+	// Without the check, that checkpoint would save a NULL major.
+	var nullRowCount, nonNullRowCount = documentsPerCheckpoint + 500, documentsPerCheckpoint + 500
+	var rows []string
+	for i := range nullRowCount {
+		rows = append(rows, fmt.Sprintf("(%d, NULL, %d)", len(rows), i))
+	}
+	for i := range nonNullRowCount {
+		rows = append(rows, fmt.Sprintf("(%d, %d, 0)", len(rows), i))
+	}
+	bulkInsertRows(t, control, tableName, rows)
+
+	var partialCheckpoints []streamState
+	for _, checkpoint := range captureStreamCheckpoints(ctx, t, cs) {
+		if checkpoint.DocumentCount == int64(len(rows)) {
+			continue // Not a partial-progress checkpoint
+		}
+		require.NotContains(t, checkpoint.CursorValues, nil, "persisted a NULL cursor value partway through the query")
+		partialCheckpoints = append(partialCheckpoints, checkpoint)
+	}
+	require.NotEmpty(t, partialCheckpoints, "expected a partial-progress checkpoint as well as the final one")
+
+	var resumeFrom = partialCheckpoints[0]
+	var checkpointJSON, err = marshalStreamState(boilerplate.StateKey(cs.Bindings[0].StateKey), &resumeFrom)
+	require.NoError(t, err)
+	cs.Checkpoint = checkpointJSON
+	var resumedDocumentCount int64
+	cs.Capture(ctx, t, func(data json.RawMessage) {
+		var document struct {
+			Meta json.RawMessage `json:"_meta"`
+		}
+		if err := json.Unmarshal(data, &document); err == nil && document.Meta != nil {
+			resumedDocumentCount++
+		}
+	})
+	require.Empty(t, cs.Errors)
+	require.Equal(t, int64(len(rows))-resumeFrom.DocumentCount, resumedDocumentCount, "rows captured after resuming from cursor %v", resumeFrom.CursorValues)
 }

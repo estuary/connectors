@@ -20,8 +20,15 @@ import (
 	_ "github.com/ibmdb/go_ibm_db"
 )
 
-var featureFlagDefaults = map[string]bool{
-	// No feature flags yet
+var featureFlagDefaults = map[string]common.FlagDefault{
+	// When set, backfills certain to restate a binding's source in full are bracketed by
+	// BackfillBegin and BackfillComplete messages. See shouldEmitBackfillSignals.
+	"emit_backfill_signals": common.FlagEnabledForTasksCreatedAfter("2026-12-10"),
+
+	// When set, backfill signals are sent even when the endpoint or resource configuration
+	// means a backfill might not capture every row of the source, e.g. a query template
+	// override.
+	"ignore_config_for_backfill_signals": common.FlagDisabled,
 }
 
 // Config tells the connector how to connect to and interact with the source database.
@@ -74,13 +81,16 @@ func (c *Config) Validate() error {
 		c.Advanced.datetimeLocation = loc
 	}
 
-	// Strictly speaking this feature-flag parsing isn't validation at all, but it's a convenient
-	// method that we can be sure always gets called before the config is used.
-	c.Advanced.parsedFeatureFlags = common.ParseFeatureFlags(c.Advanced.FeatureFlags, featureFlagDefaults)
+	return nil
+}
+
+// resolveFeatureFlags resolves the feature flags of a task created on createdAt.
+// It must be called before parsedFeatureFlags is read.
+func (c *Config) resolveFeatureFlags(createdAt common.CreatedAt) {
+	c.Advanced.parsedFeatureFlags = common.ResolveFlags(c.Advanced.FeatureFlags, featureFlagDefaults, createdAt)
 	if c.Advanced.FeatureFlags != "" {
 		log.WithField("flags", c.Advanced.parsedFeatureFlags).Info("parsed feature flags")
 	}
-	return nil
 }
 
 // SetDefaults fills in the default values for unset optional parameters.
@@ -162,6 +172,14 @@ func selectQueryTemplate(res *Resource) (string, error) {
 	return tableQueryTemplateCursor, nil
 }
 
+// The default template sorts rows with a NULL cursor value first. Db2 sorts NULL
+// last by default, and a query resumed from a saved cursor compares with `>`,
+// which is never true for NULL, so it would never reach those rows. The
+// partial-progress checkpoints in poll rely on this order.
+//
+// A CASE sort key does this rather than NULLS FIRST. Db2 drops the CASE for a NOT
+// NULL column and can still read an index in order, where NULLS FIRST always
+// sorts. Db2 for z/OS also doesn't list NULLS FIRST as an ORDER BY option.
 const tableQueryTemplateCursor = `
 {{- if not .CursorFields -}}
   SELECT * FROM {{quoteTableName .SchemaName .TableName}};
@@ -177,7 +195,7 @@ const tableQueryTemplateCursor = `
       {{- end -}}
       {{quoteIdentifier $k}} > @flow_cursor_value[{{$i}}]
     {{- end -}})
-  {{- end}} ORDER BY {{range $i, $k := $.CursorFields}}{{if gt $i 0}}, {{end}}{{quoteIdentifier $k}}{{end -}};
+  {{- end}} ORDER BY {{range $i, $k := $.CursorFields}}{{if gt $i 0}}, {{end}}CASE WHEN {{quoteIdentifier $k}} IS NULL THEN 0 ELSE 1 END, {{quoteIdentifier $k}}{{end -}};
 {{- end -}}
 `
 

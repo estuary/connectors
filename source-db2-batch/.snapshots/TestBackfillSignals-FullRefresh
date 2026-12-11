@@ -1,0 +1,132 @@
+# ================================
+# Collection "acmeCo/test/test/backfillsignals_fullrefresh_648698": 12 Documents
+# ================================
+{
+  "backfillBegin": {}
+}
+{
+  "DATA": "Value for row 0",
+  "ID": 0,
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 0,
+    "row_id": 0,
+    "source": {
+      "resource": "test/backfillsignals_fullrefresh_648698",
+      "schema": "TEST",
+      "table": "BACKFILLSIGNALS_FULLREFRESH_648698"
+    }
+  }
+}
+{
+  "DATA": "Value for row 1",
+  "ID": 1,
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 1,
+    "row_id": 1,
+    "source": {
+      "resource": "test/backfillsignals_fullrefresh_648698",
+      "schema": "TEST",
+      "table": "BACKFILLSIGNALS_FULLREFRESH_648698"
+    }
+  }
+}
+{
+  "DATA": "Value for row 2",
+  "ID": 2,
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 2,
+    "row_id": 2,
+    "source": {
+      "resource": "test/backfillsignals_fullrefresh_648698",
+      "schema": "TEST",
+      "table": "BACKFILLSIGNALS_FULLREFRESH_648698"
+    }
+  }
+}
+{
+  "DATA": "Value for row 3",
+  "ID": 3,
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 3,
+    "row_id": 3,
+    "source": {
+      "resource": "test/backfillsignals_fullrefresh_648698",
+      "schema": "TEST",
+      "table": "BACKFILLSIGNALS_FULLREFRESH_648698"
+    }
+  }
+}
+{
+  "DATA": "Value for row 4",
+  "ID": 4,
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 4,
+    "row_id": 4,
+    "source": {
+      "resource": "test/backfillsignals_fullrefresh_648698",
+      "schema": "TEST",
+      "table": "BACKFILLSIGNALS_FULLREFRESH_648698"
+    }
+  }
+}
+{
+  "backfillComplete": {}
+}
+{
+  "backfillBegin": {}
+}
+{
+  "DATA": "Value for row 0",
+  "ID": 0,
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 0,
+    "row_id": 0,
+    "source": {
+      "resource": "test/backfillsignals_fullrefresh_648698",
+      "schema": "TEST",
+      "table": "BACKFILLSIGNALS_FULLREFRESH_648698"
+    }
+  }
+}
+{
+  "DATA": "Value for row 2",
+  "ID": 2,
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 1,
+    "row_id": 1,
+    "source": {
+      "resource": "test/backfillsignals_fullrefresh_648698",
+      "schema": "TEST",
+      "table": "BACKFILLSIGNALS_FULLREFRESH_648698"
+    }
+  }
+}
+{
+  "DATA": "Value for row 4",
+  "ID": 4,
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 2,
+    "row_id": 2,
+    "source": {
+      "resource": "test/backfillsignals_fullrefresh_648698",
+      "schema": "TEST",
+      "table": "BACKFILLSIGNALS_FULLREFRESH_648698"
+    }
+  }
+}
+{
+  "backfillComplete": {}
+}
+# ================================
+# Final State Checkpoint
+# ================================
+{"bindingStateV1":{"test/backfillsignals_fullrefresh_648698":{"DocumentCount":3,"LastPolled":"<TIMESTAMP>"}}}
+
