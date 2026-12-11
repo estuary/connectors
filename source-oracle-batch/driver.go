@@ -634,12 +634,16 @@ func (c *capture) poll(ctx context.Context, binding *bindingInfo) error {
 	//
 	// Begin is also sent only now that the query is running, so a query which
 	// can't start doesn't mark the collection's documents as stale.
+	//
+	// Other bindings' polls run at the same time as this one, so the signals use
+	// the Flush variants, which checkpoint those polls' documents first.
 	var isInitialBackfill = len(cursorValues) == 0
 	if binding.shouldEmitBackfillSignals && isInitialBackfill {
 		var isAwaiting = true
 		state.IsAwaitingBackfillComplete = &isAwaiting
-		var begin = &pc.Response{BackfillBegin: &pc.Response_BackfillBegin{Binding: uint32(binding.index)}}
-		if err := c.sendBackfillSignal(begin, stateKey, state); err != nil {
+		if checkpointJSON, err := marshalStreamState(stateKey, state); err != nil {
+			return err
+		} else if err := c.Output.FlushAndBackfillBegin(binding.index, checkpointJSON, true); err != nil {
 			return fmt.Errorf("error emitting backfill begin: %w", err)
 		}
 	}
@@ -771,37 +775,10 @@ func (c *capture) poll(ctx context.Context, binding *bindingInfo) error {
 	// IsAwaitingBackfillComplete at startup when shouldEmitBackfillSignals is false.
 	if state.IsAwaitingBackfillComplete != nil {
 		state.IsAwaitingBackfillComplete = nil
-		var complete = &pc.Response{BackfillComplete: &pc.Response_BackfillComplete{Binding: uint32(binding.index)}}
-		if err := c.sendBackfillSignal(complete, stateKey, state); err != nil {
-			return fmt.Errorf("error emitting backfill complete: %w", err)
-		}
-	}
-	return nil
-}
-
-// sendBackfillSignal sends a BackfillBegin or BackfillComplete, followed by a
-// checkpoint of the stream's state.
-//
-// The runtime fails the task unless a signal is the only output in its
-// checkpoint, and other polls' documents can be waiting on a checkpoint when a
-// signal is ready. An empty checkpoint right before the signal commits them, and
-// the lock is held until the signal's own checkpoint so nothing is sent in between.
-func (c *capture) sendBackfillSignal(signal *pc.Response, sk boilerplate.StateKey, state *streamState) error {
-	var checkpointJSON, err = marshalStreamState(sk, state)
-	if err != nil {
-		return err
-	}
-	var checkpoint = func(patch json.RawMessage) *pc.Response {
-		return &pc.Response{Checkpoint: &pc.Response_Checkpoint{
-			State: &pf.ConnectorState{UpdatedJson: patch, MergePatch: true},
-		}}
-	}
-
-	c.Output.Lock()
-	defer c.Output.Unlock()
-	for _, msg := range []*pc.Response{checkpoint(json.RawMessage("{}")), signal, checkpoint(checkpointJSON)} {
-		if err := c.Output.Send(msg); err != nil {
+		if checkpointJSON, err := marshalStreamState(stateKey, state); err != nil {
 			return err
+		} else if err := c.Output.FlushAndBackfillComplete(binding.index, checkpointJSON, true); err != nil {
+			return fmt.Errorf("error emitting backfill complete: %w", err)
 		}
 	}
 	return nil

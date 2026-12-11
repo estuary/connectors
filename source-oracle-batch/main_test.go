@@ -1002,63 +1002,6 @@ func TestBackfillSignals(t *testing.T) {
 	})
 }
 
-// recordingCaptureServer is a pc.Connector_CaptureServer which records a
-// description of each response sent to it.
-type recordingCaptureServer struct {
-	pc.Connector_CaptureServer
-	sent []string
-}
-
-func (s *recordingCaptureServer) Send(m *pc.Response) error {
-	switch {
-	case m.Captured != nil:
-		s.sent = append(s.sent, fmt.Sprintf("captured for binding %d", m.Captured.Binding))
-	case m.BackfillBegin != nil:
-		s.sent = append(s.sent, fmt.Sprintf("backfillBegin for binding %d", m.BackfillBegin.Binding))
-	case m.BackfillComplete != nil:
-		s.sent = append(s.sent, fmt.Sprintf("backfillComplete for binding %d", m.BackfillComplete.Binding))
-	case m.Checkpoint != nil:
-		s.sent = append(s.sent, fmt.Sprintf("checkpoint %s, merge patch: %t", m.Checkpoint.State.UpdatedJson, m.Checkpoint.State.MergePatch))
-	default:
-		s.sent = append(s.sent, m.String())
-	}
-	return nil
-}
-
-// TestSendBackfillSignal verifies that a signal is the only output in its
-// checkpoint when another poll's document is waiting on one. It needs no database,
-// so unlike TestBackfillSignals/ConcurrentPolls its result doesn't depend on how
-// the polls happen to interleave.
-func TestSendBackfillSignal(t *testing.T) {
-	var stateKey = boilerplate.StateKey("signalling")
-	var isAwaiting = true
-	var state = &streamState{CursorNames: []string{"ID"}, IsAwaitingBackfillComplete: &isAwaiting}
-	var stateCheckpoint, err = marshalStreamState(stateKey, state)
-	require.NoError(t, err)
-
-	for _, tt := range []struct {
-		name   string
-		signal *pc.Response
-	}{
-		{"backfillBegin", &pc.Response{BackfillBegin: &pc.Response_BackfillBegin{Binding: 0}}},
-		{"backfillComplete", &pc.Response{BackfillComplete: &pc.Response_BackfillComplete{Binding: 0}}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			var server = &recordingCaptureServer{}
-			var c = &capture{Output: &boilerplate.PullOutput{Connector_CaptureServer: server}}
-
-			require.NoError(t, c.Output.Documents(1, json.RawMessage(`{"id":1}`)))
-			require.NoError(t, c.sendBackfillSignal(tt.signal, stateKey, state))
-			require.Equal(t, []string{
-				"captured for binding 1",
-				"checkpoint {}, merge patch: true",
-				tt.name + " for binding 0",
-				fmt.Sprintf("checkpoint %s, merge patch: true", stateCheckpoint),
-			}, server.sent)
-		})
-	}
-}
-
 // TestQueryTemplates exercises the selection and execution of query templates
 // for various combinations of resource spec and stream state.
 func TestQueryTemplates(t *testing.T) {
