@@ -208,6 +208,31 @@ func TestEvaluateLoadsConcurrently(t *testing.T) {
 		})
 	})
 
+	t.Run("limit of zero runs one load at a time", func(t *testing.T) {
+		var be, signals = evaluationEvents(t)
+		var running, ran atomic.Int32
+		var done = make(chan error, 1)
+		go func() {
+			done <- EvaluateLoadsConcurrently(it, be, 0, []int{0, 1, 2}, discard, func(ctx context.Context, binding int, loaded func(int, json.RawMessage) error) error {
+				defer running.Add(-1)
+				if n := running.Add(1); n > 1 {
+					return fmt.Errorf("%d loads ran at once", n)
+				}
+				ran.Add(1)
+				return loaded(binding, doc)
+			})
+		}()
+
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(10 * time.Second):
+			require.FailNow(t, "the loads did not run")
+		}
+		require.EqualValues(t, 3, ran.Load())
+		requireSignals(t, signals, 1, 1)
+	})
+
 	t.Run("no loads", func(t *testing.T) {
 		var be, signals = evaluationEvents(t)
 		var err = EvaluateLoadsConcurrently(it, be, 2, nil, discard, func(context.Context, int, func(int, json.RawMessage) error) error {
