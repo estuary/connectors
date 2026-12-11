@@ -39,7 +39,7 @@ workflows:
         - 'docker/setup-buildx-action@v4.4.1'
         - 'dorny/paths-filter@v4.0.3'
         - 'google-github-actions/auth@v3.0.0'
-        - 'google-github-actions/setup-gcloud@v2.2.1'
+        - 'google-github-actions/setup-gcloud@v3.0.1'
         - 'oras-project/setup-oras@v2.0.4'
     '.github/workflows/image-scan.yaml':
         - 'actions/checkout@v7.0.1'
@@ -56,7 +56,7 @@ workflows:
         - 'docker/setup-buildx-action@v4.4.1'
         - 'dorny/paths-filter@v4.0.3'
         - 'google-github-actions/auth@v3.0.0'
-        - 'google-github-actions/setup-gcloud@v2.2.1'
+        - 'google-github-actions/setup-gcloud@v3.0.1'
         - 'oras-project/setup-oras@v2.0.4'
         - 'pypa/gh-action-pypi-publish@v1.14.3'
     '.github/workflows/rust.yaml':
@@ -70,7 +70,7 @@ workflows:
         - 'docker/setup-buildx-action@v4.4.1'
         - 'dorny/paths-filter@v4.0.3'
         - 'google-github-actions/auth@v3.0.0'
-        - 'google-github-actions/setup-gcloud@v2.2.1'
+        - 'google-github-actions/setup-gcloud@v3.0.1'
         - 'oras-project/setup-oras@v2.0.4'
         - 'swatinem/rust-cache@v2.9.3'
     '.github/workflows/verify-actions-lock.yaml':
@@ -164,9 +164,9 @@ dependencies:
         commit: 'sha1-7c6bc770dae815cd3e89ee6cdf493a5fab2cc093'
         owner_id: 71461757
         repo_id: 407242578
-    'google-github-actions/setup-gcloud@v2.2.1':
-        ref: 'v2.2.1'
-        commit: 'sha1-e427ad8a34f8676edf47cf7d7925499adf3eb74f'
+    'google-github-actions/setup-gcloud@v3.0.1':
+        ref: 'v3.0.1'
+        commit: 'sha1-aa5489c8933f4cc7a4f7d45035b3b1440c9c10db'
         owner_id: 71461757
         repo_id: 219865964
     'oras-project/setup-oras@v2.0.4':
