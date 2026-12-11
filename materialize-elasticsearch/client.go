@@ -160,7 +160,7 @@ func (c *client) deleteBefore(ctx context.Context, index string, dateField strin
 	var opaqueID = tagPrefix + uuid.NewString()
 	var taskID string
 	var attempted bool
-	err = requestRetry.Do(ctx, "starting delete by query", func(ctx context.Context) error {
+	err = requestRetry.Do(ctx, "starting inferred deletes", func(ctx context.Context) error {
 		if attempted && !isServerless {
 			running, err := c.listDeleteByQueryTasks(ctx, []string{tagPrefix})
 			if err != nil {
@@ -180,13 +180,13 @@ func (c *client) deleteBefore(ctx context.Context, index string, dateField strin
 		return err
 	})
 	if err != nil {
-		return 0, fmt.Errorf("starting delete by query of index %q: %w", index, err)
+		return 0, fmt.Errorf("starting inferred deletes of index %q: %w", index, err)
 	}
 
 	var res *deleteByQueryResult
 	var started = time.Now()
 	var lastLogged = started
-	err = taskPollRetry.Do(ctx, "waiting for delete by query", func(ctx context.Context) error {
+	err = taskPollRetry.Do(ctx, "waiting for inferred deletes", func(ctx context.Context) error {
 		var err error
 		res, err = c.checkDeleteByQuery(ctx, taskID)
 		if running, ok := errors.AsType[*taskRunningError](err); ok && time.Since(lastLogged) >= inferredDeletesLogInterval {
@@ -202,12 +202,12 @@ func (c *client) deleteBefore(ctx context.Context, index string, dateField strin
 		return err
 	})
 	if err != nil {
-		return 0, fmt.Errorf("deleting documents from index %q: %w", index, err)
+		return 0, fmt.Errorf("applying inferred deletes to index %q: %w", index, err)
 	}
 
 	err = res.err()
 	if err != nil {
-		return 0, fmt.Errorf("delete by query of index %q %w", index, err)
+		return 0, fmt.Errorf("inferred deletes of index %q %w", index, err)
 	}
 
 	return res.Deleted, nil
@@ -422,9 +422,9 @@ func (c *client) startDeleteByQuery(ctx context.Context, index string, query map
 	}
 	err = json.NewDecoder(r.Body).Decode(&parsed)
 	if err != nil {
-		return "", fmt.Errorf("decoding delete by query response: %w", err)
+		return "", fmt.Errorf("decoding the response to starting inferred deletes: %w", err)
 	} else if parsed.Task == "" {
-		return "", fmt.Errorf("delete by query response has no task ID")
+		return "", fmt.Errorf("the response to starting inferred deletes has no task ID")
 	}
 	return parsed.Task, nil
 }
@@ -465,9 +465,9 @@ func (c *client) checkDeleteByQuery(ctx context.Context, taskID string) (*delete
 			deleted: task.Task.Status.Deleted,
 		}
 	} else if task.Error != nil {
-		return nil, fmt.Errorf("delete by query task %s failed: %s: %s", taskID, task.Error.Type, task.Error.Reason)
+		return nil, fmt.Errorf("inferred deletes task %s failed: %s: %s", taskID, task.Error.Type, task.Error.Reason)
 	} else if task.Response == nil {
-		return nil, fmt.Errorf("delete by query task %s completed without a response", taskID)
+		return nil, fmt.Errorf("inferred deletes task %s completed without a response", taskID)
 	}
 	return task.Response, nil
 }
