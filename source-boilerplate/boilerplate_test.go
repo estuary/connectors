@@ -159,3 +159,54 @@ func BenchmarkProtoCodecRecv(b *testing.B) {
 		})
 	}
 }
+
+// recordingCaptureServer is a pc.Connector_CaptureServer which records a
+// description of each response sent to it.
+type recordingCaptureServer struct {
+	pc.Connector_CaptureServer
+	sent []string
+}
+
+func (s *recordingCaptureServer) Send(m *pc.Response) error {
+	switch {
+	case m.Captured != nil:
+		s.sent = append(s.sent, fmt.Sprintf("captured for binding %d", m.Captured.Binding))
+	case m.BackfillBegin != nil:
+		s.sent = append(s.sent, fmt.Sprintf("backfillBegin for binding %d", m.BackfillBegin.Binding))
+	case m.BackfillComplete != nil:
+		s.sent = append(s.sent, fmt.Sprintf("backfillComplete for binding %d", m.BackfillComplete.Binding))
+	case m.Checkpoint != nil:
+		s.sent = append(s.sent, fmt.Sprintf("checkpoint %s, merge patch: %t", m.Checkpoint.State.UpdatedJson, m.Checkpoint.State.MergePatch))
+	default:
+		s.sent = append(s.sent, m.String())
+	}
+	return nil
+}
+
+// TestFlushAndBackfillSignals verifies that a marker sent with a Flush variant is
+// the only output in its checkpoint when another goroutine's document is waiting
+// on one.
+func TestFlushAndBackfillSignals(t *testing.T) {
+	var checkpoint = json.RawMessage(`{"cursor":1}`)
+	for _, tt := range []struct {
+		name string
+		send func(out *PullOutput) error
+	}{
+		{"backfillBegin", func(out *PullOutput) error { return out.FlushAndBackfillBegin(0, checkpoint, true) }},
+		{"backfillComplete", func(out *PullOutput) error { return out.FlushAndBackfillComplete(0, checkpoint, true) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var server = &recordingCaptureServer{}
+			var out = &PullOutput{Connector_CaptureServer: server}
+
+			require.NoError(t, out.Documents(1, json.RawMessage(`{"id":1}`)))
+			require.NoError(t, tt.send(out))
+			require.Equal(t, []string{
+				"captured for binding 1",
+				"checkpoint {}, merge patch: true",
+				tt.name + " for binding 0",
+				`checkpoint {"cursor":1}, merge patch: true`,
+			}, server.sent)
+		})
+	}
+}
