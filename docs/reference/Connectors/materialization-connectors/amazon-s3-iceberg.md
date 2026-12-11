@@ -227,11 +227,9 @@ Details:
 - The connector also creates the namespace under its new name if it does not exist.
 - The previous table stays in the catalog and no longer receives data. Drop it yourself if you no
   longer need it.
-- If this materialization already has a table with the new name, left by an earlier setting, the
-  binding writes to that table again. The table is not re-created, so backfill the binding if you
-  need it rebuilt from the start of the collection.
-- If a table with the new name exists and was not created by this materialization, the change is
-  rejected.
+- If a table with the new name already exists in the catalog, the change is rejected with an error
+  that the table already exists. This includes a table left behind by an earlier setting of this
+  option, so switching back to a previous casing requires dropping that table first.
 
 The same applies when you use `preserve` and change only the case of a namespace or table name, such
 as renaming the table `orders` to `Orders`.
