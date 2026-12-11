@@ -11,7 +11,8 @@ import (
 
 // EvaluateLoadsConcurrently waits for the prior transaction to be
 // acknowledged, so that loads read what it committed, and then runs load for
-// each of loads, at most limit at a time. The first error cancels the rest.
+// each of loads, at most limit at a time and at least one. The first error
+// cancels the rest.
 //
 // The loaded it hands to load is safe for concurrent use: one goroutine passes
 // the documents on to the transactor's loaded, and a call returns once that
@@ -57,7 +58,7 @@ func EvaluateLoadsConcurrently[T any](
 	evaluating.Store(int32(len(loads)))
 
 	var group, groupCtx = errgroup.WithContext(sendCtx)
-	group.SetLimit(limit)
+	group.SetLimit(max(limit, 1))
 	for _, l := range loads {
 		group.Go(func() error {
 			var evaluated = sync.OnceFunc(func() {
