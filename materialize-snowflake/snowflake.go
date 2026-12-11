@@ -749,7 +749,7 @@ func (d *transactor) loadBinding(ctx context.Context, profile *boilerplate.Query
 			}
 		}
 		if err = loaded(binding, doc); err != nil {
-			return err
+			return fmt.Errorf("sending loaded document for table %q: %w", d.bindings[binding].target.Identifier, err)
 		}
 	}
 
