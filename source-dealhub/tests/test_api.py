@@ -161,7 +161,7 @@ async def test_refusal_for_every_quote_fails_instead_of_emptying_snapshot(
     snapshot: str,
 ):
     count = api.MIN_QUOTES_TO_FAIL_ON_REFUSAL
-    with pytest.raises(RuntimeError, match=f"all {count} quotes"):
+    with pytest.raises(RuntimeError, match=f"all {count} listed quotes"):
         await collect(getattr(api, snapshot)(all_refused(count), BASE, LOG))
 
 
@@ -179,7 +179,23 @@ async def test_refusal_for_every_quote_of_a_small_account_only_warns(
     assert len(out) == docs
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
-    assert "all 3 quotes" in warnings[0].getMessage()
+    assert "all 3 listed quotes" in warnings[0].getMessage()
+
+
+@pytest.mark.parametrize("snapshot", ["snapshot_quotes", "snapshot_line_items"])
+@pytest.mark.asyncio
+async def test_not_found_for_every_quote_fails_instead_of_emptying_snapshot(
+    snapshot: str,
+):
+    # Every quote answering "not found" points at the host or token, not at
+    # deletions, so the snapshot must not commit empty.
+    count = api.MIN_QUOTES_TO_FAIL_ON_REFUSAL
+    rows = [quote_row(i) for i in range(count)]
+    responses: dict[tuple[str, int | None], Any] = {(api.QUOTES_PATH, 0): page("quotes", rows, 0, 50, False)}
+    for row in rows:
+        responses[(f"/api/v2/quote/{row['dealhub_quote_id']}", None)] = not_found(row)
+    with pytest.raises(RuntimeError, match=f"all {count} listed quotes"):
+        await collect(getattr(api, snapshot)(FakeHTTP(responses), BASE, LOG))
 
 
 @pytest.mark.parametrize("snapshot", ["snapshot_quotes", "snapshot_line_items"])

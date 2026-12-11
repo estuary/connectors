@@ -24,7 +24,7 @@ DealHub has no modification timestamp or changed-since filter, so every resource
 
 The quotes and line_items resources make one detail request per quote each. For large accounts, consider a longer interval for those bindings.
 
-Some quotes are refused by DealHub's detail endpoint. The connector keeps their list fields and sets `details_available` to `false`, and they have no line items. If DealHub refuses every quote in an account with 10 or more quotes, the sync fails instead of replacing the stored rows, since that points at the token's permissions. A quote deleted while a sync is running is skipped.
+Some quotes are refused by DealHub's detail endpoint. The connector keeps their list fields and sets `details_available` to `false`, and they have no line items. If DealHub refuses, or answers "not found" for, every quote in an account with 10 or more quotes, the sync fails instead of replacing the stored rows, since that points at the token's permissions. A quote deleted while a sync is running is skipped.
 
 ## Prerequisites
 

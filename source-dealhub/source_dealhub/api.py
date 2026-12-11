@@ -84,7 +84,7 @@ async def snapshot_quotes(
             yield doc
 
     _log_gone(log, gone)
-    _fail_if_all_refused(log, total, unavailable, "details")
+    _fail_if_all_refused(log, total + gone, unavailable + gone, "details")
     if unavailable and unavailable < total:
         log.warning(
             "DealHub refused the details request for some quotes; they were captured with list fields only.",
@@ -113,7 +113,7 @@ async def snapshot_line_items(
                 yield line_item
 
     _log_gone(log, gone)
-    _fail_if_all_refused(log, total, unavailable, "line items")
+    _fail_if_all_refused(log, total + gone, unavailable + gone, "line items")
     if unavailable and unavailable < total:
         log.warning(
             "DealHub refused the line items request for some quotes; their line items are missing.",
@@ -272,20 +272,21 @@ def _next_offset(info: PageInfo, offset: int, rows: int) -> int | None:
     return next_offset
 
 
-def _fail_if_all_refused(log: Logger, total: int, unavailable: int, what: str) -> None:
-    """Refusals for every quote point at the token or plan, not at single
-    quotes. Committing that snapshot would replace every stored row, so fail
-    before the CDK commits it. A small account may only hold refused drafts,
-    so below MIN_QUOTES_TO_FAIL_ON_REFUSAL quotes this only warns."""
-    if not total or unavailable < total:
+def _fail_if_all_refused(log: Logger, listed: int, failed: int, what: str) -> None:
+    """Refusals or "not found" answers for every listed quote point at the
+    token, plan or host, not at single quotes. Committing that snapshot would
+    replace every stored row, so fail before the CDK commits it. A small
+    account may only hold refused drafts, so below
+    MIN_QUOTES_TO_FAIL_ON_REFUSAL quotes this only warns."""
+    if not listed or failed < listed:
         return
-    message = f"DealHub refused the {what} request for all {total} quotes."
-    if total < MIN_QUOTES_TO_FAIL_ON_REFUSAL:
-        log.warning(message, {"quotes": total})
+    message = f"DealHub refused or could not find the {what} for all {listed} listed quotes."
+    if listed < MIN_QUOTES_TO_FAIL_ON_REFUSAL:
+        log.warning(message, {"quotes": listed})
         return
     raise RuntimeError(
         message
-        + " Check the API token's permissions with a DealHub CPQ administrator."
+        + " Check the API token's permissions and the API host with a DealHub CPQ administrator."
     )
 
 
