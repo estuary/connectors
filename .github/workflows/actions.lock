@@ -37,7 +37,7 @@ workflows:
         - 'docker/build-push-action@v7.4.0'
         - 'docker/login-action@v4.8.0'
         - 'docker/setup-buildx-action@v4.4.1'
-        - 'dorny/paths-filter@v2.11.1'
+        - 'dorny/paths-filter@v4.0.3'
         - 'google-github-actions/auth@v2.1.13'
         - 'google-github-actions/setup-gcloud@v2.2.1'
         - 'oras-project/setup-oras@v2.0.4'
@@ -54,7 +54,7 @@ workflows:
         - 'astral-sh/setup-uv@v10.4.2'
         - 'docker/build-push-action@v7.4.0'
         - 'docker/setup-buildx-action@v4.4.1'
-        - 'dorny/paths-filter@v2.11.1'
+        - 'dorny/paths-filter@v4.0.3'
         - 'google-github-actions/auth@v2.1.13'
         - 'google-github-actions/setup-gcloud@v2.2.1'
         - 'oras-project/setup-oras@v2.0.4'
@@ -68,7 +68,7 @@ workflows:
         - 'docker/build-push-action@v7.4.0'
         - 'docker/login-action@v4.8.0'
         - 'docker/setup-buildx-action@v4.4.1'
-        - 'dorny/paths-filter@v2.11.1'
+        - 'dorny/paths-filter@v4.0.3'
         - 'google-github-actions/auth@v2.1.13'
         - 'google-github-actions/setup-gcloud@v2.2.1'
         - 'oras-project/setup-oras@v2.0.4'
@@ -154,9 +154,9 @@ dependencies:
         commit: 'sha1-f87e5991a6d7451dcb8d9637bfbc97413f497069'
         owner_id: 5429470
         repo_id: 288485773
-    'dorny/paths-filter@v2.11.1':
-        ref: 'v2.11.1'
-        commit: 'sha1-4512585405083f25c027a35db413c2b3b9006d50'
+    'dorny/paths-filter@v4.0.3':
+        ref: 'v4.0.3'
+        commit: 'sha1-ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d'
         owner_id: 1588572
         repo_id: 265601040
     'google-github-actions/auth@v2.1.13':
