@@ -17,7 +17,9 @@ import (
 // The loaded it hands to load is safe for concurrent use: one goroutine passes
 // the documents on to the transactor's loaded, and a call returns once that
 // goroutine has taken its document. An error of the transactor's loaded is
-// returned ahead of those it causes in the loads.
+// returned ahead of those it causes in the loads. load must not modify
+// a document's bytes after passing it, because the transactor's loaded
+// may not have consumed them yet.
 //
 // It reports the evaluation of loads as started, and as finished once every
 // load has passed its first document or has returned.
