@@ -139,11 +139,38 @@ func (t *Table) PublishedAtColumn() (*Column, error) {
 	return nil, reason
 }
 
-// TruncateAfterBackfill reports whether resolved feature flags permit deleting
-// the rows published before a completed backfill. Retaining existing data on
-// backfill forbids it, because those rows are exactly the data being retained.
-func TruncateAfterBackfill(featureFlags map[string]bool) bool {
-	return featureFlags["truncate_after_backfill"] && !featureFlags["retain_existing_data_on_backfill"]
+// MetaOpColumn returns the value column that holds each document's operation
+// type, which is /_meta/op projected as a string. The error is a clause
+// stating why no column qualifies, suited for an operator to act on.
+func (t *Table) MetaOpColumn() (*Column, error) {
+	var reason error
+	for i := range t.Values {
+		var col = &t.Values[i]
+		if col.Ptr != "/_meta/op" {
+			continue
+		}
+		if col.UserDefinedDDL {
+			reason = fmt.Errorf("field %q has a user-defined DDL type", col.Field)
+			continue
+		}
+		if err := boilerplate.MetaOpMismatch(&col.Projection.Projection); err != nil {
+			reason = err
+			continue
+		}
+		return col, nil
+	}
+	if reason == nil {
+		reason = boilerplate.ErrMetaOpExcluded
+	}
+	return nil, reason
+}
+
+// InferredDeletesEnabled reports whether resolved feature flags permit
+// inferred deletes: deleting the rows published before a completed backfill.
+// Retaining existing data on backfill forbids it, because those rows are
+// exactly the data being retained.
+func InferredDeletesEnabled(featureFlags map[string]bool) bool {
+	return featureFlags["inferred_deletes"] && !featureFlags["retain_existing_data_on_backfill"]
 }
 
 // Columns returns all columns of the Table as a single slice,

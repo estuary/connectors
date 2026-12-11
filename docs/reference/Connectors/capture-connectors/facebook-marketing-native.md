@@ -6,6 +6,16 @@ description: Analyze Meta ad performance with Estuary's Facebook Ads connector f
 
 This connector captures data from the Facebook Marketing API into Estuary collections.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Data sync interval | ✅ | Configure sync interval by data stream |
+| Custom insight reports | ✅ | Choose fields and breakdowns for custom insight streams |
+| [Terraform configuration](/guides/terraform) | ✅ | Manage Facebook Marketing connector tasks with Terraform |
+
 ## Supported data resources
 
 The following data resources are supported:

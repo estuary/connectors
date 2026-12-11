@@ -54,7 +54,7 @@ type Transactor interface {
 	// Flush ends the load phase of a transaction, so it is called after Load
 	// returns and before the first Store.
 	//
-	// `completes` maps a binding index to its truncation boundary for each
+	// `completes` maps a binding index to its inferred deletes boundary for each
 	// backfill that completed in this transaction. The boundary is the
 	// publication time of the backfill's begin signal. A stored document of
 	// that binding whose `flow_published_at` is earlier than the boundary
@@ -221,7 +221,7 @@ func RunTransactions(
 	}
 
 	// Wrap `stream` with additional logging and auxiliary capabilities.
-	stream, err = newTransactionsStream(ctx, stream, lvl, *options, be)
+	stream, err = newTransactionsStream(ctx, stream, lvl, *options, be, open.Range)
 	if err != nil {
 		return fmt.Errorf("creating transactions stream: %w", err)
 	}

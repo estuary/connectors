@@ -9,6 +9,21 @@ orchestrates Spark jobs running on your configured compute system to merge
 updates into materialized tables as new data is available in the source
 collections.
 
+## Features
+
+This connector and its variants support the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Merge updates | ✅ | For delta updates, see the [Iceberg delta updates connector](../amazon-s3-iceberg.md) |
+| REST or Glue catalogs | ✅ |  |
+| [Sync schedules](/reference/materialization-sync-schedule) | ✅ | Configurable intervals for data materialization |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Supports AWS PrivateLink |
+| [Terraform configuration](/guides/terraform) | ✅<br/>Available for the Apache Iceberg connector | Manage Iceberg connector tasks with Terraform |
+| [dbt Cloud integration](/guides/dbt-integration) | ✅ | Trigger dbt jobs on data load |
+| [Hard deletes](/reference/deletions/#hard-deletes) | ✅ |  |
+| [Optimization settings](#glue-table-optimizers) | ✅<br/>Support for Glue tables | Settings to automate table maintenance |
+
 ## Prerequisites
 
 To use this connector, you'll need:

@@ -28,7 +28,7 @@ import (
 
 var featureFlagDefaults = map[string]common.FlagDefault{
 	"retain_existing_data_on_backfill": common.FlagDisabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 
 	// Enable this flag to avoid a one time backfill due to change in date
 	// format in the mapping (a581ab1b761816b2b93b525c63153aac3493d49a).  This
@@ -433,7 +433,7 @@ func (driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Respo
 	// changes, although that would technically be necessary for correctness.
 	for _, b := range req.Bindings {
 		var routingField string
-		for _, p := range b.Collection.Projections {
+		for _, p := range req.BindingCollection(b).Projections {
 			var fc fieldConfig
 			if raw := b.FieldConfigJsonMap[p.Field]; raw != nil {
 				if err := pf.UnmarshalStrict(b.FieldConfigJsonMap[p.Field], &fc); err != nil {
@@ -516,6 +516,7 @@ func (d *materialization) Config() boilerplate.MaterializeCfg {
 		ConcurrentApply:     true,
 		NoCreateNamespaces:  true,
 		NoTruncateResources: true,
+		MultiShard:          false,
 	}
 }
 
@@ -670,10 +671,6 @@ func (d *materialization) NewTransactor(
 	mappedBindings []boilerplate.MappedBinding[config, resource, property],
 	be *m.BindingEvents,
 ) (m.Transactor, error) {
-	if err := boilerplate.RequireSingleShard(req); err != nil {
-		return nil, err
-	}
-
 	info, err := d.dataClient.info(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("getting server info: %w", err)
@@ -752,14 +749,14 @@ func (d *materialization) NewTransactor(
 		// Retaining existing data on backfill forbids deleting the documents
 		// published before a completed backfill, since those documents are
 		// exactly the data being retained.
-		truncateAfterBackfill: d.featureFlags["truncate_after_backfill"] && !d.featureFlags["retain_existing_data_on_backfill"],
+		inferredDeletesEnabled: d.featureFlags["inferred_deletes"] && !d.featureFlags["retain_existing_data_on_backfill"],
 	}
 
 	// Serverless clusters don't support listing or cancelling tasks.
-	if transactor.truncateAfterBackfill && !isServerless {
-		err = transactor.cancelTruncations(ctx)
+	if transactor.inferredDeletesEnabled && !isServerless {
+		err = transactor.cancelInferredDeletes(ctx)
 		if err != nil {
-			log.WithError(err).Warn("unable to cancel pre-existing truncations")
+			log.WithError(err).Warn("unable to cancel pre-existing inferred deletes")
 		}
 	}
 	return transactor, nil

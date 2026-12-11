@@ -20,9 +20,9 @@ const (
 	// deleteByQueryAction is the task action of a delete by query.
 	deleteByQueryAction = "indices:data/write/delete/byquery"
 
-	// truncationLogInterval is how often the progress of a running
-	// truncation is logged.
-	truncationLogInterval = 5 * time.Minute
+	// inferredDeletesLogInterval is how often the progress of running
+	// inferred deletes is logged.
+	inferredDeletesLogInterval = 5 * time.Minute
 )
 
 type client struct {
@@ -108,7 +108,7 @@ func (c *client) deleteIndex(ctx context.Context, index string) error {
 // earlier than before, and returns the number deleted. A document with no
 // value for dateField is left alone, since there's no publication time to
 // compare. The delete is tagged with an opaque ID that starts with tagPrefix,
-// which identifies it as this materialization's truncation of index.
+// which identifies it as this materialization's inferred deletes of index.
 // isServerless is true for a serverless cluster, which doesn't support
 // listing tasks.
 func (c *client) deleteBefore(ctx context.Context, index string, dateField string, before time.Time, tagPrefix string, isServerless bool) (int64, error) {
@@ -124,7 +124,7 @@ func (c *client) deleteBefore(ctx context.Context, index string, dateField strin
 	// delete with version conflicts.
 	err := c.refreshIndex(ctx, index)
 	if err != nil {
-		return 0, fmt.Errorf("refreshing index %q before truncation: %w", index, err)
+		return 0, fmt.Errorf("refreshing index %q before inferred deletes: %w", index, err)
 	}
 
 	// A version conflict stops the delete and fails the transaction. A
@@ -134,7 +134,7 @@ func (c *client) deleteBefore(ctx context.Context, index string, dateField strin
 	// earlier run that couldn't be cancelled, or a writer other than this
 	// connector. Either way, the documents the delete matched may no longer
 	// be the ones it should delete, so the replay of the transaction
-	// truncates again.
+	// applies the inferred deletes again.
 	query := map[string]any{
 		"query": map[string]any{
 			"range": map[string]any{dateField: map[string]any{
@@ -189,7 +189,7 @@ func (c *client) deleteBefore(ctx context.Context, index string, dateField strin
 	err = taskPollRetry.Do(ctx, "waiting for delete by query", func(ctx context.Context) error {
 		var err error
 		res, err = c.checkDeleteByQuery(ctx, taskID)
-		if running, ok := errors.AsType[*taskRunningError](err); ok && time.Since(lastLogged) >= truncationLogInterval {
+		if running, ok := errors.AsType[*taskRunningError](err); ok && time.Since(lastLogged) >= inferredDeletesLogInterval {
 			lastLogged = time.Now()
 			log.WithFields(log.Fields{
 				"index":   index,
@@ -197,7 +197,7 @@ func (c *client) deleteBefore(ctx context.Context, index string, dateField strin
 				"total":   running.total,
 				"deleted": running.deleted,
 				"elapsed": time.Since(started).Truncate(time.Second).String(),
-			}).Info("truncation in progress")
+			}).Info("inferred deletes in progress")
 		}
 		return err
 	})

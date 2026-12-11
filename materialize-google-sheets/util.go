@@ -15,13 +15,13 @@ import (
 // buildTransactorBindings fetches documents of each binding for the committed `round`,
 // and returns bindings ready for use within the transactor.
 func buildTransactorBindings(
-	bindings []*pf.MaterializationSpec_Binding,
+	spec *pf.MaterializationSpec,
 	loadRound int64,
 	states []SheetState,
 ) ([]transactorBinding, error) {
 
 	var out []transactorBinding
-	for bindInd, binding := range bindings {
+	for bindInd, binding := range spec.Bindings {
 		var state = states[bindInd]
 
 		var rows []transactorRow
@@ -72,10 +72,24 @@ func buildTransactorBindings(
 			Fields:        binding.FieldSelection,
 			UserSheetId:   state.SheetID,
 			UserSheetName: state.SheetName,
+			opColumn:      opColumn(binding, spec.BindingCollection(binding)),
 		})
 	}
 
 	return out, nil
+}
+
+// opColumn returns the sheet column of the selected value field projecting
+// /_meta/op in collection, or -1 if the binding excludes it. Column 0 holds
+// the row state, followed by the key fields and then the value fields.
+func opColumn(binding *pf.MaterializationSpec_Binding, collection *pf.CollectionSpec) int64 {
+	var fields = binding.FieldSelection
+	for i, field := range fields.Values {
+		if p := collection.GetProjection(field); p != nil && p.Ptr == "/_meta/op" {
+			return int64(1 + len(fields.Keys) + i)
+		}
+	}
+	return -1
 }
 
 func writeSheetHeaders(ctx context.Context, client *sheets.Service, spreadsheetID string, bindings []transactorBinding) error {

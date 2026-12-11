@@ -5526,7 +5526,7 @@
   [
     "acmeCo/inventory_levels",
     {
-      "__parentId": "gid://shopify/InventoryItem/45258934976557",
+      "__parentId": "gid://shopify/Location/73871392813",
       "_meta": {
         "store": "estuary-alex-testing",
         "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
@@ -5593,7 +5593,6 @@
           "updatedAt": null
         }
       ],
-      "scheduledChanges": [],
       "updatedAt": "redacted"
     }
   ],

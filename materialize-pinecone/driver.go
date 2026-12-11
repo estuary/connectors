@@ -189,6 +189,17 @@ func (d driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Res
 		}
 	}
 
+	out, err := validateBindings(req, cfg.Index)
+	if err != nil {
+		return nil, err
+	}
+
+	return &pm.Response_Validated{Bindings: out}, nil
+}
+
+// validateBindings returns the validated binding for each of req's bindings,
+// whose resource paths are rooted at index.
+func validateBindings(req *pm.Request_Validate, index string) ([]*pm.Response_Validated_Binding, error) {
 	var out []*pm.Response_Validated_Binding
 	for _, b := range req.Bindings {
 		res, err := resolveResourceConfig(b.ResourceConfigJson)
@@ -197,7 +208,7 @@ func (d driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Res
 		}
 
 		var constraints []*pm.Response_Validated_ProjectionConstraint
-		for _, projection := range b.Collection.Projections {
+		for _, projection := range req.BindingCollection(b).Projections {
 
 			var constraint = new(pm.Response_Validated_Constraint)
 			switch {
@@ -228,11 +239,11 @@ func (d driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Res
 			CaseInsensitiveFields: false,
 			ProjectionConstraints: constraints,
 			DeltaUpdates:          true,
-			ResourcePath:          []string{cfg.Index, res.Namespace},
+			ResourcePath:          []string{index, res.Namespace},
 		})
 	}
 
-	return &pm.Response_Validated{Bindings: out}, nil
+	return out, nil
 }
 
 func (d driver) Apply(ctx context.Context, req *pm.Request_Apply) (*pm.Response_Applied, error) {
@@ -262,24 +273,11 @@ func (d driver) NewTransactor(ctx context.Context, open pm.Request_Open, be *m.B
 		return nil, nil, nil, fmt.Errorf("describing index: %w", err)
 	}
 
-	var bindings []binding
-	for _, b := range open.Materialization.Bindings {
-		res, err := resolveResourceConfig(b.ResourceConfigJson)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-
-		conn, err := pc.Index(pinecone.NewIndexConnParams{Host: idx.Host, Namespace: res.Namespace})
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("creating index connection: %w", err)
-		}
-
-		bindings = append(bindings, binding{
-			conn:        conn,
-			collection:  b.Collection.Name.String(),
-			path:        b.ResourcePath,
-			dataHeaders: b.FieldSelection.AllFields(),
-		})
+	bindings, err := buildBindings(open.Materialization, func(namespace string) (*pinecone.IndexConnection, error) {
+		return pc.Index(pinecone.NewIndexConnParams{Host: idx.Host, Namespace: namespace})
+	})
+	if err != nil {
+		return nil, nil, nil, err
 	}
 
 	return &transactor{
@@ -287,6 +285,32 @@ func (d driver) NewTransactor(ctx context.Context, open pm.Request_Open, be *m.B
 		bindings:     bindings,
 		be:           be,
 	}, &pm.Response_Opened{}, nil, nil
+}
+
+// buildBindings returns the transactor binding for each of spec's bindings,
+// connected by connect to the namespace of the binding's resource config.
+func buildBindings(spec *pf.MaterializationSpec, connect func(namespace string) (*pinecone.IndexConnection, error)) ([]binding, error) {
+	var bindings []binding
+	for _, b := range spec.Bindings {
+		res, err := resolveResourceConfig(b.ResourceConfigJson)
+		if err != nil {
+			return nil, err
+		}
+
+		conn, err := connect(res.Namespace)
+		if err != nil {
+			return nil, fmt.Errorf("creating index connection: %w", err)
+		}
+
+		bindings = append(bindings, binding{
+			conn:        conn,
+			collection:  spec.BindingCollection(b).Name.String(),
+			path:        b.ResourcePath,
+			dataHeaders: b.FieldSelection.AllFields(),
+		})
+	}
+
+	return bindings, nil
 }
 
 func resolveEndpointConfig(specJson json.RawMessage) (config, error) {

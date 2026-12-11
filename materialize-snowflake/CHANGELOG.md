@@ -1,5 +1,68 @@
 # materialize-snowflake
 
+## 2026-12-10
+
+### Changed
+- Tasks with hundreds of standard-updates bindings use less memory when many of those bindings receive data in the same transaction.
+
+## 2026-12-09
+
+### Fixed
+- After a restart during a commit, the connector no longer loses rows or
+  writes duplicate rows by re-running a store query that is still running.
+- A task split across shards triggers the dbt Cloud job once per sync instead of once per shard.
+- A task split across shards no longer waits for its sync schedule while catching up on a backlog.
+
+## 2026-12-08
+
+### Changed
+- Load and merge queries split the bound of an integer key into up to 8
+  ranges at the widest gaps between its values, so a few outlying keys no
+  longer widen the scan over everything in between.
+
+## 2026-12-07
+
+### Added
+- Support for materialization specs that list each source collection once and refer to it from each binding.
+
+### Changed
+- When using soft deletes, inferred deletes now set `_meta/op` to `d` on the
+  rows published before a completed backfill instead of deleting them.
+- When using soft deletes, inferred deletes are no longer applied to bindings
+  that exclude the `_meta/op` field.
+- The connector stores its state in a new layout, which it migrates to at the
+  first transaction after the upgrade. Do not pin a task to an older image
+  after it has run on this one, because the older image cannot read the new
+  layout:
+  - Bindings that use high-performance Snowpipe Streaming fail on the older
+    image and must be backfilled.
+  - The older image skips work that this one staged but had not yet applied.
+    If that happens, moving the task back to a newer image fails at startup.
+
+## 2026-12-02
+
+### Added
+- The first slow query of each table in a run also logs, on its query profile
+  line, the table's rows, size, clustering key and micro-partition overlap on
+  its key columns, and the warehouse's size, type, cluster counts and scaling
+  policy.
+
+### Fixed
+- The partition counts logged with a slow merge query no longer count the
+  table's partitions twice. A merge that scanned every partition of a table
+  could be logged as scanning half of them.
+
+## 2026-12-01
+
+### Changed
+- Logging in to Snowflake now gives up after a minute instead of 5, so an
+  unreachable account is reported sooner.
+
+## 2026-11-30
+
+### Changed
+- The `truncate_after_backfill` feature flag is now named `inferred_deletes`.
+
 ## 2026-11-23
 
 ### Fixed

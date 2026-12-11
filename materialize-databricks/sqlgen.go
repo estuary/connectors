@@ -240,10 +240,7 @@ FROM {{ $.Table.Identifier }}{{ if $.Version }} VERSION AS OF {{ $.Version }} AS
 	{{- end }}
 {{- end }}
 
--- The staged files of a transaction: one relation per staging directory, and
--- one scan per file for files staged at the root by earlier versions.
--- TODO: remove the per-file scans in about January 2027, with the root-level
--- file path in renderCommitQueries.
+-- The staged files of a transaction: one relation per staging directory.
 
 {{ define "loadSource" }}
 {{- range $di, $dir := $.Directories }}
@@ -255,17 +252,6 @@ FROM {{ $.Table.Identifier }}{{ if $.Version }} VERSION AS OF {{ $.Version }} AS
 			{{ template "cast" $key -}}
 			{{- end }}
 			FROM read_files({{ Literal $dir }}, format => 'json', schema => {{ Literal $.Schema }}, mode => 'FAILFAST', schemaEvolutionMode => 'none')
-		)
-{{- end }}
-{{- range $fi, $file := $.Files }}
-		{{ if or $fi $.Directories }} UNION ALL {{ end -}}
-		(
-			SELECT
-			{{ range $ind, $key := $.Table.Keys }}
-			{{- if $ind }}, {{ end -}}
-			{{ template "cast" $key -}}
-			{{- end }}
-			FROM json.{{ QuotePath $file }}
 		)
 {{- end }}
 {{ end }}
@@ -291,17 +277,6 @@ FROM {{ $.Table.Identifier }}{{ if $.Version }} VERSION AS OF {{ $.Version }} AS
 			{{ template "cast" $key -}}
 			{{- end }}, _flow_delete::BOOLEAN
 			FROM read_files({{ Literal $dir }}, format => 'json', schema => {{ Literal $.Schema }}, mode => 'FAILFAST', schemaEvolutionMode => 'none')
-		)
-{{- end }}
-{{- range $fi, $file := $.Files }}
-		{{ if or $fi $.Directories $.Tables }} UNION ALL {{ end -}}
-		(
-			SELECT
-			{{ range $ind, $key := $.Table.Columns }}
-			{{- if $ind }}, {{ end -}}
-			{{ template "cast" $key -}}
-			{{- end }}, _flow_delete::BOOLEAN
-			FROM json.{{ QuotePath $file }}
 		)
 {{- end }}
 {{ end }}
@@ -337,6 +312,8 @@ FROM {{ $.Table.Identifier }}{{ if $.Version }} VERSION AS OF {{ $.Version }} AS
 	DATE_FORMAT({{ $ident }}, 'yyyy-MM-dd')
 {{- else if and (eq $.AsFlatType "string") (eq $.Format "date-time") (not $.IsPrimaryKey) -}}
 	date_format(from_utc_timestamp({{ $ident }}, 'UTC'), "yyyy-MM-dd'T'HH:mm:ss.SSSSSSSSS'Z'")
+{{- else if and (or (eq $.AsFlatType "object") (eq $.AsFlatType "array") (eq $.AsFlatType "multiple")) (not $.UserDefinedDDL) -}}
+	coalesce(try_parse_json({{ $ident }}), CAST({{ $ident }} AS VARIANT))
 {{- else -}}
 	{{ $ident }}
 {{- end -}}
@@ -353,9 +330,6 @@ FROM {{ $.Table.Identifier }}{{ if $.Version }} VERSION AS OF {{ $.Version }} AS
   FROM {{ Literal $.StagingPath }}
 	)
   FILEFORMAT = JSON
-  {{- if $.Files }}
-  FILES = ('{{ Join $.Files "','" }}')
-  {{- end }}
   FORMAT_OPTIONS ( 'mode' = 'FAILFAST', 'ignoreMissingFiles' = 'false', 'inferSchema' = 'false' )
 	COPY_OPTIONS ( 'mergeSchema' = 'true' )
   ;
@@ -419,7 +393,6 @@ CREATE TABLE IF NOT EXISTS {{ $.Identifier }} (
 {{ end }}
   `, template.FuncMap{
 		"QuoteAlias": quoteIdentifier,
-		"QuotePath":  quoteIdentifier,
 	})
 
 	return templates{
@@ -436,9 +409,7 @@ CREATE TABLE IF NOT EXISTS {{ $.Identifier }} (
 }
 
 type tableWithFiles struct {
-	// Files are relative to StagingPath for COPY INTO, which reads the whole
-	// of StagingPath when there are none, and full paths otherwise.
-	Files       []string
+	// StagingPath is the directory a COPY INTO reads.
 	StagingPath string
 	Table       *sql.Table
 	Bounds      []sql.MergeBound
@@ -470,13 +441,13 @@ type stagingCopy struct {
 	Directory  string
 }
 
-func RenderTableWithFiles(table sql.Table, files []string, stagingPath string, tpl *template.Template, bounds []sql.MergeBound) (string, error) {
-	return renderTemplate(tpl, &tableWithFiles{Table: &table, Files: files, StagingPath: stagingPath, Bounds: bounds})
+func RenderTableWithFiles(table sql.Table, stagingPath string, tpl *template.Template, bounds []sql.MergeBound) (string, error) {
+	return renderTemplate(tpl, &tableWithFiles{Table: &table, StagingPath: stagingPath, Bounds: bounds})
 }
 
-// RenderTableWithStaged renders a load or merge over staging directories and root-level files.
-func RenderTableWithStaged(table sql.Table, dirs, rootFiles []string, schema string, tpl *template.Template, bounds []sql.MergeBound) (string, error) {
-	return renderTemplate(tpl, &tableWithFiles{Table: &table, Directories: dirs, Files: rootFiles, Schema: schema, Bounds: bounds})
+// RenderTableWithStaged renders a load or merge over staging directories.
+func RenderTableWithStaged(table sql.Table, dirs []string, schema string, tpl *template.Template, bounds []sql.MergeBound) (string, error) {
+	return renderTemplate(tpl, &tableWithFiles{Table: &table, Directories: dirs, Schema: schema, Bounds: bounds})
 }
 
 func renderTemplate(tpl *template.Template, data any) (string, error) {

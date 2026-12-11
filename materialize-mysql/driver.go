@@ -31,7 +31,7 @@ var featureFlagDefaults = map[string]common.FlagDefault{
 	"datetime_keys_as_string":          common.FlagEnabled,
 	"retain_existing_data_on_backfill": common.FlagDisabled,
 	"native_binary_column_type":        common.FlagEnabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
 // config represents the endpoint configuration for mysql.
@@ -313,6 +313,7 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				NewTransactor:       prepareNewTransactor(templates, product, tzLocation),
 				ConcurrentApply:     false,
 				NoFlowDocument:      cfg.Advanced.NoFlowDocument,
+				MultiShard:          false,
 				Options: m.MaterializeOptions{
 					DBTJobTrigger: &cfg.DBTJobTrigger,
 				},
@@ -410,12 +411,12 @@ type transactor struct {
 	// tzLocation is the zone of the wall-clock times stored in DATETIME
 	// columns.
 	tzLocation *time.Location
-	// truncateAfterBackfill permits deleting the rows published before a
+	// inferredDeletesEnabled permits deleting the rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a completed
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a completed
 	// backfill, for deletion in this transaction's commit.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 }
 
 func (t *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSpec, _ pf.RangeSpec) (m.RuntimeCheckpoint, error) {
@@ -425,32 +426,32 @@ func (t *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSp
 func (t *transactor) UnmarshalState(state json.RawMessage) error { return nil }
 
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.truncations = make(map[int]time.Time, len(completes))
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
 	for binding, boundary := range completes {
 		var b = t.bindings[binding]
 		if b.target.DeltaUpdates {
 			continue
-		} else if !t.truncateAfterBackfill {
+		} else if !t.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
-		if b.truncateSQL == "" {
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, b.truncateReason))
+		if b.inferredDeletesSQL == "" {
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, b.inferredDeletesReason))
 			continue
 		}
-		t.truncations[binding] = boundary
+		t.inferredDeletes[binding] = boundary
 	}
 	return nil
 }
 
-// truncateBefore returns the DATETIME literal below which a stored
+// inferredDeletesBefore returns the DATETIME literal below which a stored
 // flow_published_at belongs to a document published before boundary. The
 // literal is floored to the column's precision, because the column may round
 // a stored value up to the next unit.
-func truncateBefore(boundary time.Time, loc *time.Location, precision time.Duration) string {
+func inferredDeletesBefore(boundary time.Time, loc *time.Location, precision time.Duration) string {
 	return boundary.Truncate(precision).In(loc).Format(datetimeLayout)
 }
 
@@ -474,19 +475,15 @@ func prepareNewTransactor(
 		is *boilerplate.InfoSchema,
 		be *m.BindingEvents,
 	) (m.Transactor, error) {
-		if err := boilerplate.RequireSingleShard(open); err != nil {
-			return nil, err
-		}
-
 		var cfg = ep.Config
 		var d = &transactor{
-			dialect:               ep.Dialect,
-			templates:             templates,
-			cfg:                   cfg,
-			be:                    be,
-			product:               product,
-			tzLocation:            tzLocation,
-			truncateAfterBackfill: sql.TruncateAfterBackfill(featureFlags),
+			dialect:                ep.Dialect,
+			templates:              templates,
+			cfg:                    cfg,
+			be:                     be,
+			product:                product,
+			tzLocation:             tzLocation,
+			inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
 		}
 		d.store.fence = fence
 
@@ -556,12 +553,14 @@ type binding struct {
 	loadDeleteSQL     string
 	deleteTruncateSQL string
 
-	// truncateSQL deletes the rows published before a boundary. It is empty
-	// when truncateReason states why the table cannot be truncated.
-	truncateSQL    string
-	truncateReason error
-	// truncatePrecision is the resolution of the flow_published_at column.
-	truncatePrecision time.Duration
+	// inferredDeletesSQL deletes the rows published before a boundary, or with
+	// soft deletes marks them deleted. It is empty when inferredDeletesReason
+	// states why inferred deletes cannot be applied to the table.
+	inferredDeletesSQL    string
+	inferredDeletesReason error
+	// inferredDeletesPrecision is the resolution of the flow_published_at
+	// column.
+	inferredDeletesPrecision time.Duration
 
 	mustMerge  bool
 	mustDelete bool
@@ -642,11 +641,7 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boile
 	}
 	b.varcharColumnMetas = columnMetas
 
-	if col, err := target.PublishedAtColumn(); err != nil {
-		b.truncateReason = err
-	} else {
-		b.truncateReason = addTruncation(b, col, is)
-	}
+	b.inferredDeletesReason = setupInferredDeletes(b, is, t.cfg.HardDelete)
 
 	t.bindings = append(t.bindings, b)
 
@@ -678,27 +673,43 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boile
 	return nil
 }
 
-// addTruncation prepares b to delete the rows whose col is earlier than a
-// boundary, at the fractional-seconds precision that col has in the table. It
-// returns why b cannot be truncated, as a clause suited for an operator.
-func addTruncation(b *binding, col *sql.Column, is *boilerplate.InfoSchema) error {
+// setupInferredDeletes prepares b to remove the rows published before a
+// boundary, compared at the fractional-seconds precision that the published
+// column has in the table: deleting them, or with soft deletes setting their
+// _meta/op to 'd'. Rows already marked 'd' are left alone, so they aren't
+// rewritten or counted again by later backfills. It returns why inferred
+// deletes cannot be applied to b, as a clause suited for an operator.
+func setupInferredDeletes(b *binding, is *boilerplate.InfoSchema, hardDelete bool) error {
+	published, err := b.target.PublishedAtColumn()
+	if err != nil {
+		return err
+	}
 	var res = is.GetResource(b.target.Path)
 	if res == nil {
 		return fmt.Errorf("table %s was not found in the database", b.target.Identifier)
 	}
-	var existing = res.GetField(col.Field)
+	var existing = res.GetField(published.Field)
 	if existing == nil {
-		return fmt.Errorf("column %s was not found in the table", col.Identifier)
+		return fmt.Errorf("column %s was not found in the table", published.Identifier)
 	}
 	meta, ok := existing.Meta.(datetimeFieldMeta)
 	if !ok {
-		return fmt.Errorf("column %s is not a DATETIME", col.Identifier)
+		return fmt.Errorf("column %s is not a DATETIME", published.Identifier)
 	}
 
-	b.truncateSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < ?;", b.target.Identifier, col.Identifier)
-	b.truncatePrecision = time.Second
+	if hardDelete {
+		b.inferredDeletesSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < ?;", b.target.Identifier, published.Identifier)
+	} else {
+		op, err := b.target.MetaOpColumn()
+		if err != nil {
+			return err
+		}
+		b.inferredDeletesSQL = fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s < ? AND (%s IS NULL OR %s <> 'd');",
+			b.target.Identifier, op.Identifier, published.Identifier, op.Identifier, op.Identifier)
+	}
+	b.inferredDeletesPrecision = time.Second
 	for range meta.precision {
-		b.truncatePrecision /= 10
+		b.inferredDeletesPrecision /= 10
 	}
 	return nil
 }
@@ -848,7 +859,7 @@ func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 	}
 
 	round := it.Round
-	var truncations = d.truncations
+	var inferredDeletes = d.inferredDeletes
 
 	// The StoreIterator iterates over documents ordered by their binding, so we
 	// can keep track of the last binding that we have seen, and if we have moved
@@ -986,27 +997,26 @@ func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 				b.mustMerge = false
 			}
 
-			// The truncation follows the binding's stores, so it removes only
-			// the rows they did not rewrite.
+			// The inferred deletes follow the binding's stores, so they remove
+			// only the rows the stores did not rewrite.
 			var stats = m.TotalRowStats(affected)
-			var boundary, truncate = truncations[i]
-			if truncate {
-				var before = truncateBefore(boundary, d.tzLocation, b.truncatePrecision)
+			var boundary, hasInferredDeletes = inferredDeletes[i]
+			if hasInferredDeletes {
+				var before = inferredDeletesBefore(boundary, d.tzLocation, b.inferredDeletesPrecision)
 				var n int64
-				if res, err := txn.ExecContext(ctx, b.truncateSQL, before); err != nil {
-					return nil, m.FinishedOperation(fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err))
+				if res, err := txn.ExecContext(ctx, b.inferredDeletesSQL, before); err != nil {
+					return nil, m.FinishedOperation(fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err))
 				} else if n, err = res.RowsAffected(); err != nil {
-					return nil, m.FinishedOperation(fmt.Errorf("truncating %s after backfill (rows affected): %w", b.target.Identifier, err))
+					return nil, m.FinishedOperation(fmt.Errorf("applying inferred deletes to %s (rows affected): %w", b.target.Identifier, err))
 				}
 				stats = stats.WithTruncated(n)
-				log.WithFields(log.Fields{
+				boilerplate.LogInferredDeletes(map[string]any{
 					"table":    b.target.Identifier,
 					"boundary": boundary,
 					"before":   before,
-					"deleted":  n,
-				}).Info("truncated rows published before the backfill")
+				}, n, d.cfg.HardDelete)
 			}
-			if b.hasData || truncate {
+			if b.hasData || hasInferredDeletes {
 				d.be.ReportRowStats(round, b.target.Path, stats)
 			}
 			b.hasData, b.insertRows, b.updateStaged = false, 0, 0

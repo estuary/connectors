@@ -71,12 +71,23 @@ type computeJob struct {
 	SparkJobProperties []sparkJobProperty
 }
 
+// jobResult is what a compute backend reports of a job it ran, which it may
+// also do of a job that failed.
+type jobResult struct {
+	// id is the backend's ID of the run, if its runs have one.
+	id string
+	// fields are the backend's own measurements of the run, for its query
+	// profile.
+	fields log.Fields
+	stats  python.JobStats
+}
+
 // computeRunner abstracts the execution backend that runs the materialization's
 // PySpark jobs. emrClient submits to AWS EMR Serverless for production
 // deployments; sparkClient shells out to a local Spark standalone cluster
 // running in docker-compose for integration tests.
 type computeRunner interface {
-	runJob(ctx context.Context, job computeJob) error
+	runJob(ctx context.Context, job computeJob) (jobResult, error)
 	checkPrereqs(ctx context.Context, errs *cerrors.PrereqErr)
 	ensureSecret(ctx context.Context, wantCred string) error
 }
@@ -125,9 +136,9 @@ type materialization struct {
 	// fields are materialized as Iceberg format v3 variant columns rather
 	// than JSON strings.
 	variantColumns bool
-	// truncateAfterBackfill permits deleting rows published before a
+	// inferredDeletesEnabled permits deleting rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
+	inferredDeletesEnabled bool
 }
 
 var _ boilerplate.Materializer[config, fieldConfig, resource, mapped] = &materialization{}
@@ -188,15 +199,15 @@ func NewMaterializer(ctx context.Context, materializationName string, cfg config
 	}
 
 	return &materialization{
-		cfg:                   cfg,
-		materializationName:   materializationName,
-		catalog:               catalog,
-		bucket:                bucket,
-		compute:               compute,
-		templates:             parseTemplates(),
-		locationStyle:         locationStyle,
-		variantColumns:        featureFlags["variant_columns"],
-		truncateAfterBackfill: sql.TruncateAfterBackfill(featureFlags),
+		cfg:                    cfg,
+		materializationName:    materializationName,
+		catalog:                catalog,
+		bucket:                 bucket,
+		compute:                compute,
+		templates:              parseTemplates(),
+		locationStyle:          locationStyle,
+		variantColumns:         featureFlags["variant_columns"],
+		inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
 	}, nil
 }
 
@@ -207,6 +218,7 @@ func (d *materialization) Config() boilerplate.MaterializeCfg {
 		MaxFieldLength:        255,
 		CaseInsensitiveFields: true,
 		NoTruncateResources:   true,
+		MultiShard:            false,
 		MaterializeOptions: m.MaterializeOptions{
 			ExtendedLogging: true,
 			AckSchedule: &m.AckScheduleOption{
@@ -627,7 +639,7 @@ func (d *materialization) UpdateResource(
 			})
 			ll.Info("running column migration job")
 			ts := time.Now()
-			if err := d.compute.runJob(ctx, computeJob{
+			if _, err := d.compute.runJob(ctx, computeJob{
 				Input:            python.ExecInput{Query: q.String()},
 				EntryPointURI:    d.pyFiles.exec,
 				PyFilesCommonURI: d.pyFiles.common,
@@ -664,27 +676,25 @@ func (d *materialization) NewTransactor(
 	mappedBindings []boilerplate.MappedBinding[config, resource, mapped],
 	be *m.BindingEvents,
 ) (m.Transactor, error) {
-	if err := boilerplate.RequireSingleShard(req); err != nil {
-		return nil, err
-	}
-
 	pyFiles, err := d.putPyFiles(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("putting PySpark scripts: %w", err)
 	}
 
 	t := &transactor{
-		materializationName:   d.materializationName,
-		be:                    be,
-		cfg:                   d.cfg,
-		bucket:                d.bucket,
-		compute:               d.compute,
-		templates:             d.templates,
-		bindings:              make([]binding, 0, len(mappedBindings)),
-		loadFiles:             boilerplate.NewStagedFiles(stagedFileClient{}, d.bucket, fileSizeLimit, d.cfg.Compute.BucketPath, false, false),
-		storeFiles:            boilerplate.NewStagedFiles(stagedFileClient{}, d.bucket, fileSizeLimit, d.cfg.Compute.BucketPath, true, true),
-		pyFiles:               *pyFiles,
-		truncateAfterBackfill: d.truncateAfterBackfill,
+		materializationName:    d.materializationName,
+		be:                     be,
+		cfg:                    d.cfg,
+		bucket:                 d.bucket,
+		compute:                d.compute,
+		catalog:                d.catalog,
+		templates:              d.templates,
+		bindings:               make([]binding, 0, len(mappedBindings)),
+		loadFiles:              boilerplate.NewStagedFiles(stagedFileClient{}, d.bucket, fileSizeLimit, d.cfg.Compute.BucketPath, false, false),
+		storeFiles:             boilerplate.NewStagedFiles(stagedFileClient{}, d.bucket, fileSizeLimit, d.cfg.Compute.BucketPath, true, true),
+		pyFiles:                *pyFiles,
+		inferredDeletesEnabled: d.inferredDeletesEnabled,
+		profiler:               newQueryProfiler(d.catalog, d.compute, mappedBindings),
 	}
 
 	for idx, mapped := range mappedBindings {

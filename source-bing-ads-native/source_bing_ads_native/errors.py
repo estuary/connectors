@@ -15,6 +15,25 @@ CONCURRENT_REQUEST_OVER_LIMIT = (207, "ConcurrentRequestOverLimit")
 
 ACCESS_DENIED_CODES = {INVALID_CREDENTIALS, USER_IS_NOT_AUTHORIZED}
 
+# A report request that Microsoft cannot serve fails when it is submitted,
+# with HTTP 400. The Reporting service's faults are the codes from 2001 up
+# to 2099, such as 2064 for columns that are not allowed together. They are
+# listed under "Reporting Error Codes" in the operation error codes page
+# above. Probed in bruno/Seeding/submit exclusive columns, submit no
+# statistic.
+REPORT_REQUEST_FAULT_CODES = range(2001, 2100)
+# A column that the report type does not have is not a Reporting fault. The
+# request fails to parse, and `Details` gives the column's position, as in
+# "Invalid JSON at line 0 position 325. Path: $.Columns[6]". Probed in
+# bruno/Seeding/submit unknown column, submit column of another report type.
+UNPARSED_REQUEST = (100, "NullRequest")
+
+# A child query names a campaign or ad group that no longer exists, as when
+# it is deleted between listing it and querying its children. Probed with IDs
+# that never existed (bruno/Ad Groups/missing campaign, Ads/missing ad group).
+INVALID_CAMPAIGN_ID = (1100, "CampaignServiceInvalidCampaignId")
+INVALID_AD_GROUP_ID = (1201, "CampaignServiceInvalidAdGroupId")
+
 # Bounds retries. Without a callback the CDK retries 5xx responses
 # indefinitely. The CDK waits before each retry, from 1 s doubling to 30 s,
 # so 8 attempts wait about 90 s in all: longer than the 60 s Microsoft says to
@@ -26,6 +45,7 @@ class FaultError(BaseModel, extra="allow"):
     Code: int
     ErrorCode: str | None = None
     Message: str | None = None
+    Details: str | None = None
 
 
 class Fault(BaseModel, extra="allow"):
@@ -84,6 +104,31 @@ def fault_of(err: HTTPError) -> Fault | None:
     if err.body is None:
         return None
     return parse_fault(err.body)
+
+
+class CredentialsRejected(RuntimeError):
+    """Microsoft rejected the access token or the developer token. Only the
+    user can fix this, by signing in again or fixing the developer token."""
+
+
+def credentials_rejected(err: HTTPError) -> CredentialsRejected | None:
+    """The error to raise in place of `err` when it says the credentials were
+    rejected: a 401, or fault 105 (InvalidCredentials)."""
+    fault = fault_of(err)
+    if fault is not None and INVALID_CREDENTIALS in fault.codes():
+        detail = fault.describe()
+    elif err.code == 401:
+        detail = err.message
+    else:
+        return None
+    return CredentialsRejected(
+        f"Microsoft rejected the credentials. Please re-authenticate with Microsoft.\n\n{detail}"
+    )
+
+
+class ReportRequestRejected(RuntimeError):
+    """Microsoft rejected a report's request when it was submitted, so every
+    retry fails the same way. Only a change to the report fixes it."""
 
 
 def should_retry(

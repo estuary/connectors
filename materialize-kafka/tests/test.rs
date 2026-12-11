@@ -53,6 +53,7 @@ async fn test_materialization() {
         "acmeCo/materialize-kafka/avro",
         "acmeCo/materialize-kafka/avro-legacy",
         "acmeCo/materialize-kafka/json",
+        "acmeCo/materialize-kafka/json-indirect",
     ] {
         let output = std::process::Command::new("flowctl")
             .args([

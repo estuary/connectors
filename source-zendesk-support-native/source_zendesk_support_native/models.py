@@ -1,11 +1,12 @@
-from datetime import datetime, UTC, timedelta
+from datetime import date, datetime, UTC, timedelta
 from enum import StrEnum
 import json
-from typing import Annotated, Any, Literal, TYPE_CHECKING
+from typing import Annotated, Any, ClassVar, Literal, TYPE_CHECKING
 
 from estuary_cdk.capture.common import (
     BasicAuth,
     BaseDocument,
+    BaseResourceState,
     LongLivedClientCredentialsOAuth2Credentials,
     RotatingOAuth2Credentials,
     OAuth2Spec,
@@ -17,9 +18,10 @@ from estuary_cdk.capture.common import (
     LogCursor,
     Logger,
 )
+from estuary_cdk.feature_flags import FeatureFlagsConfig, FlagDefault
 from estuary_cdk.http import HTTPSession
 
-from pydantic import AfterValidator, AwareDatetime, BaseModel, Field, ValidationInfo, model_validator
+from pydantic import AfterValidator, AwareDatetime, BaseModel, Field, RootModel, ValidationInfo, model_validator
 
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -105,6 +107,9 @@ class ApiToken(BasicAuth):
     )
 
 
+USE_LIST_ENDPOINTS = "use_list_endpoints"
+
+
 def default_start_date():
     dt = datetime.now(tz=UTC) - timedelta(days=30)
     return dt
@@ -125,6 +130,20 @@ class EndpointConfig(BaseModel):
     credentials: OAuth2Credentials | ApiToken | DeprecatedOAuthCredentials = Field(
         discriminator="credentials_title",
         title="Authentication",
+    )
+
+    class Advanced(FeatureFlagsConfig):
+        FEATURE_FLAG_DEFAULTS: ClassVar[dict[str, FlagDefault]] = {
+            # Zendesk is ending the incremental exports that some streams read,
+            # so use_list_endpoints reads those streams from its list endpoints.
+            USE_LIST_ENDPOINTS: FlagDefault.enabled_for_tasks_created_after(date(2026, 12, 2)),
+        }
+
+    advanced: Advanced = Field(
+        default_factory=Advanced, #type: ignore
+        title="Advanced Config",
+        description="Advanced settings for the connector.",
+        json_schema_extra={"advanced": True},
     )
 
     # Zendesk is updating their OAuth to expire access tokens, meaning this connector
@@ -163,6 +182,18 @@ class EndpointConfig(BaseModel):
 ConnectorState = GenericConnectorState[ResourceState]
 
 
+class CursorExportStatePatch(BaseResourceState):
+    """
+    A checkpoint that moves a binding from the keyset sweep's subtask cursors
+    back to the cursor-based export's single cursor. ResourceState can't express
+    it because one merge patch has to set `inc.cursor` to the export's cursor
+    and every subtask key to None.
+    """
+
+    inc: dict[str, tuple[str] | None]
+    backfill: ResourceState.Backfill | None = None
+
+
 class FullRefreshResource(BaseDocument, extra="allow"):
     pass
 
@@ -172,6 +203,11 @@ class ZendeskResource(FullRefreshResource):
 
 
 class TimestampedResource(ZendeskResource):
+    updated_at: AwareDatetime
+
+
+class IdAndUpdatedAt(BaseModel, extra="ignore"):
+    id: int
     updated_at: AwareDatetime
 
 
@@ -315,6 +351,10 @@ class TicketMetricEventsResponse(IncrementalCursorPaginatedResponse):
     resources: list[ZendeskResource] = Field(alias="ticket_metric_events")
 
 
+class TicketMetricEventsByMetric(RootModel[dict[str, list[ZendeskResource]]]):
+    pass
+
+
 class TicketActivitiesResponse(IncrementalCursorPaginatedResponse):
     resources: list[ZendeskResource] = Field(alias="activities")
 
@@ -329,8 +369,79 @@ class FilterParam(StrEnum):
 # Tuples contain the name, path, filter param name, cursor field, and response model for each resource. 
 INCREMENTAL_CURSOR_PAGINATED_RESOURCES: list[tuple[str, str, FilterParam, str, type[IncrementalCursorPaginatedResponse]]] = [
     ("ticket_skips", "skips", FilterParam.START_TIME, "updated_at", TicketSkipsResponse),
-    ("ticket_metric_events", "incremental/ticket_metric_events", FilterParam.START_TIME, "time", TicketMetricEventsResponse),
     ("ticket_activities", "activities", FilterParam.START_TIME, "updated_at", TicketActivitiesResponse),
+]
+
+
+class IncrementalKeysetPaginatedResponse(BaseModel, extra="allow"):
+    PATH: ClassVar[str]
+    ITEMS_KEY: ClassVar[str]
+    REQUEST_PARAMS: ClassVar[dict[str, str]] = {}
+
+    meta: FullRefreshCursorPaginatedResponse.Meta
+
+
+class OrganizationsListResponse(IncrementalKeysetPaginatedResponse):
+    PATH: ClassVar[str] = "organizations"
+    ITEMS_KEY: ClassVar[str] = "organizations"
+
+    resources: list[TimestampedResource] = Field(alias=ITEMS_KEY)
+
+
+class UsersListResponse(IncrementalKeysetPaginatedResponse):
+    PATH: ClassVar[str] = "users"
+    ITEMS_KEY: ClassVar[str] = "users"
+
+    resources: list[TimestampedResource] = Field(alias=ITEMS_KEY)
+
+
+# Zendesk leaves out tickets handled entirely by its AI agent unless
+# support_type_scope is all.
+ALL_SUPPORT_TYPES = {"support_type_scope": "all"}
+
+
+class TicketsListResponse(IncrementalKeysetPaginatedResponse):
+    PATH: ClassVar[str] = "tickets"
+    ITEMS_KEY: ClassVar[str] = "tickets"
+    REQUEST_PARAMS: ClassVar[dict[str, str]] = ALL_SUPPORT_TYPES
+
+    resources: list[TimestampedResource] = Field(alias=ITEMS_KEY)
+
+
+class TicketMetricSet(ZendeskResource):
+    ticket_id: int
+
+
+class TicketsWithMetricSetsListResponse(TicketsListResponse):
+    REQUEST_PARAMS: ClassVar[dict[str, str]] = {**TicketsListResponse.REQUEST_PARAMS, "include": "metric_sets"}
+
+    metric_sets: list[TicketMetricSet]
+
+
+class DeletedTicket(ZendeskResource):
+    deleted_at: AwareDatetime
+
+
+class DeletedTicketsResponse(IncrementalKeysetPaginatedResponse):
+    PATH: ClassVar[str] = "deleted_tickets"
+    ITEMS_KEY: ClassVar[str] = "deleted_tickets"
+    REQUEST_PARAMS: ClassVar[dict[str, str]] = ALL_SUPPORT_TYPES
+
+    resources: list[DeletedTicket] = Field(alias=ITEMS_KEY)
+
+
+class DeletedUsersResponse(BaseModel, extra="allow"):
+    PATH: ClassVar[str] = "deleted_users"
+    ITEMS_KEY: ClassVar[str] = "deleted_users"
+
+    meta: FullRefreshCursorPaginatedResponse.Meta
+    resources: list[TimestampedResource] = Field(alias=ITEMS_KEY)
+
+
+# Resources read by sweeping a list endpoint in ascending updated_at order.
+# Tuples contain the name and response model for each resource.
+INCREMENTAL_KEYSET_PAGINATED_RESOURCES: list[tuple[str, type[IncrementalKeysetPaginatedResponse]]] = [
+    ("organizations", OrganizationsListResponse),
 ]
 
 

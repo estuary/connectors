@@ -139,7 +139,17 @@ func parseSortingKey(sortingKey string) (plainCols []string, allPlain bool) {
 	allPlain = true
 	for _, col := range cols {
 		col = strings.TrimSpace(col)
-		if strings.HasPrefix(col, "`") && strings.HasSuffix(col, "`") && len(col) > 1 {
+		if strings.HasPrefix(col, "(") && strings.HasSuffix(col, ")") {
+			// ClickHouse 26.5 and later render ORDER BY (id) as "(id)". A
+			// parenthesized term is a column only if it holds exactly one;
+			// otherwise it is a tuple or an expression.
+			inner, plain := parseSortingKey(col[1 : len(col)-1])
+			if !plain || len(inner) != 1 {
+				allPlain = false
+				continue
+			}
+			col = inner[0]
+		} else if strings.HasPrefix(col, "`") && strings.HasSuffix(col, "`") && len(col) > 1 {
 			// Real key columns have names like `Contract Code`, which no
 			// unquoted comparison against a Flow field would match.
 			col = unquoteIdentifier(col[1 : len(col)-1])

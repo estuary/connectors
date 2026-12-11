@@ -108,7 +108,7 @@ checksum = "c08606f8c3cbf4ce6ec8e28fb0014a2c086708fe954eaa885384a6165172e7e8"
 [[package]]
 name = "avro"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#4360bd459bbf993715893f5c8132bcea175de5c6"
+source = "git+https://github.com/estuary/flow#09381ecd6489261b15d755f22825988d9960d8c2"
 dependencies = [
  "apache-avro",
  "doc",
@@ -417,7 +417,7 @@ dependencies = [
 [[package]]
 name = "doc"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#4360bd459bbf993715893f5c8132bcea175de5c6"
+source = "git+https://github.com/estuary/flow#09381ecd6489261b15d755f22825988d9960d8c2"
 dependencies = [
  "base64",
  "bigdecimal",
@@ -427,6 +427,7 @@ dependencies = [
  "highway",
  "itertools 0.14.0",
  "json",
+ "mediatype",
  "proto-gazette",
  "regex",
  "rkyv",
@@ -495,7 +496,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1071,7 +1072,7 @@ dependencies = [
 [[package]]
 name = "json"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#4360bd459bbf993715893f5c8132bcea175de5c6"
+source = "git+https://github.com/estuary/flow#09381ecd6489261b15d755f22825988d9960d8c2"
 dependencies = [
  "addr",
  "bigdecimal",
@@ -1218,6 +1219,12 @@ dependencies = [
  "tuple",
  "xxhash-rust",
 ]
+
+[[package]]
+name = "mediatype"
+version = "0.23.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0695a693e38d35838dd34bc3ab19911395f6837ccf55c7271189cfb12cb8b57f"
 
 [[package]]
 name = "memchr"
@@ -1645,7 +1652,7 @@ dependencies = [
 [[package]]
 name = "proto-flow"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#4360bd459bbf993715893f5c8132bcea175de5c6"
+source = "git+https://github.com/estuary/flow#09381ecd6489261b15d755f22825988d9960d8c2"
 dependencies = [
  "bytes",
  "pbjson",
@@ -1660,7 +1667,7 @@ dependencies = [
 [[package]]
 name = "proto-gazette"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#4360bd459bbf993715893f5c8132bcea175de5c6"
+source = "git+https://github.com/estuary/flow#09381ecd6489261b15d755f22825988d9960d8c2"
 dependencies = [
  "bytes",
  "pbjson",
@@ -1982,7 +1989,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2069,6 +2076,7 @@ version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2b42f36aa1cd011945615b92222f6bf73c599a102a300334cd7f8dbeec726cc"
 dependencies = [
+ "chrono",
  "dyn-clone",
  "ref-cast",
  "schemars_derive 1.2.1",
@@ -2409,7 +2417,7 @@ dependencies = [
  "getrandom 0.3.3",
  "once_cell",
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2727,7 +2735,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 [[package]]
 name = "tuple"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#4360bd459bbf993715893f5c8132bcea175de5c6"
+source = "git+https://github.com/estuary/flow#09381ecd6489261b15d755f22825988d9960d8c2"
 dependencies = [
  "memchr",
  "serde_json",

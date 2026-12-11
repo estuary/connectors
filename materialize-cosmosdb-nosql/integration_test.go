@@ -62,7 +62,7 @@ func TestIntegration(t *testing.T) {
 	t.Run("cosmos", func(t *testing.T) {
 		bptest.RunTestAllTasks(t, "testdata/cosmos.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			ctx := context.Background()
-			task := bptest.PrepareTestTask(t, NewMaterializer, bundled, taskName, cfg, makeResourceFn)
+			task := bptest.PrepareTestTask(t, NewMaterializer, bundled, taskName, cfg, makeResourceFn, bptest.RuntimeConfig{})
 			mat, err := NewMaterializer(ctx, task.Name, cfg, nil)
 			require.NoError(t, err)
 			defer mat.Close(ctx)

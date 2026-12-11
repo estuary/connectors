@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-01
+
+### Fixed
+- Captures fail with an error if the connector can't connect to Kafka within 60 seconds of starting, such as when Kafka rejects the credentials.
+
 ## 2026-11-23
 
 ### Fixed

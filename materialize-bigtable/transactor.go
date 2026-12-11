@@ -11,6 +11,7 @@ import (
 
 	"cloud.google.com/go/bigtable"
 	m "github.com/estuary/connectors/go/materialize"
+	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	pc "github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	log "github.com/sirupsen/logrus"
@@ -50,10 +51,14 @@ type binding struct {
 
 	// publishedAtField is the column qualifier of the selected field that
 	// projects /_meta/uuid as a date-time, used to find rows published before
-	// a completed backfill. Empty if the binding excludes that field, in which
-	// case publishedAtErr explains why.
+	// a completed backfill.
 	publishedAtField string
-	publishedAtErr   error
+	// metaOpField is the column qualifier of the selected field that projects
+	// /_meta/op as a string, for soft inferred deletes. Empty with hard deletes.
+	metaOpField string
+	// inferredDeletesErr explains why the binding can't apply inferred
+	// deletes, when a field they need is empty.
+	inferredDeletesErr error
 }
 
 type state struct {
@@ -64,17 +69,14 @@ type state struct {
 }
 
 type transactor struct {
-	bindings   []binding
-	state      state
-	hardDelete bool
-	be         *m.BindingEvents
-
-	// truncateAfterBackfill permits deleting the rows published before a
-	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a completed
-	// backfill, for deletion after this transaction's stores.
-	truncations map[int]time.Time
+	bindings               []binding
+	state                  state
+	hardDelete             bool
+	be                     *m.BindingEvents
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a completed
+	// backfill, for inferred deletes after this transaction's stores.
+	inferredDeletes map[int]time.Time
 }
 
 func (t *transactor) RecoverCheckpoint(ctx context.Context, spec pf.MaterializationSpec, rangeSpec pf.RangeSpec) (m.RuntimeCheckpoint, error) {
@@ -90,20 +92,20 @@ func (t *transactor) UnmarshalState(raw json.RawMessage) error {
 }
 
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.truncations = make(map[int]time.Time, len(completes))
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
 	for binding, boundary := range completes {
 		b := t.bindings[binding]
-		if !t.truncateAfterBackfill {
+		if !t.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"table":    b.path,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
-		} else if b.publishedAtField == "" {
-			t.be.Warn(b.tableName, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.tableName, b.publishedAtErr))
+		} else if b.inferredDeletesErr != nil {
+			t.be.Warn(b.tableName, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.tableName, b.inferredDeletesErr))
 			continue
 		}
-		t.truncations[binding] = boundary
+		t.inferredDeletes[binding] = boundary
 	}
 	return nil
 }
@@ -345,23 +347,22 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		}
 	}
 
-	// Truncations run after the stores, so the scan sees each row's
-	// post-store publication time and doesn't delete rows this transaction
-	// just refreshed.
-	for binding, boundary := range t.truncations {
+	// Inferred deletes run after the stores, so the scan sees each row's
+	// post-store publication time and skips rows this transaction just
+	// refreshed.
+	for binding, boundary := range t.inferredDeletes {
 		b := &t.bindings[binding]
-		deleted, err := truncateStaleRows(ctx, b, boundary)
+		applied, err := applyInferredDeletes(ctx, b, boundary, t.hardDelete, ts)
 		if err != nil {
-			return nil, fmt.Errorf("truncating table %q after backfill: %w", b.tableName, err)
+			return nil, fmt.Errorf("applying inferred deletes to table %q: %w", b.tableName, err)
 		}
-		log.WithFields(log.Fields{
+		boilerplate.LogInferredDeletes(map[string]any{
 			"table":    b.path,
 			"boundary": boundary,
-			"deleted":  deleted,
-		}).Info("truncated rows published before the backfill")
-		t.be.ReportRowStats(round, b.path, m.TotalRowStats(0).WithTruncated(deleted))
+		}, applied, t.hardDelete)
+		t.be.ReportRowStats(round, b.path, m.TotalRowStats(0).WithTruncated(applied))
 	}
-	clear(t.truncations)
+	clear(t.inferredDeletes)
 
 	return func(_ context.Context, _ *pc.Checkpoint) (*pf.ConnectorState, m.OpFuture) {
 		return &pf.ConnectorState{UpdatedJson: newState}, nil
@@ -395,11 +396,15 @@ func (t *transactor) storeWorker(ctx context.Context, batches <-chan storeBatch,
 
 func (t *transactor) Destroy() {}
 
-// truncateStaleRows deletes the rows of b's table whose latest
-// publishedAtField value predates boundary, returning how many it deleted. A
-// row with no value for that field is left alone. It scans the whole table
-// because Bigtable has no secondary index on the publication time.
-func truncateStaleRows(ctx context.Context, b *binding, boundary time.Time) (int64, error) {
+// applyInferredDeletes applies inferred deletes to the rows of b's table whose
+// latest publishedAtField value predates boundary, returning how many rows it
+// applied them to. With hard deletes it deletes those rows, and with soft
+// deletes it sets their metaOpField to 'd' at timestamp ts. A row with no
+// value for the publication time is left alone, as is a row whose metaOpField
+// is already 'd', so later backfills don't rewrite or count it again. It scans
+// the whole table because Bigtable has no secondary index on the publication
+// time.
+func applyInferredDeletes(ctx context.Context, b *binding, boundary time.Time, hardDelete bool, ts bigtable.Timestamp) (int64, error) {
 	// The runtime always formats publication times as UTC with nine
 	// fractional digits, matching publishedAtLayout, so they sort
 	// lexicographically in temporal order and the value range selects
@@ -413,14 +418,36 @@ func truncateStaleRows(ctx context.Context, b *binding, boundary time.Time) (int
 		bigtable.ValueRangeFilter([]byte("0"), []byte(boundary.UTC().Format(publishedAtLayout))),
 		bigtable.StripValueFilter(),
 	)
+	mutation := func() *bigtable.Mutation {
+		mut := bigtable.NewMutation()
+		mut.DeleteRow()
+		return mut
+	}
+
+	if !hardDelete {
+		// A row whose latest metaOpField value is exactly 'd' is blocked, and
+		// any other row passes through the stale filter.
+		softDeleted := bigtable.ChainFilters(
+			bigtable.FamilyFilter(columnFamily),
+			bigtable.ColumnFilter(regexp.QuoteMeta(b.metaOpField)),
+			bigtable.LatestNFilter(1),
+			bigtable.ValueRangeFilter([]byte("d"), []byte("d\x00")),
+		)
+		filter = bigtable.ConditionFilter(softDeleted, bigtable.BlockAllFilter(), filter)
+		mutation = func() *bigtable.Mutation {
+			mut := bigtable.NewMutation()
+			mut.Set(columnFamily, b.metaOpField, ts, []byte("d"))
+			return mut
+		}
+	}
 
 	batches := make(chan []string)
 	group, groupCtx := errgroup.WithContext(ctx)
-	var deleted atomic.Int64
+	var applied atomic.Int64
 
 	for range concurrentWorkers {
 		group.Go(func() error {
-			return deleteWorker(groupCtx, b, batches, &deleted)
+			return inferredDeleteWorker(groupCtx, b, mutation, batches, &applied)
 		})
 	}
 
@@ -460,11 +487,12 @@ func truncateStaleRows(ctx context.Context, b *binding, boundary time.Time) (int
 	})
 
 	err := group.Wait()
-	return deleted.Load(), err
+	return applied.Load(), err
 }
 
-// deleteWorker deletes each batch of row keys read from batches.
-func deleteWorker(ctx context.Context, b *binding, batches <-chan []string, deleted *atomic.Int64) error {
+// inferredDeleteWorker applies mutation to each batch of row keys read from
+// batches, counting the rows applied.
+func inferredDeleteWorker(ctx context.Context, b *binding, mutation func() *bigtable.Mutation, batches <-chan []string, applied *atomic.Int64) error {
 	for {
 		select {
 		case <-ctx.Done():
@@ -476,19 +504,18 @@ func deleteWorker(ctx context.Context, b *binding, batches <-chan []string, dele
 
 			mutations := make([]*bigtable.Mutation, len(rowKeys))
 			for i := range mutations {
-				mutations[i] = bigtable.NewMutation()
-				mutations[i].DeleteRow()
+				mutations[i] = mutation()
 			}
 			errs, err := b.table.ApplyBulk(ctx, rowKeys, mutations)
 			if err != nil {
-				return fmt.Errorf("ApplyBulk delete on table %q: %w", b.tableName, err)
+				return fmt.Errorf("ApplyBulk inferred deletes on table %q: %w", b.tableName, err)
 			}
 			for i, e := range errs {
 				if e != nil {
-					return fmt.Errorf("ApplyBulk delete row %q on table %q: %w", rowKeys[i], b.tableName, e)
+					return fmt.Errorf("ApplyBulk inferred delete of row %q on table %q: %w", rowKeys[i], b.tableName, e)
 				}
 			}
-			deleted.Add(int64(len(rowKeys)))
+			applied.Add(int64(len(rowKeys)))
 		}
 	}
 }

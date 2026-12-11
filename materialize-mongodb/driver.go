@@ -123,9 +123,9 @@ func (d driver) NewTransactor(ctx context.Context, req pm.Request_Open, be *m.Bi
 type materialization struct {
 	cfg    config
 	client *mongo.Client
-	// truncateAfterBackfill permits deleting the documents published before
+	// inferredDeletesEnabled permits deleting the documents published before
 	// a completed backfill.
-	truncateAfterBackfill bool
+	inferredDeletesEnabled bool
 }
 
 var _ boilerplate.Materializer[config, fieldConfig, resource, mappedType] = &materialization{}
@@ -137,9 +137,9 @@ func NewMaterializer(ctx context.Context, materializationName string, cfg config
 	}
 
 	return &materialization{
-		cfg:                   cfg,
-		client:                client,
-		truncateAfterBackfill: featureFlags["truncate_after_backfill"],
+		cfg:                    cfg,
+		client:                 client,
+		inferredDeletesEnabled: featureFlags["inferred_deletes"],
 	}, nil
 }
 
@@ -148,6 +148,7 @@ func (d *materialization) Config() boilerplate.MaterializeCfg {
 		ConcurrentApply:     true,
 		NoCreateNamespaces:  true,
 		NoTruncateResources: true,
+		MultiShard:          false,
 	}
 }
 
@@ -258,10 +259,6 @@ func (d *materialization) NewTransactor(
 	mappedBindings []boilerplate.MappedBinding[config, resource, mappedType],
 	be *m.BindingEvents,
 ) (m.Transactor, error) {
-	if err := boilerplate.RequireSingleShard(req); err != nil {
-		return nil, err
-	}
-
 	var bindings []*binding
 	for _, b := range mappedBindings {
 		var keyRestorations []keyRestoration
@@ -283,11 +280,11 @@ func (d *materialization) NewTransactor(
 	}
 
 	return &transactor{
-		cfg:                   &d.cfg,
-		client:                d.client,
-		bindings:              bindings,
-		be:                    be,
-		truncateAfterBackfill: d.truncateAfterBackfill,
+		cfg:                    &d.cfg,
+		client:                 d.client,
+		bindings:               bindings,
+		be:                     be,
+		inferredDeletesEnabled: d.inferredDeletesEnabled,
 	}, nil
 }
 

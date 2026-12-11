@@ -9,6 +9,19 @@ A common use case is to capture webhook deliveries, turning them into an Estuary
 
 If you need to capture a dataset hosted at an HTTP endpoint, see the [HTTP File](../http-file.md) connector.
 
+## Features
+
+This connector and its variants support the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Configure multiple paths | ✅ |  |
+| [Include parameters in paths](#path-parameters) | ✅ |  |
+| [Require authentication](#authentication) | ✅ | Optionally require incoming requests to include an `Authorization: Bearer` header |
+| [CORS allowed origins](#cors-allowed-origins) | ✅ | Ability to set specific origins |
+| [Webhook signature verification](#webhook-signature-verification) | ✅ | Supports both HMAC SHA-256 and ECDSA P-256 signatures |
+| [Terraform configuration](/guides/terraform) | ✅<br/>Available for the generic webhook connector | Manage HTTP ingest/webhook connector tasks with Terraform |
+
 ## Usage
 
 This connector is different from most other capture connectors in that it's not designed to pull data from a specific

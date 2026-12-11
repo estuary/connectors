@@ -4,7 +4,8 @@ use bytes::BytesMut;
 use configuration::{schema_for, EndpointConfig, Resource};
 use prost::Message;
 use proto_flow::materialize::{
-    response::{Applied, Spec, Validated},
+    request,
+    response::{self, Applied, Spec, Validated},
     Request, Response,
 };
 use std::io::{self, BufRead, BufReader, Read, StdoutLock, Write};
@@ -21,42 +22,41 @@ const KAFKA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub async fn run_connector(mut input: Input, mut output: Output) -> Result<()> {
     while let Some(request) = input.read()? {
-        if request.spec.is_some() {
-            let res = Response {
-                spec: Some(Spec {
-                    protocol: 3032023,
-                    config_schema_json: serde_json::to_string(&schema_for::<EndpointConfig>())?.into(),
-                    resource_config_schema_json: serde_json::to_string(&schema_for::<Resource>())?.into(),
-                    documentation_url: "https://go.estuary.dev/materialize-kafka".to_string(),
-                    oauth2: None,
-                }),
-                ..Default::default()
-            };
-
-            output.send(res)?;
-        } else if let Some(validate) = request.validate {
-            let res = Response {
-                validated: Some(Validated {
-                    bindings: do_validate(validate).await?,
-                }),
-                ..Default::default()
-            };
-
-            output.send(res)?;
-        } else if let Some(apply) = request.apply {
-            let res = Response {
-                applied: Some(Applied {
-                    action_description: do_apply(apply).await?,
-                    state: None,
-                }),
-                ..Default::default()
-            };
-
-            output.send(res)?;
-        } else if let Some(open) = request.open {
-            run_transactions(&mut input, &mut output, open).await?;
-        } else {
-            anyhow::bail!("invalid request, expected spec|validate|apply|open");
+        match request.kind {
+            Some(request::Kind::Spec(_)) => {
+                output.send(Response {
+                    kind: Some(response::Kind::Spec(Box::new(Spec {
+                        protocol: 3032023,
+                        config_schema_json: serde_json::to_string(&schema_for::<EndpointConfig>())?.into(),
+                        resource_config_schema_json: serde_json::to_string(&schema_for::<Resource>())?.into(),
+                        documentation_url: "https://go.estuary.dev/materialize-kafka".to_string(),
+                        oauth2: None,
+                    }))),
+                    ..Default::default()
+                })?;
+            }
+            Some(request::Kind::Validate(validate)) => {
+                output.send(Response {
+                    kind: Some(response::Kind::Validated(Validated {
+                        bindings: do_validate(*validate).await?,
+                        generated_files: Default::default(),
+                    })),
+                    ..Default::default()
+                })?;
+            }
+            Some(request::Kind::Apply(apply)) => {
+                output.send(Response {
+                    kind: Some(response::Kind::Applied(Applied {
+                        action_description: do_apply(*apply).await?,
+                        state: None,
+                    })),
+                    ..Default::default()
+                })?;
+            }
+            Some(request::Kind::Open(open)) => {
+                run_transactions(&mut input, &mut output, *open).await?;
+            }
+            _ => anyhow::bail!("invalid request, expected spec|validate|apply|open"),
         }
     }
 

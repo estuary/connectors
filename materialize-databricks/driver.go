@@ -1,14 +1,12 @@
 package connector
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	stdsql "database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -139,6 +137,7 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				ConcurrentApply:     true,
 				NoFlowDocument:      cfg.Advanced.NoFlowDocument,
 				KeyChangeInPlace:    true,
+				MultiShard:          true,
 				Options: m.MaterializeOptions{
 					ExtendedLogging: true,
 					AckSchedule: &m.AckScheduleOption{
@@ -156,40 +155,32 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 var _ m.Transactor = (*transactor)(nil)
 
 type transactor struct {
-	runtimeCheckpoint m.RuntimeCheckpoint
-	cfg               config
-	// Every shard's pending entries; non-primary shards hold only their own.
-	cp connectorState
-	// Pending entries in the layouts of earlier connector versions: range-first
-	// buckets, and flat items under legacyRangeKey. Only the primary shard
-	// tracks and executes these.
-	// TODO(#5176): remove in about January 2027, after checkpoints have all migrated
-	peerShardsCheckpoints rangeCheckpoints
-	cpRecovery            bool // is this checkpoint a recovered checkpoint?
-	primary               bool // does this shard's range begin at key 0?
-	rangeKey              string
-	wsClient              *databricks.WorkspaceClient
-	files                 files.FilesInterface
-	localStagingPath      string
-	bindings              []*binding
-	be                    *m.BindingEvents
-	ep                    *sql.Endpoint[config]
-	templates             templates
-	materializationName   string
-	stagingPrefix         string
-	cleanups              sync.WaitGroup
-	sweepOnce             sync.Once
-	profiler              *boilerplate.QueryProfiler
+	runtimeCheckpoint   m.RuntimeCheckpoint
+	cfg                 config
+	state               *boilerplate.ShardedState[*stateItem]
+	stateRecovery       bool // is the state recovered from a prior session?
+	wsClient            *databricks.WorkspaceClient
+	files               files.FilesInterface
+	localStagingPath    string
+	bindings            []*binding
+	be                  *m.BindingEvents
+	ep                  *sql.Endpoint[config]
+	templates           templates
+	materializationName string
+	stagingPrefix       string
+	cleanups            sync.WaitGroup
+	sweepOnce           sync.Once
+	profiler            *boilerplate.QueryProfiler
 	// twoPhaseLoads uses two queries to prune files: one that finds files
 	// where the rows matching the keys exist on, and another to read
 	// flow_document from those specific files.
 	twoPhaseLoads bool
-	// truncateAfterBackfill permits deleting the rows published before a
+	// inferredDeletesEnabled permits deleting the rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a backfill that
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a backfill that
 	// completed in the current transaction, for staging by Store.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 }
 
 func (d *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSpec, _ pf.RangeSpec) (m.RuntimeCheckpoint, error) {
@@ -197,112 +188,10 @@ func (d *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSp
 }
 
 func (d *transactor) UnmarshalState(state json.RawMessage) error {
-	if !d.primary {
-		// Non-primary shards recover nothing: the primary replays the entire
-		// consolidated state document. If a non-primary shard retained and
-		// later re-emitted recovered entries, the primary would re-execute
-		// them after their staged files were already deleted, outside of the
-		// recovery tolerance for missing files.
-		return nil
-	}
-
-	if err := d.absorbState(state, false); err != nil {
-		return err
-	}
-	d.cpRecovery = true
-
-	return nil
-}
-
-// TODO(#5176): remove in about January 2027, after checkpoints have all migrated
-func (d *transactor) legacyBucket(rangeKey string) checkpoint {
-	if d.peerShardsCheckpoints[rangeKey] == nil {
-		d.peerShardsCheckpoints[rangeKey] = make(checkpoint)
-	}
-	return d.peerShardsCheckpoints[rangeKey]
-}
-
-// absorbState folds a state document into the pending entries. Earlier
-// connector versions wrote {rangeKey: {stateKey: item}}, and before that flat
-// {stateKey: item}, which can share a state key with a current bucket: the
-// bucket's non-range keys are then the flat item's fields. skipOwnRange drops
-// this shard's own entries, which the runtime echoes back in peer patches.
-func (d *transactor) absorbState(doc json.RawMessage, skipOwnRange bool) error {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(doc, &raw); err != nil {
-		return err
-	}
-
-	for key, val := range raw {
-		var bucket map[string]json.RawMessage
-		if err := json.Unmarshal(val, &bucket); err != nil {
-			return fmt.Errorf("parsing checkpoint entry %q: %w", key, err)
-		}
-
-		// TODO(#5176): remove in about January 2027, after checkpoints have all migrated
-		if rangeKeyRe.MatchString(key) {
-			for stateKey, itemRaw := range bucket {
-				if item, err := parseCheckpointItem(itemRaw); err != nil {
-					return fmt.Errorf("parsing checkpoint entry %q of %q: %w", stateKey, key, err)
-				} else {
-					d.legacyBucket(key)[stateKey] = item
-				}
-			}
-			continue
-		}
-
-		var flat = make(map[string]json.RawMessage)
-		for rangeKey, itemRaw := range bucket {
-			// TODO(#5176): remove in about January 2027, after checkpoints have all migrated
-			if !rangeKeyRe.MatchString(rangeKey) {
-				flat[rangeKey] = itemRaw
-			} else if skipOwnRange && rangeKey == d.rangeKey {
-				continue
-			} else if item, err := parseCheckpointItem(itemRaw); err != nil {
-				return fmt.Errorf("parsing checkpoint entry %q of %q: %w", rangeKey, key, err)
-			} else {
-				d.cp.add(key, rangeKey, item)
-			}
-		}
-		// TODO(#5176): remove in about January 2027, after checkpoints have all migrated
-		if len(flat) > 0 {
-			var flatRaw, _ = json.Marshal(flat)
-			if item, err := parseCheckpointItem(flatRaw); err != nil {
-				return fmt.Errorf("parsing checkpoint entry %q: %w", key, err)
-			} else {
-				d.legacyBucket(legacyRangeKey)[key] = item
-			}
-		}
-	}
-
-	return nil
-}
-
-// mergePeerStatePatches folds the aggregated StartedCommit state patches of
-// all task shards into the primary's bookkeeping, so that Acknowledge
-// executes the queries staged by every shard of the just-committed
-// transaction. Under the v1 runtime `patches` is always empty.
-func (d *transactor) mergePeerStatePatches(patches []json.RawMessage) error {
-	if !d.primary {
-		return nil
-	}
-
-	for _, patch := range patches {
-		if isJSONNull(patch) {
-			// The runtime encodes a full-replace (non-merge-patch) state
-			// update as a literal null reset patch followed by the new state
-			// document. No shard emits full replacements, so a reset means a
-			// peer (e.g. one running an older connector image) just clobbered
-			// the consolidated state.
-			return fmt.Errorf("unexpected state reset patch in aggregated shard state")
-		}
-
-		if err := d.absorbState(patch, true); err != nil {
-			return fmt.Errorf("parsing aggregated state patch: %w", err)
-		}
-	}
-
-	return nil
+	// Only the primary keeps recovered entries.
+	d.stateRecovery = d.state.Primary()
+	_, err := d.state.Recover(state)
+	return err
 }
 
 func newTransactor(
@@ -330,22 +219,24 @@ func newTransactor(
 		keyBegin, keyEnd = open.Range.KeyBegin, open.Range.KeyEnd
 	}
 
+	var stateKeys []string
+	for _, b := range bindings {
+		stateKeys = append(stateKeys, b.StateKey)
+	}
+
 	var d = &transactor{
-		runtimeCheckpoint:     fence.Checkpoint,
-		cfg:                   cfg,
-		cp:                    make(connectorState),
-		peerShardsCheckpoints: make(rangeCheckpoints),
-		primary:               keyBegin == 0,
-		rangeKey:              fmt.Sprintf("%08x-%08x", keyBegin, keyEnd),
-		wsClient:              wsClient,
-		files:                 wsClient.Files,
-		be:                    be,
-		ep:                    ep,
-		templates:             renderTemplates(ep.Dialect),
-		materializationName:   materializationName,
-		stagingPrefix:         stagingPrefix(materializationName),
-		twoPhaseLoads:         featureFlags["two_phase_loads"],
-		truncateAfterBackfill: sql.TruncateAfterBackfill(featureFlags),
+		runtimeCheckpoint:      fence.Checkpoint,
+		cfg:                    cfg,
+		state:                  boilerplate.NewShardedState[*stateItem](keyBegin, keyEnd, stateKeys),
+		wsClient:               wsClient,
+		files:                  wsClient.Files,
+		be:                     be,
+		ep:                     ep,
+		templates:              renderTemplates(ep.Dialect),
+		materializationName:    materializationName,
+		stagingPrefix:          stagingPrefix(materializationName),
+		twoPhaseLoads:          featureFlags["two_phase_loads"],
+		inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
 	}
 	db, err := d.openDB()
 	if err != nil {
@@ -414,10 +305,11 @@ type binding struct {
 	target            sql.Table
 	nullFieldsToStrip []string
 
-	// truncateSQL deletes rows published before a backfill's boundary, with
-	// %s for the boundary literal. Empty if the binding excludes
-	// flow_published_at and so cannot be truncated.
-	truncateSQL string
+	// inferredDeletesSQL deletes the rows published before a backfill's
+	// boundary, or with soft deletes marks them deleted. It is empty when
+	// inferredDeletesReason says why the binding can't apply inferred deletes.
+	inferredDeletesSQL    string
+	inferredDeletesReason error
 
 	// path to where we store staging files
 	rootStagingPath string
@@ -472,16 +364,35 @@ func (t *transactor) addBinding(target sql.Table) error {
 	b.storeFile = newStagedFile(t.cfg, b.rootStagingPath, t.stagingPrefix, append(translatedFieldNames(target.ColumnNames()), "_flow_delete"), t.files)
 	b.loadSchema = stagedSchemaDDL(target.KeyPtrs(), false)
 	b.storeSchema = stagedSchemaDDL(target.Columns(), true)
-	b.loadMergeBounds = sql.NewMergeBoundsBuilder(target.Keys, t.ep.Dialect.Literal, sql.WithExactDatetimeBounds(isTimestampColumn), sql.WithDatetimeRanges())
-	b.storeMergeBounds = sql.NewMergeBoundsBuilder(target.Keys, t.ep.Dialect.Literal, sql.WithExactDatetimeBounds(isTimestampColumn), sql.WithDatetimeRanges())
+	b.loadMergeBounds = sql.NewMergeBoundsBuilder(target.Keys, t.ep.Dialect.Literal, sql.WithExactDatetimeBounds(isTimestampColumn), sql.WithDatetimeRanges(), sql.WithIntegerRanges())
+	b.storeMergeBounds = sql.NewMergeBoundsBuilder(target.Keys, t.ep.Dialect.Literal, sql.WithExactDatetimeBounds(isTimestampColumn), sql.WithDatetimeRanges(), sql.WithIntegerRanges())
 
-	if col, err := target.PublishedAtColumn(); err == nil {
-		b.truncateSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < ?;", target.Identifier, col.Identifier)
-	}
+	b.inferredDeletesSQL, b.inferredDeletesReason = setupInferredDeletes(target, t.cfg.HardDelete)
 
 	t.bindings = append(t.bindings, b)
 
 	return nil
+}
+
+// setupInferredDeletes returns the statement that removes the rows of target
+// published before the boundary bound as its parameter: deleting them, or with
+// soft deletes setting their _meta/op to 'd'. Rows already marked 'd' are left
+// alone, so they aren't rewritten or counted again by later backfills. If
+// target can't apply inferred deletes, it returns the reason instead.
+func setupInferredDeletes(target sql.Table, hardDelete bool) (string, error) {
+	published, err := target.PublishedAtColumn()
+	if err != nil {
+		return "", err
+	}
+	if hardDelete {
+		return fmt.Sprintf("DELETE FROM %s WHERE %s < ?;", target.Identifier, published.Identifier), nil
+	}
+	op, err := target.MetaOpColumn()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s < ? AND %s IS DISTINCT FROM 'd';",
+		target.Identifier, op.Identifier, published.Identifier, op.Identifier), nil
 }
 
 func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) error) error {
@@ -534,7 +445,7 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		})
 		toDelete = append(toDelete, b.loadFile.remoteDir())
 	}
-	defer d.cleanUp(ctx, toDelete, nil)
+	defer d.cleanUp(ctx, toDelete)
 
 	if it.Err() != nil {
 		return it.Err()
@@ -723,20 +634,10 @@ func (d *transactor) sendLoaded(docs <-chan loadedDoc, loaded func(int, json.Raw
 	return nil
 }
 
-// checkpointItem is one binding's staged-but-not-yet-committed work: the files
+// stateItem is one binding's staged-but-not-yet-committed work: the files
 // uploaded to the staging volume and everything needed to commit them into the
 // target table.
-type checkpointItem struct {
-	// TODO: Remove these deprecated state keys
-	Query   string   `json:",omitempty"` // deprecated, kept for backward compatibility
-	Queries []string `json:",omitempty"` // deprecated, kept for backward compatibility
-	// ToDelete and StagedFiles are the files of an entry written before staged
-	// files had a directory per transaction: full paths, and names relative to
-	// the binding's staging root.
-	// TODO: remove in about January 2027, with the root-level file path.
-	ToDelete    []string
-	StagedFiles []string `json:",omitempty"`
-
+type stateItem struct {
 	// Directory is the transaction's staging directory, relative to the
 	// binding's staging root.
 	Directory string `json:",omitempty"`
@@ -749,11 +650,11 @@ type checkpointItem struct {
 	// NeedsMerge marks entries whose files must MERGE into the target table;
 	// otherwise a direct COPY INTO suffices.
 	NeedsMerge bool `json:",omitempty"`
-	// TruncateBefore is the boundary of a backfill that completed in the
-	// transaction. The entry's apply deletes the target's rows published
+	// InferredDeletesBefore is the boundary of a backfill that completed in
+	// the transaction. The entry's apply deletes the target's rows published
 	// before it, after the entry's stores. It is omitted when unset, so that
 	// the entry stays readable by a connector build without it.
-	TruncateBefore *time.Time `json:",omitempty"`
+	InferredDeletesBefore *time.Time `json:"TruncateBefore,omitempty"`
 
 	// round is the transaction round this session staged the entry in, for
 	// attributing its commit's row stats. Recovered and peer entries are
@@ -786,61 +687,6 @@ func boundsLiterals(bounds []sql.MergeBound) []mergeBoundLiterals {
 		}
 	}
 	return out
-}
-
-type checkpoint map[string]*checkpointItem
-
-func (c *checkpoint) Validate() error {
-	return nil
-}
-
-// connectorState is the persisted layout: entries by binding state key, then
-// by the range key ("%08x-%08x" of key_begin-key_end) of the shard that staged
-// them. Range keys are disjoint across shards, so their StartedCommit merge
-// patches commute when the runtime consolidates connector state.
-type connectorState map[string]checkpoint
-
-func (s connectorState) add(stateKey, rangeKey string, item *checkpointItem) {
-	if s[stateKey] == nil {
-		s[stateKey] = make(checkpoint)
-	}
-	s[stateKey][rangeKey] = item
-}
-
-// rangeCheckpoints is the range-first layout of earlier connector versions.
-// TODO(#5176): remove in about January 2027, after checkpoints have all migrated
-type rangeCheckpoints map[string]checkpoint
-
-// legacyRangeKey is the in-memory bucket of flat per-stateKey entries written
-// before range scoping. A current bucket may since have been merged onto the
-// same state key, so these clear by nulling the item's fields, not the key.
-// TODO(#5176): remove in about January 2027, after checkpoints have all migrated
-const legacyRangeKey = ""
-
-// TODO(#5176): remove in about January 2027, after checkpoints have all migrated
-var legacyItemClear = map[string]any{
-	"Query": nil, "Queries": nil, "ToDelete": nil,
-	"StagedFiles": nil, "Bounds": nil, "NeedsMerge": nil,
-}
-
-var rangeKeyRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{8}$`)
-
-func unmarshalStrict(data json.RawMessage, v any) error {
-	var dec = json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	return dec.Decode(v)
-}
-
-func isJSONNull(data json.RawMessage) bool {
-	return bytes.Equal(bytes.TrimSpace(data), []byte("null"))
-}
-
-func parseCheckpointItem(data json.RawMessage) (*checkpointItem, error) {
-	var item checkpointItem
-	if err := unmarshalStrict(data, &item); err != nil {
-		return nil, err
-	}
-	return &item, nil
 }
 
 // deleteDirectory deletes a staging directory and its contents. The Files API
@@ -893,7 +739,7 @@ func (d *transactor) deleteDirectory(ctx context.Context, dir string) error {
 
 // cleanUp deletes staging directories and files in the background. A later
 // sweepStaging deletes anything it leaves behind.
-func (d *transactor) cleanUp(ctx context.Context, dirs, files []string) {
+func (d *transactor) cleanUp(ctx context.Context, dirs []string) {
 	ctx = context.WithoutCancel(ctx)
 	d.cleanups.Add(1)
 	go func() {
@@ -901,7 +747,6 @@ func (d *transactor) cleanUp(ctx context.Context, dirs, files []string) {
 		for _, dir := range dirs {
 			_ = d.deleteDirectory(ctx, dir)
 		}
-		d.deleteFiles(ctx, files)
 	}()
 }
 
@@ -910,18 +755,10 @@ func (d *transactor) cleanUp(ctx context.Context, dirs, files []string) {
 // Younger ones may belong to other shards' transactions still being staged.
 func (d *transactor) sweepStaging(ctx context.Context) {
 	var referenced = make(map[string]bool)
-	var mark = func(cp checkpoint) {
-		for _, item := range cp {
-			if item != nil {
-				referenced[item.Directory], referenced[item.StagingTable] = true, true
-			}
+	for _, entries := range d.state.Pending() {
+		for _, item := range entries {
+			referenced[item.Directory], referenced[item.StagingTable] = true, true
 		}
-	}
-	for _, cp := range d.cp {
-		mark(cp)
-	}
-	for _, cp := range d.peerShardsCheckpoints {
-		mark(cp)
 	}
 
 	var roots = make(map[string]bool)
@@ -944,7 +781,7 @@ func (d *transactor) sweepStaging(ctx context.Context) {
 			}
 			if len(stale) != 0 {
 				log.WithFields(log.Fields{"dir": root, "count": len(stale)}).Info("deleting stale staging directories")
-				d.cleanUp(ctx, stale, nil)
+				d.cleanUp(ctx, stale)
 			}
 		}
 	}()
@@ -971,19 +808,6 @@ func stagingPrefix(materializationName string) string {
 	var sum = sha256.Sum256([]byte(materializationName))
 	return hex.EncodeToString(sum[:6])
 }
-
-func (d *transactor) deleteFiles(ctx context.Context, files []string) {
-	for _, f := range files {
-		if err := d.files.DeleteByFilePath(ctx, f); err != nil {
-			log.WithFields(log.Fields{
-				"file": f,
-				"err":  err,
-			}).Debug("deleteFiles failed")
-		}
-	}
-}
-
-const queryBatchSize = 128
 
 func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error) {
 	ctx := it.Context()
@@ -1034,12 +858,13 @@ func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 		copyIntoStaging(lastBinding, true)
 	}
 
-	// Upload the staged files and record in the checkpoint everything needed to commit them into
+	// Upload the staged files and record in the state everything needed to commit them into
 	// the destination tables: if the connector is restarted in the middle of a commit it can run
 	// the same commit on the next startup. This is the pattern for recovery log being
 	// authoritative and the connector idempotently applies a commit. These are keyed on the
 	// binding stateKey so that in case of a recovery being necessary we don't run queries
 	// belonging to bindings that have been removed.
+	var staged = make(map[string]*stateItem)
 	for idx, b := range d.bindings {
 		var done, ok = stagingTableCopies[idx]
 		if !ok {
@@ -1053,29 +878,29 @@ func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 		// given that COPY INTO is idempotent by default: files that have already been loaded into a table will
 		// not be loaded again
 		// see https://docs.databricks.com/en/sql/language-manual/delta-copy-into.html
-		d.cp.add(b.target.StateKey, d.rangeKey, &checkpointItem{
+		staged[b.target.StateKey] = &stateItem{
 			Directory:    b.storeFile.txnDir,
 			StagingTable: b.stagingTable,
 			Bounds:       boundsLiterals(b.storeMergeBounds.Build()),
 			NeedsMerge:   !b.target.DeltaUpdates && b.needsMerge,
 			round:        it.Round,
-		})
+		}
 		b.needsMerge, b.stagingTable = false, "" // reset for next round
 	}
 
-	for binding, boundary := range d.truncations {
+	for binding, boundary := range d.inferredDeletes {
 		var b = d.bindings[binding]
-		var item = d.cp[b.target.StateKey][d.rangeKey]
+		var item = staged[b.target.StateKey]
 		if item == nil {
-			item = &checkpointItem{round: it.Round}
-			d.cp.add(b.target.StateKey, d.rangeKey, item)
+			item = &stateItem{round: it.Round}
+			staged[b.target.StateKey] = item
 		}
-		item.TruncateBefore = &boundary
+		item.InferredDeletesBefore = &boundary
 	}
-	d.truncations = nil
+	d.inferredDeletes = nil
 
 	return func(ctx context.Context, runtimeCheckpoint *protocol.Checkpoint) (*pf.ConnectorState, m.OpFuture) {
-		if state, err := d.startCommitState(); err != nil {
+		if state, err := d.state.StartCommit(staged); err != nil {
 			return nil, m.FinishedOperation(err)
 		} else {
 			return state, nil
@@ -1125,75 +950,39 @@ func stagingIdentifier(b *binding, name string) string {
 	return "delta." + quoteIdentifier(filepath.Join(b.rootStagingPath, name))
 }
 
-func (d *transactor) startCommitState() (*pf.ConnectorState, error) {
-	// Emit only this shard's own entries as a merge patch: range keys are
-	// disjoint across shards, so concurrent patches never clobber when the
-	// runtime consolidates connector state. A single-shard task uses the same
-	// format, with one entry covering the full key range.
-	var own = make(connectorState)
-	for stateKey, bucket := range d.cp {
-		if item := bucket[d.rangeKey]; item != nil {
-			own.add(stateKey, d.rangeKey, item)
-		}
-	}
-
-	var patch, err = json.Marshal(own)
-	if err != nil {
-		return nil, fmt.Errorf("creating checkpoint patch json: %w", err)
-	}
-
-	return &pf.ConnectorState{UpdatedJson: patch, MergePatch: true}, nil
-}
-
 // Flush records completed backfills on the primary only, since every shard
 // receives the same completions and only the primary applies staged work.
 func (d *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	if !d.primary {
+	if !d.state.Primary() {
 		return nil
 	}
 
-	d.truncations = make(map[int]time.Time, len(completes))
+	d.inferredDeletes = make(map[int]time.Time, len(completes))
 
 	for binding, boundary := range completes {
 		var b = d.bindings[binding]
 		if b.target.DeltaUpdates {
 			continue
-		} else if !d.truncateAfterBackfill {
+		} else if !d.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
-		if b.truncateSQL == "" {
-			var _, reason = b.target.PublishedAtColumn()
-			d.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, reason))
+		if b.inferredDeletesSQL == "" {
+			d.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, b.inferredDeletesReason))
 			continue
 		}
-		d.truncations[binding] = boundary
+		d.inferredDeletes[binding] = boundary
 	}
 	return nil
 }
 
 // Acknowledge merges data from temporary table to main table
 func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMessage, stateKeys []string) (*pf.ConnectorState, error) {
-	if err := d.mergePeerStatePatches(statePatches); err != nil {
-		return nil, err
-	}
-
-	shouldProcess := m.StateKeyFilter(stateKeys)
-
-	if !d.primary {
-		// Non-primary shards only stage files: their committed entries are
-		// executed by the primary, which observed them via the aggregated
-		// state patches. Drop them from local bookkeeping, mirroring the
-		// clearing the primary emits.
-		for _, b := range d.bindings {
-			if shouldProcess(b.target.StateKey) {
-				delete(d.cp, b.target.StateKey)
-			}
-		}
-		d.cpRecovery = false
+	if !d.state.Primary() {
+		// Non-primary shards only stage files, which the primary commits.
 		return nil, nil
 	}
 
@@ -1205,7 +994,7 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 	}
 	defer db.Close()
 
-	state, err := d.acknowledgeApply(ctx, db, shouldProcess)
+	state, err := d.acknowledgeApply(ctx, db, statePatches, stateKeys)
 	if err == nil {
 		// Recovered entries are committed by now, so staging directories that no
 		// pending entry references can be swept.
@@ -1214,135 +1003,57 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 	return state, err
 }
 
-// acknowledgeApply executes pending checkpoint entries — this shard's own, and as the primary
-// those of peers and prior sessions — and returns the state update clearing them, or nil if
-// nothing was executed.
+// acknowledgeApply commits the pending entries of the selected state keys: this shard's own,
+// its peers' and those of prior sessions. It returns the state update clearing them, or nil if
+// there were none. Clearing only spares a restart from running the same queries again; there is
+// no guarantee the update is committed.
 //
 // Grouped by state key, because one query over every shard's staged files takes a fraction of
 // the time those per-shard queries take back to back.
-func (d *transactor) acknowledgeApply(ctx context.Context, db *stdsql.DB, shouldProcess func(string) bool) (*pf.ConnectorState, error) {
-	// The clearing state update, nulling each executed entry at the state-
-	// document path it occupies. Clearing is a best-effort attempt to spare a
-	// restart from running the same queries again; there is no guarantee this
-	// checkpoint update can actually be committed.
-	var clear = make(map[string]any)
-	var clearAt = func(key string) map[string]any {
-		if clear[key] == nil {
-			clear[key] = make(map[string]any)
-		}
-		return clear[key].(map[string]any)
-	}
-	// TODO(#5176): remove in about January 2027, after checkpoints have all migrated
-	var peerRangeKeys = slices.Sorted(maps.Keys(d.peerShardsCheckpoints))
-
-	// Everything else pending — entries of other state keys, and entries whose
-	// table no longer has a binding (it might be deleted already) — is left
-	// untouched, remaining pending in the persisted state.
-	//
-	// Bindings commit concurrently, since each operates on its own table.
-	var group, groupCtx = errgroup.WithContext(ctx)
-	group.SetLimit(maxConcurrentCommits)
-	var committed []string
-	for idx, b := range d.bindings {
-		var sk = b.target.StateKey
-		if !shouldProcess(sk) {
-			continue
-		}
-
-		// The binding's pending entries: every shard's, then those written by
-		// earlier connector versions.
-		var items []*checkpointItem
-		for _, rk := range slices.Sorted(maps.Keys(d.cp[sk])) {
-			items = append(items, d.cp[sk][rk])
-		}
-		// TODO(#5176): remove in about January 2027, after checkpoints have all migrated
-		for _, rk := range peerRangeKeys {
-			if item := d.peerShardsCheckpoints[rk][sk]; item != nil {
-				items = append(items, item)
+func (d *transactor) acknowledgeApply(ctx context.Context, db *stdsql.DB, statePatches []json.RawMessage, stateKeys []string) (*pf.ConnectorState, error) {
+	state, err := d.state.Acknowledge(statePatches, stateKeys, func(pending boilerplate.ShardedEntries[*stateItem]) error {
+		// Bindings commit concurrently, since each operates on its own table.
+		var group, groupCtx = errgroup.WithContext(ctx)
+		group.SetLimit(maxConcurrentCommits)
+		for idx, b := range d.bindings {
+			var items = pending.Sorted(b.target.StateKey)
+			if len(items) == 0 {
+				continue
 			}
+			group.Go(func() error {
+				return d.commitBindingStateItems(groupCtx, db, idx, b, items)
+			})
 		}
-		if len(items) == 0 {
-			continue
-		}
-
-		committed = append(committed, sk)
-		group.Go(func() error {
-			return d.commitBindingCheckpointItems(groupCtx, db, idx, b, items)
-		})
+		return group.Wait()
+	})
+	if err == nil {
+		d.stateRecovery = false
 	}
-	if err := group.Wait(); err != nil {
-		return nil, err
-	}
-
-	for _, sk := range committed {
-		for rk := range d.cp[sk] {
-			clearAt(sk)[rk] = nil
-		}
-		delete(d.cp, sk)
-		// TODO(#5176): remove in about January 2027, after checkpoints have all migrated
-		for rk, cp := range d.peerShardsCheckpoints {
-			if cp[sk] != nil {
-				delete(cp, sk)
-				if rk == legacyRangeKey {
-					maps.Copy(clearAt(sk), legacyItemClear)
-				} else {
-					clearAt(rk)[sk] = nil
-				}
-			}
-			if len(cp) == 0 {
-				delete(d.peerShardsCheckpoints, rk)
-			}
-		}
-	}
-
-	d.cpRecovery = false
-
-	if len(clear) == 0 {
-		return nil, nil
-	}
-
-	checkpointJSON, err := json.Marshal(clear)
-	if err != nil {
-		return nil, fmt.Errorf("creating checkpoint clearing json: %w", err)
-	}
-
-	return &pf.ConnectorState{UpdatedJson: json.RawMessage(checkpointJSON), MergePatch: true}, nil
+	return state, err
 }
 
-// commitBindingCheckpointItems commits one binding's entries. Entries with structured staging
-// metadata coalesce into a single set of queries; those written by older connector versions
-// have only their pre-rendered queries, so they run individually.
+// commitBindingStateItems commits one binding's entries, coalesced into a single set of
+// queries.
 //
 // Acknowledge fans-in by the runtime: the runtime waits for all Acknowledged responses from all
 // shards before a new transaction begins, and files are already cleaned up once all queries have
 // run. Thus a missing file means the whole query has already run, and during recovery that is
-// acceptable: we may have run the query but not have been able to clear the checkpoint.
-func (d *transactor) commitBindingCheckpointItems(ctx context.Context, db *stdsql.DB, idx int, b *binding, items []*checkpointItem) error {
-	var coalesce []*checkpointItem
+// acceptable: we may have run the query but not have been able to clear the state.
+func (d *transactor) commitBindingStateItems(ctx context.Context, db *stdsql.DB, idx int, b *binding, items []*stateItem) error {
+	var coalesce []*stateItem
 	d.be.StartedResourceCommit(b.target.Path)
 	// items[0] is this shard's own entry when it has one.
 	var report = func(stats m.RowStats) {
 		d.be.ReportRowStats(items[0].round, b.target.Path, stats)
 	}
-	var truncateBefore *time.Time
+	var inferredDeletesBefore *time.Time
 	for _, item := range items {
-		if item.TruncateBefore != nil && (truncateBefore == nil || item.TruncateBefore.After(*truncateBefore)) {
-			truncateBefore = item.TruncateBefore
+		if item.InferredDeletesBefore != nil && (inferredDeletesBefore == nil || item.InferredDeletesBefore.After(*inferredDeletesBefore)) {
+			inferredDeletesBefore = item.InferredDeletesBefore
 		}
-		if item.Directory != "" || len(item.StagedFiles) > 0 {
+		// An entry that only infers deletes has no staged files.
+		if item.Directory != "" {
 			coalesce = append(coalesce, item)
-			continue
-		}
-
-		var queries = item.Queries
-		if item.Query != "" {
-			if len(queries) != 0 {
-				return fmt.Errorf("checkpoint has both query and queries, this is unexpected")
-			}
-			queries = []string{item.Query}
-		}
-		if err := d.execQueries(ctx, db, d.profiler.NewProfile(), idx, queries, d.cpRecovery, report); err != nil {
-			return err
 		}
 	}
 
@@ -1361,44 +1072,43 @@ func (d *transactor) commitBindingCheckpointItems(ctx context.Context, db *stdsq
 		if needsMerge {
 			profile.SetBounds(idx, bounds)
 		}
-		if err := d.execQueries(ctx, db, profile, idx, queries, d.cpRecovery, report); err != nil {
+		if err := d.execQueries(ctx, db, profile, idx, queries, d.stateRecovery, report); err != nil {
 			return err
 		}
 	}
 
-	// The truncation runs after the stores, so that it keeps the rows they
-	// just wrote, which were published after the boundary.
-	if truncateBefore == nil {
+	// The inferred deletes run after the stores, so that they keep the rows
+	// the stores just wrote, which were published after the boundary.
+	if inferredDeletesBefore == nil {
 		// Pass.
-	} else if b.truncateSQL == "" {
-		var _, reason = b.target.PublishedAtColumn()
-		return fmt.Errorf("unable to apply truncation boundary %s for table %s: %w",
-			truncateBefore.Format(time.RFC3339), b.target.Identifier, reason)
-	} else if stats, err := d.execQuery(ctx, db, d.profiler.NewProfile(), idx, b.truncateSQL, truncateBefore.UTC().Truncate(time.Microsecond)); err != nil {
-		return fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err)
-	} else {
-		report(m.ExactRowStats(0, 0, 0).WithTruncated(stats.Total))
+	} else if b.inferredDeletesSQL == "" {
 		log.WithFields(log.Fields{
 			"table":    b.target.Identifier,
-			"boundary": *truncateBefore,
-			"deleted":  stats.Total,
-		}).Info("truncated rows published before the backfill")
+			"boundary": *inferredDeletesBefore,
+			"reason":   b.inferredDeletesReason.Error(),
+		}).Warn("skipping staged inferred deletes because the binding no longer supports them")
+	} else if stats, err := d.execQuery(ctx, db, d.profiler.NewProfile(), idx, b.inferredDeletesSQL, inferredDeletesBefore.UTC().Truncate(time.Microsecond)); err != nil {
+		return fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
+	} else {
+		report(m.ExactRowStats(0, 0, 0).WithTruncated(stats.Total))
+		boilerplate.LogInferredDeletes(map[string]any{
+			"table":    b.target.Identifier,
+			"boundary": *inferredDeletesBefore,
+		}, stats.Total, d.cfg.HardDelete)
 	}
 
 	d.be.FinishedResourceCommit(b.target.Path)
 
-	var dirs, files []string
+	var dirs []string
 	for _, item := range items {
 		if item.StagingTable != "" {
 			dirs = append(dirs, filepath.Join(b.rootStagingPath, item.StagingTable))
 		}
 		if item.Directory != "" {
 			dirs = append(dirs, filepath.Join(b.rootStagingPath, item.Directory))
-		} else {
-			files = append(files, item.ToDelete...)
 		}
 	}
-	d.cleanUp(ctx, dirs, files)
+	d.cleanUp(ctx, dirs)
 
 	return nil
 }
@@ -1494,54 +1204,30 @@ func scanRowStats(rows *stdsql.Rows) m.RowStats {
 }
 
 // renderCommitQueries renders the queries which commit the staged files of
-// checkpoint entries into the binding's target table: MERGE when any of the
+// state entries into the binding's target table: MERGE when any of the
 // staged rows update existing documents, and a direct COPY INTO otherwise.
-// Entries with a staging directory are read whole; the root-level files of
-// entries written before staging directories existed are read one by one,
-// chunked to bound the size of any single query.
-// TODO: remove the root-level file path in about January 2027, after every
-// task has started on this version and drained its pending checkpoint.
-func (d *transactor) renderCommitQueries(b *binding, items []*checkpointItem, bounds []sql.MergeBound, needsMerge bool) ([]string, error) {
-	var dirs, tables, rootFiles []string
+func (d *transactor) renderCommitQueries(b *binding, items []*stateItem, bounds []sql.MergeBound, needsMerge bool) ([]string, error) {
+	var dirs, tables []string
 	for _, item := range items {
 		if item.StagingTable != "" && needsMerge {
 			tables = append(tables, stagingIdentifier(b, item.StagingTable))
-		} else if item.Directory != "" {
-			dirs = append(dirs, filepath.Join(b.rootStagingPath, item.Directory))
 		} else {
-			rootFiles = append(rootFiles, item.StagedFiles...)
+			dirs = append(dirs, filepath.Join(b.rootStagingPath, item.Directory))
 		}
+	}
+
+	if needsMerge {
+		query, err := renderTemplate(d.templates.mergeInto, &tableWithFiles{Table: &b.target, Directories: dirs, Tables: tables, Schema: b.storeSchema, Bounds: bounds})
+		if err != nil {
+			return nil, fmt.Errorf("mergeInto template: %w", err)
+		}
+		return []string{query}, nil
 	}
 
 	var queries []string
-	if !needsMerge {
-		for chunk := range slices.Chunk(rootFiles, queryBatchSize) {
-			if query, err := RenderTableWithFiles(b.target, chunk, b.rootStagingPath, d.templates.copyIntoDirect, bounds); err != nil {
-				return nil, fmt.Errorf("copyIntoDirect template: %w", err)
-			} else {
-				queries = append(queries, query)
-			}
-		}
-		for _, dir := range dirs {
-			if query, err := RenderTableWithFiles(b.target, nil, dir, d.templates.copyIntoDirect, bounds); err != nil {
-				return nil, fmt.Errorf("copyIntoDirect template: %w", err)
-			} else {
-				queries = append(queries, query)
-			}
-		}
-		return queries, nil
-	}
-
-	for chunk := range slices.Chunk(rootFiles, queryBatchSize) {
-		if query, err := RenderTableWithStaged(b.target, nil, pathsWithRoot(b.rootStagingPath, chunk), b.storeSchema, d.templates.mergeInto, bounds); err != nil {
-			return nil, fmt.Errorf("mergeInto template: %w", err)
-		} else {
-			queries = append(queries, query)
-		}
-	}
-	if len(dirs) > 0 || len(tables) > 0 {
-		if query, err := renderTemplate(d.templates.mergeInto, &tableWithFiles{Table: &b.target, Directories: dirs, Tables: tables, Schema: b.storeSchema, Bounds: bounds}); err != nil {
-			return nil, fmt.Errorf("mergeInto template: %w", err)
+	for _, dir := range dirs {
+		if query, err := RenderTableWithFiles(b.target, dir, d.templates.copyIntoDirect, bounds); err != nil {
+			return nil, fmt.Errorf("copyIntoDirect template: %w", err)
 		} else {
 			queries = append(queries, query)
 		}
@@ -1549,14 +1235,14 @@ func (d *transactor) renderCommitQueries(b *binding, items []*checkpointItem, bo
 	return queries, nil
 }
 
-// combineBounds unions the per-key-column merge bounds of coalesced checkpoint
+// combineBounds unions the per-key-column merge bounds of coalesced state
 // entries. A column keeps a bound only when every entry carries one, and
 // differing literals combine with LEAST/GREATEST cast to the column's type:
 // those functions compare in their operands' type, and comparing e.g.
 // timestamp literals as strings can pick the wrong extremum. When any entry's
 // bound splits into ranges, the combined bound is the union of every entry's
 // ranges, taking an unsplit bound as a single range.
-func combineBounds(keys []sql.Column, items []*checkpointItem) sql.MergeBounds {
+func combineBounds(keys []sql.Column, items []*stateItem) sql.MergeBounds {
 	var out = make([]sql.MergeBound, len(keys))
 	for i, key := range keys {
 		out[i] = sql.MergeBound{Column: key}
@@ -1613,15 +1299,6 @@ func extremumExpr(fn string, literals []string, key sql.Column) string {
 		cast[i] = fmt.Sprintf("%s::%s", l, key.BareDDL)
 	}
 	return fmt.Sprintf("%s(%s)", fn, strings.Join(cast, ", "))
-}
-
-func pathsWithRoot(root string, paths []string) []string {
-	var newPaths = make([]string, len(paths))
-	for i, p := range paths {
-		newPaths[i] = filepath.Join(root, p)
-	}
-
-	return newPaths
 }
 
 func (d *transactor) Destroy() {

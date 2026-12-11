@@ -6,6 +6,17 @@ description: Capture Kafka topic data formatted as Avro, Protobuf, or JSON messa
 
 This connector captures streaming data from Apache Kafka topics.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| [Configurable message format](#supported-message-formats) | ✅ | Supports Avro, Protobuf, and JSON |
+| [Multiple authentication protocols](#authentication-and-connection-security) | ✅ | Supports SASL/SCRAM-SHA-256, SASL/SCRAM-SHA-512, and SASL/PLAIN |
+| [IAM authentication](#aws-managed-streaming-kafka-msk) | ✅<br/>When using MSK | Support for AWS IAM |
+| [Terraform configuration](/guides/terraform) | ✅ | Manage Kafka connector tasks with Terraform |
+
 ## Supported message formats
 
 This connector supports Kafka messages encoded in **Avro**, **Protobuf**, or **JSON** format.

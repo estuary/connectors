@@ -35,6 +35,7 @@ func NewValidator(schema *Schema) *Validator {
 func (v *Validator) ValidateBinding(
 	resource Resource,
 	binding *pm.Request_Validate_Binding,
+	collection *pf.CollectionSpec,
 	lastSpec *pf.MaterializationSpec,
 ) (map[string][]*pm.Response_Validated_Constraint, error) {
 	path, err := resource.Path()
@@ -44,7 +45,7 @@ func (v *Validator) ValidateBinding(
 
 	lastBinding := boilerplate.FindLastBinding(path, lastSpec)
 
-	for _, p := range binding.Collection.Projections {
+	for _, p := range collection.Projections {
 		// Don't allow collection keys to be nullable unless they have a default value set. If a
 		// default value is set, there will always be a value provided for the field from the
 		// runtime.
@@ -58,7 +59,7 @@ func (v *Validator) ValidateBinding(
 		if !mustExist && !hasDefault {
 			return nil, fmt.Errorf(
 				"cannot materialize collection '%s' with nullable key field '%s' unless it has a default value annotation",
-				binding.Collection.Name.String(),
+				collection.Name.String(),
 				p.Field)
 		}
 	}
@@ -70,7 +71,7 @@ func (v *Validator) ValidateBinding(
 
 	constraints := make(map[string][]*pm.Response_Validated_Constraint)
 	keys := []string{}
-	for _, projection := range binding.Collection.Projections {
+	for _, projection := range collection.Projections {
 		constraint, err := v.NewConstraint(projection, objectName, binding, lastBinding, keys)
 		if err != nil {
 			return nil, err

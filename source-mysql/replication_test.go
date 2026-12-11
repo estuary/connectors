@@ -41,7 +41,8 @@ func TestIgnoreQueries(t *testing.T) {
 // replication loop and checks which positions it reports as commits. The
 // sequence includes the artificial rotate event which begins a re-sync after a
 // dropped connection, placed inside a transaction, where no commit may be
-// reported.
+// reported. It also includes an XA transaction, whose first binlog group ends
+// with an XA prepare event instead of an XID event.
 func TestImplicitFlushWithinTransaction(t *testing.T) {
 	var streamer = replication.NewBinlogStreamer()
 	var rs = &mysqlReplicationStream{
@@ -103,6 +104,17 @@ func TestImplicitFlushWithinTransaction(t *testing.T) {
 	feed(at(800), &replication.RotateEvent{NextLogName: []byte("binlog.000002"), Position: 4})
 	feed(heartbeat, &replication.GenericEvent{})
 
+	// An XA transaction's first group is opened by an XA START query and ends
+	// with an XA prepare event, where its position is reported like an ordinary
+	// commit. Its XA COMMIT comes later in a separate group.
+	var xaPrepare = replication.EventHeader{LogPos: 1050, EventType: replication.XA_PREPARE_LOG_EVENT}
+	feed(at(850), &replication.QueryEvent{Query: []byte("XA START X'7831',X'',1")})
+	feed(at(900), table)
+	feed(at(950), rows)
+	feed(at(1000), &replication.QueryEvent{Query: []byte("XA END X'7831',X'',1")})
+	feed(xaPrepare, &replication.GenericEvent{})
+	feed(at(1100), &replication.QueryEvent{Query: []byte("XA COMMIT X'7831',X'',1")})
+
 	var expected = []string{
 		"KeepaliveEvent",
 		"Commit(binlog.000001:300)",
@@ -115,6 +127,9 @@ func TestImplicitFlushWithinTransaction(t *testing.T) {
 		"Commit(binlog.000001:650)",
 		"Commit(binlog.000002:4)",
 		"Commit(binlog.000002:4)",
+		"KeepaliveEvent",
+		"Commit(binlog.000002:1050)",
+		"Commit(binlog.000002:1100)",
 	}
 	var actual []string
 	for len(actual) < len(expected) {

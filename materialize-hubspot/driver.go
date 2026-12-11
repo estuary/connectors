@@ -85,7 +85,17 @@ func (d *Driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Re
 		return nil, fmt.Errorf("unable to load schema: %w", err)
 	}
 
-	validator := NewValidator(schema)
+	out, err := validateBindings(NewValidator(schema), req, resources)
+	if err != nil {
+		return nil, err
+	}
+
+	return &pm.Response_Validated{Bindings: out}, nil
+}
+
+// validateBindings returns the validated binding for each of req's bindings,
+// whose parsed resource configs are resources in binding order.
+func validateBindings(validator *Validator, req *pm.Request_Validate, resources []Resource) ([]*pm.Response_Validated_Binding, error) {
 	var out []*pm.Response_Validated_Binding
 	for idx, b := range req.Bindings {
 		resource := resources[idx]
@@ -95,7 +105,7 @@ func (d *Driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Re
 			return nil, err
 		}
 
-		if constraints, err := validator.ValidateBinding(resource, b, req.LastMaterialization); err != nil {
+		if constraints, err := validator.ValidateBinding(resource, b, req.BindingCollection(b), req.LastMaterialization); err != nil {
 			return nil, fmt.Errorf("validating binding: %w", err)
 		} else {
 			out = append(out, &pm.Response_Validated_Binding{
@@ -108,7 +118,7 @@ func (d *Driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Re
 		}
 	}
 
-	return &pm.Response_Validated{Bindings: out}, nil
+	return out, nil
 }
 
 func (*Driver) Apply(ctx context.Context, req *pm.Request_Apply) (*pm.Response_Applied, error) {
@@ -147,14 +157,9 @@ func (*Driver) Apply(ctx context.Context, req *pm.Request_Apply) (*pm.Response_A
 		return nil, fmt.Errorf("unable to load schema: %w", err)
 	}
 
-	mapped := make([]*mappedBinding, 0, len(req.Materialization.Bindings))
-	for idx, b := range req.Materialization.Bindings {
-		mappedBinding, err := buildMappedBinding(resources[idx], b)
-		if err != nil {
-			return nil, err
-		}
-
-		mapped = append(mapped, mappedBinding)
+	mapped, err := buildMappedBindings(req.Materialization, resources)
+	if err != nil {
+		return nil, err
 	}
 
 	actions := []string{}
@@ -308,14 +313,9 @@ func (*Driver) NewTransactor(
 		return nil, nil, nil, fmt.Errorf("unable to load schema: %w", err)
 	}
 
-	mapped := make([]*mappedBinding, 0, len(req.Materialization.Bindings))
-	for idx, b := range req.Materialization.Bindings {
-		mappedBinding, err := buildMappedBinding(resources[idx], b)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-
-		mapped = append(mapped, mappedBinding)
+	mapped, err := buildMappedBindings(req.Materialization, resources)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 
 	transactor, err := materializer.NewTransactor(ctx, req, schema, mapped, be)
@@ -342,6 +342,22 @@ func (*Driver) NewTransactor(
 	}, nil, nil
 }
 
+// buildMappedBindings returns the mapped binding for each of spec's bindings,
+// whose parsed resource configs are resources in binding order.
+func buildMappedBindings(spec *pf.MaterializationSpec, resources []Resource) ([]*mappedBinding, error) {
+	mapped := make([]*mappedBinding, 0, len(spec.Bindings))
+	for idx, b := range spec.Bindings {
+		mappedBinding, err := buildMappedBinding(resources[idx], b, spec.BindingCollection(b))
+		if err != nil {
+			return nil, err
+		}
+
+		mapped = append(mapped, mappedBinding)
+	}
+
+	return mapped, nil
+}
+
 // The MappedBinding shouldn't require the info schema, because the values
 // don't necessarily exist so we don't depend on them being any particular way.
 //
@@ -349,14 +365,14 @@ func (*Driver) NewTransactor(
 //
 // A Request_Validate_Binding is similar but doesn't have the field selection
 // and some other pieces of information.
-func buildMappedBinding(resource Resource, b *pf.MaterializationSpec_Binding) (*mappedBinding, error) {
+func buildMappedBinding(resource Resource, b *pf.MaterializationSpec_Binding, collection *pf.CollectionSpec) (*mappedBinding, error) {
 	objectName, err := resource.ObjectName()
 	if err != nil {
 		return nil, err
 	}
 
-	projections := make(map[string]pf.Projection, len(b.Collection.Projections))
-	for _, proj := range b.Collection.Projections {
+	projections := make(map[string]pf.Projection, len(collection.Projections))
+	for _, proj := range collection.Projections {
 		projections[proj.Field] = proj
 	}
 

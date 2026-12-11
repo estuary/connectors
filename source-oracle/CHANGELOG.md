@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-12-09
+
+### Fixed
+- Captures no longer crash with `strings: negative Repeat count` when an integer `NUMBER` key column holds a negative value that uses every digit, such as -12345 in a `NUMBER(5)` column.
+
+## 2026-12-08
+
+### Fixed
+- Backfills no longer fail with `ORA-01861` or `ORA-01843` after their first chunk when the backfill key includes a `DATE` or `TIMESTAMP` column.
+
+## 2026-12-03
+
+### Fixed
+- The connector reads archived redo logs from every working local archive destination, and keeps reading a redo log from its online file until one of them has a copy.
+
+## 2026-12-02
+
+### Fixed
+- Backfills no longer fail with `converting NULL to string is unsupported` when a table without a primary key is empty.
+
 ## 2026-11-30
 
 ### Added

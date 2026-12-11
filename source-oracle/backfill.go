@@ -37,6 +37,10 @@ func (db *oracleDatabase) ScanTableChunk(ctx context.Context, info *sqlcapture.D
 		if err := db.fetchBackfillRowIDRange(ctx, schema, table); err != nil {
 			return false, nil, fmt.Errorf("error fetching backfill rowid range: %w", err)
 		}
+		// An empty table has no ROWID ranges and nothing to backfill.
+		if len(db.backfillRowIDRanges[streamID]) == 0 {
+			return true, nil, nil
+		}
 		lastTableRowID = db.backfillRowIDRanges[streamID][len(db.backfillRowIDRanges[streamID])-1]
 
 		var afterRowID = db.backfillRowIDRanges[streamID][0]
@@ -310,12 +314,17 @@ func (db *oracleDatabase) fetchBackfillRowIDRange(ctx context.Context, schemaNam
 	if err != nil {
 		return fmt.Errorf("querying max ROWID: %w", err)
 	}
-	var lastRowID string
+	var lastRowID sql.NullString
 	if err := row.Scan(&lastRowID); err != nil {
 		return fmt.Errorf("scanning max ROWID: %w", err)
 	}
+	// MAX(ROWID) is NULL when the table has no rows.
+	if !lastRowID.Valid {
+		db.backfillRowIDRanges[streamID] = nil
+		return nil
+	}
 
-	db.backfillRowIDRanges[streamID] = append(db.backfillRowIDRanges[streamID], lastRowID)
+	db.backfillRowIDRanges[streamID] = append(db.backfillRowIDRanges[streamID], lastRowID.String)
 
 	if len(db.backfillRowIDRanges[streamID]) < 2 {
 		return fmt.Errorf("expected at least one rowid range (2 items), instead got %v", db.backfillRowIDRanges[streamID])
@@ -345,7 +354,7 @@ var columnBinaryKeyComparison = map[string]bool{
 // type and format we expect for that column (e.g. for timestamps we expect a certain format with UTC timezone, etc.)
 func castColumn(col sqlcapture.ColumnInfo) string {
 	var dataType = col.DataType.(oracleColumnType).Original
-	var isDateTime = dataType == "DATE" || strings.HasPrefix(dataType, "TIMESTAMP")
+	var format, isDateTime = dateTimeFormat(dataType)
 	var isInterval = dataType == "INTERVAL"
 
 	if !isDateTime && !isInterval {
@@ -354,6 +363,22 @@ func castColumn(col sqlcapture.ColumnInfo) string {
 
 	if isInterval {
 		return fmt.Sprintf("TO_CHAR(%s) AS %s", quoteColumnName(col.Name), quoteColumnName(col.Name))
+	}
+
+	var out = fmt.Sprintf("TO_CHAR(%s", quoteColumnName(col.Name))
+	if strings.Contains(dataType, "TIME ZONE") {
+		out = out + " AT TIME ZONE 'UTC'"
+	}
+
+	out = out + fmt.Sprintf(", %s) AS %s", format, quoteColumnName(col.Name))
+	return out
+}
+
+// dateTimeFormat returns the TO_CHAR format castColumn reads a DATE or TIMESTAMP
+// column with, and false for any other type.
+func dateTimeFormat(dataType string) (string, bool) {
+	if dataType != "DATE" && !strings.HasPrefix(dataType, "TIMESTAMP") {
+		return "", false
 	}
 
 	var dataScale int
@@ -366,22 +391,12 @@ func castColumn(col sqlcapture.ColumnInfo) string {
 		}
 	}
 
-	var out = fmt.Sprintf("TO_CHAR(%s", quoteColumnName(col.Name))
-	var format string
 	if strings.Contains(dataType, "TIME ZONE") && !strings.Contains(dataType, "LOCAL TIME ZONE") {
-		format = `'YYYY-MM-DD"T"HH24:MI:SS.FF"Z"'`
+		return `'YYYY-MM-DD"T"HH24:MI:SS.FF"Z"'`, true
 	} else if dataScale > 0 {
-		format = `'YYYY-MM-DD"T"HH24:MI:SS.FF'`
-	} else {
-		format = `'YYYY-MM-DD"T"HH24:MI:SS'`
+		return `'YYYY-MM-DD"T"HH24:MI:SS.FF'`, true
 	}
-
-	if strings.Contains(dataType, "TIME ZONE") {
-		out = out + " AT TIME ZONE 'UTC'"
-	}
-
-	out = out + fmt.Sprintf(", %s) AS %s", format, quoteColumnName(col.Name))
-	return out
+	return `'YYYY-MM-DD"T"HH24:MI:SS'`, true
 }
 
 func base64cmp(a, b string) int {
@@ -464,6 +479,23 @@ func (db *oracleDatabase) buildScanQuery(start bool, info *sqlcapture.DiscoveryI
 			arg = fmt.Sprintf("NLSSORT(%s, 'NLS_SORT=BINARY')", arg)
 		} else {
 			pkey = append(pkey, quotedName)
+
+			// Resume keys hold the text castColumn wrote for the column, and zoned types
+			// were written in UTC. Converting the text back to the column's own type lets
+			// the comparison use an index on the column.
+			var dataType = columnTypes[colName].Original
+			if format, ok := dateTimeFormat(dataType); ok {
+				switch {
+				case dataType == "DATE":
+					arg = fmt.Sprintf("TO_DATE(%s, %s)", arg, format)
+				case strings.Contains(dataType, "LOCAL TIME ZONE"):
+					arg = fmt.Sprintf("CAST(FROM_TZ(TO_TIMESTAMP(%s, %s), 'UTC') AS TIMESTAMP WITH LOCAL TIME ZONE)", arg, format)
+				case strings.Contains(dataType, "TIME ZONE"):
+					arg = fmt.Sprintf("FROM_TZ(TO_TIMESTAMP(%s, %s), 'UTC')", arg, format)
+				default:
+					arg = fmt.Sprintf("TO_TIMESTAMP(%s, %s)", arg, format)
+				}
+			}
 		}
 		args = append(args, arg)
 	}

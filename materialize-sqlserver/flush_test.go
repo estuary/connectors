@@ -19,39 +19,73 @@ func TestFlushFeatureFlags(t *testing.T) {
 		want  map[int]time.Time
 	}{
 		{flags: "", want: map[int]time.Time{0: boundary}},
-		{flags: "no_truncate_after_backfill", want: map[int]time.Time{}},
+		{flags: "no_inferred_deletes", want: map[int]time.Time{}},
 		{flags: "retain_existing_data_on_backfill", want: map[int]time.Time{}},
 	} {
 		t.Run(tc.flags, func(t *testing.T) {
 			var flags = common.ResolveFlags(tc.flags, featureFlagDefaults, common.CreatedAt{})
 			var d = &transactor{
-				bindings:              []*binding{{target: sql.Table{}, truncateSQL: "DELETE"}},
-				truncateAfterBackfill: sql.TruncateAfterBackfill(flags),
+				bindings:               []*binding{{target: sql.Table{}, inferredDeletesSQL: "DELETE"}},
+				inferredDeletesEnabled: sql.InferredDeletesEnabled(flags),
 			}
 			require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: boundary}))
-			require.Equal(t, tc.want, d.truncations)
+			require.Equal(t, tc.want, d.inferredDeletes)
 		})
 	}
 }
 
-func TestAddTruncation(t *testing.T) {
+func TestSetupInferredDeletes(t *testing.T) {
 	var identity = func(s string) string { return s }
-	var col = &sql.Column{
+	var published = sql.Column{
 		Identifier: "flow_published_at",
-		Projection: sql.Projection{Projection: pf.Projection{Field: "flow_published_at"}},
+		Projection: sql.Projection{Projection: pf.Projection{
+			Field:     "flow_published_at",
+			Ptr:       "/_meta/uuid",
+			Inference: pf.Inference{String_: &pf.Inference_String{Format: "date-time", ContentEncoding: "uuid"}},
+		}},
 	}
+	var op = sql.Column{
+		Identifier: "[_meta/op]",
+		Projection: sql.Projection{Projection: pf.Projection{
+			Field:     "_meta/op",
+			Ptr:       "/_meta/op",
+			Inference: pf.Inference{Types: []string{"string"}},
+		}},
+	}
+	var datetime2 = &boilerplate.ExistingField{Name: "flow_published_at", Meta: datetimeFieldMeta{ddl: "DATETIME2(7)"}}
 
 	for _, tc := range []struct {
 		name       string
+		values     []sql.Column
 		field      *boilerplate.ExistingField
 		noTable    bool
+		softDelete bool
 		wantSQL    string
 		wantReason string
 	}{
 		{
 			name:    "DATETIME2",
-			field:   &boilerplate.ExistingField{Name: "flow_published_at", Meta: datetimeFieldMeta{ddl: "DATETIME2(7)"}},
+			field:   datetime2,
 			wantSQL: "DELETE FROM the_table WHERE flow_published_at < CAST(CAST(@p1 AS DATETIME2(7)) AS DATETIME2(7));",
+		},
+		{
+			name:       "soft delete",
+			field:      datetime2,
+			softDelete: true,
+			wantSQL:    "UPDATE the_table SET [_meta/op] = 'd' WHERE flow_published_at < CAST(CAST(@p1 AS DATETIME2(7)) AS DATETIME2(7)) AND ([_meta/op] IS NULL OR [_meta/op] <> 'd');",
+		},
+		{
+			name:       "soft delete without _meta/op",
+			values:     []sql.Column{published},
+			field:      datetime2,
+			softDelete: true,
+			wantReason: "the binding excludes the _meta/op field, which must be included to apply inferred deletes as soft deletes",
+		},
+		{
+			name:       "published at excluded",
+			values:     []sql.Column{op},
+			field:      datetime2,
+			wantReason: "the binding excludes the flow_published_at field, which must be included to apply inferred deletes",
 		},
 		{
 			name:    "DATETIME2 at seconds",
@@ -91,16 +125,24 @@ func TestAddTruncation(t *testing.T) {
 					res.PushField(*tc.field)
 				}
 			}
-			var b = &binding{target: sql.Table{Identifier: "the_table", TableShape: sql.TableShape{Path: []string{"the_table"}}}}
+			var values = tc.values
+			if values == nil {
+				values = []sql.Column{published, op}
+			}
+			var target = sql.Table{
+				Identifier: "the_table",
+				TableShape: sql.TableShape{Path: []string{"the_table"}},
+				Values:     values,
+			}
 
-			var reason = addTruncation(b, col, is)
+			got, reason := setupInferredDeletes(target, is, !tc.softDelete)
 			if tc.wantReason != "" {
 				require.EqualError(t, reason, tc.wantReason)
-				require.Empty(t, b.truncateSQL)
+				require.Empty(t, got)
 				return
 			}
 			require.NoError(t, reason)
-			require.Equal(t, tc.wantSQL, b.truncateSQL)
+			require.Equal(t, tc.wantSQL, got)
 		})
 	}
 }

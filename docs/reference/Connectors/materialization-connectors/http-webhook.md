@@ -6,6 +6,15 @@ description: Send Estuary collection data to HTTP endpoints with the webhook con
 
 This connector lets you materialize data from Estuary directly to specified HTTP endpoints via webhooks.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Custom headers | ✅ | Provide your own header names and values for your webhooks |
+| [Terraform configuration](/guides/terraform) | ✅ | Manage webhook connector tasks with Terraform |
+
 ## Prerequisites
 To use this materialization connector, you’ll need the following:
 
