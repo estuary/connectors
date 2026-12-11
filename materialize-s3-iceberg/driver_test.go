@@ -2317,6 +2317,10 @@ func TestIdentifierCaseValidate(t *testing.T) {
 			wantErr:     `invalid field_name_case "upper"`,
 		},
 		{
+			name:        "glue with options unset",
+			catalogType: catalogTypeGlue,
+		},
+		{
 			name:        "glue with lowercase table names",
 			catalogType: catalogTypeGlue,
 			adv:         advancedConfig{TableIdentifierCase: identifierCaseLowercase, FieldNameCase: identifierCaseUppercase},

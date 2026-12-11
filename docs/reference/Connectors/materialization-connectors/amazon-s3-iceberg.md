@@ -190,29 +190,67 @@ By default, namespace and table names are folded to lower case, and columns are 
 the fields are named in the collection. Two advanced options change this for tables the
 materialization creates:
 
-- `table_identifier_case` sets the casing of the namespace and table name.
-- `field_name_case` sets the casing of column names.
+- `table_identifier_case` sets the casing of namespace and table names. It applies to the namespace
+  in the endpoint configuration and to the namespace and table of every binding.
+- `field_name_case` sets the casing of every column name.
 
-Both accept `lowercase`, `uppercase`, and `preserve`, which uses names exactly as written. Use
-`uppercase` for catalogs where unquoted identifiers resolve to upper case, such as Snowflake's.
+Each option accepts one of these values:
 
-Changing `table_identifier_case` changes the table name of each binding that the new casing names
-differently, and the binding then writes to the table with that name. Tables that already exist are
-never renamed or dropped: the previous table stays in the catalog and no longer receives data. The
-same applies when you change only the case of a binding's table or namespace with `preserve`, such
-as renaming `orders` to `Orders`.
+| Value       | Namespace or table `MyTable` | Field `userId` |
+|-------------|------------------------------|----------------|
+| `lowercase` | `mytable`                    | `userid`       |
+| `uppercase` | `MYTABLE`                    | `USERID`       |
+| `preserve`  | `MyTable`                    | `userId`       |
 
-Changing `field_name_case` only affects tables created afterwards:
+Use `uppercase` for catalogs where unquoted identifiers resolve to upper case, such as Snowflake's.
 
-- An existing table keeps the column casing it was created with, including for columns added to
-  it later.
-- A backfill re-creates the table, so the new table uses the current setting.
+Catalog support:
 
-A character whose upper or lower case form would no longer match it case-insensitively, such as
-the dotless `ı`, is left unchanged in column names.
+- The AWS Glue catalog stores namespace and table names in lower case, so it only supports the
+  default `lowercase` for `table_identifier_case`. The connector rejects a configuration that sets
+  any other value.
+- With a REST catalog, use `uppercase` or `preserve` for `table_identifier_case` only if the catalog
+  keeps the case of namespace and table names.
+- `field_name_case` works with both catalog types.
 
-The AWS Glue catalog stores namespace and table names in lower case, so it only supports the
-default `lowercase` for `table_identifier_case`. `field_name_case` works with both catalog types.
+### Changing `table_identifier_case`
+
+Existing tables are never renamed or dropped. Instead, when the new casing changes the namespace or
+table name of a binding, the connector creates a new table with the new name and backfills it from
+the start of the collection. The binding then writes to the new table.
+
+Details:
+
+- A binding whose namespace and table name are the same under the new casing is not affected.
+- A namespace set in the endpoint configuration is shared by the bindings that use it. If the new
+  casing changes it, a new table is created and backfilled for each of those bindings.
+- The connector also creates the namespace under its new name if it does not exist.
+- The previous table stays in the catalog and no longer receives data. Drop it yourself if you no
+  longer need it.
+- If this materialization already has a table with the new name, left by an earlier setting, the
+  binding writes to that table again. The table is not re-created, so backfill the binding if you
+  need it rebuilt from the start of the collection.
+- If a table with the new name exists and was not created by this materialization, the change is
+  rejected.
+
+The same applies when you use `preserve` and change only the case of a namespace or table name, such
+as renaming the table `orders` to `Orders`.
+
+### Changing `field_name_case`
+
+The setting is applied when a table is created. For `lowercase` and `uppercase`, the connector
+records it on the table in the `flow_field_name_case` table property. Changing the option does not
+rename any existing column:
+
+- An existing table keeps the column casing it was created with. Columns added to it later use that
+  same casing, not the current setting.
+- To apply the current setting to an existing table, backfill its binding. A backfill re-creates the
+  table, so the new table uses the current setting.
+
+Do not change or remove the `flow_field_name_case` property from the Iceberg table.
+
+The connector matches columns to fields ignoring case, so it leaves a character unchanged when its
+upper or lower case form would no longer match it that way. An example is the dotless `ı`.
 
 ## Table Maintenance
 
