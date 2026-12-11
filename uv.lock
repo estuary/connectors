@@ -60,6 +60,7 @@ members = [
     "source-navan",
     "source-notion",
     "source-okta",
+    "source-opensearch",
     "source-outreach",
     "source-pendo",
     "source-posthog",
@@ -2546,6 +2547,23 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "estuary-cdk", editable = "estuary-cdk" },
+    { name = "pydantic", specifier = ">=2,<3" },
+]
+
+[[package]]
+name = "source-opensearch"
+version = "0.1.0"
+source = { editable = "source-opensearch" }
+dependencies = [
+    { name = "aiohttp" },
+    { name = "estuary-cdk" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "aiohttp", specifier = ">=3.14.3,<4" },
     { name = "estuary-cdk", editable = "estuary-cdk" },
     { name = "pydantic", specifier = ">=2,<3" },
 ]

@@ -106,6 +106,7 @@ window_type
 window_days
 date_window_size
 incremental_window_size
+lookback
 lookback_window
 lookback_window_size
 lookback_window_minutes
