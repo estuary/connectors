@@ -35,6 +35,15 @@ from .shared import (
 )
 
 
+# HubSpot answers a GET with 431 Request Header Fields Too Large when its
+# path and query string are longer than about 10,500 bytes. The property
+# names go in the URL comma-separated, and twice when
+# `capturePropertyHistory` is on (`properties` and `propertiesWithHistory`).
+# Keeping them to 8,000 bytes in all leaves room for the rest of the URL,
+# plus some margin in case HubSpot lowers the limit.
+MAX_PROPERTY_NAMES_URL_BYTES = 8000
+
+
 _FetchIdsFn = Callable[
     [PageCursor, int],
     Awaitable[tuple[Iterable[TimestampedId], PageCursor]],
@@ -149,20 +158,12 @@ async def fetch_page_with_associations(
     if not properties_to_fetch:
         return
 
-    # There is a limit on how large a URL can be when making a GET request to HubSpot. Exactly what
-    # this limit is is a bit mysterious to me. Empirical testing indicates that a single property
-    # with an alphanumeric name ~32k characters long will push it over the limit. However, this ~32k
-    # length limit assumption does not seem to hold when considering huge amounts of shorter
-    # property names, which is more common. The chunk size here is a best guess then based on
-    # something that works for actual rea;-world use cases. Note that the length is effectively
-    # doubled by the fact that we request both properties and properties with history.
-    #
     # If this calculation results in more than one chunk of properties to retrieve based on the
     # cumulative byte lengths, we will issue multiple requests for different sets of properties and
     # combine the results together in the output documents.
     chunked_properties = chunk_props(
         properties_to_fetch,
-        5 * 1024,
+        MAX_PROPERTY_NAMES_URL_BYTES // 2 if with_history else MAX_PROPERTY_NAMES_URL_BYTES,
     )
 
     for props in chunked_properties:

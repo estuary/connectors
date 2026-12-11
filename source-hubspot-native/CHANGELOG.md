@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-11
+
+### Fixed
+- Backfills no longer fail on objects with many properties when Capture Property History is enabled.
+
 ## 2026-11-30
 
 ### Added
