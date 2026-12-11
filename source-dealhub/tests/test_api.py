@@ -191,7 +191,9 @@ async def test_not_found_for_every_quote_fails_instead_of_emptying_snapshot(
     # deletions, so the snapshot must not commit empty.
     count = api.MIN_QUOTES_TO_FAIL_ON_REFUSAL
     rows = [quote_row(i) for i in range(count)]
-    responses: dict[tuple[str, int | None], Any] = {(api.QUOTES_PATH, 0): page("quotes", rows, 0, 50, False)}
+    responses: dict[tuple[str, int | None], Any] = {
+        (api.QUOTES_PATH, 0): page("quotes", rows, 0, 50, False)
+    }
     for row in rows:
         responses[(f"/api/v2/quote/{row['dealhub_quote_id']}", None)] = not_found(row)
     with pytest.raises(RuntimeError, match=f"all {count} listed quotes"):

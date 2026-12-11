@@ -280,7 +280,9 @@ def _fail_if_all_refused(log: Logger, listed: int, failed: int, what: str) -> No
     MIN_QUOTES_TO_FAIL_ON_REFUSAL quotes this only warns."""
     if not listed or failed < listed:
         return
-    message = f"DealHub refused or could not find the {what} for all {listed} listed quotes."
+    message = (
+        f"DealHub refused or could not find the {what} for all {listed} listed quotes."
+    )
     if listed < MIN_QUOTES_TO_FAIL_ON_REFUSAL:
         log.warning(message, {"quotes": listed})
         return
