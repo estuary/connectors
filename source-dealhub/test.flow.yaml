@@ -1,0 +1,7 @@
+captures:
+  acmeCo/source-dealhub:
+    endpoint:
+      local:
+        command: [python, -m, source_dealhub]
+        config: config.yaml
+    bindings: []

@@ -1,0 +1,410 @@
+import json
+import logging
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+from estuary_cdk.flow import ValidationError
+from estuary_cdk.http import HTTPError
+
+from source_dealhub import api
+from source_dealhub.models import DEFAULT_BASE_URL
+
+LOG = logging.getLogger(__name__)
+BASE = DEFAULT_BASE_URL
+
+
+class FakeHTTP:
+    """Answers requests from a table keyed by (path, offset). A value that is
+    an HTTPError is raised; anything else is returned as JSON."""
+
+    def __init__(self, responses: dict[tuple[str, int | None], Any]):
+        self.responses = responses
+        self.calls: list[tuple[str, dict[str, Any] | None]] = []
+
+    async def request(
+        self, log: logging.Logger, url: str, params: dict[str, Any] | None = None
+    ):
+        self.calls.append((url, params))
+        path = url.removeprefix(BASE)
+        response = self.responses[(path, (params or {}).get("offset"))]
+        if isinstance(response, HTTPError):
+            raise response
+        return json.dumps(response).encode()
+
+
+def page(field: str, rows: list[dict], offset: int, limit: int, more: bool) -> dict:
+    return {
+        "info": {
+            "offset": offset,
+            "limit": limit,
+            "more_results_matching_the_request": more,
+        },
+        field: rows,
+    }
+
+
+def quote_row(i: int) -> dict:
+    return {
+        "dealhub_quote_id": f"{i:016d}",
+        "status": "Won",
+        "quote_upgrade_required": False,
+    }
+
+
+DETAILS_UNAVAILABLE = HTTPError("Bad request", 400, b'{"data": "x", "errorCode": 10}')
+
+
+def not_found(row: dict) -> HTTPError:
+    # The body DealHub sent live for a quote ID that doesn't exist.
+    return HTTPError(
+        "Bad request",
+        400,
+        f"Entity (ID = {row['dealhub_quote_id']}) not found.".encode(),
+    )
+
+
+async def collect[T](items: AsyncIterator[T]) -> list[T]:
+    return [item async for item in items]
+
+
+@pytest.mark.asyncio
+async def test_quotes_walk_pages_and_fall_back_per_quote(
+    caplog: pytest.LogCaptureFixture,
+):
+    rows = [quote_row(i) for i in range(3)]
+    http = FakeHTTP(
+        {
+            (api.QUOTES_PATH, 0): page("quotes", rows[:2], 0, 50, True),
+            (api.QUOTES_PATH, 50): page("quotes", rows[2:], 50, 50, False),
+            (f"/api/v2/quote/{rows[0]['dealhub_quote_id']}", None): DETAILS_UNAVAILABLE,
+            (f"/api/v2/quote/{rows[1]['dealhub_quote_id']}", None): {
+                **rows[1],
+                "summary": {"currency": "USD"},
+            },
+            (f"/api/v2/quote/{rows[2]['dealhub_quote_id']}", None): DETAILS_UNAVAILABLE,
+        }
+    )
+
+    with caplog.at_level(logging.WARNING):
+        docs = await collect(api.snapshot_quotes(http, BASE, LOG))  # type: ignore[arg-type]
+
+    dumped = [d.model_dump(exclude={"meta_"}) for d in docs]
+    assert [d["details_available"] for d in dumped] == [False, True, False]
+    assert dumped[1]["summary"] == {"currency": "USD"}
+    assert "summary" not in dumped[0]
+
+    # The list is read without `feature`; details are asked for per quote.
+    list_calls = [p for url, p in http.calls if url.endswith(api.QUOTES_PATH)]
+    assert all("feature" not in (p or {}) for p in list_calls)
+    detail_calls = [p for url, p in http.calls if "/api/v2/quote/" in url]
+    assert all(p == {"feature": api.QUOTE_FEATURES} for p in detail_calls)
+    assert "info" not in api.QUOTE_FEATURES
+
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+
+
+@pytest.mark.asyncio
+async def test_line_items_one_doc_per_line_tagged_with_quote(
+    caplog: pytest.LogCaptureFixture,
+):
+    rows = [quote_row(i) for i in range(3)]
+    line = {"id": "1", "sku": "a", "net_price": 10.0}
+    http = FakeHTTP(
+        {
+            (api.QUOTES_PATH, 0): page("quotes", rows, 0, 50, False),
+            (f"/api/v2/quote/{rows[0]['dealhub_quote_id']}", None): {
+                **rows[0],
+                "line_items": [line, {**line, "id": "2", "sku": "b"}],
+            },
+            (f"/api/v2/quote/{rows[1]['dealhub_quote_id']}", None): DETAILS_UNAVAILABLE,
+            (f"/api/v2/quote/{rows[2]['dealhub_quote_id']}", None): {
+                **rows[2],
+                "line_items": [],
+            },
+        }
+    )
+
+    with caplog.at_level(logging.WARNING):
+        docs = await collect(api.snapshot_line_items(http, BASE, LOG))  # type: ignore[arg-type]
+
+    dumped = [d.model_dump(exclude={"meta_"}) for d in docs]
+    assert [(d["dealhub_quote_id"], d["id"], d["sku"]) for d in dumped] == [
+        (rows[0]["dealhub_quote_id"], "1", "a"),
+        (rows[0]["dealhub_quote_id"], "2", "b"),
+    ]
+    assert dumped[0]["net_price"] == 10.0
+    detail_calls = [p for url, p in http.calls if "/api/v2/quote/" in url]
+    assert all(p == {"feature": api.LINE_ITEMS_FEATURE} for p in detail_calls)
+    assert api.LINE_ITEMS_FEATURE not in api.QUOTE_FEATURES
+
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+
+
+def all_refused(count: int) -> FakeHTTP:
+    rows = [quote_row(i) for i in range(count)]
+    responses: dict[tuple[str, int | None], Any] = {
+        (api.QUOTES_PATH, 0): page("quotes", rows, 0, 50, False)
+    }
+    for row in rows:
+        responses[(f"/api/v2/quote/{row['dealhub_quote_id']}", None)] = (
+            DETAILS_UNAVAILABLE
+        )
+    return FakeHTTP(responses)
+
+
+@pytest.mark.parametrize("snapshot", ["snapshot_quotes", "snapshot_line_items"])
+@pytest.mark.asyncio
+async def test_refusal_for_every_quote_fails_instead_of_emptying_snapshot(
+    snapshot: str,
+):
+    count = api.MIN_QUOTES_TO_FAIL_ON_REFUSAL
+    with pytest.raises(RuntimeError, match=f"all {count} listed quotes"):
+        await collect(getattr(api, snapshot)(all_refused(count), BASE, LOG))
+
+
+@pytest.mark.parametrize(
+    "snapshot, docs", [("snapshot_quotes", 3), ("snapshot_line_items", 0)]
+)
+@pytest.mark.asyncio
+async def test_refusal_for_every_quote_of_a_small_account_only_warns(
+    snapshot: str, docs: int, caplog: pytest.LogCaptureFixture
+):
+    # A tiny account whose quotes are all refused drafts must not stop the
+    # other streams.
+    with caplog.at_level(logging.WARNING):
+        out = await collect(getattr(api, snapshot)(all_refused(3), BASE, LOG))
+    assert len(out) == docs
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "all 3 listed quotes" in warnings[0].getMessage()
+
+
+@pytest.mark.parametrize("snapshot", ["snapshot_quotes", "snapshot_line_items"])
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [1, api.MIN_QUOTES_TO_FAIL_ON_REFUSAL])
+async def test_not_found_for_every_quote_fails_instead_of_emptying_snapshot(
+    snapshot: str, count: int
+):
+    # Every quote answering "not found" points at the host or token, not at
+    # deletions, so the snapshot must not commit empty.
+    rows = [quote_row(i) for i in range(count)]
+    responses: dict[tuple[str, int | None], Any] = {
+        (api.QUOTES_PATH, 0): page("quotes", rows, 0, 50, False)
+    }
+    for row in rows:
+        responses[(f"/api/v2/quote/{row['dealhub_quote_id']}", None)] = not_found(row)
+    with pytest.raises(RuntimeError, match=f"all {count} listed quotes"):
+        await collect(getattr(api, snapshot)(FakeHTTP(responses), BASE, LOG))
+
+
+@pytest.mark.parametrize("snapshot", ["snapshot_quotes", "snapshot_line_items"])
+@pytest.mark.asyncio
+async def test_quote_deleted_after_listing_is_skipped(
+    snapshot: str, caplog: pytest.LogCaptureFixture
+):
+    rows = [quote_row(i) for i in range(2)]
+    http = FakeHTTP(
+        {
+            (api.QUOTES_PATH, 0): page("quotes", rows, 0, 50, False),
+            (f"/api/v2/quote/{rows[0]['dealhub_quote_id']}", None): not_found(rows[0]),
+            (f"/api/v2/quote/{rows[1]['dealhub_quote_id']}", None): {
+                **rows[1],
+                "line_items": [{"id": "1", "sku": "a"}],
+            },
+        }
+    )
+    with caplog.at_level(logging.INFO):
+        docs = await collect(getattr(api, snapshot)(http, BASE, LOG))
+    assert [d.dealhub_quote_id for d in docs] == [rows[1]["dealhub_quote_id"]]
+    gone = [r for r in caplog.records if "deleted after" in r.getMessage()]
+    assert len(gone) == 1
+
+
+@pytest.mark.asyncio
+async def test_quote_listed_twice_is_read_once_and_cap_fails_before_details():
+    rows = [quote_row(i) for i in range(3)]
+    http = FakeHTTP(
+        {
+            # A quote created mid-walk pushes row 1 onto the second page too.
+            (api.QUOTES_PATH, 0): page("quotes", rows[:2], 0, 50, True),
+            (api.QUOTES_PATH, 50): page("quotes", rows[1:], 50, 50, False),
+            **{(f"/api/v2/quote/{r['dealhub_quote_id']}", None): r for r in rows},
+        }
+    )
+    docs = await collect(api.snapshot_quotes(http, BASE, LOG))  # type: ignore[arg-type]
+    assert [d.dealhub_quote_id for d in docs] == [r["dealhub_quote_id"] for r in rows]
+
+    responses: dict[tuple[str, int | None], Any] = {}
+    for offset in range(0, api.MAX_QUOTES_OFFSET + 1, 50):
+        responses[(api.QUOTES_PATH, offset)] = page(
+            "quotes", [quote_row(offset)], offset, 50, True
+        )
+    capped = FakeHTTP(responses)
+    with pytest.raises(RuntimeError, match="10,050 quotes"):
+        await collect(api.snapshot_quotes(capped, BASE, LOG))  # type: ignore[arg-type]
+    assert all(url.endswith(api.QUOTES_PATH) for url, _ in capped.calls)
+
+
+@pytest.mark.asyncio
+async def test_odd_rows_and_detail_bodies_do_not_fail_validation():
+    row = quote_row(0)
+    http = FakeHTTP(
+        {
+            (api.QUOTES_PATH, 0): page("quotes", [row], 0, 50, False),
+            # No status in the details body, and a line item with a numeric id
+            # and no SKU (a custom fee line, say).
+            (f"/api/v2/quote/{row['dealhub_quote_id']}", None): {
+                "summary": {},
+                "line_items": [{"id": 1, "sku": None}],
+            },
+        }
+    )
+    quotes = await collect(api.snapshot_quotes(http, BASE, LOG))  # type: ignore[arg-type]
+    assert quotes[0].status == "Won" and quotes[0].details_available
+    lines = await collect(api.snapshot_line_items(http, BASE, LOG))  # type: ignore[arg-type]
+    assert lines[0].model_dump()["id"] == 1
+
+
+def test_base_url_trailing_slash_is_dropped():
+    from source_dealhub.models import EndpointConfig
+
+    config = EndpointConfig.model_validate(
+        {
+            "credentials": {
+                "credentials_title": "API Key",
+                "access_token": "x",
+            },
+            "advanced": {"base_url": "https://api.dealhub.io/"},
+        }
+    )
+    assert config.advanced.base_url == "https://api.dealhub.io"
+
+
+@pytest.mark.parametrize(
+    "base_url", ["http://api.dealhub.io", "api.dealhub.io", "https://", "https:///x"]
+)
+def test_base_url_must_be_https_with_a_host(base_url: str):
+    from pydantic import ValidationError as PydanticValidationError
+
+    from source_dealhub.models import EndpointConfig
+
+    with pytest.raises(PydanticValidationError, match="https://"):
+        EndpointConfig.model_validate(
+            {
+                "credentials": {"credentials_title": "API Key", "access_token": "x"},
+                "advanced": {"base_url": base_url},
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        HTTPError("Forbidden", 403, b'{"errorCode": 10}'),
+        HTTPError("Bad request", 400, b'{"errorCode": 11}'),
+        HTTPError("Bad request", 400, b"<html>"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_other_detail_errors_propagate(error: HTTPError):
+    row = quote_row(0)
+    http = FakeHTTP(
+        {
+            (api.QUOTES_PATH, 0): page("quotes", [row], 0, 50, False),
+            (f"/api/v2/quote/{row['dealhub_quote_id']}", None): error,
+        }
+    )
+    with pytest.raises(HTTPError):
+        await collect(api.snapshot_quotes(http, BASE, LOG))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("rows, limit", [(1, 0), (1, -50), (0, 50)])
+@pytest.mark.asyncio
+async def test_quote_paging_that_cannot_advance_fails(rows: int, limit: int):
+    http = FakeHTTP(
+        {
+            (api.QUOTES_PATH, 0): page(
+                "quotes", [quote_row(i) for i in range(rows)], 0, limit, True
+            )
+        }
+    )
+    with pytest.raises(RuntimeError, match="paging can't advance"):
+        await collect(api.snapshot_quotes(http, BASE, LOG))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("rows, limit", [(1, 0), (0, 1000)])
+@pytest.mark.asyncio
+async def test_product_paging_that_cannot_advance_fails(rows: int, limit: int):
+    http = FakeHTTP(
+        {
+            (api.VERSIONS_PATH, None): {
+                "versions": [{"version_id": 2, "status": "ACTIVE"}]
+            },
+            ("/api/v1/version/2/products", 0): page(
+                "products", [{"sku": "a"}] * rows, 0, limit, True
+            ),
+        }
+    )
+    with pytest.raises(RuntimeError, match="paging can't advance"):
+        await collect(api.snapshot_products(http, BASE, LOG))  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_products_only_for_active_versions():
+    http = FakeHTTP(
+        {
+            (api.VERSIONS_PATH, None): {
+                "versions": [
+                    {"version_id": 1, "status": "DRAFT"},
+                    {"version_id": 2, "status": "ACTIVE"},
+                    {"version_id": 3, "status": "DEACTIVATED"},
+                ]
+            },
+            ("/api/v1/version/2/products", 0): page(
+                "products", [{"sku": "a"}], 0, 1000, True
+            ),
+            ("/api/v1/version/2/products", 1000): page(
+                "products", [{"sku": "b"}], 1000, 1000, False
+            ),
+        }
+    )
+    docs = await collect(api.snapshot_products(http, BASE, LOG))  # type: ignore[arg-type]
+    assert [(d.version_id, d.model_dump()["sku"]) for d in docs] == [
+        (2, "a"),
+        (2, "b"),
+    ]
+
+
+@pytest.mark.parametrize("code", [401, 403])
+@pytest.mark.asyncio
+async def test_invalid_token_is_a_validation_error(code: int):
+    http = FakeHTTP({(api.QUOTES_PATH, 0): HTTPError("Denied", code)})
+    with pytest.raises(ValidationError, match="Invalid DealHub API token"):
+        await api.validate_credentials(LOG, http, BASE)  # type: ignore[arg-type]
+
+
+def test_snapshot_schemas_let_delete_tombstones_through():
+    # The CDK's snapshot tombstones carry only _meta, so a collection schema
+    # that requires any document field would reject every delete.
+    from unittest.mock import Mock
+
+    from estuary_cdk.capture import common
+
+    from source_dealhub.models import EndpointConfig
+    from source_dealhub.resources import all_resources
+
+    config = EndpointConfig.model_validate(
+        {
+            "credentials": {
+                "credentials_title": "API Key",
+                "access_token": "x",
+            }
+        }
+    )
+    discovered = common.discovered(all_resources(LOG, Mock(), config))
+    for binding in discovered.bindings:
+        assert binding.key == ["/_meta/row_id"]
+        assert binding.documentSchema.get("required", []) in ([], ["_meta"])

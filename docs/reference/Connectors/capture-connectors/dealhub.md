@@ -1,0 +1,83 @@
+---
+description: Capture DealHub CPQ data with Estuary's connector, including quotes, quote line items, users, catalog versions, and products, using API token authentication.
+---
+
+# DealHub
+
+This connector captures data from DealHub CPQ into Estuary collections.
+
+[DealHub](https://dealhub.io/) is a quoting platform (CPQ: configure, price, quote) for sales teams.
+
+## Supported data resources
+
+The following data resources are supported through the DealHub API:
+
+* quotes: quote status, upgrade flag, and quote details where DealHub returns them
+* line_items: one row per product line on each quote, with `dealhub_quote_id`
+* users: user profiles and activation status
+* versions: catalog versions in every status
+* products: products, prices by currency, and attributes from ACTIVE versions
+
+By default, each resource is mapped to an Estuary collection through a separate binding.
+
+DealHub has no modification timestamp or changed-since filter, so every resource is refreshed in full on each sync, hourly by default. Each collection is keyed on `/_meta/row_id`, the document's position in the snapshot. When a snapshot has fewer rows than the last one, the rows past the new end are deleted.
+
+The quotes and line_items resources make one detail request per quote each. For large accounts, consider a longer interval for those bindings.
+
+Some quotes are refused by DealHub's detail endpoint. The connector keeps their list fields and sets `details_available` to `false`, and they have no line items. If DealHub refuses, or answers "not found" for, every quote in an account with 10 or more quotes, the sync fails instead of replacing the stored rows, since that points at the token's permissions. A quote deleted while a sync is running is skipped.
+
+## Prerequisites
+
+* A DealHub API token. A DealHub CPQ administrator can generate one under **System Settings > API Settings**.
+
+## Configuration
+
+You configure connectors either in the Estuary web app, or by directly editing the catalog specification files.
+See [connectors](../../../concepts/connectors.md#using-connectors) to learn more about using connectors. The values and specification sample below provide configuration details specific to the DealHub source connector.
+
+### Properties
+
+#### Endpoint
+
+| Property | Title | Description | Type | Required/Default |
+|---|---|---|---|---|
+| **`/credentials/credentials_title`** | Credentials Title | Set to `API Key`. | string | Required |
+| **`/credentials/access_token`** | API Token | Your DealHub API token. A DealHub CPQ administrator can generate one under System Settings > API Settings. | string | Required |
+| `/advanced/base_url` | Base URL | DealHub API host, as an https:// URL. Leave as is unless DealHub support says otherwise. | string | `https://api.dealhub.io` |
+
+#### Bindings
+
+| Property | Title | Description | Type | Required/Default |
+|---|---|---|---|---|
+| **`/name`** | Data resource | Resource in DealHub from which collections are captured. | string | Required |
+| `/interval` | Interval | Interval between data syncs. | string | `PT1H` |
+
+### Sample
+
+```yaml
+captures:
+  ${PREFIX}/${CAPTURE_NAME}:
+    endpoint:
+      connector:
+        image: ghcr.io/estuary/source-dealhub:v1
+        config:
+          credentials:
+            credentials_title: API Key
+            access_token: <secret>
+    bindings:
+      - resource:
+          name: quotes
+        target: ${PREFIX}/quotes
+      - resource:
+          name: line_items
+        target: ${PREFIX}/line_items
+      - resource:
+          name: users
+        target: ${PREFIX}/users
+      - resource:
+          name: versions
+        target: ${PREFIX}/versions
+      - resource:
+          name: products
+        target: ${PREFIX}/products
+```
