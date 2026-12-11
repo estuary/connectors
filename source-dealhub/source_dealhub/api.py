@@ -1,7 +1,9 @@
 import asyncio
+import re
 from collections.abc import AsyncGenerator
 from logging import Logger
-from urllib.parse import quote
+from typing import Literal
+from urllib.parse import quote as url_quote
 
 from estuary_cdk.flow import ValidationError
 from estuary_cdk.http import HTTPError, HTTPSession
@@ -39,7 +41,14 @@ DETAILS_CONCURRENCY = 5
 # errorCode 10 for every quote we tested. Line items have their own stream.
 QUOTE_FEATURES = ["summary", "approvals", "answers", "deal_room_info"]
 LINE_ITEMS_FEATURE = "line_items"
+# Seen live from the v2 quote detail endpoint (Dec 2026) for some quotes,
+# drafts among them.
 DETAILS_UNAVAILABLE_ERROR_CODE = 10
+# The detail endpoint's plain-text 400 body for a quote that no longer exists.
+QUOTE_NOT_FOUND = re.compile(r"Entity \(ID = [^)]*\) not found\.")
+# Below this many quotes, refusals for all of them are more likely a few
+# refused drafts than a token problem, so they only warn.
+MIN_QUOTES_TO_FAIL_ON_REFUSAL = 10
 
 
 async def validate_credentials(log: Logger, http: HTTPSession, base_url: str) -> None:
@@ -48,7 +57,7 @@ async def validate_credentials(log: Logger, http: HTTPSession, base_url: str) ->
             log, base_url + QUOTES_PATH, params={"limit": 1, "offset": 0}
         )
     except HTTPError as err:
-        if err.code == 403:
+        if err.code in (401, 403):
             raise ValidationError(
                 [
                     "Invalid DealHub API token. Ask a DealHub CPQ administrator to generate a new one."
@@ -61,18 +70,22 @@ async def snapshot_quotes(
     http: HTTPSession, base_url: str, log: Logger
 ) -> AsyncGenerator[Quote, None]:
     """Every quote, each with its details where DealHub returns them."""
-    total = unavailable = 0
+    total = unavailable = gone = 0
     async for batch in _quote_batches(http, base_url, log):
         quotes = await asyncio.gather(
             *(_fetch_quote_details(log, http, base_url, item) for item in batch)
         )
         for doc in quotes:
+            if doc == "gone":
+                gone += 1
+                continue
             total += 1
             unavailable += not doc.details_available
             yield doc
 
-    _fail_if_all_refused(total, unavailable, "details")
-    if unavailable:
+    _log_gone(log, gone)
+    _fail_if_all_refused(log, total, unavailable, "details")
+    if unavailable and unavailable < total:
         log.warning(
             "DealHub refused the details request for some quotes; they were captured with list fields only.",
             {"quotes_without_details": unavailable},
@@ -83,21 +96,25 @@ async def snapshot_line_items(
     http: HTTPSession, base_url: str, log: Logger
 ) -> AsyncGenerator[LineItem, None]:
     """One document per product line on every quote, tagged with its quote."""
-    total = unavailable = 0
+    total = unavailable = gone = 0
     async for batch in _quote_batches(http, base_url, log):
         per_quote = await asyncio.gather(
             *(_fetch_line_items(log, http, base_url, item) for item in batch)
         )
         for line_items in per_quote:
+            if line_items == "gone":
+                gone += 1
+                continue
             total += 1
-            if line_items is None:
+            if line_items == "refused":
                 unavailable += 1
                 continue
             for line_item in line_items:
                 yield line_item
 
-    _fail_if_all_refused(total, unavailable, "line items")
-    if unavailable:
+    _log_gone(log, gone)
+    _fail_if_all_refused(log, total, unavailable, "line items")
+    if unavailable and unavailable < total:
         log.warning(
             "DealHub refused the line items request for some quotes; their line items are missing.",
             {"quotes_without_line_items": unavailable},
@@ -129,7 +146,7 @@ async def snapshot_products(
         if version.status != "ACTIVE":
             continue
 
-        url = f"{base_url}/api/v1/version/{quote(str(version.version_id), safe='')}/products"
+        url = f"{base_url}/api/v1/version/{url_quote(str(version.version_id), safe='')}/products"
         offset = 0
         while True:
             page = ProductsPage.model_validate_json(
@@ -141,7 +158,7 @@ async def snapshot_products(
                 product.version_id = version.version_id
                 yield product
 
-            offset = _next_offset(page.info, offset)
+            offset = _next_offset(page.info, offset, len(page.products))
             if offset is None:
                 break
 
@@ -180,7 +197,7 @@ async def _quote_batches(
         for item in page.quotes:
             quotes.setdefault(item.dealhub_quote_id, item)
 
-        offset = _next_offset(page.info, offset)
+        offset = _next_offset(page.info, offset, len(page.quotes))
         if offset is None:
             break
         if offset > MAX_QUOTES_OFFSET:
@@ -198,12 +215,16 @@ async def _quote_batches(
 
 async def _fetch_quote_details(
     log: Logger, http: HTTPSession, base_url: str, item: QuoteListItem
-) -> Quote:
-    url = f"{base_url}/api/v2/quote/{quote(item.dealhub_quote_id, safe='')}"
+) -> Quote | Literal["gone"]:
+    """The quote with its details, or "gone" when it was deleted after the
+    list was read."""
+    url = f"{base_url}/api/v2/quote/{url_quote(item.dealhub_quote_id, safe='')}"
     try:
         # A list value is sent as a repeated `feature` parameter.
         body = await http.request(log, url, params={"feature": QUOTE_FEATURES})
     except HTTPError as err:
+        if _is_quote_gone(err):
+            return "gone"
         if _is_details_unavailable(err):
             return Quote.model_validate(
                 {**item.model_dump(), "details_available": False}
@@ -218,14 +239,17 @@ async def _fetch_quote_details(
 
 async def _fetch_line_items(
     log: Logger, http: HTTPSession, base_url: str, item: QuoteListItem
-) -> list[LineItem] | None:
-    """The quote's line items, or None when DealHub refuses its details."""
-    url = f"{base_url}/api/v2/quote/{quote(item.dealhub_quote_id, safe='')}"
+) -> list[LineItem] | Literal["refused", "gone"]:
+    """The quote's line items, "refused" when DealHub refuses its details, or
+    "gone" when it was deleted after the list was read."""
+    url = f"{base_url}/api/v2/quote/{url_quote(item.dealhub_quote_id, safe='')}"
     try:
         body = await http.request(log, url, params={"feature": LINE_ITEMS_FEATURE})
     except HTTPError as err:
+        if _is_quote_gone(err):
+            return "gone"
         if _is_details_unavailable(err):
-            return None
+            return "refused"
         raise
 
     line_items = QuoteLineItemsResponse.model_validate_json(body).line_items
@@ -234,22 +258,51 @@ async def _fetch_line_items(
     return line_items
 
 
-def _next_offset(info: PageInfo, offset: int) -> int | None:
+def _next_offset(info: PageInfo, offset: int, rows: int) -> int | None:
     """The next page's offset, or None after the last page."""
     if not info.more_results_matching_the_request:
         return None
-    return offset + info.limit
+    next_offset = offset + info.limit
+    if rows == 0 or next_offset <= offset:
+        # Asking again would return the same page forever.
+        raise RuntimeError(
+            f"DealHub reported more results after offset {offset}, but the page "
+            f"had {rows} rows and limit {info.limit}, so paging can't advance."
+        )
+    return next_offset
 
 
-def _fail_if_all_refused(total: int, unavailable: int, what: str) -> None:
+def _fail_if_all_refused(log: Logger, total: int, unavailable: int, what: str) -> None:
     """Refusals for every quote point at the token or plan, not at single
     quotes. Committing that snapshot would replace every stored row, so fail
-    before the CDK commits it."""
-    if total and unavailable == total:
-        raise RuntimeError(
-            f"DealHub refused the {what} request for all {total} quotes. "
-            "Check the API token's permissions with a DealHub CPQ administrator."
+    before the CDK commits it. A small account may only hold refused drafts,
+    so below MIN_QUOTES_TO_FAIL_ON_REFUSAL quotes this only warns."""
+    if not total or unavailable < total:
+        return
+    message = f"DealHub refused the {what} request for all {total} quotes."
+    if total < MIN_QUOTES_TO_FAIL_ON_REFUSAL:
+        log.warning(message, {"quotes": total})
+        return
+    raise RuntimeError(
+        message
+        + " Check the API token's permissions with a DealHub CPQ administrator."
+    )
+
+
+def _log_gone(log: Logger, gone: int) -> None:
+    if gone:
+        log.info(
+            "Some quotes were deleted after the quote list was read; they were skipped.",
+            {"deleted_quotes": gone},
         )
+
+
+def _is_quote_gone(err: HTTPError) -> bool:
+    if err.code != 400 or not err.body:
+        return False
+    return bool(
+        QUOTE_NOT_FOUND.fullmatch(err.body.decode("utf-8", errors="replace").strip())
+    )
 
 
 def _is_details_unavailable(err: HTTPError) -> bool:

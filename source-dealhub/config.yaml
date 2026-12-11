@@ -1,3 +1,3 @@
 credentials:
-  credentials_title: Private App Credentials
+  credentials_title: API Key
   access_token: not_a_real_access_token

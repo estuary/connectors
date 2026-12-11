@@ -39,7 +39,8 @@ def all_resources(
 ) -> list[common.Resource]:
     """DealHub has no last-modified field or changed-since filter, so every
     stream is a snapshot: re-read in full each interval. The CDK keys snapshot
-    documents on /_meta/row_id and deletes rows a newer snapshot no longer has."""
+    documents on /_meta/row_id and, when a snapshot is shorter than the last,
+    deletes the rows past the new count."""
     http.token_source = TokenSource(oauth_spec=None, credentials=config.credentials)
     base_url = config.advanced.base_url
 
@@ -76,7 +77,6 @@ def _snapshot_resource(
             state,
             task,
             fetch_snapshot=fetch,
-            tombstone=BaseDocument(_meta=BaseDocument.Meta(op="d")),
         )
 
     # The collection schema stays SnapshotResource's default: a typed model would

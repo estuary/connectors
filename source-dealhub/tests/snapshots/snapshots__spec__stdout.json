@@ -3,26 +3,6 @@
     "protocol": 3032023,
     "configSchema": {
       "$defs": {
-        "AccessToken": {
-          "properties": {
-            "credentials_title": {
-              "const": "Private App Credentials",
-              "default": "Private App Credentials",
-              "title": "Credentials Title",
-              "type": "string"
-            },
-            "access_token": {
-              "secret": true,
-              "title": "Access Token",
-              "type": "string"
-            }
-          },
-          "required": [
-            "access_token"
-          ],
-          "title": "AccessToken",
-          "type": "object"
-        },
         "Advanced": {
           "properties": {
             "base_url": {
@@ -34,19 +14,43 @@
           },
           "title": "Advanced",
           "type": "object"
+        },
+        "ApiKey": {
+          "properties": {
+            "credentials_title": {
+              "const": "API Key",
+              "default": "API Key",
+              "order": 0,
+              "title": "Credentials Title",
+              "type": "string"
+            },
+            "access_token": {
+              "description": "Your DealHub API token. A DealHub CPQ administrator can generate one under System Settings > API Settings.",
+              "order": 1,
+              "secret": true,
+              "title": "API Token",
+              "type": "string"
+            }
+          },
+          "required": [
+            "access_token"
+          ],
+          "title": "ApiKey",
+          "type": "object"
         }
       },
       "properties": {
         "credentials": {
+          "description": "Your DealHub API credentials.",
           "discriminator": {
             "mapping": {
-              "Private App Credentials": "#/$defs/AccessToken"
+              "API Key": "#/$defs/ApiKey"
             },
             "propertyName": "credentials_title"
           },
           "oneOf": [
             {
-              "$ref": "#/$defs/AccessToken"
+              "$ref": "#/$defs/ApiKey"
             }
           ],
           "title": "Authentication"
@@ -54,6 +58,7 @@
         "advanced": {
           "$ref": "#/$defs/Advanced",
           "advanced": true,
+          "description": "Advanced settings. Most users can leave these as they are.",
           "title": "Advanced Config"
         }
       },

@@ -1,20 +1,7 @@
-import:
-  - acmeCo/flow.yaml
-
 captures:
   acmeCo/source-dealhub:
     endpoint:
       local:
         command: [python, -m, source_dealhub]
         config: config.yaml
-    bindings:
-      - resource: {name: quotes, interval: PT1H}
-        target: acmeCo/quotes
-      - resource: {name: line_items, interval: PT1H}
-        target: acmeCo/line_items
-      - resource: {name: users, interval: PT1H}
-        target: acmeCo/users
-      - resource: {name: versions, interval: PT1H}
-        target: acmeCo/versions
-      - resource: {name: products, interval: PT1H}
-        target: acmeCo/products
+    bindings: []

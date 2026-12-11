@@ -1,5 +1,6 @@
 from datetime import timedelta
 from typing import Literal
+from urllib.parse import urlsplit
 
 from estuary_cdk.capture import common
 from estuary_cdk.capture.common import BaseDocument, ResourceState
@@ -8,6 +9,17 @@ from pydantic import BaseModel, Field, field_validator
 
 DEFAULT_BASE_URL = "https://api.dealhub.io"
 DEFAULT_INTERVAL = timedelta(hours=1)
+
+
+class ApiKey(AccessToken):
+    credentials_title: Literal["API Key"] = Field(  # type: ignore[assignment]
+        default="API Key", json_schema_extra={"type": "string", "order": 0}
+    )
+    access_token: str = Field(
+        title="API Token",
+        description="Your DealHub API token. A DealHub CPQ administrator can generate one under System Settings > API Settings.",
+        json_schema_extra={"secret": True, "order": 1},
+    )
 
 
 class EndpointConfig(BaseModel):
@@ -20,17 +32,22 @@ class EndpointConfig(BaseModel):
 
         @field_validator("base_url")
         @classmethod
-        def _strip_trailing_slash(cls, v: str) -> str:
+        def _https_without_trailing_slash(cls, v: str) -> str:
+            url = urlsplit(v)
+            if url.scheme != "https" or not url.hostname:
+                raise ValueError("Base URL must be an https:// URL with a host.")
             # Paths are appended with a leading slash.
             return v.rstrip("/")
 
-    credentials: AccessToken = Field(
+    credentials: ApiKey = Field(
         title="Authentication",
+        description="Your DealHub API credentials.",
         discriminator="credentials_title",
     )
     advanced: Advanced = Field(
         default_factory=Advanced,  # pyright: ignore[reportUnknownArgumentType]
         title="Advanced Config",
+        description="Advanced settings. Most users can leave these as they are.",
         json_schema_extra={"advanced": True},
     )
 
