@@ -22,7 +22,7 @@ EOF
 # to get one.
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
- && apt-get install -y openssh-client/trixie-backports systemd-standalone-sysusers ca-certificates curl tzdata tzdata-legacy \
+ && apt-get install -y --no-install-recommends openssh-client/trixie-backports systemd-standalone-sysusers ca-certificates curl tzdata tzdata-legacy \
  && rm -rf /var/lib/apt/lists/*
 
 # Create a non-privileged "nonroot" user.
