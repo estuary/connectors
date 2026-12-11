@@ -16,6 +16,7 @@ import (
 	"github.com/elastic/go-elasticsearch/v8/esutil"
 	m "github.com/estuary/connectors/go/materialize"
 	"github.com/estuary/connectors/go/retry"
+	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sync/errgroup"
@@ -64,10 +65,15 @@ type binding struct {
 	// publishedAtField is the translated field name of the selected
 	// projection of /_meta/uuid as a date-time, used to find documents
 	// published before a completed backfill. It's empty for delta-updates
-	// bindings, and for standard bindings without a qualifying field, in which
-	// case publishedAtFieldErr explains why.
-	publishedAtField    string
-	publishedAtFieldErr error
+	// bindings.
+	publishedAtField string
+	// metaOpField is the translated field name of the selected projection of
+	// /_meta/op as a string, which soft inferred deletes set to 'd'. It's
+	// empty with hard deletes.
+	metaOpField string
+	// inferredDeletesErr explains why a standard binding can't apply inferred
+	// deletes, when a field they need is empty.
+	inferredDeletesErr error
 }
 
 type transactor struct {
@@ -104,8 +110,8 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 				"boundary": boundary,
 			}).Info("inferred deletes are disabled by feature flags")
 			continue
-		} else if b.publishedAtField == "" {
-			t.be.Warn(b.index, fmt.Sprintf("Inferred deletes were not applied to index %q because %s.", b.index, b.publishedAtFieldErr))
+		} else if b.inferredDeletesErr != nil {
+			t.be.Warn(b.index, fmt.Sprintf("Inferred deletes were not applied to index %q because %s.", b.index, b.inferredDeletesErr))
 			continue
 		}
 		t.inferredDeletes[idx] = boundary
@@ -334,18 +340,17 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 	// transaction just refreshed.
 	for idx, boundary := range t.inferredDeletes {
 		b := t.bindings[idx]
-		applied, err := t.client.applyInferredDeletes(ctx, b.index, b.publishedAtField, boundary, inferredDeletesTagPrefix(t.materializationName, b.index), t.isServerless)
+		applied, err := t.client.applyInferredDeletes(ctx, b.index, b.publishedAtField, b.metaOpField, boundary, inferredDeletesTagPrefix(t.materializationName, b.index), t.isServerless)
 		if isForbidden(err) {
 			t.be.Warn(b.index, fmt.Sprintf("Inferred deletes were not applied to index %q because the credentials lack the privileges to do so: %s.", b.index, err))
 			continue
 		} else if err != nil {
 			return nil, fmt.Errorf("applying inferred deletes to index %q: %w", b.index, err)
 		}
-		log.WithFields(log.Fields{
+		boilerplate.LogInferredDeletes(map[string]any{
 			"index":    b.index,
 			"boundary": boundary,
-			"deleted":  applied,
-		}).Info("applied inferred deletes")
+		}, applied, t.cfg.HardDelete)
 		t.be.ReportRowStats(it.Round, b.path, m.ExactRowStats(0, 0, 0).WithTruncated(applied))
 	}
 	clear(t.inferredDeletes)

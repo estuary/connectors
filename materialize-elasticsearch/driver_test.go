@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -369,12 +371,17 @@ func (u testUser) withBundleCredentials(bundled []byte) ([]byte, error) {
 }
 
 // testInferredDeletes drives the inferred deletes fixture through flowYAML
-// once as each user. The fixture stores ids 1-3, then re-stores only id 1
-// during a backfill. With the optional privileges, the standard-updates index
-// loses the documents published before the backfill, except id 99, which has
-// no publication time. With only the required privileges, which don't allow
-// refreshing the index, nothing is deleted. The delta-updates index always
-// keeps everything.
+// once as each user, with and without hard deletes. The fixture stores ids 1-3
+// with _meta/op 'c', then re-stores only id 1 with 'u' during a backfill. Each
+// index also starts with id 99, which has no publication time and is always
+// kept as it is.
+//
+// With the optional privileges, inferred deletes apply to the documents of the
+// standard-updates indices published before the backfill. With hard deletes
+// they're deleted, and with soft deletes their _meta/op is set to 'd', which
+// needs the binding to include _meta/op. With only the required privileges,
+// which don't allow refreshing the index, nothing changes. The delta-updates
+// index always keeps everything.
 func testInferredDeletes(t *testing.T, flowYAML string, makeResourceFn func(string, bool) resource, users []*testUser) {
 	t.Helper()
 	if boilerplate.RuntimeV1() {
@@ -384,89 +391,100 @@ func testInferredDeletes(t *testing.T, flowYAML string, makeResourceFn func(stri
 		admin, err := cfg.toClient()
 		require.NoError(t, err)
 
+		// Each document is listed as its id and _meta/op, which is empty for
+		// a document without one.
+		var unchanged = map[string][]string{
+			"inferred_deletes_standard":   {"1:u", "2:c", "3:c", "99:"},
+			"inferred_deletes_no_meta_op": {"1:", "2:", "3:", "99:"},
+			"inferred_deletes_delta":      {"1:c", "1:u", "2:c", "3:c", "99:"},
+		}
+
 		for _, user := range users {
-			t.Run(user.name, func(t *testing.T) {
-				var ctx = t.Context()
-				var want = map[string][]int64{
-					"inferred_deletes_standard": {1, 2, 3, 99},
-					"inferred_deletes_delta":    {1, 1, 2, 3, 99},
-				}
-				if user.hasOptional {
-					want["inferred_deletes_standard"] = []int64{1, 99}
-				}
-				userBundled, err := user.withBundleCredentials(bundled)
-				require.NoError(t, err)
-				var task = boilerplate.PrepareTestTask(t, NewMaterializer, userBundled, taskName, user.withCredentials(cfg), makeResourceFn, boilerplate.RuntimeConfig{})
-
-				// Each index starts with a document lacking a publication
-				// time. The index is created first with the test config's
-				// replica count, since auto-creation would use the cluster
-				// default of one replica, which a single node can't
-				// allocate, and the connector's stores wait for every copy
-				// of a shard.
-				for _, name := range []string{"inferred_deletes_standard", "inferred_deletes_delta"} {
-					var index = task.Resource(t, name)
-					require.NoError(t, admin.createIndex(ctx, index, nil, cfg.Advanced.Replicas, map[string]property{}))
-
-					res, err := admin.es.Index(
-						index,
-						strings.NewReader(`{"id":99}`),
-						admin.es.Index.WithContext(ctx),
-						admin.es.Index.WithRefresh("true"),
-					)
+			for _, hardDelete := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s/hardDelete=%t", user.name, hardDelete), func(t *testing.T) {
+					var ctx = t.Context()
+					var want = maps.Clone(unchanged)
+					if user.hasOptional && hardDelete {
+						want["inferred_deletes_standard"] = []string{"1:u", "99:"}
+						want["inferred_deletes_no_meta_op"] = []string{"1:", "99:"}
+					} else if user.hasOptional {
+						want["inferred_deletes_standard"] = []string{"1:u", "2:d", "3:d", "99:"}
+					}
+					userBundled, err := user.withBundleCredentials(bundled)
 					require.NoError(t, err)
-					require.False(t, res.IsError(), res.String())
-					res.Body.Close()
-				}
+					var task = boilerplate.PrepareTestTask(t, NewMaterializer, userBundled, taskName, user.withCredentials(cfg), makeResourceFn,
+						boilerplate.RuntimeConfig{ConfigOverrides: map[string]any{"hardDelete": hardDelete}})
 
-				boilerplate.RunFlowctl(t, "raw", "preview-next",
-					"--name", task.Name,
-					"--source", task.SourcePath,
-					"--fixture", "testdata/inferred-deletes.fixture.json",
-					"--shards", "1",
-					"--timeout", "5m",
-				)
+					// The index is created first with the test config's
+					// replica count, since auto-creation would use the
+					// cluster default of one replica, which a single node
+					// can't allocate, and the connector's stores wait for
+					// every copy of a shard.
+					for name := range want {
+						var index = task.Resource(t, name)
+						require.NoError(t, admin.createIndex(ctx, index, nil, cfg.Advanced.Replicas, map[string]property{}))
 
-				for name, want := range want {
-					var index = task.Resource(t, name)
+						res, err := admin.es.Index(
+							index,
+							strings.NewReader(`{"id":99}`),
+							admin.es.Index.WithContext(ctx),
+							admin.es.Index.WithRefresh("true"),
+						)
+						require.NoError(t, err)
+						require.False(t, res.IsError(), res.String())
+						res.Body.Close()
+					}
 
-					// The connector's stores don't refresh the index.
-					refreshRes, err := admin.es.Indices.Refresh(
-						admin.es.Indices.Refresh.WithContext(ctx),
-						admin.es.Indices.Refresh.WithIndex(index),
+					boilerplate.RunFlowctl(t, "raw", "preview-next",
+						"--name", task.Name,
+						"--source", task.SourcePath,
+						"--fixture", "testdata/inferred-deletes.fixture.json",
+						"--shards", "1",
+						"--timeout", "5m",
 					)
-					require.NoError(t, err)
-					require.False(t, refreshRes.IsError(), refreshRes.String())
-					refreshRes.Body.Close()
 
-					res, err := admin.es.Search(
-						admin.es.Search.WithContext(ctx),
-						admin.es.Search.WithIndex(index),
-						admin.es.Search.WithSort("id:asc"),
-						admin.es.Search.WithSize(100),
-					)
-					require.NoError(t, err)
-					require.False(t, res.IsError(), res.String())
+					for name, want := range want {
+						var index = task.Resource(t, name)
 
-					var body struct {
-						Hits struct {
-							Hits []struct {
-								Source struct {
-									ID int64 `json:"id"`
-								} `json:"_source"`
+						// The connector's stores don't refresh the index.
+						refreshRes, err := admin.es.Indices.Refresh(
+							admin.es.Indices.Refresh.WithContext(ctx),
+							admin.es.Indices.Refresh.WithIndex(index),
+						)
+						require.NoError(t, err)
+						require.False(t, refreshRes.IsError(), refreshRes.String())
+						refreshRes.Body.Close()
+
+						res, err := admin.es.Search(
+							admin.es.Search.WithContext(ctx),
+							admin.es.Search.WithIndex(index),
+							admin.es.Search.WithSize(100),
+						)
+						require.NoError(t, err)
+						require.False(t, res.IsError(), res.String())
+
+						var body struct {
+							Hits struct {
+								Hits []struct {
+									Source struct {
+										ID int64  `json:"id"`
+										Op string `json:"_meta/op"`
+									} `json:"_source"`
+								} `json:"hits"`
 							} `json:"hits"`
-						} `json:"hits"`
-					}
-					require.NoError(t, json.NewDecoder(res.Body).Decode(&body))
-					res.Body.Close()
+						}
+						require.NoError(t, json.NewDecoder(res.Body).Decode(&body))
+						res.Body.Close()
 
-					var ids []int64
-					for _, h := range body.Hits.Hits {
-						ids = append(ids, h.Source.ID)
+						var docs []string
+						for _, h := range body.Hits.Hits {
+							docs = append(docs, fmt.Sprintf("%d:%s", h.Source.ID, h.Source.Op))
+						}
+						slices.Sort(docs)
+						require.Equal(t, want, docs, name)
 					}
-					require.Equal(t, want, ids, name)
-				}
-			})
+				})
+			}
 		}
 	})
 }
@@ -664,7 +682,7 @@ func testDeleteByQueryCancelled(t *testing.T, flowYAML string) {
 		// what the task was doing when it was cancelled. OpenSearch doesn't
 		// store it, so the task is not found. Any of these fails without a
 		// retry.
-		result, err := c.checkDeleteByQuery(ctx, taskID)
+		result, err := c.checkByQueryTask(ctx, taskID)
 		if err != nil {
 			require.Equal(t, retry.Fatal, classifyTaskPoll(err), err.Error())
 		} else {

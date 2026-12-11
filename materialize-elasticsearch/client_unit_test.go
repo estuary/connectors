@@ -2,14 +2,19 @@ package connector
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
 	"testing"
+	"time"
 
+	"github.com/elastic/go-elasticsearch/v8/esapi"
 	"github.com/stretchr/testify/require"
 )
 
 func TestTasksListResponseMatching(t *testing.T) {
-	// Shaped like a response of Elasticsearch 8.9.0 to
-	// GET _tasks?actions=indices:data/write/delete/byquery&detailed=true.
+	// Shaped like a response of Elasticsearch 8.9.0 to GET
+	// _tasks?actions=indices:data/write/delete/byquery,indices:data/write/update/byquery&detailed=true,
+	// with a task of another action that the filter would have left out.
 	const body = `{
 	"nodes": {
 		"nodeA": {
@@ -27,6 +32,19 @@ func TestTasksListResponseMatching(t *testing.T) {
 					"id": 164,
 					"action": "indices:data/write/delete/byquery",
 					"headers": {}
+				},
+				"nodeA:165": {
+					"node": "nodeA",
+					"id": 165,
+					"action": "indices:data/write/update/byquery",
+					"description": "update-by-query [idx]",
+					"headers": {"X-Opaque-Id": "estuary-truncate:acmeCo/a:idx:4444"}
+				},
+				"nodeA:166": {
+					"node": "nodeA",
+					"id": 166,
+					"action": "indices:data/write/reindex",
+					"headers": {"X-Opaque-Id": "estuary-truncate:acmeCo/a:idx:5555"}
 				}
 			}
 		},
@@ -58,9 +76,12 @@ func TestTasksListResponseMatching(t *testing.T) {
 		want     map[string]string
 	}{
 		{
-			name:     "matching task",
+			name:     "matching tasks",
 			prefixes: []string{"estuary-truncate:acmeCo/a:idx:"},
-			want:     map[string]string{"nodeA:162": "estuary-truncate:acmeCo/a:idx:1111"},
+			want: map[string]string{
+				"nodeA:162": "estuary-truncate:acmeCo/a:idx:1111",
+				"nodeA:165": "estuary-truncate:acmeCo/a:idx:4444",
+			},
 		},
 		{
 			name:     "task on another node",
@@ -72,6 +93,7 @@ func TestTasksListResponseMatching(t *testing.T) {
 			prefixes: []string{"estuary-truncate:acmeCo/a:idx:", "estuary-truncate:acmeCo/a:other:"},
 			want: map[string]string{
 				"nodeA:162": "estuary-truncate:acmeCo/a:idx:1111",
+				"nodeA:165": "estuary-truncate:acmeCo/a:idx:4444",
 				"nodeB:170": "estuary-truncate:acmeCo/a:other:2222",
 			},
 		},
@@ -87,7 +109,7 @@ func TestTasksListResponseMatching(t *testing.T) {
 	}
 }
 
-func TestDeleteByQueryResultErr(t *testing.T) {
+func TestByQueryResultErr(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		body string
@@ -192,9 +214,27 @@ func TestDeleteByQueryResultErr(t *testing.T) {
 			}`,
 			want: "was cancelled (by user request) after applying to 2 documents",
 		},
+		{
+			// An update by query reports the documents it updated, and
+			// deleted none.
+			name: "update by query cancelled",
+			body: `{
+				"took": 2023,
+				"timed_out": false,
+				"total": 10,
+				"updated": 3,
+				"deleted": 0,
+				"batches": 3,
+				"version_conflicts": 0,
+				"noops": 0,
+				"canceled": "by user request",
+				"failures": []
+			}`,
+			want: "was cancelled (by user request) after applying to 3 documents",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			var res deleteByQueryResult
+			var res byQueryResult
 			require.NoError(t, json.Unmarshal([]byte(tt.body), &res))
 			if err := res.err(); tt.want == "" {
 				require.NoError(t, err)
@@ -287,4 +327,58 @@ func TestCancelTaskResponseErr(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInferredDeletesRequest(t *testing.T) {
+	var before = time.Date(2026, 12, 8, 1, 2, 3, 456789000, time.FixedZone("", -8*3600))
+	var header = http.Header{"X-Opaque-Id": {"tag"}}
+
+	req, err := newInferredDeletesRequest("idx", "flow_published_at", "", before, "tag")
+	require.NoError(t, err)
+	hard, ok := req.Request().(esapi.DeleteByQueryRequest)
+	require.True(t, ok)
+	require.Equal(t, []string{"idx"}, hard.Index)
+	require.True(t, *hard.Refresh)
+	require.False(t, *hard.WaitForCompletion)
+	require.Equal(t, header, hard.Header)
+	body, err := io.ReadAll(hard.Body)
+	require.NoError(t, err)
+	const hardBody = `{
+		"query": {"range": {"flow_published_at": {
+			"lt": "2026-12-08T09:02:03.456789Z",
+			"format": "strict_date_optional_time_nanos"
+		}}}
+	}`
+	require.JSONEq(t, hardBody, string(body))
+
+	// Another request, as for a retry, has the full body even though the
+	// first one's body was read.
+	body, err = io.ReadAll(req.Request().(esapi.DeleteByQueryRequest).Body)
+	require.NoError(t, err)
+	require.JSONEq(t, hardBody, string(body))
+
+	req, err = newInferredDeletesRequest("idx", "flow_published_at", "_meta/op", before, "tag")
+	require.NoError(t, err)
+	soft, ok := req.Request().(esapi.UpdateByQueryRequest)
+	require.True(t, ok)
+	require.Equal(t, []string{"idx"}, soft.Index)
+	require.True(t, *soft.Refresh)
+	require.False(t, *soft.WaitForCompletion)
+	require.Equal(t, header, soft.Header)
+	body, err = io.ReadAll(soft.Body)
+	require.NoError(t, err)
+	require.JSONEq(t, `{
+		"query": {"bool": {
+			"filter": [{"range": {"flow_published_at": {
+				"lt": "2026-12-08T09:02:03.456789Z",
+				"format": "strict_date_optional_time_nanos"
+			}}}],
+			"must_not": [{"match": {"_meta/op": "d"}}]
+		}},
+		"script": {
+			"lang": "painless",
+			"source": "ctx._source[params.field] = params.op",
+			"params": {"field": "_meta/op", "op": "d"}
+		}
+	}`, string(body))
 }
