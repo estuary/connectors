@@ -17,3 +17,13 @@ updates:
       github-actions:
         patterns: ["*"]
         update-types: [minor, patch]
+
+  # source-google-drive ships on a distroless image pinned by digest, which
+  # nightly rebuilds don't refresh the way they do BASE_IMAGE. Its golang
+  # builder stays on the repo-wide Go version.
+  - package-ecosystem: docker
+    directory: "/source-google-drive"
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: golang
