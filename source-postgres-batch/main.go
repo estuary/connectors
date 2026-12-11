@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
@@ -194,10 +195,87 @@ func connectPostgres(ctx context.Context, cfg *Config) (*sql.DB, error) {
 func selectQueryTemplate(res *Resource) (string, error) {
 	if res.Template != "" {
 		return res.Template, nil
-	} else if len(res.Cursor) == 1 && res.Cursor[0] == "txid" {
+	} else if isXMINCursor(res.Cursor) {
 		return tableQueryTemplateXMIN, nil
 	}
 	return tableQueryTemplateCursor, nil
+}
+
+// isXMINCursor reports whether the cursor is the xmin system column, which
+// tableQueryTemplateXMIN selects as txid.
+func isXMINCursor(cursor []string) bool {
+	return len(cursor) == 1 && cursor[0] == "txid"
+}
+
+// cursorNullsFirst reports which cursor columns tableQueryTemplateCursor has to
+// sort with NULLS FIRST. Rows with a NULL cursor value must be captured before
+// the first checkpoint, because a query which resumes from one never returns
+// them, and PostgreSQL sorts NULL last by default.
+//
+// NULLS FIRST keeps PostgreSQL from reading an index on the cursor column in
+// order, so it's left off where no NULL can be returned: the leading cursor
+// column of a query after the first, and a column which is NOT NULL.
+func cursorNullsFirst(ctx context.Context, db *sql.DB, res *Resource, state *streamState) ([]bool, error) {
+	var isFirstQuery = len(state.CursorValues) == 0
+	var nullsFirst = make([]bool, len(state.CursorNames))
+	for i := range nullsFirst {
+		nullsFirst[i] = isFirstQuery || i > 0
+	}
+	if res.Template != "" || isXMINCursor(res.Cursor) || !slices.Contains(nullsFirst, true) {
+		return nullsFirst, nil // Nothing depends on which columns are NOT NULL
+	}
+
+	var notNull, err = notNullColumns(ctx, db, res.SchemaName, res.TableName)
+	if err != nil {
+		return nil, err
+	}
+	for i, cursorName := range state.CursorNames {
+		if slices.Contains(notNull, cursorName) {
+			nullsFirst[i] = false
+		}
+	}
+	return nullsFirst, nil
+}
+
+// notNullColumnsQuery lists the columns of a table in which no row has a NULL.
+// A NOT NULL constraint doesn't promise that in two cases, which are left out:
+//   - The constraint is NOT VALID (PostgreSQL 18 and later), so rows older than
+//     the constraint were never checked.
+//   - The table has inheritance children. Before PostgreSQL 18 a child could
+//     drop the constraint it inherited. Partitions never could.
+const notNullColumnsQuery = `
+SELECT a.attname
+FROM pg_catalog.pg_attribute a
+JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = $1 AND c.relname = $2
+  AND a.attnum > 0 AND NOT a.attisdropped AND a.attnotnull
+  AND (c.relkind = 'p' OR NOT c.relhassubclass)
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint k
+    WHERE k.conrelid = a.attrelid AND k.contype = 'n'
+      AND k.conkey = ARRAY[a.attnum] AND NOT k.convalidated
+  );`
+
+// notNullColumns returns the columns of a table which notNullColumnsQuery lists.
+// Every other column might have a NULL, and so might every column of a view or
+// of a table which isn't found.
+func notNullColumns(ctx context.Context, db *sql.DB, schema, table string) ([]string, error) {
+	var rows, err = db.QueryContext(ctx, notNullColumnsQuery, schema, table)
+	if err != nil {
+		return nil, fmt.Errorf("error executing query %q: %w", notNullColumnsQuery, err)
+	}
+	defer rows.Close()
+
+	var columns []string
+	for rows.Next() {
+		var columnName string
+		if err := rows.Scan(&columnName); err != nil {
+			return nil, fmt.Errorf("error scanning result row: %w", err)
+		}
+		columns = append(columns, columnName)
+	}
+	return columns, rows.Err()
 }
 
 // A discussion on the use of XIDs as query cursors:
@@ -244,7 +322,7 @@ const tableQueryTemplateCursor = `{{if .CursorFields -}}
 	  {{$k}} > ${{add $i 1}}
 	{{- end -}}
 	) 
-  {{- end}} ORDER BY {{range $i, $k := $.CursorFields}}{{if gt $i 0}}, {{end}}{{$k}}{{end -}};
+  {{- end}} ORDER BY {{range $i, $k := $.CursorFields}}{{if gt $i 0}}, {{end}}{{$k}}{{if index $.CursorNullsFirst $i}} NULLS FIRST{{end}}{{end -}};
 {{- else -}}
   SELECT * FROM {{quoteTableName .SchemaName .TableName}};
 {{- end}}

@@ -19,6 +19,7 @@ import (
 
 	"github.com/bradleyjkemp/cupaloy"
 	networkTunnel "github.com/estuary/connectors/go/network-tunnel"
+	boilerplate "github.com/estuary/connectors/source-boilerplate"
 	st "github.com/estuary/connectors/source-boilerplate/testing"
 	pc "github.com/estuary/flow/go/protocols/capture"
 	pf "github.com/estuary/flow/go/protocols/flow"
@@ -1317,6 +1318,190 @@ func TestCaptureWithTwoColumnCursor(t *testing.T) {
 	})
 }
 
+// TestCaptureWithNullCursor exercises the handling of NULL values in cursor columns.
+func TestCaptureWithNullCursor(t *testing.T) {
+	var ctx, cs, control = context.Background(), testCaptureSpec(t), testControlClient(t)
+	var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+	createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY, data TEXT, sort_col INTEGER)")
+
+	cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+	setResourceCursor(t, cs.Bindings[0], "sort_col")
+	t.Run("Discovery", func(t *testing.T) { cupaloy.SnapshotT(t, summarizeBindings(t, cs.Bindings)) })
+
+	t.Run("Capture", func(t *testing.T) {
+		setShutdownAfterQuery(t, true)
+		// First batch with mix of NULL and non-NULL cursor values
+		for _, row := range [][]any{
+			{0, "Value with NULL cursor", nil},
+			{1, "Value with cursor 10", 10},
+			{2, "Another NULL cursor", nil},
+			{3, "Value with cursor 20", 20},
+			{4, "Third NULL cursor", nil},
+		} {
+			executeControlQuery(t, control, fmt.Sprintf("INSERT INTO %s (id, data, sort_col) VALUES ($1, $2, $3)", tableName), row...)
+		}
+		cs.Capture(ctx, t, nil)
+
+		// Second batch testing NULL handling after initial cursor
+		for _, row := range [][]any{
+			{5, "Late NULL cursor", nil},    // Will not be captured
+			{6, "Value with cursor 15", 15}, // Will not be captured (cursor 20 is already seen)
+			{7, "Value with cursor 25", 25},
+			{8, "Another late NULL", nil}, // Will not be captured
+			{9, "Final value cursor 30", 30},
+		} {
+			executeControlQuery(t, control, fmt.Sprintf("INSERT INTO %s (id, data, sort_col) VALUES ($1, $2, $3)", tableName), row...)
+		}
+		cs.Capture(ctx, t, nil)
+		cupaloy.SnapshotT(t, cs.Summary())
+	})
+}
+
+// streamCheckpoint is the state of a binding as of one checkpoint, with the number
+// of documents the capture had sent by then.
+type streamCheckpoint struct {
+	state     streamState
+	documents int
+}
+
+// captureStreamCheckpoints runs a capture and returns its first binding's state as
+// of each checkpoint which has cursor values, and the total number of documents.
+func captureStreamCheckpoints(ctx context.Context, t *testing.T, cs *st.CaptureSpec) ([]streamCheckpoint, int) {
+	t.Helper()
+	var checkpoints []streamCheckpoint
+	var documents int
+	cs.Capture(ctx, t, func(data json.RawMessage) {
+		var output struct {
+			Meta    json.RawMessage                       `json:"_meta"`
+			Streams map[boilerplate.StateKey]*streamState `json:"bindingStateV1"`
+		}
+		require.NoError(t, json.Unmarshal(data, &output))
+		if output.Meta != nil {
+			documents++
+			return
+		}
+		var stream = output.Streams[boilerplate.StateKey(cs.Bindings[0].StateKey)]
+		if stream != nil && len(stream.CursorValues) > 0 {
+			checkpoints = append(checkpoints, streamCheckpoint{state: *stream, documents: documents})
+		}
+	})
+	require.Empty(t, cs.Errors)
+	return checkpoints, documents
+}
+
+// TestNullCursorNotCheckpointedMidQuery verifies that a partial-progress checkpoint
+// never persists a NULL cursor value, and that a capture resumed from one captures
+// every row the checkpoint doesn't cover.
+func TestNullCursorNotCheckpointedMidQuery(t *testing.T) {
+	var ctx, cs, control = context.Background(), testCaptureSpec(t), testControlClient(t)
+	var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+	createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY, major INTEGER, minor INTEGER)")
+	cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+	setResourceCursor(t, cs.Bindings[0], "major", "minor")
+	setShutdownAfterQuery(t, true)
+
+	// The default template sorts NULL first, so the rows with a NULL major are read
+	// before the others. Each of them has a distinct minor, so every one is a boundary
+	// between cursor values and a partial-progress checkpoint comes due among them.
+	// Without the check, that checkpoint would save a NULL major.
+	const nullRows, nonNullRows = documentsPerCheckpoint + 500, documentsPerCheckpoint + 500
+	executeControlQuery(t, control, fmt.Sprintf("INSERT INTO %s SELECT i, NULL, i FROM generate_series(0, $1::int - 1) i", tableName), nullRows)
+	executeControlQuery(t, control, fmt.Sprintf("INSERT INTO %s SELECT $1::int + i, i, 0 FROM generate_series(0, $2::int - 1) i", tableName), nullRows, nonNullRows)
+
+	var checkpoints, totalDocuments = captureStreamCheckpoints(ctx, t, cs)
+	require.Equal(t, nullRows+nonNullRows, totalDocuments)
+
+	var partialCheckpoints []streamCheckpoint
+	for _, checkpoint := range checkpoints {
+		if checkpoint.documents == totalDocuments {
+			continue // The end of the query, which no query resumes from
+		}
+		require.NotContains(t, checkpoint.state.CursorValues, nil, "persisted a NULL cursor value partway through the query")
+		partialCheckpoints = append(partialCheckpoints, checkpoint)
+	}
+	require.NotEmpty(t, partialCheckpoints, "expected a partial-progress checkpoint as well as the final one")
+
+	var resumeFrom = partialCheckpoints[0]
+	var checkpointJSON, err = marshalStreamState(boilerplate.StateKey(cs.Bindings[0].StateKey), &resumeFrom.state)
+	require.NoError(t, err)
+	cs.Checkpoint = checkpointJSON
+	var _, resumedDocuments = captureStreamCheckpoints(ctx, t, cs)
+	require.Equal(t, totalDocuments-resumeFrom.documents, resumedDocuments, "rows captured after resuming from cursor %v", resumeFrom.state.CursorValues)
+}
+
+// TestCursorNullsFirst verifies which cursor columns of the default template sort
+// NULLS FIRST, which depends on the columns notNullColumnsQuery lists.
+func TestCursorNullsFirst(t *testing.T) {
+	var ctx, cs, control = context.Background(), testCaptureSpec(t), testControlClient(t)
+	var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+	createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY, required INTEGER NOT NULL, optional INTEGER)")
+	var res Resource
+	require.NoError(t, json.Unmarshal(discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))[0].ResourceConfigJson, &res))
+
+	for _, tt := range []struct {
+		name         string
+		cursor       []string
+		cursorValues []any
+		want         []bool
+	}{
+		{"first query on a primary key", []string{"id"}, nil, []bool{false}},
+		{"first query on a NOT NULL column", []string{"required"}, nil, []bool{false}},
+		{"first query on a nullable column", []string{"optional"}, nil, []bool{true}},
+		{"first query on a NOT NULL then a nullable column", []string{"required", "optional"}, nil, []bool{false, true}},
+		{"later query on a nullable column", []string{"optional"}, []any{1}, []bool{false}},
+		{"later query on a nullable then a NOT NULL column", []string{"optional", "required"}, []any{1, 2}, []bool{false, false}},
+		{"later query on a NOT NULL then a nullable column", []string{"required", "optional"}, []any{1, 2}, []bool{false, true}},
+		{"full refresh", nil, nil, []bool{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			res.Cursor = tt.cursor
+			var state = &streamState{CursorNames: tt.cursor, CursorValues: tt.cursorValues}
+			var got, err = cursorNullsFirst(ctx, control, &res, state)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+
+	// Nothing is known about the columns of a table which isn't found, so each of
+	// them might be NULL.
+	t.Run("first query on a table which isn't found", func(t *testing.T) {
+		var missing = res
+		missing.TableName, missing.Cursor = "no_such_table", []string{"id"}
+		var got, err = cursorNullsFirst(ctx, control, &missing, &streamState{CursorNames: missing.Cursor})
+		require.NoError(t, err)
+		require.Equal(t, []bool{true}, got)
+	})
+
+	// A child table could drop a NOT NULL constraint it inherited before
+	// PostgreSQL 18, so a parent's rows might have a NULL.
+	t.Run("first query on a table with an inheritance child", func(t *testing.T) {
+		var childName = tableName + "_child"
+		executeControlQuery(t, control, fmt.Sprintf("CREATE TABLE %s () INHERITS (%s)", childName, tableName))
+		t.Cleanup(func() { executeControlQuery(t, control, fmt.Sprintf("DROP TABLE IF EXISTS %s", childName)) })
+		res.Cursor = []string{"required"}
+		var got, err = cursorNullsFirst(ctx, control, &res, &streamState{CursorNames: res.Cursor})
+		require.NoError(t, err)
+		require.Equal(t, []bool{true}, got)
+	})
+
+	// A NOT VALID constraint was never checked against the rows older than it.
+	t.Run("first query on a column with a NOT VALID constraint", func(t *testing.T) {
+		var versionNum int
+		require.NoError(t, control.QueryRowContext(ctx, "SELECT current_setting('server_version_num')::int").Scan(&versionNum))
+		if versionNum < 180000 {
+			t.Skipf("NOT NULL constraints can't be NOT VALID before PostgreSQL 18 (server is %d)", versionNum)
+		}
+		var unvalidatedName, _ = testTableName(t, uniqueTableID(t, "unvalidated"))
+		createTestTable(t, control, unvalidatedName, "(id INTEGER PRIMARY KEY, unvalidated INTEGER)")
+		executeControlQuery(t, control, fmt.Sprintf("INSERT INTO %s VALUES (1, NULL)", unvalidatedName))
+		executeControlQuery(t, control, fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT unvalidated_not_null NOT NULL unvalidated NOT VALID", unvalidatedName))
+		var unvalidated = Resource{Name: "unvalidated", SchemaName: "test", TableName: strings.TrimPrefix(unvalidatedName, "test."), Cursor: []string{"unvalidated"}}
+		var got, err = cursorNullsFirst(ctx, control, &unvalidated, &streamState{CursorNames: unvalidated.Cursor})
+		require.NoError(t, err)
+		require.Equal(t, []bool{true}, got)
+	})
+}
+
 // TestQueryTemplates exercises the selection and execution of query templates
 // for various combinations of resource spec and stream state.
 func TestQueryTemplates(t *testing.T) {
@@ -1324,13 +1509,17 @@ func TestQueryTemplates(t *testing.T) {
 		name         string
 		cursor       []string
 		cursorValues []any
+		nullsFirst   []bool // As cursorNullsFirst returns for the cursor columns
 	}{
 		{name: "XMinFirstQuery", cursor: []string{"txid"}},
 		{name: "XMinSubsequentQuery", cursor: []string{"txid"}, cursorValues: []any{12345}},
-		{name: "SingleCursorFirstQuery", cursor: []string{"updated_at"}},
-		{name: "SingleCursorSubsequentQuery", cursor: []string{"updated_at"}, cursorValues: []any{"2024-02-20 12:00:00"}},
-		{name: "MultiCursorFirstQuery", cursor: []string{"major", "minor"}},
-		{name: "MultiCursorSubsequentQuery", cursor: []string{"major", "minor"}, cursorValues: []any{1, 2}},
+		{name: "SingleCursorFirstQuery", cursor: []string{"updated_at"}, nullsFirst: []bool{false}},
+		{name: "SingleCursorFirstQueryNullsFirst", cursor: []string{"updated_at"}, nullsFirst: []bool{true}},
+		{name: "SingleCursorSubsequentQuery", cursor: []string{"updated_at"}, cursorValues: []any{"2024-02-20 12:00:00"}, nullsFirst: []bool{false}},
+		{name: "MultiCursorFirstQuery", cursor: []string{"major", "minor"}, nullsFirst: []bool{false, false}},
+		{name: "MultiCursorFirstQueryNullsFirst", cursor: []string{"major", "minor"}, nullsFirst: []bool{true, true}},
+		{name: "MultiCursorSubsequentQuery", cursor: []string{"major", "minor"}, cursorValues: []any{1, 2}, nullsFirst: []bool{false, false}},
+		{name: "MultiCursorSubsequentQueryNullsFirst", cursor: []string{"major", "minor"}, cursorValues: []any{1, 2}, nullsFirst: []bool{false, true}},
 	}
 
 	for _, tc := range testCases {
@@ -1345,7 +1534,7 @@ func TestQueryTemplates(t *testing.T) {
 				CursorNames:  tc.cursor,
 				CursorValues: tc.cursorValues,
 			}
-			var query, err = postgresDriver.buildQuery(resource, state)
+			var query, err = postgresDriver.buildQuery(resource, state, tc.nullsFirst)
 			require.NoError(t, err)
 			cupaloy.SnapshotT(t, query)
 		})

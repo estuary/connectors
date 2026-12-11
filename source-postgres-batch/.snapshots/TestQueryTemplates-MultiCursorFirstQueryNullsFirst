@@ -1,0 +1,2 @@
+SELECT * FROM "test"."foobar" ORDER BY "major" NULLS FIRST, "minor" NULLS FIRST;
+

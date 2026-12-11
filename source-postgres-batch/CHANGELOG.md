@@ -1,5 +1,12 @@
 # source-postgres-batch
 
+## 2026-12-17
+
+### Fixed
+- A cursor-incremental binding no longer stops capturing new rows when only some of the rows it captures have a NULL cursor value.
+- A cursor-incremental binding no longer skips rows with a NULL cursor value when it restarts partway through a query.
+- A cursor-incremental binding no longer stops capturing the rest of the table when it restarts partway through a query right after a row with a NULL cursor value.
+
 ## 2026-12-15
 
 ### Added
