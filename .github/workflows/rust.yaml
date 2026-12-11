@@ -256,7 +256,7 @@ jobs:
       # destination schemas and fixture rows, never endpoint configuration.
       - name: Upload ${{ matrix.connector.name }} snapshot mismatches
         if: failure() && startsWith(matrix.connector.name, 'materialize-')
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: snapshot-mismatch-${{ matrix.connector.name }}
           path: ${{ matrix.connector.name }}/.snapshots/*.actual
