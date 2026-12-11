@@ -84,7 +84,7 @@ jobs:
         # only call Claude for connectors that actually moved. The key is unique
         # per run (so each run saves a fresh entry); restore-keys falls back to
         # the most recent prior save.
-        uses: actions/cache/restore@v4.3.0
+        uses: actions/cache/restore@v6.1.0
         with:
           path: verdict-cache
           key: delayed-verdict-${{ github.run_id }}
@@ -113,7 +113,7 @@ jobs:
         # verdicts (dropping connectors no longer in the plan), and on a crash
         # the restored copy is preserved under the new key so it isn't lost.
         if: always()
-        uses: actions/cache/save@v4.3.0
+        uses: actions/cache/save@v6.1.0
         with:
           path: verdict-cache
           key: delayed-verdict-${{ github.run_id }}
