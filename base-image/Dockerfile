@@ -1,18 +1,26 @@
+# syntax=docker/dockerfile:1
 FROM --platform=linux/amd64 debian:trixie-slim AS debian
+
+# openssh-client comes from trixie-backports because OpenSSH 10.4 fixed
+# CVE-2026-60002 in the ssh client, and Debian isn't putting out a security
+# update with that fix for trixie.
+RUN cat > /etc/apt/sources.list.d/trixie-backports.sources <<'EOF'
+Types: deb
+URIs: http://deb.debian.org/debian
+Suites: trixie-backports
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
+EOF
 
 # Upgrade the packages that ship in debian:trixie-slim as well, so security
 # fixes published after that image was cut are picked up on every rebuild.
 # `apt-get install` alone leaves already-installed packages at the image's
 # version.
 #
-# openssh-client comes from trixie-backports because OpenSSH 10.4 fixed
-# CVE-2026-60002 in the ssh client, and Debian isn't putting out a security
-# update with that fix for trixie. The backport needs a tool that creates
-# system users, and naming systemd-standalone-sysusers keeps apt from
-# installing all of systemd to get one.
-RUN printf 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie-backports\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\n' \
-      > /etc/apt/sources.list.d/trixie-backports.sources \
- && apt-get update \
+# The backported openssh-client needs a tool that creates system users, and
+# naming systemd-standalone-sysusers keeps apt from installing all of systemd
+# to get one.
+RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
  && apt-get install -y openssh-client/trixie-backports systemd-standalone-sysusers ca-certificates curl tzdata tzdata-legacy \
  && rm -rf /var/lib/apt/lists/*
