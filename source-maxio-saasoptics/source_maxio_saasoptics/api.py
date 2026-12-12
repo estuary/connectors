@@ -10,6 +10,7 @@ from estuary_cdk.http import HTTPSession
 from estuary_cdk.incremental_json_processor import IncrementalJsonProcessor
 from pydantic import BaseModel
 
+from . import debug_run
 from .models import (
     Account,
     ChangeTrackedRecord,
@@ -122,16 +123,35 @@ async def fetch_changes[T: ChangeTrackedRecord | Deletion](
     """
     assert isinstance(cursor, datetime)
 
-    horizon = _now() - VISIBILITY_LAG
+    now = _now()
+    horizon = now - VISIBILITY_LAG
     # The cursor trails the present by VISIBILITY_LAG, and the CDK counts that
     # against `interval`: it calls again early, or as soon as a poll ends.
     # Wait for an interval's worth of changes instead.
     if horizon - cursor < interval:
+        debug_run.emit(
+            log,
+            "poll skipped",
+            list=debug_run.list_name(url),
+            horizon_minus_cursor_s=debug_run.seconds(horizon - cursor),
+            interval_s=debug_run.seconds(interval),
+        )
         return
+
+    async def count(params: dict[str, str | int]) -> int:
+        _, metadata = await _request_page(log, http, url, params, model)
+        return metadata.count
+
+    await debug_run.audit_poll(log, url, model, count, horizon, now)
+    poll_started = time.monotonic()
+    requests_before = debug_run.requests_sent(url)
+    emitted = windows = checkpoints = skipped_checkpoints = 0
 
     lower, upper = server_window(cursor, horizon)
     last_checkpoint = cursor
     async for read in _read_window(log, http, url, model, lower, upper):
+        windows += 1
+        emitted += len(read.records)
         for document in read.records:
             yield document
 
@@ -143,7 +163,29 @@ async def fetch_changes[T: ChangeTrackedRecord | Deletion](
         if checkpoint is not None and checkpoint > last_checkpoint:
             yield checkpoint
             last_checkpoint = checkpoint
+            checkpoints += 1
+        else:
+            skipped_checkpoints += 1
 
+    debug_run.remember_window(url, lower, upper, emitted)
+    debug_run.emit(
+        log,
+        "poll read",
+        list=debug_run.list_name(url),
+        # The window in real time, and on the server's clock: they differ
+        # only across a clock change.
+        window_s=debug_run.seconds(horizon - cursor),
+        server_window_s=debug_run.seconds(upper - lower),
+        records=emitted,
+        windows=windows,
+        requests=debug_run.requests_sent(url) - requests_before,
+        checkpoints=checkpoints,
+        checkpoints_not_taken=skipped_checkpoints,
+        took_s=round(time.monotonic() - poll_started, 2),
+        # How far behind the present this poll's last record can be when the
+        # poll ends, against the 5 to 10 minutes expected.
+        cursor_behind_present_s=debug_run.seconds(_now() - horizon),
+    )
     yield horizon
 
 
@@ -188,21 +230,76 @@ async def backfill_records(
         assert isinstance(page, str)
         lower = parse_server_time(page)
 
+    name = debug_run.list_name(url)
+    whole_lower, _ = server_window(start_date, cutoff - TICK)
+
     if lower < upper:
         started = time.monotonic()
+        requests_before = debug_run.requests_sent(url)
+        emitted = windows = 0
+        first_window_requests: int | None = None
+        reason = "reached the cutoff"
+        reached = lower
+        debug_run.emit(
+            log,
+            "backfill call started",
+            list=name,
+            resumed=page is not None,
+            range_days=round((upper - lower).total_seconds() / 86400, 2),
+        )
         async for read in _read_window(log, http, url, model, lower, upper):
+            windows += 1
+            emitted += len(read.records)
+            reached = read.end
+            if first_window_requests is None:
+                # What restarting the halving costs each call.
+                first_window_requests = debug_run.requests_sent(url) - requests_before
             for record in read.records:
                 yield record
             yield format_server_time(read.end)
             if time.monotonic() - started >= BACKFILL_CALL_LIMIT.total_seconds():
-                return
+                reason = "call limit"
+                break
+        took = time.monotonic() - started
+        debug_run.emit(
+            log,
+            "backfill call ended",
+            list=name,
+            reason=reason,
+            records=emitted,
+            windows=windows,
+            requests=debug_run.requests_sent(url) - requests_before,
+            requests_before_first_window=first_window_requests,
+            took_s=round(took, 1),
+            records_per_s=round(emitted / took, 1) if took else None,
+            # Share of the whole range's time span behind the checkpoint. Not
+            # the share of records: they bunch up in recent years.
+            time_span_done_pct=round(
+                100 * (reached - whole_lower) / (upper - whole_lower), 2
+            ) if upper > whole_lower else 100,
+            days_left=round((upper - reached).total_seconds() / 86400, 2),
+            max_rss_mb=debug_run.max_rss_mb(),
+        )
         return
 
+    end_started = time.monotonic()
+    requests_before = debug_run.requests_sent(url)
+    emitted = 0
+    debug_run.emit(log, "backfill end step started", list=name)
     if model is Invoice:
         async for invoice in _invoices_without_change_timestamp(log, http, url):
+            emitted += 1
             yield invoice
     else:
         await _warn_of_records_without_change_timestamp(log, http, url, model)
+    debug_run.emit(
+        log,
+        "backfill finished",
+        list=name,
+        end_step_records=emitted,
+        end_step_requests=debug_run.requests_sent(url) - requests_before,
+        end_step_took_s=round(time.monotonic() - end_started, 1),
+    )
 
 
 async def snapshot_accounts(
@@ -211,7 +308,15 @@ async def snapshot_accounts(
     log: Logger,
 ) -> AsyncGenerator[Account, None]:
     """Every account, once each, in `id` order."""
+    started = time.monotonic()
     accounts = await _read_whole_list(log, http, url, {"page_size": PAGE_SIZE}, Account)
+    debug_run.emit(
+        log,
+        "snapshot read",
+        list=debug_run.list_name(url),
+        records=debug_run.bucket(len(accounts)),
+        took_s=round(time.monotonic() - started, 1),
+    )
     for account in sorted(accounts, key=lambda a: a.id):
         yield account
 
@@ -228,8 +333,10 @@ async def _read_window[T: ChangeTrackedRecord | Deletion](
     `(lower, upper]`, as consecutive reads in ascending order. Each read is a
     single request, so no record can shift between pages while it's read."""
     pending = [(lower, upper)]
+    requests_since_read = 0
     while pending:
         start, end = pending.pop()
+        requests_since_read += 1
         params: dict[str, str | int] = {
             f"{model.CHANGED_AT}__gte": format_server_time(start + TICK),
             f"{model.CHANGED_AT}__lte": format_server_time(end),
@@ -238,6 +345,17 @@ async def _read_window[T: ChangeTrackedRecord | Deletion](
         records, metadata = await _request_page(log, http, url, params, model)
 
         if metadata.next is None:
+            debug_run.emit(
+                log,
+                "window read",
+                list=debug_run.list_name(url),
+                width_s=debug_run.seconds(end - start),
+                records=len(records),
+                # 1 means the range fit a page at the first try.
+                requests_for_this_window=requests_since_read,
+                ranges_still_pending=len(pending),
+            )
+            requests_since_read = 0
             yield WindowRead(records=records, end=end)
         elif end - start > TICK:
             middle = start + (end - start) // 2
@@ -250,6 +368,13 @@ async def _read_window[T: ChangeTrackedRecord | Deletion](
                 {"url": url, "changed_at": format_server_time(end), "records": metadata.count},
             )
             records = await _read_whole_list(log, http, url, params, model)
+            debug_run.emit(
+                log,
+                "one-microsecond range paged",
+                list=debug_run.list_name(url),
+                records=debug_run.bucket(len(records)),
+            )
+            requests_since_read = 0
             yield WindowRead(records=records, end=end)
 
 
@@ -277,6 +402,18 @@ async def _read_whole_list[T: MaxioRecord | Deletion](
                 break
             page += 1
 
+        debug_run.emit(
+            log,
+            "whole-list read attempt",
+            list=debug_run.list_name(url),
+            attempt=attempt,
+            pages=page,
+            distinct_records=debug_run.bucket(len(records)),
+            distinct_counts_seen=len(counts),
+            # Positive: paging by number hid records, which another pass may
+            # show. Zero with one count: a complete read.
+            count_minus_records=max(counts) - len(records),
+        )
         if len(counts) == 1 and len(records) in counts:
             return list(records.values())
 
@@ -309,6 +446,12 @@ async def _invoices_without_change_timestamp(
         # Counted before each read, and the sorted read is skipped when there
         # are none: it takes many times longer than any other request.
         expected = await _count_invoices_without_change_timestamp(log, http, url)
+        debug_run.emit(
+            log,
+            "invoices without a change timestamp counted",
+            expected=expected,
+            already_emitted=len(emitted),
+        )
         if len(emitted) >= expected:
             return
 
@@ -318,6 +461,20 @@ async def _invoices_without_change_timestamp(
                 log, http, url, params | {"page": page}, Invoice
             )
             without = [i for i in invoices if not i.has_change_timestamp()]
+            flags = [i.has_change_timestamp() for i in invoices]
+            debug_run.emit(
+                log,
+                "sorted invoice page",
+                page=page,
+                invoices=len(invoices),
+                without_timestamp=len(without),
+                # Expected true: every invoice without a timestamp comes
+                # before every invoice with one.
+                without_come_first=flags == sorted(flags),
+                # Of those: no audit entry at all, against one without `modified`.
+                without_audit_entry=sum(1 for i in invoices if i.auditentry is None),
+                has_next=metadata.next is not None,
+            )
             for invoice in without:
                 if invoice.id not in emitted:
                     emitted.add(invoice.id)
@@ -402,6 +559,15 @@ async def _try_count_without_change_timestamp(
     _, before = await _request_page(log, http, url, with_timestamp, model)
     _, every = await _request_page(log, http, url, {"page_size": 1}, model)
     _, after = await _request_page(log, http, url, with_timestamp, model)
+    debug_run.emit(
+        log,
+        "records without a change timestamp counted",
+        list=debug_run.list_name(url),
+        every=debug_run.bucket(every.count),
+        every_minus_with_timestamp=every.count - before.count,
+        # Not zero: the list changed during the three requests.
+        with_timestamp_drift=after.count - before.count,
+    )
     if before.count != after.count:
         return None
     return every.count - before.count
@@ -414,16 +580,25 @@ async def _request_page[T: BaseModel](
     request_params: dict[str, str | int],
     model: type[T],
 ) -> tuple[list[T], PageMetadata]:
+    trace = debug_run.RequestTrace(url, request_params)
     async with _requests_in_flight:
-        _, body = await http.request_stream(log, url, params=request_params)
-        processor = IncrementalJsonProcessor(
-            body(),
-            "results.item",
-            model,
-            PageMetadata,
-        )
-        records = [record async for record in processor]
-        return records, processor.get_remainder()
+        trace.got_slot()
+        try:
+            headers, body = await http.request_stream(log, url, params=request_params)
+            trace.got_headers(log, headers)
+            processor = IncrementalJsonProcessor(
+                trace.counting(body()),
+                "results.item",
+                model,
+                PageMetadata,
+            )
+            records = [record async for record in processor]
+            metadata = processor.get_remainder()
+        except BaseException as err:
+            trace.failed(log, err)
+            raise
+        trace.done(log, records, metadata.count, metadata.next is not None, model)
+        return records, metadata
 
 
 def _now() -> datetime:
