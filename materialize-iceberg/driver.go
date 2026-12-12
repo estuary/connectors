@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -111,7 +112,149 @@ func (Driver) Spec(ctx context.Context, req *pm.Request_Spec) (*pm.Response_Spec
 }
 
 func (Driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Response_Validated, error) {
-	return boilerplate.RunValidate(ctx, req, NewMaterializer)
+	resp, err := boilerplate.RunValidate(ctx, req, NewMaterializer)
+	if err != nil {
+		return nil, err
+	}
+	var evolving [][]string
+	for i, rb := range req.Bindings {
+		if err := constrainPartitionFields(rb, req.BindingCollection(rb), req.LastMaterialization, resp.Bindings[i]); err != nil {
+			return nil, err
+		} else if ok, err := evolvesPartitionSpec(rb, resp.Bindings[i].ResourcePath, req.LastMaterialization); err != nil {
+			return nil, err
+		} else if ok {
+			evolving = append(evolving, resp.Bindings[i].ResourcePath)
+		}
+	}
+	if len(evolving) > 0 {
+		var cfg config
+		if err := boilerplate.UnmarshalStrict(req.ConfigJson, &cfg); err != nil {
+			return nil, err
+		}
+		cat, err := cfg.toCatalog(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("creating catalog: %w", err)
+		}
+		if err := refuseFormatV1(ctx, cat, evolving); err != nil {
+			return nil, err
+		}
+	}
+	return resp, nil
+}
+
+// evolvesPartitionSpec reports whether applying the binding would change the
+// partition spec of an existing table at path: its partition_by differs from
+// the last spec's, and no backfill re-creates the table. A binding new to the
+// task sets the spec of any table it adopts.
+func evolvesPartitionSpec(rb *pm.Request_Validate_Binding, path []string, lastSpec *pf.MaterializationSpec) (bool, error) {
+	spec, err := partitionSpecOf(rb.ResourceConfigJson)
+	if err != nil {
+		return false, err
+	}
+	last := boilerplate.FindLastBinding(path, lastSpec)
+	if last == nil {
+		return len(spec) > 0, nil
+	} else if rb.Backfill != last.Backfill {
+		return false, nil
+	}
+	lastPartitions, err := partitionSpecOf(last.ResourceConfigJson)
+	if err != nil {
+		return false, fmt.Errorf("last binding: %w", err)
+	}
+	return !slices.Equal(spec, lastPartitions), nil
+}
+
+// refuseFormatV1 refuses the format version 1 tables among paths, whose
+// partition specs the connector cannot change. A table that doesn't exist
+// yet is created with the spec.
+func refuseFormatV1(ctx context.Context, cat *catalog.Catalog, paths [][]string) error {
+	for _, path := range paths {
+		tbl, err := cat.GetTable(ctx, path[0], path[1])
+		if errors.Is(err, catalog.ErrTableNotFound) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("getting table %q: %w", path, err)
+		} else if v := tbl.Metadata.Version(); v < 2 {
+			return cerrors.NewUserError(nil, fmt.Sprintf("cannot change the partition spec of format version %d table %q; backfill the binding, or leave its partition_by unchanged", v, path))
+		}
+	}
+	return nil
+}
+
+// constrainPartitionFields requires the fields a binding's partition_by
+// names, and refuses a partition_by its table cannot be created or evolved
+// with. A partition_by that is unchanged since the last spec is checked only
+// as far as an existing table needs it, unless the binding is backfilled,
+// which re-creates the table.
+func constrainPartitionFields(rb *pm.Request_Validate_Binding, collection *pf.CollectionSpec, lastSpec *pf.MaterializationSpec, validated *pm.Response_Validated_Binding) error {
+	spec, err := partitionSpecOf(rb.ResourceConfigJson)
+	if err != nil {
+		return err
+	}
+
+	strict := true
+	if last := boilerplate.FindLastBinding(validated.ResourcePath, lastSpec); last != nil {
+		lastPartitions, err := partitionSpecOf(last.ResourceConfigJson)
+		if err != nil {
+			return fmt.Errorf("last binding: %w", err)
+		}
+		strict = !slices.Equal(spec, lastPartitions) || rb.Backfill != last.Backfill
+	}
+
+	for _, f := range spec {
+		i := slices.IndexFunc(validated.ProjectionConstraints, func(pc *pm.Response_Validated_ProjectionConstraint) bool { return pc.Field == f.Field })
+		if i == -1 {
+			if !strict {
+				// The existing table keeps its column after the field is
+				// gone.
+				continue
+			}
+			return cerrors.NewUserError(nil, fmt.Sprintf("partition_by field %q is not a field of collection %q", f.Field, collection.Name))
+		}
+
+		c := validated.ProjectionConstraints[i].Constraint
+		switch c.Type {
+		case pm.Response_Validated_Constraint_FIELD_FORBIDDEN, pm.Response_Validated_Constraint_INCOMPATIBLE:
+			if strict {
+				return cerrors.NewUserError(nil, fmt.Sprintf("partition_by field %q cannot be materialized: %s", f.Field, c.Reason))
+			}
+			continue
+		case pm.Response_Validated_Constraint_FIELD_REQUIRED:
+		default:
+			c.Type = pm.Response_Validated_Constraint_FIELD_REQUIRED
+			c.Reason = "This field is named by the binding's partition_by"
+		}
+
+		if err := checkPartitionFieldType(f, collection, rb.FieldConfigJsonMap[f.Field]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkPartitionFieldType refuses a transform that cannot apply to the
+// column type of field f.
+func checkPartitionFieldType(f partitionField, collection *pf.CollectionSpec, fieldConfigJSON json.RawMessage) error {
+	proj := collection.GetProjection(f.Field)
+	if proj == nil {
+		return nil
+	}
+	var fc fieldConfig
+	if len(fieldConfigJSON) > 0 {
+		if err := json.Unmarshal(fieldConfigJSON, &fc); err != nil {
+			return fmt.Errorf("parsing field config of %q: %w", f.Field, err)
+		}
+	}
+	p := boilerplate.MapProjection(*proj, fc)
+	switch p.FlatType.(type) {
+	case boilerplate.FlatTypeArray, boilerplate.FlatTypeObject, boilerplate.FlatTypeMultiple:
+		return cerrors.NewUserError(nil, fmt.Sprintf("partition_by cannot partition by %q, whose values are JSON documents", f.Field))
+	}
+	m, _ := mapProjection(p, func(field string) string { return field }, false)
+	if !transformAccepts(f.Transform, m.type_) {
+		return cerrors.NewUserError(nil, fmt.Sprintf("partition_by cannot apply %s to field %q, whose column type is %s", f.Transform, f.Field, m.type_))
+	}
+	return nil
 }
 
 func (Driver) Apply(ctx context.Context, req *pm.Request_Apply) (*pm.Response_Applied, error) {
@@ -419,12 +562,32 @@ func (d *materialization) CreateResource(ctx context.Context, res boilerplate.Ma
 		properties[formatVersionProperty] = "3"
 	}
 
-	return fmt.Sprintf("created table %q.%q as %s", ns, name, schema.String()), func(ctx context.Context) error {
+	spec, err := parsePartitionBy(res.Config.PartitionBy)
+	if err != nil {
+		return "", nil, err
+	}
+	partitionFields, err := buildPartitionFields(spec, schema, selectedColumn(res))
+	if err != nil {
+		return "", nil, cerrors.NewUserError(err, fmt.Sprintf("invalid partition_by for table %q.%q", ns, name))
+	}
+	if len(spec) > 0 {
+		properties[partitionByProperty] = spec.String()
+	}
+
+	desc := fmt.Sprintf("created table %q.%q as %s", ns, name, schema.String())
+	if len(spec) > 0 {
+		desc += fmt.Sprintf(" partitioned by %s", spec)
+	}
+
+	return desc, func(ctx context.Context) error {
 		// The list of IdentifierFieldIDs will be empty for delta updates
 		// tables. For standard updates it is populated in collection key order.
 		// Collection keys are never allowed to change, and neither are the keys
 		// that were initially selected for a materialization.
-		if err := d.catalog.CreateTable(ctx, ns, name, schema, schema.IdentifierFieldIDs, location, properties); err != nil {
+		if err := d.catalog.CreateTable(ctx, ns, name, schema, schema.IdentifierFieldIDs, partitionFields, location, properties); err != nil {
+			if len(spec) > 0 && catalog.Refused(err) {
+				return partitionRefusal(err, fmt.Sprintf("creating table %q.%q partitioned by %s", ns, name, spec))
+			}
 			return errorWithVariantHint(err, hasVariant)
 		}
 
@@ -484,6 +647,12 @@ func errorWithVariantHint(err error, hasVariant bool) error {
 	return err
 }
 
+// partitionRefusal is the error of a catalog that refused a request which
+// sets a table's partition spec, as described by action.
+func partitionRefusal(err error, action string) error {
+	return cerrors.NewUserError(err, fmt.Sprintf("the catalog refused this change: %s. The catalog may not allow this connector to set the partitioning of its tables; remove the binding's partition_by, or allow it in the catalog", action))
+}
+
 // defaultTableProperties returns the Iceberg table properties this connector
 // applies at table creation.
 //
@@ -532,6 +701,129 @@ func (d *materialization) MustRecreateResource(req *pm.Request_Apply, lastBindin
 	return false, nil
 }
 
+// selectedColumn returns the column of a selected field of the binding.
+func selectedColumn(b boilerplate.MappedBinding[config, resource, mapped]) func(field string) (string, bool) {
+	return func(field string) (string, bool) {
+		for _, p := range b.SelectedProjections() {
+			if p.Field == field {
+				return p.Mapped.Name, true
+			}
+		}
+		return "", false
+	}
+}
+
+// partitionUpdate returns the requirements and updates that move a table's
+// default partition spec to its binding's partition_by, and a description of
+// the change. When the partition_by is the one last applied to the table, the
+// default spec is kept, so a spec changed outside the connector stays until
+// the partition_by changes. A field of either spec on a column that moved
+// maps to a replacement column is moved to the replacement.
+func partitionUpdate(md table.Metadata, sch *iceberg.Schema, b boilerplate.MappedBinding[config, resource, mapped], moved map[int]iceberg.NestedField) ([]catalog.TableRequirement, []catalog.TableUpdate, string, error) {
+	spec, err := parsePartitionBy(b.Config.PartitionBy)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	changed := spec.String() != md.Properties()[partitionByProperty]
+
+	var fields []catalog.PartitionField
+	if changed {
+		if fields, err = buildPartitionFields(spec, sch, selectedColumn(b)); err != nil {
+			return nil, nil, "", cerrors.NewUserError(err, fmt.Sprintf("invalid partition_by for table %q", b.ResourcePath))
+		}
+	} else {
+		current := md.PartitionSpec()
+		for _, f := range current.Fields() {
+			fields = append(fields, catalog.PartitionField{Name: f.Name, Transform: f.Transform.String(), SourceID: f.SourceIDs[0], FieldID: f.FieldID})
+		}
+	}
+
+	var movedFields []string
+	for i, f := range fields {
+		to, ok := moved[f.SourceID]
+		if !ok {
+			continue
+		} else if !transformAccepts(f.Transform, to.Type) {
+			return nil, nil, "", cerrors.NewUserError(nil, fmt.Sprintf("partition field %q of table %q cannot apply %s to the column's new type %s; change the binding's partition_by or backfill it", f.Name, b.ResourcePath, f.Transform, to.Type))
+		}
+		fields[i].SourceID = to.ID
+		movedFields = append(movedFields, f.Name)
+	}
+
+	// A spec field named after a column must be an identity of it, and a
+	// table keeps every spec it has had.
+	for _, spec := range md.PartitionSpecs() {
+		for _, f := range spec.Fields() {
+			if to, ok := moved[f.SourceIDs[0]]; ok && f.Name == strings.TrimSuffix(to.Name, migrateFieldSuffix) {
+				return nil, nil, "", cerrors.NewUserError(nil, fmt.Sprintf("cannot migrate column %q of table %q, because its partition field %q is named after it; backfill the binding", f.Name, b.ResourcePath, f.Name))
+			}
+		}
+	}
+	if !changed && len(movedFields) == 0 {
+		return nil, nil, "", nil
+	} else if md.Version() < 2 {
+		return nil, nil, "", cerrors.NewUserError(nil, fmt.Sprintf("cannot change the partition spec of format version %d table %q", md.Version(), b.ResourcePath))
+	}
+
+	// An unpartitioned table has assigned no partition field IDs, which
+	// Iceberg records as 999.
+	lastPartitionID := 999
+	if id := md.LastPartitionSpecID(); id != nil {
+		lastPartitionID = *id
+	}
+	reqs, upds := evolvePartitionSpec(md.PartitionSpecs(), md.DefaultPartitionSpec(), lastPartitionID, fields)
+
+	if !changed {
+		return reqs, upds, fmt.Sprintf("moved partition fields %q of table %q to their migrated columns", movedFields, b.ResourcePath), nil
+	}
+	desc := "unpartitioned"
+	if len(spec) > 0 {
+		desc = spec.String()
+		upds = append(upds, catalog.SetPropertiesUpdate(map[string]string{partitionByProperty: desc}))
+	} else {
+		upds = append(upds, catalog.RemovePropertiesUpdate(partitionByProperty))
+	}
+	return reqs, upds, fmt.Sprintf("set partition spec of table %q to %s", b.ResourcePath, desc), nil
+}
+
+// migratedColumns maps the ID of each column that update's migrations replace
+// in current, including the temporary column of an earlier attempt, to its
+// replacement in next. The temporary column of an earlier attempt that no
+// migration of update continues maps back to the column it was to replace.
+func migratedColumns(current, next *iceberg.Schema, update boilerplate.BindingUpdate[config, resource, mapped]) map[int]iceberg.NestedField {
+	out := map[int]iceberg.NestedField{}
+	for _, m := range update.FieldsToMigrate {
+		to, ok := next.FindFieldByName(m.To.Mapped.Name + migrateFieldSuffix)
+		if !ok {
+			continue
+		}
+		for _, name := range []string{m.From.Name, m.From.Name + migrateFieldSuffix} {
+			if from, ok := current.FindFieldByName(name); ok && from.ID != to.ID {
+				out[from.ID] = to
+			}
+		}
+	}
+	for _, f := range current.Fields() {
+		if _, ok := out[f.ID]; ok {
+			continue
+		} else if base, ok := strings.CutSuffix(f.Name, migrateFieldSuffix); !ok {
+			continue
+		} else if to, ok := next.FindFieldByName(base); ok {
+			out[f.ID] = to
+		}
+	}
+	return out
+}
+
+// partitionSpecOf parses the partition_by of a binding's resource config.
+func partitionSpecOf(resourceConfigJSON json.RawMessage) (partitionSpec, error) {
+	var res resource
+	if err := json.Unmarshal(resourceConfigJSON, &res); err != nil {
+		return nil, fmt.Errorf("parsing resource config: %w", err)
+	}
+	return parsePartitionBy(res.PartitionBy)
+}
+
 func (d *materialization) UpdateResource(
 	ctx context.Context,
 	resourcePath []string,
@@ -550,7 +842,52 @@ func (d *materialization) UpdateResource(
 		needsGlueOptimizers = signingName == "glue"
 	}
 
-	if len(update.NewProjections) == 0 && len(update.NewlyNullableFields) == 0 && len(update.FieldsToMigrate) == 0 {
+	md := existing.Meta.(table.Metadata)
+	current := md.CurrentSchema()
+	partitioned := func(id int) bool { return slices.Contains(partitionSources(md), id) }
+	schemaChange := len(update.NewProjections) > 0 || len(update.NewlyNullableFields) > 0 || len(update.FieldsToMigrate) > 0
+
+	next := current
+	var reqs []catalog.TableRequirement
+	var upds []catalog.TableUpdate
+	var actions []string
+	for _, p := range update.NewProjections {
+		if nameTaken(md.PartitionSpecs(), p.Mapped.Name) {
+			// Iceberg refuses a column named after a partition field of
+			// another column, and a table keeps every spec it has had.
+			return "", nil, cerrors.NewUserError(nil, fmt.Sprintf("cannot add column %q to table %q.%q, because a partition field of the table has that name; backfill the binding", p.Mapped.Name, ns, name))
+		}
+	}
+	if schemaChange {
+		next = computeSchemaForUpdatedTable(md.LastColumnID(), current, update, partitioned)
+		reqs = append(reqs, catalog.AssertCurrentSchemaID(current.ID))
+		// A variant column is only valid in format v3. Upgrading in the same
+		// request as the schema change keeps the table valid throughout.
+		if schemaHasVariant(next) && !schemaHasVariant(current) {
+			if err := checkFormatVersionProperty(update.Binding.Config.AdditionalTableProperties); err != nil {
+				return "", nil, err
+			}
+			if md.Version() < 3 {
+				upds = append(upds, catalog.UpgradeFormatVersionUpdate(3))
+			}
+		}
+		upds = append(upds, catalog.AddSchemaUpdate(next), catalog.SetCurrentSchemaUpdate(next.ID))
+		actions = append(actions, fmt.Sprintf("updated table %q.%q schema from %s to %s", ns, name, current.String(), next.String()))
+	}
+
+	// The partition spec evolves in the same request as the schema, so that
+	// it may partition by a column the schema change adds, and so that the
+	// migration job rewrites the table's data under a spec of the columns
+	// that outlive the migration.
+	moved := migratedColumns(current, next, update)
+	partReqs, partUpds, partAction, err := partitionUpdate(md, next, update.Binding, moved)
+	if err != nil {
+		return "", nil, err
+	}
+	reqs = append(reqs, partReqs...)
+	upds = append(upds, partUpds...)
+
+	if !schemaChange && len(partUpds) == 0 {
 		if !needsGlueOptimizers {
 			return "", nil, nil
 		}
@@ -562,25 +899,6 @@ func (d *materialization) UpdateResource(
 			return configureTableOptimizers(ctx, glueClient, d.cfg.Warehouse, ns, name, d.cfg.GlueOptimizers)
 		}, nil
 	}
-
-	table := existing.Meta.(table.Metadata)
-	current := table.CurrentSchema()
-	next := computeSchemaForUpdatedTable(table.LastColumnID(), current, update)
-	reqs := []catalog.TableRequirement{catalog.AssertCurrentSchemaID(current.ID)}
-	var upds []catalog.TableUpdate
-	// A variant column is only valid in format v3. Upgrading in the same
-	// request as the schema change keeps the table valid throughout.
-	introducesVariant := schemaHasVariant(next) && !schemaHasVariant(current)
-	if introducesVariant {
-		if err := checkFormatVersionProperty(update.Binding.Config.AdditionalTableProperties); err != nil {
-			return "", nil, err
-		}
-		if table.Version() < 3 {
-			upds = append(upds, catalog.UpgradeFormatVersionUpdate(3))
-		}
-	}
-	upds = append(upds, catalog.AddSchemaUpdate(next), catalog.SetCurrentSchemaUpdate(next.ID))
-	action := fmt.Sprintf("updated table %q.%q schema from %s to %s", ns, name, current.String(), next.String())
 
 	var afterMigrateReqs []catalog.TableRequirement
 	var afterMigrateUpds []catalog.TableUpdate
@@ -597,14 +915,21 @@ func (d *materialization) UpdateResource(
 		// ensure that no other process comes in and modifies the table schema
 		// while this is happening. If the schema IDs aren't as expected, the
 		// connector will crash and start over, which should work fine.
-		afterMigrate := computeSchemaForCompletedMigrations(next, update.FieldsToMigrate)
+		afterMigrate := computeSchemaForCompletedMigrations(next, update.FieldsToMigrate, partitioned)
 		afterMigrateReqs = []catalog.TableRequirement{catalog.AssertCurrentSchemaID(next.ID)}
 		afterMigrateUpds = []catalog.TableUpdate{catalog.AddSchemaUpdate(afterMigrate), catalog.SetCurrentSchemaUpdate(afterMigrate.ID)}
-		action = fmt.Sprintf("updated table %q.%q schema from %s to %s", ns, name, current.String(), afterMigrate.String())
+		actions[0] = fmt.Sprintf("updated table %q.%q schema from %s to %s", ns, name, current.String(), afterMigrate.String())
 	}
+	if partAction != "" {
+		actions = append(actions, partAction)
+	}
+	action := strings.Join(actions, "; ")
 
 	return action, func(ctx context.Context) error {
 		if err := d.catalog.UpdateTable(ctx, ns, name, reqs, upds); err != nil {
+			if partAction != "" && catalog.Refused(err) {
+				return partitionRefusal(err, partAction)
+			}
 			return errorWithVariantHint(err, schemaHasVariant(next))
 		}
 

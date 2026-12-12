@@ -607,7 +607,7 @@ func runTimestampOverflowRegression(t *testing.T) {
 		Type:     iceberg.PrimitiveTypes.TimestampTz,
 		Required: false,
 	})
-	require.NoError(t, cat.CreateTable(ctx, ns, tableName, schema, nil, nil, nil))
+	require.NoError(t, cat.CreateTable(ctx, ns, tableName, schema, nil, nil, nil, nil))
 	t.Cleanup(func() { _ = cat.DeleteTable(context.Background(), ns, tableName) })
 
 	// "9999-12-31T23:59:59-14:00" normalizes to UTC year 10000.
@@ -696,7 +696,7 @@ func runDateOverflowRegression(t *testing.T) {
 		Type:     iceberg.PrimitiveTypes.Date,
 		Required: false,
 	})
-	require.NoError(t, cat.CreateTable(ctx, ns, tableName, schema, nil, nil, nil))
+	require.NoError(t, cat.CreateTable(ctx, ns, tableName, schema, nil, nil, nil, nil))
 	t.Cleanup(func() { _ = cat.DeleteTable(context.Background(), ns, tableName) })
 
 	csvPath := filepath.Join(t.TempDir(), "data.csv.gz")
