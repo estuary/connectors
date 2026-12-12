@@ -1,5 +1,10 @@
 # source-mysql
 
+## 2026-12-12
+
+### Fixed
+- Backfills now capture an empty `BLOB`, `TINYBLOB`, `MEDIUMBLOB` or `LONGBLOB` value as `""`. Before, some of them came out as `null`. Backfill the affected bindings to correct documents that were captured before this fix.
+
 ## 2026-12-09
 
 ### Fixed
