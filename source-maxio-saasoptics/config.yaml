@@ -1,0 +1,4 @@
+account_url: https://app.saasoptics.com/your_namespace/
+credentials:
+  credentials_title: API Token
+  access_token: ""
