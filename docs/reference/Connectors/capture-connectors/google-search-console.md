@@ -39,10 +39,6 @@ In addition to the resources listed above, you can add custom reports created wi
 You add these to the [endpoint configuration](#endpoint) in the format `{"name": "<report-name>", "dimensions": ["<dimension-name>", ...]}`.
 Each report is mapped to an additional Estuary collection.
 
-:::caution
-Custom reports involve an integration with Google Universal Analytics, which Google deprecated in July 2023.
-:::
-
 ## Prerequisites
 
 There are two ways to authenticate with Google when capturing data from Google Search Console: using OAuth2, and manually, by generating a service account key.
