@@ -5,6 +5,7 @@ from estuary_cdk.http import HTTPSession
 from pydantic import BaseModel
 
 from .models import FacebookResource, AdAccount
+from .rate_limit import RateLimitWaitExceededError, request_with_rate_limit_retry
 
 
 class BusinessUser(BaseModel):
@@ -51,7 +52,8 @@ class PermissionManager:
         permissions = set()
         try:
             business_user_response = BusinessUsersResponse.model_validate_json(
-                await self.http.request(
+                await request_with_rate_limit_retry(
+                    self.http,
                     self.log,
                     f"{self.base_url}/me/business_users",
                     params={"fields": "business,id"},
@@ -64,7 +66,8 @@ class PermissionManager:
                     continue
 
                 assigned_users_response = AssignedUsersResponse.model_validate_json(
-                    await self.http.request(
+                    await request_with_rate_limit_retry(
+                        self.http,
                         self.log,
                         f"{self.base_url}/act_{account_id}/assigned_users",
                         params={"business": business_id, "fields": "id,tasks"},
@@ -75,6 +78,8 @@ class PermissionManager:
                     if business_user.id == assigned_user.id:
                         permissions.update(assigned_user.tasks)
 
+        except RateLimitWaitExceededError:
+            raise
         except Exception as e:
             self.log.warning(f"Failed to get permissions for account {account_id}: {e}")
             # Return empty set if we can't determine permissions
