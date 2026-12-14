@@ -93,20 +93,27 @@ func checkLive(ctx context.Context, cfg config, task string) error {
 	if len(cfg.Prefixes) == 0 {
 		log.Warn("No catalog prefixes are configured: this task will publish no lineage, and will remove any it published earlier. Add a prefix to its endpoint config to publish the lineage of the tables materialized under it.")
 	}
+	var prefixErrors []error
 	for _, p := range cfg.Prefixes {
 		specs, err := cp.discover(cpCtx, p.Prefix)
 		var denied deniedError
 		if errors.As(err, &denied) {
-			return fmt.Errorf("prefix %q: %w", p.Prefix, err)
+			if denied.keyRejected {
+				return err
+			}
+			prefixErrors = append(prefixErrors, fmt.Errorf("prefix %q: %w", p.Prefix, err))
 		} else if err != nil {
 			log.WithField("prefix", p.Prefix).
-				Warnf("Could not check prefix `%s` against the Estuary control plane, so this publication goes ahead without that check: %v", p.Prefix, err)
-			break
-		}
-
-		if advisory := prefixAdvisory(p.Prefix, specs); advisory != "" {
+				Warnf("Could not check prefix `%s` against the Estuary control plane, skipping this check: %v", p.Prefix, err)
+			if cpCtx.Err() != nil {
+				break
+			}
+		} else if advisory := prefixAdvisory(p.Prefix, specs); advisory != "" {
 			log.WithField("prefix", p.Prefix).Warn(advisory)
 		}
+	}
+	if err := errors.Join(prefixErrors...); err != nil {
+		return err
 	}
 
 	dest, err := cfg.Destination.open(task)

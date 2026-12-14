@@ -41,7 +41,8 @@ type destination interface {
 	published(ctx context.Context) (map[string]publishedTarget, error)
 	// held lists every edge the destination holds into each target, by the
 	// target's key, saying which this task published. A target it cannot find
-	// is left out of the result.
+	// is left out of the result. If one target fails the whole batch, return
+	// a rejectedError so the engine can read each target separately.
 	held(ctx context.Context, targets []datasetID) (map[string][]heldEdge, error)
 	// send publishes one event.
 	send(ctx context.Context, ev *lineageEvent, now time.Time) error

@@ -440,11 +440,17 @@ func TestSnowflakeReadsBackWhatItHolds(t *testing.T) {
 	require.Equal(t, []string{"READ published by " + testTask, "SEND FLOW.PUBLIC.ORDERS", "READ published by " + testTask,
 		"READ held into FLOW.PUBLIC.ORDERS, FLOW.PUBLIC.my orders"}, account.take(true), "both tables were read in one statement")
 
-	// One table that is gone fails the statement, and the rest are read alone.
+	// A missing table rejects the batch. The engine retries each target alone.
 	account.drop("FLOW.PUBLIC.my orders")
-	held, err = s.held(ctx, []datasetID{orders, quoted})
+	_, err = s.held(ctx, []datasetID{orders, quoted})
+	var rejected rejectedError
+	require.ErrorAs(t, err, &rejected)
+	require.True(t, rejected.unresolved)
+	held, err = s.held(ctx, []datasetID{orders})
 	require.NoError(t, err)
 	require.Len(t, held[s.key(orders)], 4)
+	held, err = s.held(ctx, []datasetID{quoted})
+	require.NoError(t, err)
 	require.NotContains(t, held, s.key(quoted))
 
 	// A table with nothing into it is found, and empty.

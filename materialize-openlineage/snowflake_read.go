@@ -107,20 +107,8 @@ func (s *snowflakeSink) held(ctx context.Context, targets []datasetID) (map[stri
 		// Possibly about one table and not the role, so it is these targets'
 		// problem, and the rest of the catalog carries on.
 		return nil, rejectedError{err: err}
-	} else if errors.As(err, &rejected) && rejected.unresolved && len(targets) > 1 {
-		// One dataset that cannot be found fails the whole statement. Reading
-		// them one at a time finds which.
-		for _, t := range targets {
-			one, err := s.held(ctx, []datasetID{t})
-			if err != nil {
-				return nil, err
-			}
-			for k, v := range one {
-				out[k] = v
-			}
-		}
-		return out, nil
-	} else if errors.As(err, &rejected) && rejected.unresolved {
+	} else if len(targets) == 1 && errors.As(err, &rejected) && rejected.unresolved {
+		// Only a single-target read tells us which dataset is missing.
 		return out, nil
 	} else if err != nil {
 		return nil, err

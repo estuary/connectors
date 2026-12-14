@@ -79,7 +79,11 @@ type graphqlResponse struct {
 
 // deniedError marks an answer that will not change until the configuration
 // does: the API key is refused, or it has no read access to what was asked for.
-type deniedError struct{ err error }
+type deniedError struct {
+	err error
+	// A refused key affects every prefix. A missing grant affects only this one.
+	keyRejected bool
+}
 
 func (e deniedError) Error() string { return e.err.Error() }
 func (e deniedError) Unwrap() error { return e.err }
@@ -132,7 +136,7 @@ func (cp *controlPlane) query(ctx context.Context, query string, vars map[string
 	snippet := plainSnippet(string(payload[:min(len(payload), 2048)]))
 	switch res.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return nil, deniedError{fmt.Errorf("the control plane refused the API key (HTTP %d: %s): check control_plane.api_key, and that the key has not expired or been revoked", res.StatusCode, snippet)}
+		return nil, deniedError{keyRejected: true, err: fmt.Errorf("the control plane refused the API key (HTTP %d: %s): check control_plane.api_key, and that the key has not expired or been revoked", res.StatusCode, snippet)}
 	}
 
 	var out graphqlResponse
@@ -141,7 +145,7 @@ func (cp *controlPlane) query(ctx context.Context, query string, vars map[string
 			(strings.Contains(lower, "invalid bearer token") || strings.Contains(lower, "invalid base64")) {
 			// A key that is not in the form the API issues is turned away before
 			// GraphQL sees the request.
-			return nil, deniedError{fmt.Errorf("the control plane could not read the API key (HTTP 400: %s): check control_plane.api_key", snippet)}
+			return nil, deniedError{keyRejected: true, err: fmt.Errorf("the control plane could not read the API key (HTTP 400: %s): check control_plane.api_key", snippet)}
 		} else if res.StatusCode < 200 || res.StatusCode >= 300 {
 			return nil, fmt.Errorf("control-plane returned HTTP %d: %s", res.StatusCode, snippet)
 		}
@@ -156,7 +160,7 @@ func (cp *controlPlane) query(ctx context.Context, query string, vars map[string
 		}
 		err := fmt.Errorf("control-plane API error (HTTP %d): %s", res.StatusCode, strings.Join(msgs, "; "))
 		if joined := strings.ToLower(strings.Join(msgs, "; ")); strings.Contains(joined, "permissiondenied") || strings.Contains(joined, "not authorized") {
-			return nil, deniedError{fmt.Errorf("%w: grant the API key's service account 'read' on the prefix", err)}
+			return nil, deniedError{err: fmt.Errorf("%w: grant the API key's service account 'read' on the prefix", err)}
 		}
 		return nil, err
 	}
@@ -204,7 +208,7 @@ func (cp *controlPlane) discover(ctx context.Context, prefix string) (map[string
 			case node.UserCapability != nil:
 				log.WithField("catalogName", node.CatalogName).Debug("left out a spec that has been deleted")
 			default:
-				return nil, deniedError{fmt.Errorf("the API key cannot read %s: grant its service account 'read' on the whole of %q", node.CatalogName, prefix)}
+				return nil, deniedError{err: fmt.Errorf("the API key cannot read %s: grant its service account 'read' on the whole of %q", node.CatalogName, prefix)}
 			}
 		}
 		if !conn.PageInfo.HasNextPage {
