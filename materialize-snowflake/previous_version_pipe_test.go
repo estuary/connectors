@@ -324,3 +324,16 @@ func TestDropPreviousVersionPipes(t *testing.T) {
 		require.Empty(t, cleared)
 	})
 }
+
+func TestUnversionedStateKey(t *testing.T) {
+	for stateKey, want := range map[string]string{
+		"orders":       "orders",
+		"orders.v1":    "orders",
+		"orders.v12":   "orders",
+		"a.b%2Fc":      "a.b%2Fc",
+		"orders.v1.v2": "orders.v1",
+		"orders.v1x":   "orders.v1x",
+	} {
+		require.Equal(t, want, unversionedStateKey(stateKey), stateKey)
+	}
+}
