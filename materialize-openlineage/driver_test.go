@@ -139,11 +139,11 @@ func TestValidateFailsOnlyOnDefiniteErrors(t *testing.T) {
 	}, {
 		name:         "the control plane is down",
 		controlPlane: badGateway,
-		prefixes:     []string{"acmeCo/prod/"}, wantWarning: "Could not check prefix `acmeCo/prod/` against the Estuary control plane, so this publication goes ahead without that check",
+		prefixes:     []string{"acmeCo/prod/"}, wantWarning: "Could not check prefix `acmeCo/prod/` against the Estuary control plane, skipping this check",
 	}, {
 		name:         "the control plane does not answer in time",
 		controlPlane: hang,
-		prefixes:     []string{"acmeCo/prod/"}, wantWarning: "Could not check prefix `acmeCo/prod/` against the Estuary control plane, so this publication goes ahead without that check",
+		prefixes:     []string{"acmeCo/prod/"}, wantWarning: "Could not check prefix `acmeCo/prod/` against the Estuary control plane, skipping this check",
 	}, {
 		name:     "a prefix with nothing under it yet",
 		prefixes: []string{"acmeCo/typo/"}, wantWarning: "There are no captures, collections or materializations under prefix `acmeCo/typo/`",
@@ -215,6 +215,47 @@ func TestValidateFailsOnlyOnDefiniteErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValidateReportsAllDeniedPrefixes(t *testing.T) {
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Variables struct{ Prefix string } }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		switch req.Variables.Prefix {
+		case "acmeCo/prod/":
+			io.WriteString(w, `{"data":null,"errors":[{"message":"PermissionDenied"}]}`)
+		case "acmeCo/dev/":
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+		case "acmeCo/test/":
+			io.WriteString(w, `{"data":{"liveSpecs":{"edges":[{"node":{"catalogName":"acmeCo/test/private","liveSpec":null,"userCapability":null}}]}}}`)
+		}
+	}))
+	defer cp.Close()
+	account := newFakeAccount(t, ordersTable)
+	logged := captureWarnings(t)
+	req := validateRequest(t, cp.URL, "acmeCo/prod/", "acmeCo/dev/", "acmeCo/test/")
+	_, err := driver{}.Validate(context.Background(), req)
+	require.ErrorContains(t, err, `prefix "acmeCo/prod/"`)
+	require.ErrorContains(t, err, `prefix "acmeCo/test/"`)
+	require.ErrorContains(t, err, "acmeCo/test/private")
+	require.NotContains(t, err.Error(), "acmeCo/dev/")
+	require.Contains(t, strings.Join(logged(), "\n"), "acmeCo/dev/")
+	require.Empty(t, account.take(true))
+}
+
+func TestValidateStopsOnRejectedAPIKey(t *testing.T) {
+	var calls int
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		http.Error(w, "invalid, expired, or unknown credential", http.StatusUnauthorized)
+	}))
+	_, err := driver{}.Validate(context.Background(), validateRequest(t, cp.URL, "acmeCo/prod/", "acmeCo/dev/"))
+	cp.Close()
+	require.ErrorContains(t, err, "check control_plane.api_key")
+	require.Equal(t, 1, calls)
 }
 
 func snowflakeState(status int, code, sqlState, message string) http.HandlerFunc {

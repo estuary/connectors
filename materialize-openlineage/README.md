@@ -360,9 +360,10 @@ What was seen from the sandbox on 2026-12-01:
 - For an external node nothing has been published from, it fails with "External node not found"
   (HTTP 422, code 000005), which for the task's own node means it has published nothing. That check
   comes before the warehouse check.
-- For a table that does not exist it fails with code 002003, which fails the whole statement. `held`
-  then reads the statement's targets one at a time. The read of the task's own node names no table,
-  so that code there is an error, and only "External node not found" means nothing is published.
+- For a table that does not exist it fails with code 002003, which fails the whole statement.
+  `engine.read` retries each target separately, and `held` omits the missing table from its result.
+  The read of the task's own node names no table, so code 002003 there is an error. Only
+  "External node not found" means nothing is published.
 - A statement refused for privileges (SQL state 42501, not observed) is the role's refusal when it
   reads the task's own node, and fails the task. When it reads tables it may be about those tables, so
   it fails only them.
@@ -596,6 +597,9 @@ and a role Snowflake says may not read lineage. A prefix with nothing under it, 
 materialization, no prefixes at all, either service timing out or failing, and a 404 from the
 Snowflake host are logged as warnings. A wrong host that answers 404 therefore passes Validate and
 fails the task when it starts.
+
+Validate reports all prefix access denials it finds within the shared 30-second control-plane
+timeout. It stops immediately if the control plane rejects the API key itself.
 
 The Snowflake check makes three calls, none of which changes anything:
 

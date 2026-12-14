@@ -1441,3 +1441,39 @@ func TestOneTableThatCannotBeReadDoesNotHoldUpItsBatch(t *testing.T) {
 		}
 	}
 }
+
+// A missing table rejects the batch. A privilege failure on another table
+// during the individual reads must not send the whole batch around again.
+func TestRejectedBatchIsSplitOnlyOnce(t *testing.T) {
+	catalog := newFakeControlPlane()
+	catalog.set("acmeCo/prod/to-sf", "materialization", "b1",
+		snowflakeMaterialization(ordersBinding("a", 0), ordersBinding("b", 0), ordersBinding("c", 0)))
+	account := newFakeAccount(t, "FLOW.PUBLIC.A", "FLOW.PUBLIC.B", "FLOW.PUBLIC.C")
+	newHarness(t, catalog, account, testTask).sync()
+
+	var reads int
+	account.intercept = func(kind string, r *http.Request) http.HandlerFunc {
+		if kind != "query" {
+			return nil
+		}
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if !bytes.Contains(body, []byte("'UPSTREAM'")) {
+			return nil
+		}
+		reads++
+		if bytes.Contains(body, []byte("FLOW.PUBLIC.B")) {
+			return snowflakeError(422, snowflakeNoSuchObject, "Table 'B' does not exist or not authorized.")
+		}
+		if bytes.Contains(body, []byte("FLOW.PUBLIC.C")) {
+			return snowflakeState(422, "003001", "42501", "Insufficient privileges to operate on table 'C'")
+		}
+		return nil
+	}
+	h := newHarness(t, catalog, account, testTask, []scope{}...)
+	h.sync()
+	require.Equal(t, 4, reads, "one batch and one read per table")
+	require.Empty(t, h.lineage("FLOW.PUBLIC.A"))
+	require.Len(t, h.lineage("FLOW.PUBLIC.B"), 2)
+	require.Len(t, h.lineage("FLOW.PUBLIC.C"), 2)
+}
