@@ -1,5 +1,11 @@
 # materialize-snowflake
 
+## 2026-12-14
+
+### Fixed
+- After a Snowpipe binding is backfilled, its old pipe is dropped once instead of on every transaction.
+- Tasks no longer fail when the database or schema holding an old Snowpipe pipe is removed or becomes inaccessible.
+
 ## 2026-12-10
 
 ### Changed
