@@ -723,6 +723,7 @@ EMR Credentials specify the authentication method for EMR and writing to the sta
 | **`/table`** | Table                 | Table name                           | string | Required         |
 | `/namespace` | Alternative Namespace | Alternative namespace for this table | string |                  |
 | `/additional_table_properties` | Additional Table Properties | Additional Iceberg table properties to set when the table is created. These are set only at creation time and cannot be changed afterwards. Example: `{'write.parquet.compression-codec': 'zstd'}` | object |  |
+| `/partition_by` | Partition By | Partition spec for the table, as a comma-separated list of field names and transforms. See [Partitioning](#partitioning). Example: `days(created_at), bucket(16, id)` | string |  |
 
 ### Sample
 
@@ -782,6 +783,58 @@ for these Estuary collection fields:
 Estuary collection fields with `{type: string, format: time}` and `{type: string, format: uuid}` are
 materialized as **string** columns rather than **time** and **uuid** columns for compatibility with
 Apache Spark.
+
+## Partitioning
+
+Set a binding's `partition_by` to partition its table. It lists the partition fields in the form
+of Spark's `PARTITIONED BY` clause, separated by commas:
+
+| Partition field       | Partitions by                                           | Column types                                   |
+|-----------------------|---------------------------------------------------------|------------------------------------------------|
+| `field`               | the value itself                                        | all but JSON (object and array fields)         |
+| `years(field)`        | year                                                    | date, timestamptz                              |
+| `months(field)`       | month                                                   | date, timestamptz                              |
+| `days(field)`         | day                                                     | date, timestamptz                              |
+| `hours(field)`        | hour                                                    | timestamptz                                    |
+| `bucket(N, field)`    | a hash of the value, into `N` buckets                   | long, decimal, string, binary, date, timestamptz |
+| `truncate(W, field)`  | the value truncated to width `W`                        | long, decimal, string, binary                  |
+
+Fields are named as in the collection, not as columns. Quote a field name in backticks if it
+contains a comma, a parenthesis or whitespace. For example:
+
+```yaml
+bindings:
+  - resource:
+      table: orders
+      partition_by: days(created_at), bucket(16, id)
+    source: ${PREFIX}/orders
+```
+
+The fields that `partition_by` names are always materialized.
+
+A time transform lets readers skip the partitions outside the times they query. A bucket of the
+collection key lets the connector's loads read only the partitions that hold the keys they look up. More partitions mean more, smaller data files per merge, so prefer a coarse time transform
+and a modest bucket count.
+
+The connector creates a new table with the binding's `partition_by`. When `partition_by` changes,
+the connector makes a partition spec of the new fields the table's default, and later merges write
+data under it. Data already written keeps its partitioning until it is rewritten. To rewrite it,
+run Iceberg's [`rewrite_data_files`](https://iceberg.apache.org/docs/latest/spark-procedures/#rewrite_data_files)
+procedure, which writes data under the default spec, or backfill the binding. Removing
+`partition_by` makes new data unpartitioned.
+
+A binding without `partition_by` leaves the partitioning of its table alone, including partitioning
+added outside the connector, for example with Spark's `ALTER TABLE ... ADD PARTITION FIELD`.
+
+The catalog must allow the connector to set a table's partition spec. If it refuses, the connector
+fails with an error that names the change it was making.
+
+When a field's type changes in a way the connector migrates in place, such as an integer field that
+becomes a string, the table's partitioning follows the field to its new column. The column with the
+field's old values stays in the table, renamed to `<field>_flow_retired_<id>`, because the table's
+earlier partition specs still use it. Backfill the binding to remove it. The connector refuses the
+migration, and asks for a backfill, when a partition transform cannot apply to the new type, or when
+a partition field added outside the connector is named after the column.
 
 ## Table Maintenance
 
