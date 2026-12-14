@@ -1787,8 +1787,15 @@ func (d *transactor) deleteFiles(ctx context.Context, files []string) error {
 	return group.Wait()
 }
 
+// dropPipe counts a pipe in a database or schema the role cannot see as
+// dropped, because Snowflake reports a missing object and a hidden one with the
+// same error.
 func (d *transactor) dropPipe(ctx context.Context, pipeName string) error {
-	if _, err := d.db.ExecContext(ctx, fmt.Sprintf("DROP PIPE IF EXISTS %s", pipeIdentifier(pipeName))); err != nil {
+	_, err := d.db.ExecContext(ctx, fmt.Sprintf("DROP PIPE IF EXISTS %s", pipeIdentifier(pipeName)))
+	if sfErr, ok := errors.AsType[*sf.SnowflakeError](err); ok && sfErr.Number == errObjectNotExistOrAuthorized {
+		log.WithField("pipeName", pipeName).WithError(err).Info("pipe's database or schema is missing or not visible")
+		return nil
+	} else if err != nil {
 		return fmt.Errorf("dropping pipe %q: %w", pipeName, err)
 	}
 	return nil
