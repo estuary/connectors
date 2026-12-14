@@ -424,6 +424,22 @@ class EndpointConfig(CommonConfigMixin):
         ]
 
 
+class FacebookErrorCode(BaseModel):
+    """Just the code of an error object, enough to tell a rate limit apart."""
+
+    code: int
+
+    model_config = ConfigDict(extra="ignore")
+
+
+class FacebookErrorEnvelope(BaseModel):
+    """A response body that may carry an `error` object, whatever else it holds."""
+
+    error: FacebookErrorCode | None = None
+
+    model_config = ConfigDict(extra="ignore")
+
+
 class FacebookResource(BaseDocument, extra="allow"):
     name: ClassVar[str]
     primary_keys: ClassVar[list[str]]

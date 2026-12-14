@@ -19,6 +19,7 @@ from pydantic import (
 from .constants import BASE_URL
 from .models import FacebookResource
 from .permissions import PermissionManager
+from .rate_limit import request_with_rate_limit_retry
 from .fields import DELIVERY_INFO_FIELDS
 from .enums import Field
 
@@ -304,7 +305,8 @@ class FacebookAPIClient:
 
         request_params = params.model_dump(exclude_none=True)
         response = adapter.validate_json(
-            await self.http.request(
+            await request_with_rate_limit_retry(
+                self.http,
                 self.log,
                 url,
                 params=request_params,
