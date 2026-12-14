@@ -19,8 +19,9 @@ import (
 
 // TestAcknowledgeClearsPreviousVersionPipes covers a classic Snowpipe entry
 // left under an earlier state key of a live binding. Acknowledge drops the
-// entry's pipe once and clears the entry, and leaves it alone when it is asked
-// for other state keys or when no binding shares its unversioned key.
+// entry's pipe once and clears the entry, even when the pipe's database or
+// schema is gone, and leaves it alone when it is asked for other state keys
+// or when no binding shares its unversioned key.
 func TestAcknowledgeClearsPreviousVersionPipes(t *testing.T) {
 	var cfg = mustGetCfg(t)
 	const materializationName = "tests/previous-version-pipes"
@@ -111,6 +112,24 @@ func TestAcknowledgeClearsPreviousVersionPipes(t *testing.T) {
 			cleared: `{"orders": {
 				"00000000-7fffffff": {"snowpipeClassic@v1": null},
 				"80000000-ffffffff": {"snowpipeClassic@v1": null}}}`,
+		},
+		{
+			name: "database is gone",
+			entries: func(v string) []entry {
+				return []entry{{"orders", fullRangeKey, pipeName("NO_SUCH_DB_"+suffix, cfg.Schema, v), false}}
+			},
+			bindingKey:  "orders.v1",
+			bindingPipe: none,
+			cleared:     `{"orders": {"00000000-ffffffff": {"snowpipeClassic@v1": null}}}`,
+		},
+		{
+			name: "schema is gone",
+			entries: func(v string) []entry {
+				return []entry{{"orders", fullRangeKey, pipeName(cfg.Database, "NO_SUCH_SCHEMA_"+suffix, v), false}}
+			},
+			bindingKey:  "orders.v1",
+			bindingPipe: none,
+			cleared:     `{"orders": {"00000000-ffffffff": {"snowpipeClassic@v1": null}}}`,
 		},
 		{
 			name:        "apply of the binding's state key",
