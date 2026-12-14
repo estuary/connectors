@@ -122,6 +122,22 @@ type Binding struct {
 	CollectionKey []string // JSON pointers
 }
 
+// keyColumns identifies the database columns used for backfill and replication.
+func (b *Binding) keyColumns(fallbackKey []string) []string {
+	if len(b.Resource.PrimaryKey) > 0 {
+		return b.Resource.PrimaryKey
+	}
+	key := tableKeyPointers(b.CollectionKey)
+	if slices.Equal(key, fallbackKey) {
+		return nil
+	}
+	var columns []string
+	for _, ptr := range key {
+		columns = append(columns, collectionKeyToPrimaryKey(ptr))
+	}
+	return columns
+}
+
 // Driver is an implementation of the pc.DriverServer interface which performs
 // captures from a SQL database.
 type Driver struct {
@@ -263,7 +279,7 @@ func (d *Driver) Validate(ctx context.Context, req *pc.Request_Validate) (*pc.Re
 
 		// When performing a keyed backfill, it's an error for the collection key to be the fallback key. It has to be one or more top-level properties.
 		if (res.Mode == BackfillModeAutomatic || res.Mode == BackfillModeNormal || res.Mode == BackfillModePrecise) && len(res.PrimaryKey) == 0 {
-			if slices.Equal(req.BindingCollection(binding).Key, db.FallbackCollectionKey()) {
+			if slices.Equal(tableKeyPointers(req.BindingCollection(binding).Key), db.FallbackCollectionKey()) {
 				var err = fmt.Errorf("output collection for stream %q has the fallback key, which can't be used for a backfill", streamID)
 				log.WithError(err).Debug("prerequisite error")
 				errs = append(errs, err)
@@ -318,33 +334,7 @@ func (d *Driver) Discover(ctx context.Context, req *pc.Request_Discover) (*pc.Re
 	}
 	defer db.Close(ctx)
 
-	discoveredBindings, err := DiscoverCatalog(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-
-	// Filter Flow materialization metadata tables out of the discovered catalog before output.
-	// The materialization table names "flow_materializations_v2" and "flow_checkpoints_v1"
-	// are expected to remain stable and may exist in any schema, depending on how the
-	// materialization is configured.
-	var filteredBindings = []*pc.Response_Discovered_Binding{} // Empty discovery must result in `[]` rather than `null`
-	for _, binding := range discoveredBindings {
-		var res Resource
-		if err := pf.UnmarshalStrict(binding.ResourceConfigJson, &res); err != nil {
-			return nil, fmt.Errorf("error parsing resource config: %w", err)
-		}
-		res.SetDefaults()
-		if res.Stream != "flow_materializations_v2" && res.Stream != "flow_checkpoints_v1" {
-			filteredBindings = append(filteredBindings, binding)
-		} else {
-			log.WithFields(log.Fields{
-				"schema": res.Namespace,
-				"table":  res.Stream,
-			}).Debug("filtered well-known table from discovery")
-		}
-	}
-
-	return &pc.Response_Discovered{Bindings: filteredBindings}, nil
+	return DiscoverCatalog(ctx, db)
 }
 
 // Pull is a very long lived RPC through which the Flow runtime and a

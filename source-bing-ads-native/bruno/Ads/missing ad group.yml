@@ -1,0 +1,36 @@
+info:
+  name: missing ad group
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: "{{campaign_management_url}}/Ads/QueryByAdGroupId"
+  headers:
+    - name: CustomerId
+      value: "{{customer_id}}"
+    - name: CustomerAccountId
+      value: "{{account_id}}"
+  body:
+    type: json
+    data: |-
+      {"AdGroupId": "1", "AdTypes": ["Text", "Image", "Product", "AppInstall", "ExpandedText", "DynamicSearch", "ResponsiveAd", "ResponsiveSearch", "Hotel"]}
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://learn.microsoft.com/en-us/advertising/campaign-management-service/getadsbyadgroupid?view=bingads-13
+
+  **WHY:** what the connector's `_ads` gets when its parent ad group is gone,
+  as when an ad group is deleted between listing ad groups and querying its
+  ads. Ad group `1` doesn't exist in the account.
+
+  **VERIFIED (2026-12-03):** `400` with `OperationErrors` code `1201`
+  `CampaignServiceInvalidAdGroupId` ("The AdGroup ID is invalid."),
+  `Type: ApiFaultDetail`. A 4xx, so the CDK raises it at once. An ad group
+  deleted after listing wasn't tried.

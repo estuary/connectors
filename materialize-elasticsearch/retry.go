@@ -49,7 +49,7 @@ var taskPollRetry = retry.Policy{
 type taskRunningError struct {
 	taskID  string
 	total   int64
-	deleted int64
+	applied int64
 }
 
 func (e *taskRunningError) Error() string {

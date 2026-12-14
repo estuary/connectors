@@ -7,6 +7,17 @@ description: Use the Amazon Redshift batch query connector to capture tables to 
 This connector captures data from Amazon Redshift databases into Estuary collections by
 periodically executing queries and translating the results into JSON documents.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| [Polling schedule](#polling-schedule) | ✅ | Configurable at the capture or binding level |
+| [SSH tunneling](/guides/connect-network) | ✅ | [Private and BYOC](/private-byoc) deployments can also support [reverse SSH](/guides/connect-network/#expose-ports-on-a-reverse-ssh-tunnel-bastion) |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Supports AWS PrivateLink |
+| [Terraform configuration](/guides/terraform) | ✅ | Manage Redshift connector tasks with Terraform |
+
 ## When to use this connector
 
 This batch query connector is the recommended way to capture data from Amazon Redshift.

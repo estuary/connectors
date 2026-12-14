@@ -471,6 +471,26 @@ func (t *mysqlColumnType) encodeKeyFDB(val any) (tuple.TupleElement, error) {
 			return val, fmt.Errorf("internal error: failed to translate enum value %q to integer index", string(bs))
 		}
 		return val, nil
+	case "set":
+		// MySQL stores a SET value as an integer with one bit per member and sorts SET values
+		// by that integer. Backfills return the members as text and the binlog returns the
+		// integer. We convert both to the integer.
+		if bs, ok := val.([]byte); ok {
+			var bits uint64
+			if len(bs) > 0 {
+				for member := range strings.SplitSeq(string(bs), ",") {
+					var idx = slices.Index(t.EnumValues, member)
+					if idx < 0 {
+						return val, fmt.Errorf("internal error: failed to translate set value %q to integer bitfield", string(bs))
+					}
+					bits |= 1 << idx
+				}
+			}
+			return bits, nil
+		} else if bits, ok := val.(int64); ok {
+			return uint64(bits), nil
+		}
+		return val, nil
 	case "boolean", "tinyint", "smallint", "mediumint", "int", "bigint":
 		return val, nil
 	case "char", "varchar", "tinytext", "text", "mediumtext", "longtext":

@@ -38,6 +38,8 @@ GRANT CREATE VIEW TO C##FLOW_TEST_LOGMINER CONTAINER=ALL;
 GRANT UNLIMITED TABLESPACE TO C##FLOW_TEST_LOGMINER CONTAINER=ALL;
 GRANT EXECUTE ON SYS.DBMS_LOGMNR TO C##FLOW_TEST_LOGMINER CONTAINER=ALL;
 GRANT EXECUTE ON SYS.DBMS_LOGMNR_D TO C##FLOW_TEST_LOGMINER CONTAINER=ALL;
+-- TestLogArchivedOnlyToAnotherDestination changes the archive log destinations.
+GRANT ALTER SYSTEM TO C##FLOW_TEST_LOGMINER CONTAINER=ALL;
 
 -- Keyless backfills return rows in ROWID order. Manual segment space management
 -- fills a table's blocks in order, so those rows come back in the order the

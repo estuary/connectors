@@ -8,7 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bradleyjkemp/cupaloy"
+	st "github.com/estuary/connectors/source-boilerplate/testing"
 	"github.com/estuary/connectors/sqlcapture"
+	"github.com/estuary/connectors/sqlcapture/tests"
 )
 
 func TestSecondaryIndexDiscovery(t *testing.T) {
@@ -262,4 +265,35 @@ func TestSchemaWhitelist(t *testing.T) {
 		cs.EndpointSpec.(*Config).Advanced.DiscoverSchemas = []string{"nonexistent_schema", "another_nonexistent_schema"}
 		cs.VerifyDiscover(ctx, t, regexp.MustCompile(uniqueID))
 	})
+}
+
+// TestMappedBackfill maps two tables with overlapping primary keys to one
+// collection.
+func TestMappedBackfill(t *testing.T) {
+	ctx := t.Context()
+	tb := mysqlTestBackend(t)
+
+	for _, suffix := range []string{"left", "right"} {
+		table := tb.CreateTable(ctx, t, suffix, "(id INTEGER PRIMARY KEY, label TEXT)")
+		tb.Insert(ctx, t, table, [][]interface{}{
+			{1, suffix + "-one"},
+			{2, suffix + "-two"},
+			{3, suffix + "-three"},
+		})
+	}
+
+	cs := tb.CaptureSpec(ctx, t)
+	cs.Validator = &st.SortedCaptureValidator{}
+	cs.EndpointSpec.(*Config).DiscoveryFilters.Rules = sqlcapture.DiscoveryRules{{
+		Action:     sqlcapture.DiscoveryActionMap,
+		Pattern:    "MappedBackfill_*",
+		Collection: new("combined"),
+	}}
+
+	bindings := cs.Discover(ctx, t, regexp.MustCompile(`"stream":"MappedBackfill_(left|right)"`))
+	t.Run("Discovery", func(t *testing.T) {
+		cupaloy.SnapshotT(t, st.SummarizeBindings(t, bindings))
+	})
+	cs.Bindings = tests.ConvertBindings(t, bindings)
+	tests.VerifiedCapture(ctx, t, cs)
 }

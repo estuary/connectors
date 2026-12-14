@@ -1,0 +1,29 @@
+import:
+  - ../../materialize-boilerplate/testdata/integration/collections.materialize.flow.yaml
+
+materializations:
+  acmeCo/tests/materialize-s3-iceberg/indirect:
+    endpoint:
+      local:
+        command: ["go", "run", "./cmd/connector"]
+        protobuf: true
+        config: config.yaml
+    bindings:
+    - resource:
+        table: indirect_a
+        delta_updates: true
+      source: tests/simple
+      fields:
+        recommended: true
+    - resource:
+        table: indirect_b
+        delta_updates: true
+      source: tests/simple
+      fields:
+        recommended: true
+    - resource:
+        table: indirect_other
+        delta_updates: true
+      source: tests/indirect-other
+      fields:
+        recommended: true

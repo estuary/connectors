@@ -27,7 +27,7 @@ import (
 
 var featureFlagDefaults = map[string]common.FlagDefault{
 	"retain_existing_data_on_backfill": common.FlagDisabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
 type AuthType string
@@ -286,11 +286,12 @@ func (d driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Res
 		// The primary key for a DynamoDB table is the partition key, and an optional sort key. For
 		// now we only support materializing collections with at most 2 collection keys, to map to
 		// this table structure.
-		if len(b.Collection.Key) > 2 {
+		var collection = req.BindingCollection(b)
+		if len(collection.Key) > 2 {
 			return nil, fmt.Errorf(
 				"cannot materialize collection '%s' because it has more than 2 keys (has %d keys)",
-				b.Collection.Name.String(),
-				len(b.Collection.Key),
+				collection.Name.String(),
+				len(collection.Key),
 			)
 		}
 	}
@@ -309,9 +310,9 @@ func (d driver) NewTransactor(ctx context.Context, req pm.Request_Open, be *m.Bi
 type materialization struct {
 	cfg    config
 	client *client
-	// truncateAfterBackfill permits deleting items published before a
+	// inferredDeletesEnabled permits deleting items published before a
 	// completed backfill.
-	truncateAfterBackfill bool
+	inferredDeletesEnabled bool
 }
 
 var _ boilerplate.Materializer[config, fieldConfig, resource, mappedType] = &materialization{}
@@ -328,7 +329,7 @@ func NewMaterializer(ctx context.Context, materializationName string, cfg config
 		// Retaining existing data on backfill forbids deleting the rows
 		// published before a completed backfill, since those rows are
 		// exactly the data being retained.
-		truncateAfterBackfill: featureFlags["truncate_after_backfill"] && !featureFlags["retain_existing_data_on_backfill"],
+		inferredDeletesEnabled: featureFlags["inferred_deletes"] && !featureFlags["retain_existing_data_on_backfill"],
 	}, nil
 }
 
@@ -338,6 +339,7 @@ func (d *materialization) Config() boilerplate.MaterializeCfg {
 		ConcurrentApply:     true,
 		NoCreateNamespaces:  true,
 		NoTruncateResources: true,
+		MultiShard:          false,
 	}
 }
 
@@ -450,10 +452,6 @@ func (d *materialization) NewTransactor(
 	mappedBindings []boilerplate.MappedBinding[config, resource, mappedType],
 	be *m.BindingEvents,
 ) (m.Transactor, error) {
-	if err := boilerplate.RequireSingleShard(req); err != nil {
-		return nil, err
-	}
-
 	var bindings []binding
 	tablesToBindings := make(map[string]int)
 	for idx, b := range mappedBindings {
@@ -467,27 +465,32 @@ func (d *materialization) NewTransactor(
 			keyFields = append(keyFields, k.Field)
 		}
 
-		pubField, pubErr := publishedAtField(&mappedBindings[idx])
+		pubField, inferredDeletesErr := publishedAtField(&mappedBindings[idx])
+		opField, opErr := metaOpField(&mappedBindings[idx])
+		if inferredDeletesErr == nil {
+			inferredDeletesErr = opErr
+		}
 
 		tablesToBindings[b.ResourcePath[0]] = idx
 		bindings = append(bindings, binding{
-			tableName:        b.ResourcePath[0],
-			path:             b.ResourcePath,
-			fields:           mappedFields,
-			docField:         b.Document.Field,
-			deltaUpdates:     b.DeltaUpdates,
-			keyFields:        keyFields,
-			publishedAtField: pubField,
-			publishedAtErr:   pubErr,
+			tableName:          b.ResourcePath[0],
+			path:               b.ResourcePath,
+			fields:             mappedFields,
+			docField:           b.Document.Field,
+			deltaUpdates:       b.DeltaUpdates,
+			keyFields:          keyFields,
+			publishedAtField:   pubField,
+			metaOpField:        opField,
+			inferredDeletesErr: inferredDeletesErr,
 		})
 	}
 
 	return &transactor{
-		client:                d.client,
-		bindings:              bindings,
-		be:                    be,
-		tablesToBindings:      tablesToBindings,
-		truncateAfterBackfill: d.truncateAfterBackfill,
+		client:                 d.client,
+		bindings:               bindings,
+		be:                     be,
+		tablesToBindings:       tablesToBindings,
+		inferredDeletesEnabled: d.inferredDeletesEnabled,
 	}, nil
 }
 
@@ -511,6 +514,29 @@ func publishedAtField(b *boilerplate.MappedBinding[config, resource, mappedType]
 	}
 	if reason == nil {
 		reason = boilerplate.ErrPublishedAtExcluded
+	}
+	return "", reason
+}
+
+// metaOpField returns the name of the selected field that projects /_meta/op
+// as a string, which inferred deletes set to 'd' to soft delete an item. The
+// error is a clause stating why no field qualifies, suited for an operator to
+// act on.
+func metaOpField(b *boilerplate.MappedBinding[config, resource, mappedType]) (string, error) {
+	var reason error
+	for i := range b.Values {
+		var p = &b.Values[i]
+		if p.Ptr != "/_meta/op" {
+			continue
+		}
+		if err := boilerplate.MetaOpMismatch(&p.Projection.Projection); err != nil {
+			reason = err
+			continue
+		}
+		return p.Field, nil
+	}
+	if reason == nil {
+		reason = boilerplate.ErrMetaOpExcluded
 	}
 	return "", reason
 }

@@ -13,7 +13,7 @@ import (
 )
 
 var featureFlagDefaults = map[string]common.FlagDefault{
-	"truncate_after_backfill": common.FlagEnabled,
+	"inferred_deletes": common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
 type config struct {

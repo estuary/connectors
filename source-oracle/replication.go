@@ -209,6 +209,10 @@ type redoFile struct {
 
 var MaxReplicationLogFilesSize = 2 * 1024 * 1024 * 1024
 
+// addLogFiles adds the redo logs covering startSCN through maxSCN to the
+// LogMiner session, oldest first. Each log is added once, as either its online
+// file or an archived copy. It stops early once the logs add up to
+// MaxReplicationLogFilesSize, and returns the SCN the added logs cover through.
 func (s *replicationStream) addLogFiles(ctx context.Context, conn *sql.Conn, startSCN, maxSCN SCN) (SCN, error) {
 	logrus.WithFields(logrus.Fields{
 		"startSCN": startSCN,
@@ -222,12 +226,29 @@ func (s *replicationStream) addLogFiles(ctx context.Context, conn *sql.Conn, sta
 			return 0, fmt.Errorf("extracting dictionary from logfile: %w", err)
 		}
 	}
-	// We only add the local version of archived log files to avoid duplicates
-	var row = conn.QueryRowContext(ctx, "SELECT DEST_ID FROM V$ARCHIVE_DEST_STATUS WHERE TYPE='LOCAL' AND STATUS='VALID' AND ROWNUM=1")
-	var localDestID int
-	if err := row.Scan(&localDestID); err != nil {
-		return 0, fmt.Errorf("querying archive log files destination: %w", err)
+	// We read copies from every working local destination because a log may have
+	// been copied to only some of them. Destinations that aren't local send logs
+	// to other databases, where LogMiner can't read them.
+	destRows, err := conn.QueryContext(ctx, "SELECT DEST_ID FROM V$ARCHIVE_DEST_STATUS WHERE TYPE='LOCAL' AND STATUS='VALID' ORDER BY DEST_ID")
+	if err != nil {
+		return 0, fmt.Errorf("querying archive log files destinations: %w", err)
 	}
+	defer destRows.Close()
+	var localDestIDs []string
+	for destRows.Next() {
+		var destID int
+		if err := destRows.Scan(&destID); err != nil {
+			return 0, fmt.Errorf("scanning archive log files destination: %w", err)
+		}
+		localDestIDs = append(localDestIDs, strconv.Itoa(destID))
+	}
+	if err := destRows.Err(); err != nil {
+		return 0, fmt.Errorf("querying archive log files destinations: %w", err)
+	}
+	if len(localDestIDs) == 0 {
+		return 0, fmt.Errorf("no valid local archive log files destination")
+	}
+	var localDests = strings.Join(localDestIDs, ", ")
 
 	var findEarliestLogSCNQuery = "SELECT MAX(NEXT_CHANGE#) FROM V$ARCHIVED_LOG WHERE NEXT_CHANGE# <= :scn"
 
@@ -236,7 +257,7 @@ func (s *replicationStream) addLogFiles(ctx context.Context, conn *sql.Conn, sta
 	if s.dictionaryMode == DictionaryModeExtract {
 		findEarliestLogSCNQuery += " AND DICTIONARY_BEGIN='YES'"
 	}
-	row = conn.QueryRowContext(ctx, findEarliestLogSCNQuery, startSCN)
+	var row = conn.QueryRowContext(ctx, findEarliestLogSCNQuery, startSCN)
 	var minArchiveSCNScan sql.NullInt64
 	if err := row.Scan(&minArchiveSCNScan); err != nil {
 		return 0, fmt.Errorf("querying latest archive log to contain the dictionary for the SCN range: %w", err)
@@ -255,14 +276,27 @@ func (s *replicationStream) addLogFiles(ctx context.Context, conn *sql.Conn, sta
 	// Live logs always belong to the current database incarnation, so
 	// their RESETLOGS_ID is taken from V$DATABASE_INCARNATION rather than the log
 	// view itself (V$LOG does not expose it).
+	//
+	// The join checks the same destinations and conditions as archivedLogFiles,
+	// so a live log is left out only when archivedLogFiles lists a copy of it.
+	// If the join matched a copy that archivedLogFiles doesn't list, the log would
+	// be in neither list.
 	var liveLogFiles = `SELECT L.STATUS as STATUS, MIN(LF.MEMBER) as NAME, L.SEQUENCE#, L.FIRST_CHANGE#, CASE WHEN L.STATUS = 'CURRENT' THEN 0 ELSE L.NEXT_CHANGE# END as NEXT_CHANGE#, 'NO' as DICT_START, 'NO' as DICT_END, MAX(L.BYTES), L.THREAD#, (SELECT MAX(DI.RESETLOGS_ID) FROM V$DATABASE_INCARNATION DI WHERE DI.STATUS = 'CURRENT') as RESETLOGS_ID FROM V$LOGFILE LF, V$LOG L
 		LEFT JOIN V$ARCHIVED_LOG A ON A.FIRST_CHANGE# = L.FIRST_CHANGE# AND A.NEXT_CHANGE# = L.NEXT_CHANGE#
-    WHERE (A.STATUS <> 'A' OR A.FIRST_CHANGE# IS NULL) AND L.GROUP# = LF.GROUP# AND L.STATUS <> 'UNUSED'
+		AND A.DEST_ID IN (` + localDests + `) AND A.NAME IS NOT NULL AND A.ARCHIVED = 'YES' AND A.STATUS = 'A'
+    WHERE A.FIRST_CHANGE# IS NULL AND L.GROUP# = LF.GROUP# AND L.STATUS <> 'UNUSED'
 		GROUP BY LF.GROUP#, L.FIRST_CHANGE#, L.NEXT_CHANGE#, L.STATUS, L.ARCHIVED, L.SEQUENCE#, L.THREAD#`
 
-	var archivedLogFiles = `SELECT 'ARCHIVED' as STATUS, A.NAME AS NAME, A.SEQUENCE#, A.FIRST_CHANGE#, A.NEXT_CHANGE#, A.DICTIONARY_BEGIN as DICT_START, A.DICTIONARY_END as DICT_END, A.BLOCKS*A.BLOCK_SIZE as BYTES, A.THREAD#, A.RESETLOGS_ID FROM V$ARCHIVED_LOG A
+	// Each local destination can have its own copy of a log, and
+	// resolveDuplicateSequences fails on two copies of one log. Any copy works,
+	// so we keep the one in the lowest-numbered destination.
+	var archivedLogFiles = `SELECT 'ARCHIVED' as STATUS, NAME, SEQUENCE#, FIRST_CHANGE#, NEXT_CHANGE#, DICT_START, DICT_END, BYTES, THREAD#, RESETLOGS_ID FROM (
+    SELECT A.NAME, A.SEQUENCE#, A.FIRST_CHANGE#, A.NEXT_CHANGE#, A.DICTIONARY_BEGIN as DICT_START, A.DICTIONARY_END as DICT_END, A.BLOCKS*A.BLOCK_SIZE as BYTES, A.THREAD#, A.RESETLOGS_ID,
+        ROW_NUMBER() OVER (PARTITION BY A.THREAD#, A.SEQUENCE#, A.RESETLOGS_ID ORDER BY A.DEST_ID) as COPY_RANK
+    FROM V$ARCHIVED_LOG A
     WHERE A.NAME IS NOT NULL AND A.ARCHIVED = 'YES' AND A.STATUS = 'A' AND A.NEXT_CHANGE# >= :1 AND
-    DEST_ID IN (` + strconv.Itoa(localDestID) + `)`
+    A.DEST_ID IN (` + localDests + `)
+    ) WHERE COPY_RANK = 1`
 
 	var fullQuery = liveLogFiles + " UNION " + archivedLogFiles
 	rows, err := conn.QueryContext(ctx, fullQuery, minArchiveSCN)

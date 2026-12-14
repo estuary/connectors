@@ -19,16 +19,16 @@ func TestFlushFeatureFlags(t *testing.T) {
 		want  map[int]time.Time
 	}{
 		{flags: "", want: map[int]time.Time{0: boundary}},
-		{flags: "no_truncate_after_backfill", want: map[int]time.Time{}},
+		{flags: "no_inferred_deletes", want: map[int]time.Time{}},
 	} {
 		t.Run(tc.flags, func(t *testing.T) {
 			var flags = common.ResolveFlags(tc.flags, featureFlagDefaults, common.CreatedAt{})
 			var d = &transactor{
-				bindings:              []*binding{{path: []string{"db", "standard"}}, {path: []string{"db", "delta"}, deltaUpdates: true}},
-				truncateAfterBackfill: flags["truncate_after_backfill"],
+				bindings:               []*binding{{path: []string{"db", "standard"}}, {path: []string{"db", "delta"}, deltaUpdates: true}},
+				inferredDeletesEnabled: flags["inferred_deletes"],
 			}
 			require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: boundary, 1: boundary}))
-			require.Equal(t, tc.want, d.truncations)
+			require.Equal(t, tc.want, d.inferredDeletes)
 		})
 	}
 }

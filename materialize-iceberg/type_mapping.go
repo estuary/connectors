@@ -151,10 +151,29 @@ func computeSchemaForNewTable(res boilerplate.MappedBinding[config, resource, ma
 	return iceberg.NewSchemaWithIdentifiers(1, identifierFields, fields...)
 }
 
+// retiredColumnName is the name a migration gives a column it replaces but
+// cannot drop. The column's ID makes the name unique.
+func retiredColumnName(f iceberg.NestedField) string {
+	return fmt.Sprintf("%s_flow_retired_%d", f.Name, f.ID)
+}
+
+// retire renames f out of the way of its replacement and makes it optional,
+// so that rows written after the migration may omit it.
+func retire(f iceberg.NestedField) iceberg.NestedField {
+	f.Name = retiredColumnName(f)
+	f.Required = false
+	return f
+}
+
+// computeSchemaForUpdatedTable returns the schema of update applied to
+// current. A column of current that update removes is retired instead if
+// partitioned reports its ID, because a partition spec of the table uses it
+// and Iceberg readers need every spec's columns.
 func computeSchemaForUpdatedTable(
 	currentHighestID int,
 	current *iceberg.Schema,
 	update boilerplate.BindingUpdate[config, resource, mapped],
+	partitioned func(id int) bool,
 ) *iceberg.Schema {
 	var nextFields []iceberg.NestedField
 	for _, f := range current.Fields() {
@@ -165,6 +184,9 @@ func computeSchemaForUpdatedTable(
 			// This prevents rare cases where a prior migration column type is
 			// incompatible with a source field that has undergone further
 			// schema evolution before the migration could be applied.
+			if partitioned(f.ID) {
+				nextFields = append(nextFields, retire(f))
+			}
 			continue
 		}
 
@@ -197,7 +219,10 @@ func computeSchemaForUpdatedTable(
 	return iceberg.NewSchemaWithIdentifiers(current.ID+1, current.IdentifierFieldIDs, nextFields...)
 }
 
-func computeSchemaForCompletedMigrations(current *iceberg.Schema, fieldsToMigrate []boilerplate.MigrateField[mapped]) *iceberg.Schema {
+// computeSchemaForCompletedMigrations returns current with each migrated
+// column replaced by its temporary column. A replaced column is retired
+// instead of dropped if partitioned reports its ID.
+func computeSchemaForCompletedMigrations(current *iceberg.Schema, fieldsToMigrate []boilerplate.MigrateField[mapped], partitioned func(id int) bool) *iceberg.Schema {
 	fieldWasMigrated := func(f iceberg.NestedField) bool {
 		return slices.ContainsFunc(fieldsToMigrate, func(field boilerplate.MigrateField[mapped]) bool {
 			return f.Name == field.From.Name
@@ -213,6 +238,9 @@ func computeSchemaForCompletedMigrations(current *iceberg.Schema, fieldsToMigrat
 	for _, f := range current.Fields() {
 		if fieldWasMigrated(f) {
 			fieldsRemoved = append(fieldsRemoved, f.Name)
+			if partitioned(f.ID) {
+				nextFields = append(nextFields, retire(f))
+			}
 			continue
 		} else if migrationIdx := slices.IndexFunc(fieldsToMigrate, func(field boilerplate.MigrateField[mapped]) bool {
 			return f.Name == field.To.Mapped.Name+migrateFieldSuffix

@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-14
+
+### Fixed
+- JSON messages nested 128 or more levels deep are captured with any object or array below the 125th level replaced by `{"flow_truncated": true}`, instead of failing the capture on every restart.
+
+## 2026-12-01
+
+### Fixed
+- Captures fail with an error if the connector can't connect to Kafka within 60 seconds of starting, such as when Kafka rejects the credentials.
+
 ## 2026-11-23
 
 ### Fixed

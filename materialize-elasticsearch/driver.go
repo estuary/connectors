@@ -28,7 +28,7 @@ import (
 
 var featureFlagDefaults = map[string]common.FlagDefault{
 	"retain_existing_data_on_backfill": common.FlagDisabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 
 	// Enable this flag to avoid a one time backfill due to change in date
 	// format in the mapping (a581ab1b761816b2b93b525c63153aac3493d49a).  This
@@ -433,7 +433,7 @@ func (driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Respo
 	// changes, although that would technically be necessary for correctness.
 	for _, b := range req.Bindings {
 		var routingField string
-		for _, p := range b.Collection.Projections {
+		for _, p := range req.BindingCollection(b).Projections {
 			var fc fieldConfig
 			if raw := b.FieldConfigJsonMap[p.Field]; raw != nil {
 				if err := pf.UnmarshalStrict(b.FieldConfigJsonMap[p.Field], &fc); err != nil {
@@ -516,6 +516,7 @@ func (d *materialization) Config() boilerplate.MaterializeCfg {
 		ConcurrentApply:     true,
 		NoCreateNamespaces:  true,
 		NoTruncateResources: true,
+		MultiShard:          false,
 	}
 }
 
@@ -670,10 +671,6 @@ func (d *materialization) NewTransactor(
 	mappedBindings []boilerplate.MappedBinding[config, resource, property],
 	be *m.BindingEvents,
 ) (m.Transactor, error) {
-	if err := boilerplate.RequireSingleShard(req); err != nil {
-		return nil, err
-	}
-
 	info, err := d.dataClient.info(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("getting server info: %w", err)
@@ -719,25 +716,26 @@ func (d *materialization) NewTransactor(
 
 		}
 
-		var publishedAtField string
-		var publishedAtFieldErr error
+		var publishedAtField, metaOpField string
+		var inferredDeletesErr error
 		if !b.DeltaUpdates {
-			publishedAtField, publishedAtFieldErr = findPublishedAtField(ps)
+			publishedAtField, metaOpField, inferredDeletesErr = setupInferredDeletes(ps, d.cfg.HardDelete)
 		}
 
 		indexToBinding[b.ResourcePath[0]] = idx
 		bindings = append(bindings, binding{
-			index:               b.ResourcePath[0],
-			path:                b.ResourcePath,
-			deltaUpdates:        b.DeltaUpdates,
-			fields:              fields,
-			floatFields:         floatFields,
-			dateTimeFields:      dateTimeFields,
-			wrapFields:          wrapFields,
-			docField:            b.FieldSelection.Document,
-			routingField:        routingField,
-			publishedAtField:    publishedAtField,
-			publishedAtFieldErr: publishedAtFieldErr,
+			index:              b.ResourcePath[0],
+			path:               b.ResourcePath,
+			deltaUpdates:       b.DeltaUpdates,
+			fields:             fields,
+			floatFields:        floatFields,
+			dateTimeFields:     dateTimeFields,
+			wrapFields:         wrapFields,
+			docField:           b.FieldSelection.Document,
+			routingField:       routingField,
+			publishedAtField:   publishedAtField,
+			metaOpField:        metaOpField,
+			inferredDeletesErr: inferredDeletesErr,
 		})
 	}
 
@@ -749,50 +747,98 @@ func (d *materialization) NewTransactor(
 		isServerless:        isServerless,
 		be:                  be,
 		indexToBinding:      indexToBinding,
-		// Retaining existing data on backfill forbids deleting the documents
-		// published before a completed backfill, since those documents are
-		// exactly the data being retained.
-		truncateAfterBackfill: d.featureFlags["truncate_after_backfill"] && !d.featureFlags["retain_existing_data_on_backfill"],
+		// Retaining existing data on backfill forbids inferred deletes, since
+		// the documents published before a backfill are exactly the data being
+		// retained.
+		inferredDeletesEnabled: d.featureFlags["inferred_deletes"] && !d.featureFlags["retain_existing_data_on_backfill"],
 	}
 
 	// Serverless clusters don't support listing or cancelling tasks.
-	if transactor.truncateAfterBackfill && !isServerless {
-		err = transactor.cancelTruncations(ctx)
+	if transactor.inferredDeletesEnabled && !isServerless {
+		err = transactor.cancelInferredDeletes(ctx)
 		if err != nil {
-			log.WithError(err).Warn("unable to cancel pre-existing truncations")
+			log.WithError(err).Warn("unable to cancel pre-existing inferred deletes")
 		}
 	}
 	return transactor, nil
 
 }
 
+// setupInferredDeletes returns the translated names of the selected fields
+// that inferred deletes need: the publication time, and with soft deletes the
+// /_meta/op field. opField is empty with hard deletes. The error is a clause
+// stating why the binding can't apply inferred deletes, suited for an operator
+// to act on.
+func setupInferredDeletes(ps []boilerplate.MappedProjection[property], hardDelete bool) (pubField, opField string, err error) {
+	pubField, err = findPublishedAtField(ps)
+	if err != nil {
+		return "", "", err
+	}
+	if hardDelete {
+		return pubField, "", nil
+	}
+	opField, err = findMetaOpField(ps)
+	if err != nil {
+		return "", "", err
+	}
+	return pubField, opField, nil
+}
+
 // findPublishedAtField returns the translated field name of the selected
 // projection of /_meta/uuid as a date-time, which holds each document's
-// publication time and is used to delete documents published before a
-// completed backfill. The field must also be mapped as a date. The returned
-// error explains why no field qualifies.
+// publication time and is used to find documents published before a completed
+// backfill. The field must also be mapped as a date. The returned error
+// explains why no field qualifies.
 func findPublishedAtField(ps []boilerplate.MappedProjection[property]) (string, error) {
-	var reason error
+	var err error
 	for i := range ps {
 		var p = &ps[i]
 		if p.Ptr != "/_meta/uuid" {
 			continue
 		}
-		var err = boilerplate.PublishedAtMismatch(&p.Projection.Projection)
-		if err != nil {
-			reason = err
+		pubErr := boilerplate.PublishedAtMismatch(&p.Projection.Projection)
+		if pubErr != nil {
+			err = pubErr
 			continue
 		}
 		if p.Mapped.Type != elasticTypeDate {
-			reason = fmt.Errorf("field %q is mapped as type %q, where a %q mapping is required", p.Field, p.Mapped.Type, elasticTypeDate)
+			err = fmt.Errorf("field %q is mapped as type %q, where a %q mapping is required", p.Field, p.Mapped.Type, elasticTypeDate)
 			continue
 		}
 		return translateField(p.Field), nil
 	}
-	if reason == nil {
-		reason = boilerplate.ErrPublishedAtExcluded
+	if err == nil {
+		err = boilerplate.ErrPublishedAtExcluded
 	}
-	return "", reason
+	return "", err
+}
+
+// findMetaOpField returns the translated field name of the selected
+// projection of /_meta/op as a string, which soft inferred deletes set to 'd'.
+// The field must also be mapped as text or a keyword. The returned error
+// explains why no field qualifies.
+func findMetaOpField(ps []boilerplate.MappedProjection[property]) (string, error) {
+	var err error
+	for i := range ps {
+		var p = &ps[i]
+		if p.Ptr != "/_meta/op" {
+			continue
+		}
+		opErr := boilerplate.MetaOpMismatch(&p.Projection.Projection)
+		if opErr != nil {
+			err = opErr
+			continue
+		}
+		if p.Mapped.Type != elasticTypeText && p.Mapped.Type != elasticTypeKeyword {
+			err = fmt.Errorf("field %q is mapped as type %q, where a %q or %q mapping is required", p.Field, p.Mapped.Type, elasticTypeText, elasticTypeKeyword)
+			continue
+		}
+		return translateField(p.Field), nil
+	}
+	if err == nil {
+		err = boilerplate.ErrMetaOpExcluded
+	}
+	return "", err
 }
 
 func (d *materialization) ListTestTasks(ctx context.Context) ([]string, error) {

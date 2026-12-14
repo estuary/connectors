@@ -19,13 +19,13 @@ import (
 	m "github.com/estuary/connectors/go/materialize"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	bptest "github.com/estuary/connectors/materialize-boilerplate/testutil"
+	pb "github.com/estuary/flow/go/gazette/broker/protocol"
+	pc "github.com/estuary/flow/go/gazette/consumer/protocol"
 	"github.com/estuary/flow/go/protocols/fdb/tuple"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
-	pb "go.gazette.dev/core/broker/protocol"
-	pc "go.gazette.dev/core/consumer/protocol"
 )
 
 // testServerAddr is where testdata/config.local.yaml sends webhooks. The
@@ -149,6 +149,85 @@ func TestValidateConstraints(t *testing.T) {
 	}
 }
 
+func TestValidateBindingCollections(t *testing.T) {
+	var things = pf.CollectionSpec{
+		Name: "acmeCo/things",
+		Key:  []string{"/id"},
+		Projections: []pf.Projection{
+			{Field: "flow_document", Ptr: ""},
+			{Field: "id", Ptr: "/id", IsPrimaryKey: true},
+			{Field: "name", Ptr: "/name"},
+		},
+	}
+	var others = pf.CollectionSpec{
+		Name: "acmeCo/others",
+		Key:  []string{"/other_id"},
+		Projections: []pf.Projection{
+			{Field: "flow_document", Ptr: ""},
+			{Field: "other_id", Ptr: "/other_id", IsPrimaryKey: true},
+			{Field: "size", Ptr: "/size"},
+		},
+	}
+	var thingsConstraints = map[string]pm.Response_Validated_Constraint_Type{
+		"flow_document": pm.Response_Validated_Constraint_LOCATION_REQUIRED,
+		"id":            pm.Response_Validated_Constraint_LOCATION_REQUIRED,
+		"name":          pm.Response_Validated_Constraint_FIELD_FORBIDDEN,
+	}
+	var othersConstraints = map[string]pm.Response_Validated_Constraint_Type{
+		"flow_document": pm.Response_Validated_Constraint_LOCATION_REQUIRED,
+		"other_id":      pm.Response_Validated_Constraint_LOCATION_REQUIRED,
+		"size":          pm.Response_Validated_Constraint_FIELD_FORBIDDEN,
+	}
+
+	var inlineReq = func() *pm.Request_Validate {
+		return &pm.Request_Validate{
+			ConfigJson: json.RawMessage(`{"address":"https://example.com/hooks/","advanced":{"feature_flags":"no_field_selection"}}`),
+			Bindings: []*pm.Request_Validate_Binding{{
+				ResourceConfigJson: json.RawMessage(`{"relativePath":"a"}`),
+				Collection:         things,
+			}},
+		}
+	}
+	var validate = func(req *pm.Request_Validate) []map[string]pm.Response_Validated_Constraint_Type {
+		validated, err := driver{}.Validate(context.Background(), req)
+		require.NoError(t, err)
+		var out []map[string]pm.Response_Validated_Constraint_Type
+		for _, b := range validated.Bindings {
+			var constraints = make(map[string]pm.Response_Validated_Constraint_Type)
+			for _, c := range b.ProjectionConstraints {
+				constraints[c.Field] = c.Constraint.Type
+			}
+			out = append(out, constraints)
+		}
+		return out
+	}
+	var second = json.RawMessage(`{"relativePath":"b"}`)
+
+	t.Run("inline request", func(t *testing.T) {
+		var req = inlineReq()
+		req.Bindings = append(req.Bindings, &pm.Request_Validate_Binding{
+			ResourceConfigJson: second,
+			Collection:         others,
+		})
+		require.Equal(t, []map[string]pm.Response_Validated_Constraint_Type{thingsConstraints, othersConstraints},
+			validate(req))
+	})
+
+	t.Run("indirect request, shared collection", func(t *testing.T) {
+		var req = bptest.IndirectValidateReq(t, inlineReq(), second)
+		require.Equal(t, []map[string]pm.Response_Validated_Constraint_Type{thingsConstraints, thingsConstraints},
+			validate(req))
+	})
+
+	t.Run("indirect request, distinct collections", func(t *testing.T) {
+		var req = bptest.IndirectValidateReq(t, inlineReq(), second)
+		req.LinkedCollections = append(req.LinkedCollections, others)
+		req.Bindings[1].CollectionIndex = 1
+		require.Equal(t, []map[string]pm.Response_Validated_Constraint_Type{thingsConstraints, othersConstraints},
+			validate(req))
+	})
+}
+
 func TestStorePayloads(t *testing.T) {
 	var mu sync.Mutex
 	var requests = make(map[string][]string)
@@ -265,6 +344,11 @@ func TestIntegration(t *testing.T) {
 	t.Run("materialize", func(t *testing.T) {
 		bptest.RunMaterializationTest(t, newMaterializerUnderTest, "testdata/materialize.flow.yaml", makeResourceFn, nil,
 			bptest.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal})
+	})
+
+	t.Run("materialize-indirect", func(t *testing.T) {
+		bptest.RunMaterializationTest(t, newMaterializerUnderTest, "testdata/materialize-indirect.flow.yaml", makeResourceFn, nil,
+			bptest.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal, IndirectSpecs: true})
 	})
 
 	t.Run("apply", func(t *testing.T) {

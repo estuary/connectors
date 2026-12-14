@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -28,19 +29,20 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
 )
 
 var featureFlagDefaults = map[string]common.FlagDefault{
 	"retain_existing_data_on_backfill": common.FlagDisabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
-// truncateAfterBackfill reports whether flags permit deleting the rows
-// published before a completed backfill. Retaining existing data on backfill
-// forbids it, since those rows are exactly the data being retained.
-func truncateAfterBackfill(flags map[string]bool) bool {
-	return flags["truncate_after_backfill"] && !flags["retain_existing_data_on_backfill"]
+// inferredDeletesEnabled reports whether flags permit inferred deletes.
+// Retaining existing data on backfill forbids them, since the rows published
+// before a backfill are exactly the data being retained.
+func inferredDeletesEnabled(flags map[string]bool) bool {
+	return flags["inferred_deletes"] && !flags["retain_existing_data_on_backfill"]
 }
 
 type AuthType string
@@ -164,6 +166,11 @@ func (c config) dataClient(ctx context.Context) (*bigtable.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Fail RPCs on dead connections so they're retried.
+	opts = append(opts, option.WithGRPCDialOption(grpc.WithKeepaliveParams(keepalive.ClientParameters{
+		Time:    30 * time.Second,
+		Timeout: 10 * time.Second,
+	})))
 
 	// AppProfile applies only to data operations; the admin client has no
 	// equivalent concept and routes through the instance directly.
@@ -263,12 +270,10 @@ func (d driver) NewTransactor(ctx context.Context, req pm.Request_Open, be *m.Bi
 }
 
 type materialization struct {
-	cfg         config
-	adminClient *bigtable.AdminClient
-	dataClient  *bigtable.Client
-	// truncateAfterBackfill permits deleting rows published before a
-	// completed backfill.
-	truncateAfterBackfill bool
+	cfg                    config
+	adminClient            *bigtable.AdminClient
+	dataClient             *bigtable.Client
+	inferredDeletesEnabled bool
 }
 
 var _ boilerplate.Materializer[config, fieldConfig, resource, mappedType] = &materialization{}
@@ -286,10 +291,10 @@ func NewMaterializer(ctx context.Context, materializationName string, cfg config
 	}
 
 	return &materialization{
-		cfg:                   cfg,
-		adminClient:           admin,
-		dataClient:            data,
-		truncateAfterBackfill: truncateAfterBackfill(featureFlags),
+		cfg:                    cfg,
+		adminClient:            admin,
+		dataClient:             data,
+		inferredDeletesEnabled: inferredDeletesEnabled(featureFlags),
 	}, nil
 }
 
@@ -299,6 +304,7 @@ func (d *materialization) Config() boilerplate.MaterializeCfg {
 		ConcurrentApply:     true,
 		NoCreateNamespaces:  true,
 		NoTruncateResources: true,
+		MultiShard:          false,
 	}
 }
 
@@ -428,20 +434,17 @@ func (d *materialization) NewTransactor(
 	mappedBindings []boilerplate.MappedBinding[config, resource, mappedType],
 	be *m.BindingEvents,
 ) (m.Transactor, error) {
-	if err := boilerplate.RequireSingleShard(req); err != nil {
-		return nil, err
-	}
-
 	bindings := make([]binding, 0, len(mappedBindings))
 	for idx, mb := range mappedBindings {
-		pubField, pubErr := publishedAtField(&mappedBindings[idx])
+		pubField, opField, inferredDeletesErr := setupInferredDeletes(&mappedBindings[idx], d.cfg.HardDelete)
 		b := binding{
-			tableName:        mb.ResourcePath[0],
-			path:             mb.ResourcePath,
-			table:            d.dataClient.Open(mb.ResourcePath[0]),
-			docField:         mb.FieldSelection.Document, // Usually "flow_document", but can be projected to a different field name
-			publishedAtField: pubField,
-			publishedAtErr:   pubErr,
+			tableName:          mb.ResourcePath[0],
+			path:               mb.ResourcePath,
+			table:              d.dataClient.Open(mb.ResourcePath[0]),
+			docField:           mb.FieldSelection.Document, // Usually "flow_document", but can be projected to a different field name
+			publishedAtField:   pubField,
+			metaOpField:        opField,
+			inferredDeletesErr: inferredDeletesErr,
 		}
 		for _, p := range mb.SelectedProjections() {
 			if !p.IsRootDocumentProjection() {
@@ -452,11 +455,30 @@ func (d *materialization) NewTransactor(
 	}
 
 	return &transactor{
-		bindings:              bindings,
-		hardDelete:            d.cfg.HardDelete,
-		be:                    be,
-		truncateAfterBackfill: d.truncateAfterBackfill,
+		bindings:               bindings,
+		hardDelete:             d.cfg.HardDelete,
+		be:                     be,
+		inferredDeletesEnabled: d.inferredDeletesEnabled,
 	}, nil
+}
+
+// setupInferredDeletes returns the names of the selected fields that inferred
+// deletes need: the publication time, and with soft deletes the /_meta/op
+// field. opField is empty with hard deletes. The error is a clause stating why
+// the binding can't apply inferred deletes, suited for an operator to act on.
+func setupInferredDeletes(b *boilerplate.MappedBinding[config, resource, mappedType], hardDelete bool) (pubField, opField string, err error) {
+	pubField, err = publishedAtField(b)
+	if err != nil {
+		return "", "", err
+	}
+	if hardDelete {
+		return pubField, "", nil
+	}
+	opField, err = metaOpField(b)
+	if err != nil {
+		return "", "", err
+	}
+	return pubField, opField, nil
 }
 
 // publishedAtField returns the name of the selected field that projects
@@ -464,23 +486,46 @@ func (d *materialization) NewTransactor(
 // backfill. The error is a clause stating why no field qualifies, suited for
 // an operator to act on.
 func publishedAtField(b *boilerplate.MappedBinding[config, resource, mappedType]) (string, error) {
-	var reason error
+	var err error
 	for i := range b.Values {
 		var p = &b.Values[i]
 		if p.Ptr != "/_meta/uuid" {
 			continue
 		}
-		var err = boilerplate.PublishedAtMismatch(&p.Projection.Projection)
-		if err != nil {
-			reason = err
+		pubErr := boilerplate.PublishedAtMismatch(&p.Projection.Projection)
+		if pubErr != nil {
+			err = pubErr
 			continue
 		}
 		return p.Field, nil
 	}
-	if reason == nil {
-		reason = boilerplate.ErrPublishedAtExcluded
+	if err == nil {
+		err = boilerplate.ErrPublishedAtExcluded
 	}
-	return "", reason
+	return "", err
+}
+
+// metaOpField returns the name of the selected field that projects /_meta/op
+// as a string, for soft inferred deletes. The error is a clause stating why no
+// field qualifies, suited for an operator to act on.
+func metaOpField(b *boilerplate.MappedBinding[config, resource, mappedType]) (string, error) {
+	var err error
+	for i := range b.Values {
+		var p = &b.Values[i]
+		if p.Ptr != "/_meta/op" {
+			continue
+		}
+		opErr := boilerplate.MetaOpMismatch(&p.Projection.Projection)
+		if opErr != nil {
+			err = opErr
+			continue
+		}
+		return p.Field, nil
+	}
+	if err == nil {
+		err = boilerplate.ErrMetaOpExcluded
+	}
+	return "", err
 }
 
 func (d *materialization) ListTestTasks(ctx context.Context) ([]string, error)        { return nil, nil }

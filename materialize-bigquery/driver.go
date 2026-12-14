@@ -71,6 +71,7 @@ func (d *driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Re
 			return nil, err
 		}
 		var newExpr = strings.TrimSpace(rc.PartitionBy)
+		var collection = req.BindingCollection(rb)
 
 		var last = boilerplate.FindLastBinding(path, req.LastMaterialization)
 		var lastExpr string
@@ -87,7 +88,7 @@ func (d *driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Re
 		// guarantees at least one lands on a selected field, which is what
 		// blocks the publication.
 		if last != nil && rb.Backfill == last.Backfill && newExpr != lastExpr {
-			for _, p := range rb.Collection.Projections {
+			for _, p := range collection.Projections {
 				resp.Bindings[i].ProjectionConstraints = append(resp.Bindings[i].ProjectionConstraints, &pm.Response_Validated_ProjectionConstraint{
 					Field: p.Field,
 					Constraint: &pm.Response_Validated_Constraint{
@@ -109,7 +110,7 @@ func (d *driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Re
 				return nil, fmt.Errorf("creating bigquery client: %w", err)
 			}
 		}
-		if err := dryRunPartitionBy(ctx, bq, dialect, tpls, cfg, req.Name.String(), i, rb, resp.Bindings[i], rc); err != nil {
+		if err := dryRunPartitionBy(ctx, bq, dialect, tpls, cfg, req.Name.String(), i, rb, collection, resp.Bindings[i], rc); err != nil {
 			return nil, cerrors.NewUserError(err, fmt.Sprintf("'partition_by' expression %q is not valid for table %q", rc.PartitionBy, rc.Table))
 		}
 	}

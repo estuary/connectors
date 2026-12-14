@@ -24,6 +24,17 @@ collections:
       type: object
     key: [/id]
 
+  # Its name sorts before tests/simple, so that an indirect spec linking both
+  # collections lists this one first.
+  tests/indirect-other:
+    schema:
+      properties:
+        id: {type: integer}
+        label: {type: string}
+      required: [id, label]
+      type: object
+    key: [/id]
+
   tests/not-simple:
     schema:
       type: object

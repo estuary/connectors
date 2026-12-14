@@ -14,6 +14,7 @@
 **/.trivyignore.yaml                      @estuary/operations
 /trivy.yaml                               @estuary/operations
 /.github/workflows/image-scan.yaml        @estuary/operations
+/.github/workflows/actions.lock           @estuary/operations
 /.github/actions/scan-images/             @estuary/operations
 /.github/scripts/trivy-scan.sh            @estuary/operations
 /.github/scripts/test_trivy_scan.py       @estuary/operations

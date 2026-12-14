@@ -1,0 +1,10 @@
+{"commit": true}
+["tests/inferred-deletes",{"id":1,"_meta":{}}]
+["tests/inferred-deletes",{"id":2,"_meta":{}}]
+["tests/inferred-deletes",{"id":3,"_meta":{}}]
+{"commit": true}
+{"backfillBegin": "tests/inferred-deletes"}
+["tests/inferred-deletes",{"id":1,"_meta":{}}]
+{"commit": true}
+{"backfillComplete": "tests/inferred-deletes"}
+{"commit": true}

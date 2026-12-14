@@ -2,6 +2,7 @@ package connector
 
 import (
 	"fmt"
+	"math"
 	"path"
 	"slices"
 	"strings"
@@ -58,6 +59,20 @@ func TestMergeBoundsDatetimeKeys(t *testing.T) {
 			require.Equal(t, "'2024-01-01T00:00:00.000000Z'", got[0].LiteralUpper)
 		})
 	}
+}
+
+func TestMergeBoundsMixedIntegerKeys(t *testing.T) {
+	keys := []realBoilerplate.MappedProjection[mapped]{
+		{Projection: realBoilerplate.Projection{Projection: pf.Projection{Field: "n"}}, Mapped: mapped{type_: iceberg.Int64Type{}, Name: "n"}},
+	}
+
+	b := newMergeBoundsBuilder(keys)
+	for _, k := range []any{uint64(math.MaxInt64 + 1), int64(5), uint64(math.MaxUint64), int64(math.MaxInt64), int64(-3)} {
+		require.NoError(t, b.nextKey([]any{k}))
+	}
+	got := b.build()
+	require.Equal(t, "-3", got[0].LiteralLower)
+	require.Equal(t, "18446744073709551615", got[0].LiteralUpper)
 }
 
 func TestMergeBoundsNullKey(t *testing.T) {

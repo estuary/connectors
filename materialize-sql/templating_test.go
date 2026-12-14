@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/rand"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -467,6 +468,13 @@ func TestMergeBoundsBuilderStringRanges(t *testing.T) {
 		}, got.Ranges)
 	})
 
+	t.Run("only columns the option selects are split", func(t *testing.T) {
+		require.NotNil(t, build(str, withOutliers, WithStringRangesFor(func(Column) bool { return true })).Ranges)
+		got := build(str, withOutliers, WithStringRangesFor(func(Column) bool { return false }))
+		require.Nil(t, got.Ranges)
+		require.Equal(t, literaler(withOutliers[1]), got.LiteralLower)
+	})
+
 	t.Run("evenly spread keys aren't split", func(t *testing.T) {
 		require.Nil(t, build(str, band, WithStringRanges()).Ranges)
 	})
@@ -629,4 +637,154 @@ func TestDateBoundsEncloseEverySpelling(t *testing.T) {
 			require.LessOrEqual(t, s, hi, "%s spelled as %s", inRange, s)
 		}
 	}
+}
+
+func TestMergeBoundsBuilderColumnOrders(t *testing.T) {
+	literaler := ToLiteralFn(QuoteTransform("'", "''"))
+	column := func(field string) Column {
+		return Column{Identifier: field, Projection: Projection{Projection: pf.Projection{
+			Field:     field,
+			Inference: pf.Inference{Types: []string{"string"}},
+		}}}
+	}
+	is := func(field string) func(Column) bool {
+		return func(col Column) bool { return col.Field == field }
+	}
+	b := NewMergeBoundsBuilder([]Column{column("folded"), column("none"), column("plain")}, literaler,
+		WithStringRanges(),
+		WithCaseInsensitiveStringBounds(is("folded")),
+		WithoutBounds(is("none")),
+	)
+
+	for txn := 0; txn < 2; txn++ {
+		key := []any{"B", "B", "B"}
+		require.NoError(t, b.NextKey(key))
+		require.NoError(t, b.NextKey([]any{"a", "a", "a"}))
+		require.Equal(t, []any{"B", "B", "B"}, key, "the caller's key is left as it was")
+
+		got := b.Build()
+		require.Equal(t, "'a'", got[0].LiteralLower)
+		require.Equal(t, "'b'", got[0].LiteralUpper)
+		require.Equal(t, []MergeRange{{"'a'", "'a'"}, {"'b'", "'b'"}}, got[0].Ranges)
+
+		require.Empty(t, got[1].LiteralLower)
+		require.Empty(t, got[1].LiteralUpper)
+		require.Nil(t, got[1].Ranges)
+
+		require.Equal(t, "'B'", got[2].LiteralLower)
+		require.Equal(t, "'a'", got[2].LiteralUpper)
+	}
+}
+
+func TestMergeBoundsBuilderIntegerRanges(t *testing.T) {
+	literaler := ToLiteralFn(QuoteTransform("'", "''"))
+	column := func(typ string) Column {
+		return Column{Identifier: "n", Projection: Projection{Projection: pf.Projection{
+			Inference: pf.Inference{Types: []string{typ}},
+		}}}
+	}
+	integer := column("integer")
+
+	build := func(col Column, keys []any, opts ...MergeBoundsOption) MergeBound {
+		b := NewMergeBoundsBuilder([]Column{col}, literaler, opts...)
+		for _, k := range keys {
+			require.NoError(t, b.NextKey([]any{k}))
+		}
+		return b.Build()[0]
+	}
+
+	var band []any
+	for i := 0; i < 500; i++ {
+		band = append(band, int64(1_000_000+i))
+	}
+
+	t.Run("integer outliers get ranges of their own", func(t *testing.T) {
+		got := build(integer, append([]any{int64(-5), int64(400000)}, band...), WithIntegerRanges())
+		require.Equal(t, "-5", got.LiteralLower)
+		require.Equal(t, "1000499", got.LiteralUpper)
+		require.Equal(t, []MergeRange{{"-5", "-5"}, {"400000", "400000"}, {"1000000", "1000499"}}, got.Ranges)
+	})
+
+	t.Run("evenly spread keys aren't split", func(t *testing.T) {
+		require.Nil(t, build(integer, band, WithIntegerRanges()).Ranges)
+	})
+
+	t.Run("consecutive integers aren't split", func(t *testing.T) {
+		require.Nil(t, build(integer, []any{int64(1), int64(2)}, WithIntegerRanges()).Ranges)
+		require.Nil(t, build(integer, []any{int64(1), int64(2), int64(3)}, WithIntegerRanges()).Ranges)
+		require.Equal(t, []MergeRange{{"1", "3"}, {"7", "8"}}, build(integer, []any{int64(1), int64(2), int64(3), int64(7), int64(8)}, WithIntegerRanges()).Ranges)
+	})
+
+	t.Run("ranges need the option", func(t *testing.T) {
+		require.Nil(t, build(integer, append([]any{int64(-5)}, band...)).Ranges)
+		require.Nil(t, build(integer, append([]any{int64(-5)}, band...), WithStringRanges(), WithDatetimeRanges()).Ranges)
+	})
+
+	t.Run("the extremes of int64 and uint64 are measured", func(t *testing.T) {
+		got := build(integer, []any{int64(math.MinInt64), int64(math.MinInt64 + 1), int64(0), int64(math.MaxInt64)}, WithIntegerRanges())
+		require.Equal(t, []MergeRange{
+			{"-9223372036854775808", "-9223372036854775807"},
+			{"0", "0"},
+			{"9223372036854775807", "9223372036854775807"},
+		}, got.Ranges)
+
+		b := NewMergeBoundsBuilder([]Column{integer}, literaler, WithIntegerRanges())
+		for _, k := range []uint64{1, 2, math.MaxUint64 - 1, math.MaxUint64} {
+			require.NoError(t, b.NextKey([]any{k}))
+		}
+		require.Equal(t, []MergeRange{{"1", "2"}, {"18446744073709551614", "18446744073709551615"}}, b.Build()[0].Ranges)
+
+		x, _ := integerSortKey(int64(-1))
+		y, _ := integerSortKey(uint64(1 << 63))
+		require.Less(t, x, y)
+		d, ok := integerScale{}.distance(x, y)
+		require.True(t, ok)
+		require.InDelta(t, 63, d, 1e-9)
+
+		// Consecutive across the int64 and uint64 boundary: nothing between.
+		x, _ = integerSortKey(int64(math.MaxInt64))
+		d, ok = integerScale{}.distance(x, y)
+		require.True(t, ok)
+		require.True(t, math.IsInf(d, -1))
+	})
+
+	t.Run("int64 and uint64 keys of one column", func(t *testing.T) {
+		keys := []any{uint64(math.MaxInt64 + 1), int64(5), uint64(math.MaxUint64), int64(math.MaxInt64), int64(-3)}
+		got := build(integer, keys)
+		require.Equal(t, "-3", got.LiteralLower)
+		require.Equal(t, "18446744073709551615", got.LiteralUpper)
+
+		got = build(integer, keys, WithIntegerRanges())
+		require.Equal(t, []MergeRange{
+			{"-3", "5"},
+			{"9223372036854775807", "9223372036854775808"},
+			{"18446744073709551615", "18446744073709551615"},
+		}, got.Ranges)
+	})
+
+	t.Run("ranges enclose every key", func(t *testing.T) {
+		rng := rand.New(rand.NewSource(1))
+		for trial := 0; trial < 200; trial++ {
+			var ints []int64
+			for clusters := rng.Intn(30) + 1; clusters > 0; clusters-- {
+				var base = int64(rng.Uint64()) >> rng.Intn(64)
+				for n := rng.Intn(20) + 1; n > 0; n-- {
+					ints = append(ints, base+int64(rng.Intn(1000)))
+				}
+			}
+			var keys []any
+			for _, k := range ints {
+				keys = append(keys, k)
+			}
+
+			var ranges = build(integer, keys, WithIntegerRanges()).Ranges
+			for _, k := range ints {
+				require.True(t, ranges == nil || slices.ContainsFunc(ranges, func(r MergeRange) bool {
+					lo, _ := strconv.ParseInt(r.LiteralLower, 10, 64)
+					hi, _ := strconv.ParseInt(r.LiteralUpper, 10, 64)
+					return lo <= k && k <= hi
+				}), k)
+			}
+		}
+	})
 }

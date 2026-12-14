@@ -6,6 +6,17 @@ description: Stream DynamoDB table updates into Estuary using DynamoDB Streams. 
 
 This connector uses DynamoDB streams to continuously capture updates from DynamoDB tables into one or more Estuary collections.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Real-time capture with DynamoDB streams | ✅ | Destination sync cadence can still be controlled on the materialization side |
+| IAM authentication | ✅ | AWS IAM authentication option |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Support for AWS PrivateLink |
+| [Terraform configuration](/guides/terraform) | ✅ | Manage DynamoDB connector tasks with Terraform |
+
 ## Prerequisites
 
 To use this connector, you'll need:

@@ -139,15 +139,15 @@ func TestTemplates(t *testing.T) {
 
 	snap.WriteString("\n\n")
 
-	truncateInp := truncateInput{
+	inferredDeletesInp := inferredDeletesInput{
 		binding:           input.binding,
 		PublishedAtColumn: "flow_published_at",
 		Boundary:          quoteLiteral(timestamptzLiteral(time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC))),
 	}
 
-	snap.WriteString("--- Begin truncate query ---\n")
-	require.NoError(t, templates.truncateQuery.Execute(&snap, truncateInp))
-	snap.WriteString("--- End truncate query ---")
+	snap.WriteString("--- Begin inferred deletes query ---\n")
+	require.NoError(t, templates.inferredDeletesQuery.Execute(&snap, inferredDeletesInp))
+	snap.WriteString("--- End inferred deletes query ---")
 
 	snap.WriteString("\n\n")
 
