@@ -1482,34 +1482,14 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 	// this avoids deleting pipes for disabled pipes which may still have pending queries
 	// we also run this before cleaning up the state of active bindings to avoid
 	// deleting pipes which may be used for the next transaction of the same active bindings
-	var currentPipeNames []string
-	for stateKey, entries := range d.state.SnowpipeClassic {
-		for _, item := range entries {
-			var cpKey = strings.Split(stateKey, ".")[0]
-			var cleanedUp = false
-
-			// Delete old pipe names of this binding which may not be detected by cleanupPipes due to different
-			// formatting
-			for _, b := range d.bindings {
-				var bindingKey = strings.Split(b.target.StateKey, ".")[0]
-				if cpKey == bindingKey && item.PipeName != b.pipeName {
-					log.WithFields(log.Fields{
-						"cpPipeName":      item.PipeName,
-						"previousVersion": stateKey,
-						"bindingPipeName": b.pipeName,
-						"newVersion":      b.target.StateKey,
-					}).Info("dropping previous-version pipe")
-					if err := d.dropPipe(ctx, item.PipeName); err != nil {
-						return nil, err
-					}
-
-					cleanedUp = true
-				}
-			}
-
-			if !cleanedUp {
-				currentPipeNames = append(currentPipeNames, item.PipeName)
-			}
+	droppedPipes, currentPipeNames, err := dropPreviousVersionPipes(d.state.SnowpipeClassic, d.bindings, shouldProcess,
+		func(pipeName string) error { return d.dropPipe(ctx, pipeName) })
+	if err != nil {
+		return nil, err
+	}
+	for stateKey, entries := range droppedPipes {
+		for rangeKey := range entries {
+			cleared.SnowpipeClassic.put(stateKey, rangeKey, nil)
 		}
 	}
 	if len(currentPipeNames) > 0 {
@@ -1738,6 +1718,47 @@ func scanStoreResult(rows *stdsql.Rows, isMerge bool) (m.RowStats, error) {
 // there's none.
 func (d *transactor) bindingForStateKey(stateKey string) int {
 	return slices.IndexFunc(d.bindings, func(b *binding) bool { return b.target.StateKey == stateKey })
+}
+
+// dropPreviousVersionPipes drops the pipe of each classic Snowpipe entry under
+// an earlier version of a binding's state key. It returns the dropped entries,
+// and the pipes of the other entries, which are current.
+func dropPreviousVersionPipes(
+	entries shardedEntries[stateSnowpipeClassic],
+	bindings []*binding,
+	shouldProcess func(stateKey string) bool,
+	drop func(pipeName string) error,
+) (dropped shardedEntries[stateSnowpipeClassic], currentPipeNames []string, err error) {
+	for stateKey, ranges := range entries {
+		for _, item := range ranges {
+			var cpKey = strings.Split(stateKey, ".")[0]
+			var cleanedUp = false
+
+			// Delete old pipe names of this binding which may not be detected by cleanupPipes due to different
+			// formatting
+			for _, b := range bindings {
+				var bindingKey = strings.Split(b.target.StateKey, ".")[0]
+				if cpKey == bindingKey && item.PipeName != b.pipeName {
+					log.WithFields(log.Fields{
+						"cpPipeName":      item.PipeName,
+						"previousVersion": stateKey,
+						"bindingPipeName": b.pipeName,
+						"newVersion":      b.target.StateKey,
+					}).Info("dropping previous-version pipe")
+					if err := drop(item.PipeName); err != nil {
+						return nil, nil, err
+					}
+
+					cleanedUp = true
+				}
+			}
+
+			if !cleanedUp {
+				currentPipeNames = append(currentPipeNames, item.PipeName)
+			}
+		}
+	}
+	return dropped, currentPipeNames, nil
 }
 
 // maxConcurrentRemoves bounds the REMOVE statements of deleteFiles in flight
