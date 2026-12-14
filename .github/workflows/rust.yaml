@@ -125,7 +125,7 @@ jobs:
         uses: $/.github/actions/restore-flow-binaries
 
       - name: Authenticate with GCloud
-        uses: google-github-actions/auth@v2.1.13
+        uses: google-github-actions/auth@v3.0.0
         with:
           project_id: estuary-theatre
           workload_identity_provider: projects/417581116910/locations/global/workloadIdentityPools/github/providers/connectors
