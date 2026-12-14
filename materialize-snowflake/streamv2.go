@@ -167,10 +167,10 @@ func streamV2ParseOffsetToken(token string) (int64, streamV2Range, bool) {
 // own name, followed by this suffix.
 const streamV2DefaultPipeSuffix = "-STREAMING"
 
-// streamV2ErrObjectNotExistOrAuthorized is the Snowflake SQL compilation error
+// errObjectNotExistOrAuthorized is the Snowflake SQL compilation error
 // number for an object that does not exist, or that the role may not see; Snowflake
 // does not tell the two apart.
-const streamV2ErrObjectNotExistOrAuthorized = 2003
+const errObjectNotExistOrAuthorized = 2003
 
 // streamV2ListChannelsTimeout bounds each SHOW CHANNELS, which otherwise runs
 // until the account's STATEMENT_TIMEOUT_IN_SECONDS, two days by default.
@@ -202,7 +202,7 @@ func (m *streamV2Manager) listChannels(ctx context.Context, database, schema, ta
 		if err != nil {
 			// Snowflake reports an absent pipe with the same error as one the role
 			// may not see, so the miss is logged.
-			if sfErr, ok := errors.AsType[*sf.SnowflakeError](err); ok && sfErr.Number == streamV2ErrObjectNotExistOrAuthorized {
+			if sfErr, ok := errors.AsType[*sf.SnowflakeError](err); ok && sfErr.Number == errObjectNotExistOrAuthorized {
 				log.WithFields(log.Fields{"in": in, "error": err.Error()}).Info("no channels are visible to this role")
 				continue
 			}
