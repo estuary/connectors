@@ -1,5 +1,10 @@
 # source-sqlserver-ct
 
+## 2026-12-14
+
+### Changed
+- Primary-key discovery reads each key from its index instead of its constraint. This may make discovery much cheaper on databases where SQL Server picks a slow plan for the previous query.
+
 ## 2026-11-30
 
 ### Added
