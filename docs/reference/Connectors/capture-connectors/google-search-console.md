@@ -35,6 +35,8 @@ By default, each resource is mapped to an Estuary collection through a separate 
 
 ### Custom reports
 
+In addition to the resources listed above, you can add custom reports created with the [Google Search Analytics Queries](https://developers.google.com/webmaster-tools/v1/searchanalytics/query).
+
 You add these to the [endpoint configuration](#endpoint) in the format `{"name": "<report-name>", "dimensions": ["<dimension-name>", ...]}`.
 Each report is mapped to an additional Estuary collection.
 
