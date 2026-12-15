@@ -28,7 +28,7 @@ type controlPlaneConfig struct {
 func (controlPlaneConfig) GetFieldDocString(fieldName string) string {
 	switch fieldName {
 	case "APIKey":
-		return "API key for a service account with read access to the prefixes you are publishing lineage for. Grant 'read' only: a service account with 'admin' over a prefix covering its own catalog name can mint and revoke its own keys."
+		return "Use a service account API key with read-only access to each catalog prefix you list."
 	case "Endpoint":
 		return "Estuary control-plane GraphQL endpoint, which must use https. Leave blank for the default."
 	default:
@@ -152,10 +152,12 @@ type prefixConfig struct {
 	ColumnLevel *bool  `json:"column_level_lineage,omitempty" jsonschema:"title=Column-Level Lineage,default=true"`
 }
 
+const prefixHint = "Include the trailing '/', for example 'acmeCo/prod/' or 'acmeCo/dev/'."
+
 func (prefixConfig) GetFieldDocString(fieldName string) string {
 	switch fieldName {
 	case "Prefix":
-		return "Prefix whose lineage is published, for example 'acmeCo/prod/'. Must end in a trailing '/'."
+		return prefixHint
 	case "ColumnLevel":
 		return "Publish column-level lineage for materializations under this prefix. Turn it off to conserve a destination's edge budget, such as Snowflake's per-account cap."
 	default:
@@ -195,7 +197,7 @@ func (config) GetFieldDocString(fieldName string) string {
 	case "ControlPlane":
 		return "How the connector reads your catalog. It reads the specs under each prefix from the Estuary control plane, and never reads collection data."
 	case "Prefixes":
-		return "The catalog prefixes to publish lineage for. Prefixes must not overlap. Lineage this task published for a prefix you remove is deleted from the destination."
+		return prefixHint + " Prefixes must not overlap. If you remove a prefix, its published lineage is deleted from the destination."
 	case "Destination":
 		return destinationDescription
 	case "Advanced":

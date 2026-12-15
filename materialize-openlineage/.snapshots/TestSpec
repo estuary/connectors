@@ -8,7 +8,7 @@
           "api_key": {
             "type": "string",
             "title": "Control-Plane API Key",
-            "description": "API key for a service account with read access to the prefixes you are publishing lineage for. Grant 'read' only: a service account with 'admin' over a prefix covering its own catalog name can mint and revoke its own keys.",
+            "description": "Use a service account API key with read-only access to each catalog prefix you list.",
             "order": 0,
             "secret": true
           },
@@ -35,7 +35,7 @@
             "prefix": {
               "type": "string",
               "title": "Catalog Prefix",
-              "description": "Prefix whose lineage is published, for example 'acmeCo/prod/'. Must end in a trailing '/'."
+              "description": "Include the trailing '/', for example 'acmeCo/prod/' or 'acmeCo/dev/'."
             },
             "column_level_lineage": {
               "type": "boolean",
@@ -54,7 +54,7 @@
         },
         "type": "array",
         "title": "Catalog Prefixes",
-        "description": "The catalog prefixes to publish lineage for. Prefixes must not overlap. Lineage this task published for a prefix you remove is deleted from the destination.",
+        "description": "Include the trailing '/', for example 'acmeCo/prod/' or 'acmeCo/dev/'. Prefixes must not overlap. If you remove a prefix, its published lineage is deleted from the destination.",
         "order": 1
       },
       "destination": {
@@ -95,9 +95,7 @@
                     "enum": [
                       "jwt"
                     ],
-                    "title": "Authentication Type",
-                    "description": "Key-pair (JWT) authentication, the only method the lineage endpoint accepts.",
-                    "default": "jwt"
+                    "x-hidden-field": true
                   },
                   "user": {
                     "type": "string",
@@ -117,7 +115,6 @@
                 "additionalProperties": false,
                 "type": "object",
                 "required": [
-                  "auth_type",
                   "user",
                   "private_key"
                 ],

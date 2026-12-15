@@ -49,19 +49,16 @@ func (snowflakeConfig) GetFieldDocString(fieldName string) string {
 	}
 }
 
-// snowflakeCredentials is key-pair only: the external-lineage REST endpoint
-// requires a JWT, which a password cannot produce. Field names match
-// go/auth/snowflake so that ParsePrivateKey can be reused.
+// The connector always uses key-pair authentication. Keep auth_type for
+// configurations saved when the form required an explicit "jwt".
 type snowflakeCredentials struct {
-	AuthType   string `json:"auth_type" jsonschema:"title=Authentication Type,default=jwt,enum=jwt"`
+	AuthType   string `json:"auth_type,omitempty" jsonschema:"enum=jwt" jsonschema_extras:"x-hidden-field=true"`
 	User       string `json:"user" jsonschema:"title=User" jsonschema_extras:"order=1"`
 	PrivateKey string `json:"private_key" jsonschema:"title=Private Key" jsonschema_extras:"secret=true,multiline=true,order=2"`
 }
 
 func (snowflakeCredentials) GetFieldDocString(fieldName string) string {
 	switch fieldName {
-	case "AuthType":
-		return "Key-pair (JWT) authentication, the only method the lineage endpoint accepts."
 	case "User":
 		return "The Snowflake user login name."
 	case "PrivateKey":

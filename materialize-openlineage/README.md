@@ -52,7 +52,6 @@ materializations:
             account: orgname-accountname
             warehouse: LINEAGE_WH
             credentials:
-              auth_type: jwt
               user: LINEAGE_SVC
               private_key: <pem>
     bindings: []
@@ -679,7 +678,7 @@ of `credentials.private_key`:
   "database": "MY_DB",
   "schema": "OPENLINEAGE_IT",
   "warehouse": "MY_WH",
-  "credentials": {"auth_type": "jwt", "user": "MY_USER"},
+  "credentials": {"user": "MY_USER"},
   "private_key_file": "/path/to/rsa_key.p8"
 }
 ```

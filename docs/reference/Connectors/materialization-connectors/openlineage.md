@@ -24,8 +24,7 @@ adds no data volume.
 
 ## Prerequisites
 
-- An Estuary **service account API key** with `read` access to the prefixes whose lineage you want to
-  publish. Grant `read` only; see [Permissions](#permissions).
+- An Estuary **service account API key** with [read-only access](#permissions) to each catalog prefix you list.
 - A Snowflake account on Enterprise Edition or higher, which Snowflake requires for data lineage.
 - A Snowflake user with key-pair (JWT) authentication. Username and password are not supported, because
   the external lineage endpoint requires a short-lived signed token.
@@ -255,8 +254,7 @@ shorter poll interval does not use more warehouse time.
 
 ## Permissions
 
-Create a service account whose grant on your prefixes is `read`. An `admin` grant over a prefix that
-covers the service account's own catalog name would let it mint and revoke its own API keys.
+Grant the service account `read` access only to the catalog prefixes whose lineage you want to publish.
 
 An API key stays valid for as long as it keeps being used, so a continuously running task does not
 need its key rotated. A key that goes unused for longer than its validity period expires.
@@ -294,11 +292,11 @@ Use the properties below to configure an OpenLineage materialization. It takes n
 | Property | Title | Description | Type | Required/Default |
 |---|---|---|---|---|
 | **`/control_plane`** | Estuary Control Plane | How the connector reads your catalog. It reads the specs under each prefix from the Estuary control plane, and never reads collection data. | object | Required |
-| **`/control_plane/api_key`** | Control-Plane API Key | API key for a service account with read access to the prefixes you are publishing lineage for. Grant `read` only: a service account with `admin` over a prefix covering its own catalog name can mint and revoke its own keys. | string | Required |
+| **`/control_plane/api_key`** | Control-Plane API Key | Use a service account API key with read-only access to each catalog prefix you list. | string | Required |
 | `/control_plane/endpoint` | API Endpoint | Estuary control-plane GraphQL endpoint, which must use https. Leave blank for the default. | string | `https://api.estuary.dev/api/graphql` |
-| **`/prefixes`** | Catalog Prefixes | The catalog prefixes to publish lineage for. Prefixes must not overlap. Lineage this task published for a prefix you remove is deleted from the destination. | array | Required |
+| **`/prefixes`** | Catalog Prefixes | Include the trailing `/`, for example `acmeCo/prod/` or `acmeCo/dev/`. Prefixes must not overlap. If you remove a prefix, its published lineage is deleted from the destination. | array | Required |
 | **`/prefixes/-`** | Catalog Prefix | One catalog prefix to publish lineage for, and whether to publish it column by column. | object | |
-| **`/prefixes/-/prefix`** | Catalog Prefix | Prefix whose lineage is published, for example `acmeCo/prod/`. Must end in a trailing `/`. | string | Required |
+| **`/prefixes/-/prefix`** | Catalog Prefix | Include the trailing `/`, for example `acmeCo/prod/` or `acmeCo/dev/`. | string | Required |
 | `/prefixes/-/column_level_lineage` | Column-Level Lineage | Publish column-level lineage for materializations under this prefix. Turn it off to conserve a destination's edge budget, such as Snowflake's per-account cap. | boolean | `true` |
 | **`/destination`** | Destination | The lineage catalog to publish events to. | [Destination](#destination) | Required |
 | `/advanced/poll_interval` | Poll Interval | How often to check your catalog for changes, in whole minutes (`30m`) or hours (`6h`). Minimum `1m`. The destination is only read when the catalog has changed, and a few times a day. | string | `10m` |
@@ -320,7 +318,6 @@ collection and sources in Snowsight.
 | **`/destination/account`** | Account | Snowflake account identifier, for example `myorg-myaccount`. If you use a legacy account locator, exclude any region or cloud information from it. | string | Required |
 | `/destination/warehouse` | Warehouse | Warehouse used to read back the lineage this task has published. Leave blank to use your Snowflake user's default warehouse. The default role of your user needs `USAGE` on it. | string | Your user's default warehouse |
 | **`/destination/credentials`** | Authentication | Key-pair authentication for your Snowflake user. Its default role needs `INGEST LINEAGE` and `DELETE LINEAGE` on the account. | object | Required |
-| **`/destination/credentials/auth_type`** | Authentication Type | Key-pair (JWT) authentication, the only method the lineage endpoint accepts. | string | Required: `jwt` |
 | **`/destination/credentials/user`** | User | The Snowflake user login name. | string | Required |
 | **`/destination/credentials/private_key`** | Private Key | Private key used to sign the JWT token, in PEM format. | string | Required |
 
@@ -349,7 +346,6 @@ materializations:
             account: orgname-accountname
             warehouse: LINEAGE_WH
             credentials:
-              auth_type: jwt
               user: LINEAGE_SVC
               private_key: |
                 -----BEGIN PRIVATE KEY-----

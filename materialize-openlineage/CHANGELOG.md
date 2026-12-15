@@ -1,5 +1,11 @@
 # materialize-openlineage
 
+## 2026-12-14
+
+### Changed
+- The Snowflake setup form now uses key-pair authentication automatically.
+- The form now shows examples of catalog prefixes and explains the read-only access the API key needs.
+
 ## 2026-12-01
 
 ### Added
