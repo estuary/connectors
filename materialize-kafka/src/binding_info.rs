@@ -289,11 +289,12 @@ fn field_to_shape(
             matches!(exists, doc::shape::location::Exists::Must),
         );
     }
-    // This must be a synthetic projection like flow_published_at,
-    // flow_document, etc. General cases of those are handled below, by
-    // conjuring up an appropriate shape for single scalar type. More complex
-    // types for synthetic projections aren't handled right now and hopefully
-    // never will need to be.
+    // This is a synthetic projection like flow_published_at, flow_document,
+    // etc., or a user-defined projection that gives a location a different
+    // field name. General cases of those are handled below, by conjuring up an
+    // appropriate shape for single scalar type. More complex types for
+    // synthetic projections aren't handled right now and hopefully never will
+    // need to be.
     let projection = match collection_projections
         .binary_search_by_key(&field, |projection| projection.field.as_str())
     {
@@ -355,8 +356,118 @@ fn field_to_shape(
     });
 
     if !shape.type_.is_single_scalar_type() {
+        // A user-defined projection that gives a location a different field
+        // name misses the lookup by field name above. Use the shape at its
+        // location, as for a field selected under its own name. Scalar
+        // projections keep the shape built from inference above, so their
+        // existing schemas don't change.
+        let loc_ptr = Pointer::from_str(&projection.ptr);
+        if let Ok(idx) =
+            collection_locations.binary_search_by_key(&loc_ptr, |(loc_ptr, ..)| loc_ptr.clone())
+        {
+            let (_, _, shape, exists) = collection_locations[idx];
+            return (
+                shape.to_owned(),
+                matches!(exists, doc::shape::location::Exists::Must),
+            );
+        }
+
         panic!("synthetic projections that are not a single scalar type are not supported");
     }
 
     (shape, inference.exists() == inference::Exists::Must)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proto_flow::flow::{materialization_spec, FieldSelection, Inference};
+
+    fn projection(field: &str, ptr: &str, types: &[&str], exists: inference::Exists) -> Projection {
+        Projection {
+            field: field.to_string(),
+            ptr: ptr.to_string(),
+            inference: Some(Inference {
+                types: types.iter().map(|t| t.to_string()).collect(),
+                exists: exists as i32,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_projections_renaming_locations() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "id": { "type": "integer" },
+                "label": { "type": "string" },
+                "nestedObj": {
+                    "type": "object",
+                    "properties": { "inner": { "type": "string" } },
+                    "required": ["inner"]
+                },
+                "tagList": { "type": "array", "items": { "type": "string" } }
+            },
+            "required": ["id", "nestedObj"]
+        });
+
+        let mut projections = vec![
+            projection("id", "/id", &["integer"], inference::Exists::Must),
+            projection("label", "/label", &["string"], inference::Exists::May),
+            projection("label_alias", "/label", &["string"], inference::Exists::May),
+            projection(
+                "nested_obj",
+                "/nestedObj",
+                &["object"],
+                inference::Exists::Must,
+            ),
+            projection(
+                "nestedObj",
+                "/nestedObj",
+                &["object"],
+                inference::Exists::Must,
+            ),
+            projection("tag_list", "/tagList", &["array"], inference::Exists::May),
+            projection("tagList", "/tagList", &["array"], inference::Exists::May),
+        ];
+        projections.sort_by(|a, b| a.field.cmp(&b.field));
+
+        let collection = CollectionSpec {
+            name: "acmeCo/collection".to_string(),
+            write_schema_json: serde_json::to_vec(&schema).unwrap().into(),
+            key: vec!["/id".to_string()],
+            projections,
+            ..Default::default()
+        };
+
+        let binding = materialization_spec::Binding {
+            resource_path: vec!["topic".to_string()],
+            field_selection: Some(FieldSelection {
+                keys: vec!["id".to_string()],
+                values: ["label_alias", "nested_obj", "tag_list"]
+                    .iter()
+                    .map(|f| f.to_string())
+                    .collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let computed = binding_info(&binding, &collection, true).unwrap();
+        insta::assert_snapshot!(serde_json::to_string_pretty(&computed.schema).unwrap());
+
+        // The transactor builds documents keyed by field name, so the renamed
+        // fields must encode against the schema under those names.
+        let doc = serde_json::json!({
+            "id": 1,
+            "label_alias": "a label",
+            "nested_obj": { "inner": "a value" },
+            "tag_list": ["one", "two"]
+        });
+        let mut buf = Vec::new();
+        avro::encode(&mut buf, &computed.schema, &doc).unwrap();
+        assert!(!buf.is_empty());
+    }
 }
