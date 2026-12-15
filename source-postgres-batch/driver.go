@@ -1235,6 +1235,16 @@ type postgresTableStatistics struct {
 }
 
 const tableStatisticsQuery = `
+WITH RECURSIVE partitions(oid) AS (
+  -- Every table which inherits from the table, including the partitions of its
+  -- partitions, since a query of the table reads all of them.
+  SELECT i.inhrelid FROM pg_inherits i
+  JOIN pg_class c ON c.oid = i.inhparent
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = $1 AND c.relname = $2
+  UNION
+  SELECT i.inhrelid FROM pg_inherits i JOIN partitions p ON i.inhparent = p.oid
+)
 SELECT c.relpages, c.reltuples,
   -- Maximum page ID across all partitions and the parent table. Each partition is a
   -- separate table with its own page numbering. We multiply by a 1.05 fudge factor just
@@ -1242,12 +1252,12 @@ SELECT c.relpages, c.reltuples,
   CEIL(1.05*GREATEST(
     (pg_relation_size(c.oid) / current_setting('block_size')::int),
     COALESCE((
-      SELECT MAX(pg_relation_size(inhrelid) / current_setting('block_size')::int)
-      FROM pg_inherits WHERE inhparent = c.oid
+      SELECT MAX(pg_relation_size(oid) / current_setting('block_size')::int)
+      FROM partitions
     ), 0)
   )) AS max_page_id,
   -- Partition count, plus one for the parent table itself
-  (SELECT COUNT(inhrelid)::int + 1 FROM pg_inherits WHERE inhparent = c.oid) AS partition_count
+  (SELECT COUNT(oid)::int + 1 FROM partitions) AS partition_count
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = $1 AND c.relname = $2;`

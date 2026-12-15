@@ -1715,6 +1715,25 @@ func TestKeylessFullRefreshCapture(t *testing.T) {
 	})
 }
 
+// TestNestedPartitions captures a table whose partitions are partitioned
+// themselves, so that only the partitions of its partitions hold rows.
+func TestNestedPartitions(t *testing.T) {
+	var ctx, cs, control = context.Background(), testCaptureSpec(t), testControlClient(t)
+	var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+	createTestTable(t, control, tableName, `(id INTEGER PRIMARY KEY, data TEXT) PARTITION BY RANGE (id)`)
+	executeControlQuery(t, control, fmt.Sprintf(`CREATE TABLE %[1]s_low PARTITION OF %[1]s FOR VALUES FROM (0) TO (100) PARTITION BY RANGE (id)`, tableName))
+	executeControlQuery(t, control, fmt.Sprintf(`CREATE TABLE %[1]s_low_a PARTITION OF %[1]s_low FOR VALUES FROM (0) TO (50)`, tableName))
+	executeControlQuery(t, control, fmt.Sprintf(`CREATE TABLE %[1]s_low_b PARTITION OF %[1]s_low FOR VALUES FROM (50) TO (100)`, tableName))
+	executeControlQuery(t, control, fmt.Sprintf(`CREATE TABLE %[1]s_high PARTITION OF %[1]s FOR VALUES FROM (100) TO (200) PARTITION BY RANGE (id)`, tableName))
+	executeControlQuery(t, control, fmt.Sprintf(`CREATE TABLE %[1]s_high_a PARTITION OF %[1]s_high FOR VALUES FROM (100) TO (200)`, tableName))
+	executeControlQuery(t, control, fmt.Sprintf("INSERT INTO %s SELECT i, 'Value for row ' || i FROM generate_series(0, 199, 25) i", tableName))
+
+	cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+	setShutdownAfterQuery(t, true)
+	cs.Capture(ctx, t, nil)
+	cupaloy.SnapshotT(t, cs.Summary())
+}
+
 // TestFeatureFlagKeylessRowID exercises discovery and capture from a keyless
 // full-refresh table (as in TestKeylessFullRefreshCapture), but with the
 // keyless_row_id feature flag explicitly set to true and false in distinct
