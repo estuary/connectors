@@ -130,6 +130,35 @@ Polling intervals are written as strings in one of two formats:
 Discovered tables with primary keys will use them as their collection keys.
 Tables without a primary key use `/_meta/row_id` as the collection key.
 
+### Inferred deletes
+
+This connector supports [inferred deletes](/reference/deletions/#inferred-deletes):
+rows deleted from PostgreSQL are removed from the destination when the
+connector reads a whole table or view again.
+
+- **Full-refresh** bindings do this on every poll.
+- **XMIN** bindings do this for their first poll and each time they are
+  [backfilled](/reference/backfilling-data/). The rows are removed at the
+  poll after the backfill. Nothing is removed if that poll fails, for example
+  because a read replica cancels it, or if the table is rewritten (by
+  `VACUUM FULL`, for example) or gains or loses a partition while the backfill
+  runs. Later polls only read new and updated rows, so they remove nothing.
+- **Cursor-incremental** bindings do this for their first query and each time
+  they are backfilled. Later polls only read rows past the cursor, so they
+  remove nothing.
+- Bindings with a query template override don't do this, because the query
+  might not return every row. Adding the
+  [`ignore_config_for_backfill_signals`](/guides/advanced-usage/feature-flags/#ignore_config_for_backfill_signals)
+  feature flag turns it on for them. Only add it when every override query
+  returns all the rows of its table or view and sorts rows with a NULL cursor
+  value first. Otherwise a backfill can remove destination rows that still
+  exist in PostgreSQL.
+
+This is on by default for captures created on or after 2026-12-18. Older
+captures keep their existing behavior unless the
+[`emit_backfill_signals`](/guides/advanced-usage/feature-flags/#emit_backfill_signals--no_emit_backfill_signals)
+feature flag is added.
+
 ## Configuration
 
 Configure this connector in the Estuary web app or using YAML config files with
