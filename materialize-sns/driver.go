@@ -281,7 +281,7 @@ func (d driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Res
 		topicARN := res.arn(cfg.Region, account)
 
 		var constraints []*pm.Response_Validated_ProjectionConstraint
-		for _, projection := range b.Collection.Projections {
+		for _, projection := range req.BindingCollection(b).Projections {
 			var constraint = new(pm.Response_Validated_Constraint)
 			switch {
 			case projection.IsRootDocumentProjection():

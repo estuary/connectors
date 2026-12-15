@@ -1,0 +1,192 @@
+{
+  "config_schema_json": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://github.com/estuary/connectors/materialize-openlineage/config",
+    "properties": {
+      "control_plane": {
+        "properties": {
+          "api_key": {
+            "type": "string",
+            "title": "Control-Plane API Key",
+            "description": "API key for a service account with read access to the prefixes you are publishing lineage for. Grant 'read' only: a service account with 'admin' over a prefix covering its own catalog name can mint and revoke its own keys.",
+            "order": 0,
+            "secret": true
+          },
+          "endpoint": {
+            "type": "string",
+            "title": "API Endpoint",
+            "description": "Estuary control-plane GraphQL endpoint, which must use https. Leave blank for the default.",
+            "advanced": true,
+            "order": 1
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "api_key"
+        ],
+        "title": "Estuary Control Plane",
+        "description": "How the connector reads your catalog. It reads the specs under each prefix from the Estuary control plane, and never reads collection data.",
+        "order": 0
+      },
+      "prefixes": {
+        "items": {
+          "properties": {
+            "prefix": {
+              "type": "string",
+              "title": "Catalog Prefix",
+              "description": "Prefix whose lineage is published, for example 'acmeCo/prod/'. Must end in a trailing '/'."
+            },
+            "column_level_lineage": {
+              "type": "boolean",
+              "title": "Column-Level Lineage",
+              "description": "Publish column-level lineage for materializations under this prefix. Turn it off to conserve a destination's edge budget, such as Snowflake's per-account cap.",
+              "default": true
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "prefix"
+          ],
+          "title": "Catalog Prefix",
+          "description": "One catalog prefix to publish lineage for, and whether to publish it column by column."
+        },
+        "type": "array",
+        "title": "Catalog Prefixes",
+        "description": "The catalog prefixes to publish lineage for. Prefixes must not overlap. Lineage this task published for a prefix you remove is deleted from the destination.",
+        "order": 1
+      },
+      "destination": {
+        "oneOf": [
+          {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "https://github.com/estuary/connectors/materialize-openlineage/snowflake-config",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "snowflake",
+                "default": "snowflake",
+                "nonsensitive": true,
+                "order": 0
+              },
+              "host": {
+                "type": "string",
+                "title": "Host (Account URL)",
+                "description": "Snowflake account hostname, for example 'orgname-accountname.snowflakecomputing.com'. Use the same host as the Snowflake materializations whose lineage you are publishing.",
+                "order": 1
+              },
+              "account": {
+                "type": "string",
+                "title": "Account",
+                "description": "Snowflake account identifier, for example 'myorg-myaccount'. If you use a legacy account locator, exclude any region or cloud information from it.",
+                "order": 2
+              },
+              "warehouse": {
+                "type": "string",
+                "title": "Warehouse",
+                "description": "Warehouse used to read back the lineage this task has published. Leave blank to use your Snowflake user's default warehouse. The default role of your user needs USAGE on it.",
+                "order": 3
+              },
+              "credentials": {
+                "properties": {
+                  "auth_type": {
+                    "type": "string",
+                    "enum": [
+                      "jwt"
+                    ],
+                    "title": "Authentication Type",
+                    "description": "Key-pair (JWT) authentication, the only method the lineage endpoint accepts.",
+                    "default": "jwt"
+                  },
+                  "user": {
+                    "type": "string",
+                    "title": "User",
+                    "description": "The Snowflake user login name.",
+                    "order": 1
+                  },
+                  "private_key": {
+                    "type": "string",
+                    "title": "Private Key",
+                    "description": "Private key used to sign the JWT token, in PEM format.",
+                    "multiline": true,
+                    "order": 2,
+                    "secret": true
+                  }
+                },
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "auth_type",
+                  "user",
+                  "private_key"
+                ],
+                "title": "Authentication",
+                "description": "Key-pair authentication for your Snowflake user. Its default role needs INGEST LINEAGE and DELETE LINEAGE on the account.",
+                "order": 4
+              }
+            },
+            "type": "object",
+            "required": [
+              "host",
+              "account",
+              "credentials"
+            ],
+            "title": "Snowflake External Lineage",
+            "description": "Publish to a Snowflake account, so that each table Estuary materializes there shows its upstream collection and sources in Snowsight."
+          }
+        ],
+        "type": "object",
+        "title": "Destination",
+        "description": "The lineage catalog to publish events to.",
+        "default": {
+          "type": "snowflake"
+        },
+        "discriminator": {
+          "propertyName": "type"
+        },
+        "order": 2
+      },
+      "advanced": {
+        "properties": {
+          "poll_interval": {
+            "type": "string",
+            "title": "Poll Interval",
+            "description": "How often to check your catalog for changes, in whole minutes ('30m') or hours ('6h'). Minimum '1m'. The destination is only read when the catalog has changed, and a few times a day.",
+            "default": "10m",
+            "pattern": "^[0-9]+(m|h)$"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "Advanced Options",
+        "description": "Options for advanced users. You should not typically need to modify these.",
+        "advanced": true,
+        "order": 3
+      }
+    },
+    "type": "object",
+    "required": [
+      "control_plane",
+      "prefixes",
+      "destination"
+    ],
+    "title": "OpenLineage"
+  },
+  "resource_config_schema_json": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://github.com/estuary/connectors/materialize-openlineage/resource",
+    "properties": {
+      "collection": {
+        "type": "string",
+        "title": "Unused",
+        "description": "Not used. This connector takes no bindings, and a materialization that has one cannot be published.",
+        "x-collection-name": true
+      }
+    },
+    "type": "object",
+    "title": "No Bindings",
+    "description": "This connector takes no bindings. It publishes the lineage of the catalog prefixes in its endpoint config, and reads nothing from a collection."
+  },
+  "documentation_url": "https://go.estuary.dev/materialize-openlineage"
+}

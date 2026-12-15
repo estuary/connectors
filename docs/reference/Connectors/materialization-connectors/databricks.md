@@ -14,6 +14,19 @@ From there, it transactionally applies the changes to the Databricks tables.
 
 <ReactPlayer controls url="https://www.youtube.com/watch?v=rXb2NQi6XYQ" />
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Standard and [delta](#delta-updates) updates | ✅ | Choose between merge or delta updates on a per-binding basis |
+| [Sync schedules](/reference/materialization-sync-schedule) | ✅ | Configurable intervals for data materialization |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Support for AWS PrivateLink, Azure Private Link, and GCP Private Service Connect |
+| [Terraform configuration](/guides/terraform) | ✅ | Manage Databricks connector tasks with Terraform |
+| [dbt Cloud integration](/guides/dbt-integration) | ✅ | Trigger dbt jobs on data load |
+| [Hard deletes](/reference/deletions/#hard-deletes) | ✅ |  |
+
 ## Prerequisites
 
 To use this connector, you'll need:

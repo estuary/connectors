@@ -28,7 +28,7 @@ import (
 
 // newTopologyManager builds a manager standing for one shard of a task. Its
 // sessions share whatever FAKE_SNOWPIPE_STATE names.
-func newTopologyManager(t *testing.T, task string, keyBegin, keyEnd uint32, prior streamV2Checkpoint) *streamV2Manager {
+func newTopologyManager(t *testing.T, task string, keyBegin, keyEnd uint32, prior streamV2State) *streamV2Manager {
 	t.Helper()
 	var m = newFakeStreamV2Manager(t, context.Background(),
 		&config{Credentials: &snowflake_auth.CredentialConfig{}}, task,
@@ -69,22 +69,22 @@ func storeKeys(t *testing.T, m *streamV2Manager, keys []string) {
 }
 
 // mergeItems collects the non-nil items of a flush's entries for binding zero,
-// keyed by key range, as the durable checkpoint would carry them forward.
-func mergeCheckpoints(entries map[int]streamV2Checkpoint) streamV2Checkpoint {
-	var sv2Checkpoint = make(streamV2Checkpoint)
-	for key, sv2ChannelCheckpointItem := range entries[0] {
-		if sv2ChannelCheckpointItem != nil {
-			sv2Checkpoint[key] = sv2ChannelCheckpointItem
+// keyed by key range, as the durable state would carry them forward.
+func mergeStates(entries map[int]streamV2State) streamV2State {
+	var sv2State = make(streamV2State)
+	for key, sv2ChannelState := range entries[0] {
+		if sv2ChannelState != nil {
+			sv2State[key] = sv2ChannelState
 		}
 	}
-	return sv2Checkpoint
+	return sv2State
 }
 
 // deletionsOf collects the item keys a flush's entries delete for binding zero.
-func deletionsOf(entries map[int]streamV2Checkpoint) []streamV2Range {
+func deletionsOf(entries map[int]streamV2State) []streamV2Range {
 	var deleted []streamV2Range
-	for key, sv2ChannelCheckpointItem := range entries[0] {
-		if sv2ChannelCheckpointItem == nil {
+	for key, sv2ChannelState := range entries[0] {
+		if sv2ChannelState == nil {
 			deleted = append(deleted, key)
 		}
 	}
@@ -104,7 +104,7 @@ func fakeCommittedTokens(t *testing.T, path string) map[string]string {
 	return state.Committed
 }
 
-// rangeKeys maps a layout to the checkpoint item keys of its channels.
+// rangeKeys maps a layout to the state item keys of its channels.
 func rangeKeys(layout []streamV2Range) []streamV2Range {
 	var keys = make([]streamV2Range, len(layout))
 	for i, r := range layout {
@@ -133,7 +133,7 @@ func activeNames(m *streamV2Manager) []string {
 }
 
 // TestStreamV2SteadyStateRouting pins the steady state everything else builds
-// on: rows route by key hash across the shard's four channels, the checkpoint
+// on: rows route by key hash across the shard's four channels, the state
 // holds one item per channel, and a later session recovers each channel at a
 // clean boundary and continues its routed offset.
 func TestStreamV2SteadyStateRouting(t *testing.T) {
@@ -154,21 +154,21 @@ func TestStreamV2SteadyStateRouting(t *testing.T) {
 
 	entries, err := first.flush(ctx)
 	require.NoError(t, err)
-	var sv2Checkpoint = mergeCheckpoints(entries)
+	var sv2State = mergeStates(entries)
 	require.Empty(t, deletionsOf(entries))
-	require.Len(t, sv2Checkpoint, len(quarters))
+	require.Len(t, sv2State, len(quarters))
 
 	// Each channel counted exactly the rows whose hash its key range covers, so
 	// the items' routed offsets are the routing, read back.
 	for i, q := range quarters {
-		require.Contains(t, sv2Checkpoint, q)
-		require.Equal(t, int64(3), sv2Checkpoint[q].Routed)
-		require.Equal(t, channelNames(task, 0, quarters)[i], sv2Checkpoint[q].ChannelName)
+		require.Contains(t, sv2State, q)
+		require.Equal(t, int64(3), sv2State[q].Routed)
+		require.Equal(t, channelNames(task, 0, quarters)[i], sv2State[q].ChannelName)
 	}
 
 	// A later session opens every channel at a clean boundary — nothing to
 	// skip, nothing rejected — and continues the routed offsets where they stood.
-	var second = newTopologyManager(t, task, 0, math.MaxUint32, sv2Checkpoint)
+	var second = newTopologyManager(t, task, 0, math.MaxUint32, sv2State)
 	var more []string
 	for _, q := range quarters {
 		more = append(more, keysHashingTo(q, 1, "steady-more")...)
@@ -180,8 +180,8 @@ func TestStreamV2SteadyStateRouting(t *testing.T) {
 
 	entries, err = second.flush(ctx)
 	require.NoError(t, err)
-	for _, sv2ChannelCheckpointItem := range mergeCheckpoints(entries) {
-		require.Equal(t, int64(4), sv2ChannelCheckpointItem.Routed)
+	for _, sv2ChannelState := range mergeStates(entries) {
+		require.Equal(t, int64(4), sv2ChannelState.Routed)
 	}
 }
 
@@ -208,12 +208,12 @@ func TestStreamV2SplitInheritsChannels(t *testing.T) {
 	}
 
 	// The parent commits one transaction, is interrupted in the next — its
-	// appends reached Snowflake, its checkpoint did not — and is then split.
+	// appends reached Snowflake, its state did not — and is then split.
 	var parent = newTopologyManager(t, task, 0, math.MaxUint32, nil)
 	storeKeys(t, parent, committed)
 	entries, err := parent.flush(ctx)
 	require.NoError(t, err)
-	var prior = mergeCheckpoints(entries)
+	var prior = mergeStates(entries)
 
 	storeKeys(t, parent, interrupted)
 	_, err = parent.flush(ctx)
@@ -257,11 +257,11 @@ func TestStreamV2SplitInheritsChannels(t *testing.T) {
 
 			// The first flush switches the layout: it deletes the inherited items
 			// and records the child's own four channels at zero, one durable
-			// checkpoint ahead of any row routing to them.
+			// state ahead of any row routing to them.
 			entries, err := m.flush(ctx)
 			require.NoError(t, err)
 			require.ElementsMatch(t, child.inheritedKeys, deletionsOf(entries))
-			var switched = mergeCheckpoints(entries)
+			var switched = mergeStates(entries)
 			require.Len(t, switched, 4)
 			for _, key := range rangeKeys(targets) {
 				require.Contains(t, switched, key)
@@ -280,8 +280,8 @@ func TestStreamV2SplitInheritsChannels(t *testing.T) {
 			entries, err = m.flush(ctx)
 			require.NoError(t, err)
 			require.Empty(t, deletionsOf(entries))
-			for _, sv2ChannelCheckpointItem := range mergeCheckpoints(entries) {
-				require.Equal(t, int64(2), sv2ChannelCheckpointItem.Routed)
+			for _, sv2ChannelState := range mergeStates(entries) {
+				require.Equal(t, int64(2), sv2ChannelState.Routed)
 			}
 
 			// The ground truth: the inherited channels are gone from Snowflake,
@@ -314,9 +314,9 @@ func TestStreamV2JoinInheritsChannels(t *testing.T) {
 	}
 
 	// Each child commits one transaction and is interrupted in the next, so
-	// every one of the eight channels holds appends its checkpoint item does
+	// every one of the eight channels holds appends its state item does
 	// not account for.
-	var prior = make(streamV2Checkpoint)
+	var prior = make(streamV2State)
 	var eighths []streamV2Range
 	var interrupted []string
 	for _, half := range halves {
@@ -334,8 +334,8 @@ func TestStreamV2JoinInheritsChannels(t *testing.T) {
 		storeKeys(t, child, committed)
 		entries, err := child.flush(ctx)
 		require.NoError(t, err)
-		for channel, sv2ChannelCheckpointItem := range mergeCheckpoints(entries) {
-			prior[channel] = sv2ChannelCheckpointItem
+		for channel, sv2ChannelState := range mergeStates(entries) {
+			prior[channel] = sv2ChannelState
 		}
 		storeKeys(t, child, replay)
 		_, err = child.flush(ctx)
@@ -359,7 +359,7 @@ func TestStreamV2JoinInheritsChannels(t *testing.T) {
 	entries, err := joined.flush(ctx)
 	require.NoError(t, err)
 	require.ElementsMatch(t, rangeKeys(eighths), deletionsOf(entries))
-	require.Len(t, mergeCheckpoints(entries), 4) // the four quarters, at zero
+	require.Len(t, mergeStates(entries), 4) // the four quarters, at zero
 	require.Empty(t, activeNames(joined))
 
 	var fresh []string
@@ -383,7 +383,7 @@ func TestStreamV2JoinInheritsChannels(t *testing.T) {
 
 // TestStreamV2RebalanceCrashWindows walks one binding through the crash windows a
 // rebalance has, in the order a crashing task would meet them. The switch is one
-// checkpoint, durable before anything routes to a target channel, so a session
+// state, durable before anything routes to a target channel, so a session
 // either finds the inherited layout and switches again, or finds the target layout
 // and skips by whatever tokens its channels already hold.
 func TestStreamV2RebalanceCrashWindows(t *testing.T) {
@@ -412,7 +412,7 @@ func TestStreamV2RebalanceCrashWindows(t *testing.T) {
 	storeKeys(t, parent, committed)
 	entries, err := parent.flush(ctx)
 	require.NoError(t, err)
-	var parentItems = mergeCheckpoints(entries)
+	var parentItems = mergeStates(entries)
 	storeKeys(t, parent, interrupted)
 	_, err = parent.flush(ctx)
 	require.NoError(t, err)
@@ -425,10 +425,10 @@ func TestStreamV2RebalanceCrashWindows(t *testing.T) {
 		}
 	}
 
-	// Window one: the child replays and switches, and the switch checkpoint never
+	// Window one: the child replays and switches, and the switch's state never
 	// lands. The next session finds the same inherited channels, replays into
 	// them by offset again, and produces the same switch.
-	var switched streamV2Checkpoint
+	var switched streamV2State
 	for range 2 {
 		var switching = newTopologyManager(t, task, loBegin, loEnd, parentItems)
 		storeKeys(t, switching, replay)
@@ -440,16 +440,16 @@ func TestStreamV2RebalanceCrashWindows(t *testing.T) {
 		entries, err = switching.flush(ctx)
 		require.NoError(t, err)
 		require.ElementsMatch(t, rangeKeys(quarters)[:2], deletionsOf(entries))
-		switched = mergeCheckpoints(entries)
+		switched = mergeStates(entries)
 		require.Len(t, switched, 4)
 	}
 	var tokens = fakeCommittedTokens(t, statePath)
 	require.Contains(t, tokens, parentNames[0])
 	require.Contains(t, tokens, parentNames[1])
 
-	// Window two: the switch checkpoint is durable. The next session opens the
+	// Window two: the switch's state is durable. The next session opens the
 	// target channels, drops the inherited ones, appends, and dies before its
-	// own checkpoint lands.
+	// own state lands.
 	var fresh []string
 	for _, r := range targets {
 		fresh = append(fresh, keysHashingTo(r, 2, "win-c")...)
@@ -464,7 +464,7 @@ func TestStreamV2RebalanceCrashWindows(t *testing.T) {
 	require.NotContains(t, tokens, parentNames[0])
 	require.NotContains(t, tokens, parentNames[1])
 
-	// The recovered checkpoint holds zero-routed items for channels that hold two
+	// The recovered state holds zero-routed items for channels that hold two
 	// documents each. The switch was durable before anything routed to them, so
 	// those documents are this shard's own, and the replay skips them.
 	var resumed = newTopologyManager(t, task, loBegin, loEnd, switched)
@@ -477,13 +477,13 @@ func TestStreamV2RebalanceCrashWindows(t *testing.T) {
 	entries, err = resumed.flush(ctx)
 	require.NoError(t, err)
 	require.Empty(t, deletionsOf(entries))
-	var converged = mergeCheckpoints(entries)
+	var converged = mergeStates(entries)
 	require.Len(t, converged, 4)
-	for _, sv2ChannelCheckpointItem := range converged {
-		require.Equal(t, int64(2), sv2ChannelCheckpointItem.Routed)
+	for _, sv2ChannelState := range converged {
+		require.Equal(t, int64(2), sv2ChannelState.Routed)
 	}
 
-	// The checkpoint finally lands, and the next session is plain steady
+	// The state finally lands, and the next session is plain steady
 	// state: four channels, clean boundaries, nothing dropped.
 	var steady = newTopologyManager(t, task, loBegin, loEnd, converged)
 	storeKeys(t, steady, keysHashingTo(targets[0], 1, "win-d"))
@@ -504,7 +504,7 @@ func TestStreamV2SplitThenJoinBack(t *testing.T) {
 	var statePath = filepath.Join(t.TempDir(), "channels.json")
 	t.Setenv("FAKE_SNOWPIPE_STATE", statePath)
 
-	var prior = make(streamV2Checkpoint)
+	var prior = make(streamV2State)
 	var eighths []streamV2Range
 	for _, half := range []struct{ keyBegin, keyEnd uint32 }{
 		{keyBegin: 0, keyEnd: 0x7fffffff},
@@ -522,8 +522,8 @@ func TestStreamV2SplitThenJoinBack(t *testing.T) {
 		storeKeys(t, child, rows)
 		entries, err := child.flush(ctx)
 		require.NoError(t, err)
-		for channel, sv2ChannelCheckpointItem := range mergeCheckpoints(entries) {
-			prior[channel] = sv2ChannelCheckpointItem
+		for channel, sv2ChannelState := range mergeStates(entries) {
+			prior[channel] = sv2ChannelState
 		}
 	}
 
@@ -548,14 +548,14 @@ func TestStreamV2SplitThenJoinBack(t *testing.T) {
 	entries, err := joined.flush(ctx)
 	require.NoError(t, err)
 	require.ElementsMatch(t, rangeKeys(eighths), deletionsOf(entries))
-	require.Len(t, mergeCheckpoints(entries), 4)
+	require.Len(t, mergeStates(entries), 4)
 
 	storeKeys(t, joined, keysHashingTo(quarters[0], 1, "rejoin-c"))
 	require.Equal(t, channelNames(task, 1, quarters), activeNames(joined))
 	entries, err = joined.flush(ctx)
 	require.NoError(t, err)
 	require.Empty(t, deletionsOf(entries))
-	require.Len(t, mergeCheckpoints(entries), 4)
+	require.Len(t, mergeStates(entries), 4)
 }
 
 // TestStreamV2MisalignedSplitRejected pins the one topology change the channels
@@ -571,7 +571,7 @@ func TestStreamV2MisalignedSplitRejected(t *testing.T) {
 	// the low quarter: the shard's upper boundary lands mid-channel.
 	var half = streamV2Range{keyBegin: 0, keyEnd: 0x7fffffff}
 	var name = streamV2FormatChannelName(task, 0, half, "topology.v1")
-	var m = newTopologyManager(t, task, 0, 0x3fffffff, streamV2Checkpoint{
+	var m = newTopologyManager(t, task, 0, 0x3fffffff, streamV2State{
 		half: {ChannelName: name, Routed: 5},
 	})
 
@@ -580,18 +580,18 @@ func TestStreamV2MisalignedSplitRejected(t *testing.T) {
 	require.ErrorContains(t, err, name)
 }
 
-// fullLayoutCheckpoint is the checkpoint of a binding whose four epoch-zero
+// fullLayoutState is the state of a binding whose four epoch-zero
 // channels have routed nothing.
-func fullLayoutCheckpoint(task string, layout []streamV2Range) streamV2Checkpoint {
-	var cp = make(streamV2Checkpoint, len(layout))
+func fullLayoutState(task string, layout []streamV2Range) streamV2State {
+	var layoutState = make(streamV2State, len(layout))
 	for _, keyRange := range layout {
-		cp[keyRange] = &streamV2ChannelCheckpointItem{ChannelName: streamV2FormatChannelName(task, 0, keyRange, "topology.v1")}
+		layoutState[keyRange] = &streamV2ChannelState{ChannelName: streamV2FormatChannelName(task, 0, keyRange, "topology.v1")}
 	}
-	return cp
+	return layoutState
 }
 
 // TestStreamV2LostTokenResumes covers channels that report no committed offset
-// token while the checkpoint records documents routed to them, as Snowflake leaves
+// token while the state records documents routed to them, as Snowflake leaves
 // a channel it expired after 30 days without ingestion. The shard resumes each
 // such channel from its routed offset, its next commit writes a token beyond that
 // offset, and a later session validates that token as usual. Expiring every
@@ -601,8 +601,8 @@ func TestStreamV2LostTokenResumes(t *testing.T) {
 	quarters, err := streamV2TargetLayout(0, math.MaxUint32, streamV2ChannelsPerShard)
 	require.NoError(t, err)
 
-	// storeRound stores one row to each channel and returns the flushed checkpoint.
-	var storeRound = func(m *streamV2Manager, salt string) streamV2Checkpoint {
+	// storeRound stores one row to each channel and returns the flushed state.
+	var storeRound = func(m *streamV2Manager, salt string) streamV2State {
 		var keys []string
 		for _, q := range quarters {
 			keys = append(keys, keysHashingTo(q, 1, salt)...)
@@ -610,7 +610,7 @@ func TestStreamV2LostTokenResumes(t *testing.T) {
 		storeKeys(t, m, keys)
 		entries, err := m.flush(ctx)
 		require.NoError(t, err)
-		return mergeCheckpoints(entries)
+		return mergeStates(entries)
 	}
 
 	for _, tt := range []struct {
@@ -649,7 +649,7 @@ func TestStreamV2LostTokenResumes(t *testing.T) {
 
 // TestStreamV2LostTokenReplaysAnInterruptedTransaction pins the cost of resuming
 // a channel without a token. A transaction that Snowflake committed but the
-// runtime never checkpointed is replayed from the checkpoint's routed offset once
+// runtime never checkpointed is replayed from the state's routed offset once
 // the channel's token is gone, so the table holds its rows twice.
 func TestStreamV2LostTokenReplaysAnInterruptedTransaction(t *testing.T) {
 	var ctx = context.Background()
@@ -661,9 +661,9 @@ func TestStreamV2LostTokenReplaysAnInterruptedTransaction(t *testing.T) {
 	storeKeys(t, first, []string{"a", "b"})
 	entries, err := first.flush(ctx)
 	require.NoError(t, err)
-	var prior = mergeCheckpoints(entries)
+	var prior = mergeStates(entries)
 
-	// The interrupted transaction commits in Snowflake, and its checkpoint is lost.
+	// The interrupted transaction commits in Snowflake, and its state is lost.
 	var interrupted = singleChannelLayout(newTopologyManager(t, task, 0, math.MaxUint32, prior))
 	storeKeys(t, interrupted, []string{"c", "d"})
 	_, err = interrupted.flush(ctx)
@@ -678,7 +678,7 @@ func TestStreamV2LostTokenReplaysAnInterruptedTransaction(t *testing.T) {
 	entries, err = replay.flush(ctx)
 	require.NoError(t, err)
 
-	require.Equal(t, int64(4), mergeCheckpoints(entries)[fullKeyRange].Routed)
+	require.Equal(t, int64(4), mergeStates(entries)[fullKeyRange].Routed)
 	require.Equal(t, streamV2FormatOffsetToken(4, fullKeyRange), fakeCommittedTokens(t, statePath)[name])
 	raw, err := os.ReadFile(statePath)
 	require.NoError(t, err)
@@ -694,14 +694,14 @@ func TestStreamV2DeletedChannelMidSession(t *testing.T) {
 	var ctx = context.Background()
 	const task = "test/topologyDeleted"
 
-	// session stores a and b through one channel and checkpoints them.
-	var session = func(t *testing.T) (*streamV2Manager, streamV2Checkpoint, string) {
+	// session stores a and b through one channel and records them in its state.
+	var session = func(t *testing.T) (*streamV2Manager, streamV2State, string) {
 		t.Setenv("FAKE_SNOWPIPE_STATE", filepath.Join(t.TempDir(), "channels.json"))
 		var m = singleChannelLayout(newTopologyManager(t, task, 0, math.MaxUint32, nil))
 		storeKeys(t, m, []string{"a", "b"})
 		entries, err := m.flush(ctx)
 		require.NoError(t, err)
-		var prior = mergeCheckpoints(entries)
+		var prior = mergeStates(entries)
 		return m, prior, prior[fullKeyRange].ChannelName
 	}
 	var tableRows = func(t *testing.T) []string {
@@ -719,7 +719,7 @@ func TestStreamV2DeletedChannelMidSession(t *testing.T) {
 		storeKeys(t, m, []string{"c"})
 		entries, err := m.flush(ctx)
 		require.NoError(t, err)
-		require.Equal(t, int64(3), mergeCheckpoints(entries)[fullKeyRange].Routed)
+		require.Equal(t, int64(3), mergeStates(entries)[fullKeyRange].Routed)
 		require.Equal(t, streamV2FormatOffsetToken(3, fullKeyRange), fakeCommittedTokens(t, os.Getenv("FAKE_SNOWPIPE_STATE"))[name])
 		require.Equal(t, []string{"a", "b", "c"}, tableRows(t))
 	})
@@ -756,7 +756,7 @@ func TestStreamV2DeletedChannelMidSession(t *testing.T) {
 		require.NoError(t, testWriteRow(ctx, restarted, 0, []any{"c", big}))
 		entries, err := restarted.flush(ctx)
 		require.NoError(t, err)
-		require.Equal(t, int64(3), mergeCheckpoints(entries)[fullKeyRange].Routed)
+		require.Equal(t, int64(3), mergeStates(entries)[fullKeyRange].Routed)
 		require.Equal(t, []string{"a", "b", "c"}, tableRows(t))
 	})
 
@@ -783,7 +783,7 @@ func TestStreamV2DeletedChannelMidSession(t *testing.T) {
 		storeKeys(t, restarted, []string{"c"})
 		entries, err := restarted.flush(ctx)
 		require.NoError(t, err)
-		require.Equal(t, int64(3), mergeCheckpoints(entries)[fullKeyRange].Routed)
+		require.Equal(t, int64(3), mergeStates(entries)[fullKeyRange].Routed)
 		require.Equal(t, streamV2FormatOffsetToken(3, fullKeyRange), fakeCommittedTokens(t, os.Getenv("FAKE_SNOWPIPE_STATE"))[name])
 		require.Equal(t, []string{"a", "b", "c"}, tableRows(t))
 	})
@@ -812,7 +812,7 @@ func TestStreamV2ForeignTokenRejected(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(statePath, raw, 0o644))
 
-	var prior = fullLayoutCheckpoint(task, quarters)
+	var prior = fullLayoutState(task, quarters)
 	prior[quarters[0]].Routed = 5
 	var m = newTopologyManager(t, task, 0, math.MaxUint32, prior)
 
@@ -822,7 +822,7 @@ func TestStreamV2ForeignTokenRejected(t *testing.T) {
 
 // TestStreamV2SplitInheritsAnEmptyChannel pins the state a skewed transaction
 // leaves for a later split: a channel of the parent's layout that took no rows
-// legitimately stands in the checkpoint with nothing routed and no committed
+// legitimately stands in the state with nothing routed and no committed
 // offset token. The child that inherits it must adopt it as a fresh channel of
 // the inherited layout, which then covers the child's range and switches as
 // any inherited layout does.
@@ -847,7 +847,7 @@ func TestStreamV2SplitInheritsAnEmptyChannel(t *testing.T) {
 	storeKeys(t, parent, skewed)
 	entries, err := parent.flush(ctx)
 	require.NoError(t, err)
-	var prior = mergeCheckpoints(entries)
+	var prior = mergeStates(entries)
 	require.Zero(t, prior[quarters[0]].Routed)
 
 	// The low child inherits the empty first quarter alongside the second,
@@ -876,7 +876,7 @@ func TestStreamV2SplitInheritsAnEmptyChannel(t *testing.T) {
 
 // TestStreamV2SweepDropsAPriorSessionsOrphan covers the sweep of a channel no
 // session of this shard has opened: a prior session left it committed on the pipe,
-// and the checkpoint no longer names it. The drop has no handle to use, so the
+// and the state no longer names it. The drop has no handle to use, so the
 // sweep must open the channel first, and then Snowflake holds nothing under its
 // name.
 func TestStreamV2SweepDropsAPriorSessionsOrphan(t *testing.T) {
@@ -901,12 +901,12 @@ func TestStreamV2SweepDropsAPriorSessionsOrphan(t *testing.T) {
 		require.Contains(t, fakeCommittedTokens(t, statePath), name)
 	}
 
-	// The checkpoint a later session recovers records the same layout at epoch
+	// The state a later session recovers records the same layout at epoch
 	// one and names nothing at epoch zero, so the epoch-zero channels stand on the
 	// pipe as orphans of this shard's range.
-	var recorded = make(streamV2Checkpoint, len(quarters))
+	var recorded = make(streamV2State, len(quarters))
 	for i, q := range quarters {
-		recorded[q] = &streamV2ChannelCheckpointItem{ChannelName: channelNames(task, 1, quarters)[i]}
+		recorded[q] = &streamV2ChannelState{ChannelName: channelNames(task, 1, quarters)[i]}
 	}
 	var second = newTopologyManager(t, task, 0, math.MaxUint32, recorded)
 	storeKeys(t, second, keysHashingTo(quarters[0], 1, "orphan-later"))

@@ -388,7 +388,7 @@ func encodeKeyFDB(key any, colType oracleColumnType) (tuple.TupleElement, error)
 
 		if colType.Format == "integer" {
 			// prepend zeros so that string represented numbers are lexicographically consistent
-			var leadingZeros = strings.Repeat("0", int(colType.Precision)-len(key))
+			var leadingZeros = strings.Repeat("0", max(int(colType.Precision)-len(key), 0))
 			if key[0] == '-' {
 				key = "-" + leadingZeros + key[1:]
 			} else {

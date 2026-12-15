@@ -113,7 +113,8 @@ func (s RowStats) WithStaged(n int64) RowStats {
 	return s
 }
 
-// WithTruncated sets the number of rows a backfill truncation deleted.
+// WithTruncated sets the number of rows deleted or marked as deleted by
+// inferred deletes.
 func (s RowStats) WithTruncated(n int64) RowStats {
 	s.Truncated = &n
 	return s

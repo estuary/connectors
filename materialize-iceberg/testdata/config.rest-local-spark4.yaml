@@ -16,9 +16,7 @@ advanced:
     # s3://warehouse/flow/ rather than s3://warehouse/flow_<table>_<hash>.
     #
     # variant_columns: this set runs Spark 4.1.1 + Iceberg 1.11.0 and covers
-    # the variant path. Once the flag's default becomes cutoff-gated, test
-    # specs carry no creation date and resolve it on, and the explicit entry
-    # can be dropped.
+    # the variant path.
     feature_flags: nested_dot_hash_location_style,allow_existing_tables_for_new_bindings,variant_columns
 compute:
     compute_type: "Spark Standalone"

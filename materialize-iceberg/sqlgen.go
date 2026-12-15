@@ -9,10 +9,10 @@ import (
 )
 
 type templates struct {
-	loadQuery     *template.Template
-	mergeQuery    *template.Template
-	truncateQuery *template.Template
-	migrateQuery  *template.Template
+	loadQuery            *template.Template
+	mergeQuery           *template.Template
+	inferredDeletesQuery *template.Template
+	migrateQuery         *template.Template
 }
 
 type templateInput struct {
@@ -20,9 +20,9 @@ type templateInput struct {
 	Bounds []mergeBound
 }
 
-// truncateInput renders the DELETE that removes a binding's rows published
-// before a completed backfill's boundary.
-type truncateInput struct {
+// inferredDeletesInput renders the DELETE that removes a binding's rows
+// published before a completed backfill's boundary.
+type inferredDeletesInput struct {
 	binding
 	PublishedAtColumn string
 	Boundary          string
@@ -41,22 +41,24 @@ type migrateInput struct {
 
 func quoteIdentifier(in string) string { return "`" + strings.ReplaceAll(in, "`", "``") + "`" }
 
+// tableFQN is the fully qualified 3-part path of a table,
+// `estuary`.`database`.`table`, under the catalog name the python scripts
+// use. Queries use it to prevent ambiguity in case the database has the same
+// name as the catalog.
+func tableFQN(path []string) string {
+	quotedParts := make([]string, 0, 3)
+	quotedParts = append(quotedParts, "`estuary`")
+	for _, part := range path {
+		quotedParts = append(quotedParts, quoteIdentifier(part))
+	}
+	return strings.Join(quotedParts, ".")
+}
+
 func parseTemplates() templates {
 	tpl := template.New("root").Funcs(template.FuncMap{
 		"QuoteIdentifier": quoteIdentifier,
-		"TableFQN": func(in []string) string {
-			quotedParts := make([]string, 0, 3)
-			// This is the catalog name used by the python scripts, we use a
-			// fully qualified 3-part path: `spark_catalog`.`database`.`table`
-			// in queries to prevent abiguity in case the database has the same
-			// name as the catalog.
-			quotedParts = append(quotedParts, "`estuary`")
-			for _, part := range in {
-				quotedParts = append(quotedParts, quoteIdentifier(part))
-			}
-			return strings.Join(quotedParts, ".")
-		},
-		"IsBinary": func(m mapped) bool { return m.type_.Equals(iceberg.BinaryType{}) },
+		"TableFQN":        tableFQN,
+		"IsBinary":        func(m mapped) bool { return m.type_.Equals(iceberg.BinaryType{}) },
 		// DocumentAsJSON is the document column of alias as JSON text: a
 		// variant document is rendered through TO_JSON so that loaded
 		// documents and the delete sentinel comparison see the same text a
@@ -146,7 +148,7 @@ WHEN NOT MATCHED AND {{ DocumentAsJSON "r" $.Mapped.Document.Mapped }} != '"dele
 )
 {{ end }}
 
-{{ define "truncateQuery" -}}
+{{ define "inferredDeletesQuery" -}}
 DELETE FROM {{ TableFQN $.Mapped.ResourcePath }}
 WHERE {{ QuoteIdentifier $.PublishedAtColumn }} < {{ $.Boundary }}
 {{ end }}
@@ -162,9 +164,9 @@ SET
 `))
 
 	return templates{
-		loadQuery:     parsed.Lookup("loadQuery"),
-		mergeQuery:    parsed.Lookup("mergeQuery"),
-		truncateQuery: parsed.Lookup("truncateQuery"),
-		migrateQuery:  parsed.Lookup("migrateQuery"),
+		loadQuery:            parsed.Lookup("loadQuery"),
+		mergeQuery:           parsed.Lookup("mergeQuery"),
+		inferredDeletesQuery: parsed.Lookup("inferredDeletesQuery"),
+		migrateQuery:         parsed.Lookup("migrateQuery"),
 	}
 }

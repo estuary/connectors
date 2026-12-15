@@ -1,5 +1,42 @@
 # materialize-redshift
 
+## 2026-12-09
+
+### Fixed
+- A task split across shards triggers the dbt Cloud job once per sync instead of once per shard.
+- A task split across shards no longer waits for its sync schedule while catching up on a backlog.
+
+## 2026-12-08
+
+### Changed
+- Each transaction now loads existing documents from up to five tables at a
+  time, each on its own connection, instead of one table after another.
+
+## 2026-12-07
+
+### Added
+- Support for materialization specs that list each source collection once and refer to it from each binding.
+
+### Changed
+- When using soft deletes, inferred deletes now set `_meta/op` to `d` on the
+  rows published before a completed backfill instead of deleting them.
+- When using soft deletes, inferred deletes are no longer applied to bindings
+  that exclude the `_meta/op` field.
+
+## 2026-12-02
+
+### Added
+- Load and commit queries that run for at least five seconds are logged as
+  `query profile` lines with the metrics Redshift records of them, such as
+  queue, lock wait, compile and execution time, rows and blocks scanned and
+  the rows a COPY loaded, and each table's distribution, sort key, size and
+  statistics on its first slow query.
+
+## 2026-11-30
+
+### Changed
+- The `truncate_after_backfill` feature flag is now named `inferred_deletes`.
+
 ## 2026-11-23
 
 ### Added

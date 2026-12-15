@@ -11,6 +11,7 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/bradleyjkemp/cupaloy"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
+	"github.com/estuary/connectors/materialize-boilerplate/testutil"
 	sql "github.com/estuary/connectors/materialize-sql"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
@@ -202,6 +203,22 @@ func TestValidatePartitionBy(t *testing.T) {
 		require.Zero(t, countDryRunTables(t, ctx, cfg), "dry-run scratch tables must be dropped")
 	})
 
+	t.Run("dry-run accepts a valid expression of an indirect request", func(t *testing.T) {
+		var req = testutil.IndirectValidateReq(t,
+			validatePartitionByReq(t, cfg, tableName, "toYYYYMM(flow_published_at)", 0, nil),
+			mustMarshal(t, tableConfig{Table: tableName + "_b", PartitionBy: "toYYYYMM(flow_published_at)"}),
+		)
+		resp, err := NewDriver().Validate(ctx, req)
+		require.NoError(t, err)
+		require.Len(t, resp.Bindings, 2)
+		for i, b := range resp.Bindings {
+			for _, pc := range b.ProjectionConstraints {
+				require.NotEqual(t, pm.Response_Validated_Constraint_INCOMPATIBLE, pc.Constraint.Type, "binding %d", i)
+			}
+		}
+		require.Zero(t, countDryRunTables(t, ctx, cfg), "dry-run scratch tables must be dropped")
+	})
+
 	t.Run("dry-run rejects a bad expression", func(t *testing.T) {
 		_, err := NewDriver().Validate(ctx, validatePartitionByReq(t, cfg, tableName, "toYYYYMM(no_such_column)", 0, nil))
 		require.ErrorContains(t, err, "no_such_column")
@@ -228,6 +245,31 @@ func TestValidatePartitionBy(t *testing.T) {
 		require.Contains(t, incompatible, "key")
 		require.Contains(t, incompatible, "requiredString")
 		require.Contains(t, incompatible, "flow_document")
+	})
+
+	t.Run("change without backfill is INCOMPATIBLE for an indirect request", func(t *testing.T) {
+		var lastSpec = specWithPartitionBy(t, cfg, tableName, "", 0)
+		lastSpec.Bindings = append(lastSpec.Bindings, specWithPartitionBy(t, cfg, tableName+"_b", "", 0).Bindings[0])
+		var req = testutil.IndirectValidateReq(t,
+			validatePartitionByReq(t, cfg, tableName, "toYYYYMM(flow_published_at)", 0, lastSpec),
+			mustMarshal(t, tableConfig{Table: tableName + "_b", PartitionBy: "toYYYYMM(flow_published_at)"}),
+		)
+		resp, err := NewDriver().Validate(ctx, req)
+		require.NoError(t, err)
+		require.Len(t, resp.Bindings, 2)
+
+		for i, b := range resp.Bindings {
+			var incompatible []string
+			for _, pc := range b.ProjectionConstraints {
+				if pc.Constraint.Type == pm.Response_Validated_Constraint_INCOMPATIBLE {
+					require.Contains(t, pc.Constraint.Reason, "partition_by")
+					incompatible = append(incompatible, pc.Field)
+				}
+			}
+			require.Contains(t, incompatible, "key", "binding %d", i)
+			require.Contains(t, incompatible, "requiredString", "binding %d", i)
+			require.Contains(t, incompatible, "flow_document", "binding %d", i)
+		}
 	})
 
 	t.Run("change with a backfill bump is allowed", func(t *testing.T) {
@@ -263,12 +305,10 @@ func TestValidatePartitionBy(t *testing.T) {
 }
 
 func TestApplyPartitionByBackfillRecreates(t *testing.T) {
-	if testing.Short() {
-		t.Skip()
-	}
-	ensureDockerUp(t)
+	forEachServer(t, testApplyPartitionByBackfillRecreates)
+}
 
-	var cfg = testConfig()
+func testApplyPartitionByBackfillRecreates(t *testing.T, cfg config) {
 	var ctx = t.Context()
 	var dialect = clickHouseDialect(cfg.Database)
 	var tableName = "test_apply_partition_by"
@@ -285,7 +325,7 @@ func TestApplyPartitionByBackfillRecreates(t *testing.T) {
 		require.NoError(t, db.QueryRowContext(ctx, fmt.Sprintf(
 			"SELECT partition_key FROM system.tables WHERE database = currentDatabase() AND name = %s", dialect.Literal(tableName),
 		)).Scan(&pk))
-		return pk
+		return normalizePartitionKey(pk)
 	}
 
 	var specA = specWithPartitionBy(t, cfg, tableName, "toYYYYMM(flow_published_at)", 0)
@@ -333,7 +373,7 @@ func TestPartitionByDataPath(t *testing.T) {
 		_, _ = db.ExecContext(context.Background(), fmt.Sprintf("DROP TABLE IF EXISTS %s", dialect.Identifier(tableName)))
 	})
 
-	var tr = &transactor{dialect: dialect, templates: tpls, cfg: cfg, _range: &pf.RangeSpec{}, ensured: make(chan struct{})}
+	var tr = &transactor{dialect: dialect, templates: tpls, cfg: cfg, _range: &pf.RangeSpec{}, ensured: make(chan struct{}), profiler: testProfiler()}
 	loadConn, err := clickhouse.Open(cfg.newClickhouseOptions())
 	require.NoError(t, err)
 	tr.load.conn = loadConn
@@ -381,12 +421,10 @@ func TestPartitionByDataPath(t *testing.T) {
 // everything -- so recovery must discard them and re-create the store table
 // rather than crash-looping on the move.
 func TestRecoveryAfterPartitionChangingBackfill(t *testing.T) {
-	if testing.Short() {
-		t.Skip()
-	}
-	ensureDockerUp(t)
+	forEachServer(t, testRecoveryAfterPartitionChangingBackfill)
+}
 
-	var cfg = testConfig()
+func testRecoveryAfterPartitionChangingBackfill(t *testing.T, cfg config) {
 	var ctx = t.Context()
 	var dialect = clickHouseDialect(cfg.Database)
 	var tpls = renderTemplates(dialect, cfg.HardDelete)
@@ -426,6 +464,7 @@ func TestRecoveryAfterPartitionChangingBackfill(t *testing.T) {
 		_range:    &pf.RangeSpec{},
 		ensured:   make(chan struct{}),
 		state:     make(connectorState),
+		profiler:  testProfiler(),
 	}
 	storeConn, err := clickhouse.Open(cfg.newClickhouseOptions())
 	require.NoError(t, err)
@@ -456,7 +495,7 @@ func TestRecoveryAfterPartitionChangingBackfill(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx, fmt.Sprintf(
 		"SELECT partition_key FROM system.tables WHERE database = currentDatabase() AND name = %s", dialect.Literal(storeName),
 	)).Scan(&pk))
-	require.Equal(t, "toYYYYMM(flow_published_at)", pk)
+	require.Equal(t, "toYYYYMM(flow_published_at)", normalizePartitionKey(pk))
 	stageTestRows(t, ctx, tr, b, []any{"k2", "v2", "c", testTime, `{"id":"k2"}`})
 	require.EqualValues(t, 1, countTable(t, ctx, tr, dialect.Identifier(storeName)))
 }
@@ -538,12 +577,10 @@ func TestAlterTableRejectsPartitionKeyColumnMigration(t *testing.T) {
 // which happens when a backfill re-creates the target with a different
 // partition_by. Without re-creation every MOVE PARTITION would fail.
 func TestStoreTablePartitionDrift(t *testing.T) {
-	if testing.Short() {
-		t.Skip()
-	}
-	ensureDockerUp(t)
+	forEachServer(t, testStoreTablePartitionDrift)
+}
 
-	var cfg = testConfig()
+func testStoreTablePartitionDrift(t *testing.T, cfg config) {
 	var ctx = t.Context()
 	var dialect = clickHouseDialect(cfg.Database)
 	var tpls = renderTemplates(dialect, cfg.HardDelete)
@@ -575,7 +612,7 @@ func TestStoreTablePartitionDrift(t *testing.T) {
 	_, err = db.ExecContext(ctx, staleSQL)
 	require.NoError(t, err)
 
-	var tr = &transactor{dialect: dialect, templates: tpls, cfg: cfg, _range: &pf.RangeSpec{}, ensured: make(chan struct{})}
+	var tr = &transactor{dialect: dialect, templates: tpls, cfg: cfg, _range: &pf.RangeSpec{}, ensured: make(chan struct{}), profiler: testProfiler()}
 	loadConn, err := clickhouse.Open(cfg.newClickhouseOptions())
 	require.NoError(t, err)
 	tr.load.conn = loadConn
@@ -593,7 +630,7 @@ func TestStoreTablePartitionDrift(t *testing.T) {
 		require.NoError(t, db.QueryRowContext(ctx, fmt.Sprintf(
 			"SELECT partition_key FROM system.tables WHERE database = currentDatabase() AND name = %s", dialect.Literal(name),
 		)).Scan(&pk))
-		return pk
+		return normalizePartitionKey(pk)
 	}
 	require.Equal(t, "toYYYYMM(flow_published_at)", partitionKey(storeName), "drifted store table must be re-created with the target's partition key")
 
@@ -608,4 +645,13 @@ func TestStoreTablePartitionDrift(t *testing.T) {
 		"SELECT count() FROM %s", dialect.Identifier(tableName),
 	)).Scan(&rowCount))
 	require.EqualValues(t, 2, rowCount)
+}
+
+// normalizePartitionKey drops the parentheses ClickHouse 26.5 and later keep
+// when rendering the key of PARTITION BY (expr).
+func normalizePartitionKey(key string) string {
+	if strings.HasPrefix(key, "(") && strings.HasSuffix(key, ")") {
+		return key[1 : len(key)-1]
+	}
+	return key
 }

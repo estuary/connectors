@@ -24,7 +24,8 @@ func nextJobID(prefix string, attempt uint32) string {
 
 // queryIdempotent runs the provided query with its associated files and ensures
 // that it is only run a single time. Job IDs are computed deterministically
-// from the prefix, and once one has succeeded it will not be run again.
+// from the prefix, and once one has succeeded it will not be run again. It
+// returns the job that succeeded, whose last status is its final one.
 func (c client) queryIdempotent(
 	ctx context.Context,
 	schema bigquery.Schema,
@@ -32,7 +33,7 @@ func (c client) queryIdempotent(
 	jobPrefix string,
 	sourceURIs []string,
 	tempTableName string,
-) (*bigquery.JobStatus, error) {
+) (*bigquery.Job, error) {
 	q := c.bigqueryClient.Query(query)
 	q.Location = c.cfg.Region
 	if tempTableName != "" {
@@ -73,7 +74,7 @@ func (c client) queryIdempotent(
 					// but before it could acknowledge the commit to the Flow
 					// runtime.
 					log.WithField("jobID", jobID).Info("previously submitted job completed successfully")
-					return stat, nil
+					return j, nil
 				}
 
 				log.WithFields(log.Fields{
@@ -92,7 +93,7 @@ func (c client) queryIdempotent(
 				log.WithFields(log.Fields{
 					"jobID": jobID,
 				}).Info("previously submitted job finished successfully after waiting")
-				return stat, nil
+				return j, nil
 			}
 
 			// Other errors will crash the connector and automatically be
@@ -119,7 +120,7 @@ func (c client) queryIdempotent(
 			return nil, fmt.Errorf("interal application error: job not done after waiting with no error")
 		}
 
-		return stat, nil
+		return job, nil
 	}
 }
 

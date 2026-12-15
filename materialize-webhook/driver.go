@@ -176,7 +176,7 @@ func (driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Respo
 		}
 
 		var constraints []*pm.Response_Validated_ProjectionConstraint
-		for _, projection := range binding.Collection.Projections {
+		for _, projection := range req.BindingCollection(binding).Projections {
 			var constraint = projectionConstraint(projection, flags["field_selection"])
 			constraints = append(constraints, &pm.Response_Validated_ProjectionConstraint{
 				Field:      projection.Field,
@@ -244,6 +244,7 @@ func (d *materialization) Config() boilerplate.MaterializeCfg {
 	return boilerplate.MaterializeCfg{
 		NoCreateNamespaces:  true,
 		NoTruncateResources: true,
+		MultiShard:          false,
 	}
 }
 
@@ -305,10 +306,6 @@ func (d *materialization) NewTransactor(
 	mappedBindings []boilerplate.MappedBinding[config, resource, mappedType],
 	be *m.BindingEvents,
 ) (m.Transactor, error) {
-	if err := boilerplate.RequireSingleShard(req); err != nil {
-		return nil, err
-	}
-
 	var bindings []binding
 	for _, b := range mappedBindings {
 		var bound = binding{

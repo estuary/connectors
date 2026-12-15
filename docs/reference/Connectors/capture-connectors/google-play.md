@@ -6,6 +6,15 @@ description: Use Estuary's Google Play connector to capture from monthly reports
 
 This connector captures data from [monthly Google Play reports](https://support.google.com/googleplay/android-developer/answer/6135870#zippy=%2Cdownload-reports-using-a-client-library-and-service-account%2Csee-an-example-python) into Estuary collections.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Data sync interval | ✅ | Configure sync interval by data stream |
+| [Terraform configuration](/guides/terraform) | ✅ | Manage Google Play connector tasks with Terraform |
+
 ## Supported data resources
 
 The following data resources are supported:

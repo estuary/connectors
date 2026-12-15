@@ -96,6 +96,7 @@ Integrations with streaming systems, queue services, and webhooks.
 - [LinkedIn Pages](./linkedin-pages.md)
 - [Lob](./lob.md)
 - [Mailchimp](./mailchimp-native.md)
+- [Microsoft Advertising (Bing Ads)](./bing-ads-native.md)
 - [TikTok Ads](./tiktok-ads-native.md)
 
 #### BI and analytics

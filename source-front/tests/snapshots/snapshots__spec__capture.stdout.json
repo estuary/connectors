@@ -26,7 +26,7 @@
       },
       "properties": {
         "start_date": {
-          "description": "UTC date and time in the format YYYY-MM-DDTHH:MM:SSZ. Any event data generated before this date will not be replicated. If left blank, all available data will be captured.",
+          "description": "UTC date and time in the format YYYY-MM-DDTHH:MM:SSZ. Any event data generated before this date will not be replicated. If left blank, all available data will be captured. Must be on or after 2001-09-09T01:46:40Z because Front's conversation search doesn't accept earlier dates.",
           "format": "date-time",
           "title": "Start Date",
           "type": "string"

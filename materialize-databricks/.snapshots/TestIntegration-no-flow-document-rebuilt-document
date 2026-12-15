@@ -1,0 +1,19 @@
+object STRING
+  stored:  {"nested":{"deep":"value"},"quoted":"say \"hi\"\\n"}
+  rebuilt: {"nested":{"deep":"value"},"quoted":"say \"hi\"\\n"}
+array STRING
+  stored:  [1,"two",{"three":[3]}]
+  rebuilt: [1,"two",{"three":[3]}]
+multipleString STRING
+  stored:  "text"
+  rebuilt: "text"
+multipleObject STRING
+  stored:  {"a":true}
+  rebuilt: {"a":true}
+multipleNull STRING
+  stored:  NULL
+  rebuilt: (absent)
+notJSON STRING
+  stored:  2024-02-29T12:00:00.000000000Z
+  rebuilt: "2024-02-29T12:00:00.000000000Z"
+

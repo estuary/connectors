@@ -1,5 +1,16 @@
 # materialize-google-sheets
 
+## 2026-12-07
+
+### Added
+- Support for materialization specs that list each source collection once and refer to it from each binding.
+
+## 2026-11-25
+
+### Added
+- Rows published before a backfill began now have their `_meta/op` column set
+  to `d` once the backfill completes.
+
 ## 2026-11-05
 
 ### Fixed

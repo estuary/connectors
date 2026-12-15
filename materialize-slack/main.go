@@ -93,7 +93,7 @@ func (driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Respo
 
 		var constraints []*pm.Response_Validated_ProjectionConstraint
 		var sawText, sawTs bool
-		for _, projection := range binding.Collection.Projections {
+		for _, projection := range req.BindingCollection(binding).Projections {
 			var constraint pm.Response_Validated_Constraint
 
 			switch {
@@ -208,9 +208,8 @@ func (d driver) NewTransactor(ctx context.Context, open pm.Request_Open, _ *m.Bi
 			return nil, nil, nil, fmt.Errorf("unable to parse resource config: %w", err)
 		}
 		bindings = append(bindings, &binding{
-			resource:   res,
-			collection: string(b.Collection.Name),
-			spec:       b,
+			resource: res,
+			spec:     b,
 		})
 	}
 
@@ -230,9 +229,8 @@ type transactor struct {
 }
 
 type binding struct {
-	spec       *pf.MaterializationSpec_Binding
-	resource   resource
-	collection string
+	spec     *pf.MaterializationSpec_Binding
+	resource resource
 }
 
 func buildDocument(b *binding, keys, values tuple.Tuple) map[string]interface{} {

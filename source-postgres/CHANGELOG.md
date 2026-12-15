@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-09
+
+### Added
+- The `truncate_deeply_nested_json` feature flag replaces any part of a
+  `json` or `jsonb` value nested more than 122 levels deep with
+  `{"flow_truncated":true}`.
+
+## 2026-12-01
+
+### Fixed
+- With AWS IAM authentication, the connector creates a new authentication
+  token for each database connection it opens.
+
 ## 2026-11-30
 
 ### Added

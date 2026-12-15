@@ -2,13 +2,18 @@ credentials:
     credentials_title: Private App Credentials
     access_token_sops: ENC[AES256_GCM,data:qciTY4QDExDCANFm3M7uXqisIO9AvrNVHYXpq8t6ZwA2gtCgRfts8C5uJ9sE9QQ6EipO,iv:932iMHdDCqkY26vQZfRLJ4Hb4qhFG/559LZp8NNNvwQ=,tag:uksNqj1ueHOA7bWSTRRPNw==,type:str]
 organization_id: 019c2351-c712-0000-8470-cf277880e65a
-start_date: "2026-09-01T00:00:00Z"
+start_date: "2026-09-17T00:00:00Z"
 sops:
-    encrypted_suffix: _sops
+    kms: []
     gcp_kms:
-        - created_at: "2024-07-26T15:53:37Z"
+        - resource_id: projects/estuary-theatre/locations/us-central1/keyRings/connector-keyring/cryptoKeys/connector-repository
+          created_at: "2024-07-26T15:53:37Z"
           enc: CiQAdmEdwpmP0/Kcv6L1SnM3nPbsYLywIaUeOL1mz7cZjFUwWt0SSQD5lVw43Of1YI96anxUVo7d7ALi0DYnCNvxTHCgHX5ZeDBPlfXwLNpmYb6y3hJSsHG7NupwDQT/qIpUvlqQnq5IVkgJEFHPU1s=
-          resource_id: projects/estuary-theatre/locations/us-central1/keyRings/connector-keyring/cryptoKeys/connector-repository
-    lastmodified: "2026-09-25T16:28:55Z"
-    mac: ENC[AES256_GCM,data:I8kqSOs+f/BGHt4diHZ7n0fTV9q1hptf5QwM0PcqT3HUhOu3XlK2e9hwRKmG2CZyMY77XWtzYiq4qW+49J1pGvZzwxtY9ulMNcox1REc5plqEw84TjbP08BbBiPularofpTwNBA6I8hy3fstwAfj3tauGUP/nkXJBAy798F8o/I=,iv:xIiH5k6MXTHghSY2HUDXNS0coiGlWyDches0IHJSplQ=,tag:K0OWQ1rSa8gIpQKGwD0/kQ==,type:str]
+    azure_kv: []
+    hc_vault: []
+    age: []
+    lastmodified: "2026-12-09T14:26:20Z"
+    mac: ENC[AES256_GCM,data:sBkr0uhmDYL1Tp2a8PgSRrdEfwMUDE81SY1saxugBQZTep0cwECcJZcUrFtZ2GdDWRCi71bDt//rNJcymXiAGRNS2FxVjREShJAT58r/b6GtkCm1UEvuLhU4jxtVZ4F8rI3o7EGxXw/iwplkPFtG4Wr5OxP6G7FPBBSALjmJme4=,iv:qrJgA2qnQQfs85DfydLSb1mXqvTsFRFngGKL8wRXt78=,tag:MfUnOKu0jwqR0iXs/XKL9Q==,type:str]
+    pgp: []
+    encrypted_suffix: _sops
     version: 3.10.2

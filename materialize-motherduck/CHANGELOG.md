@@ -1,5 +1,53 @@
 # materialize-motherduck
 
+## 2026-12-08
+
+### Changed
+- Load and merge queries bound a `TIMESTAMP WITH TIME ZONE` key by the
+  transaction's exact key values rather than whole days, and split the bound
+  of a timestamp, date, text or integer key into up to 8 ranges at the widest
+  gaps between its values, so a few outlying keys no longer widen the scan
+  over everything in between.
+
+### Fixed
+- Load and merge queries bound a `UUID` key by its lowercase text, and no
+  longer bound a `TIME` key. A bound taken from the text of the keys could
+  exclude rows whose keys were in the transaction, which left their documents
+  unmerged and stored twice: UUIDs that differ in letter case, and times that
+  differ in precision or offset.
+
+## 2026-12-04
+
+### Changed
+- Query profiles log a query's wait for resources as `queuedMs`, like other
+  materializations, and no longer ask for the query ID of a failed statement.
+
+## 2026-12-03
+
+### Added
+- Support for materialization specs that list each source collection once and refer to it from each binding.
+
+### Changed
+- When using soft deletes, inferred deletes now set `_meta/op` to `d` on the
+  rows published before a completed backfill instead of deleting them.
+
+## 2026-12-02
+
+### Added
+- Load and commit queries that run for at least five seconds are logged as
+  `query profile` lines with their MotherDuck query ID, their query history
+  metrics where the token may view them, the keys and key bounds of the
+  tables they read, and each table's estimated rows and DuckLake files on its
+  first slow query.
+
+### Fixed
+- Tasks no longer fail on a `format: time` value that ends in a lowercase `z`.
+
+## 2026-11-30
+
+### Changed
+- The `truncate_after_backfill` feature flag is now named `inferred_deletes`.
+
 ## 2026-11-23
 
 ### Changed

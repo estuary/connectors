@@ -1,5 +1,11 @@
 # materialize-kafka
 
+## 2026-12-03
+
+### Added
+- Materializations can run with the `indirect-specs` shard flag. Flow then
+  sends each collection once, even when several bindings read from it.
+
 ## 2026-11-13
 
 ### Changed

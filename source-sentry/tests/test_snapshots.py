@@ -1,5 +1,9 @@
 import json
 import subprocess
+from pathlib import Path
+
+import pytest
+from estuary_cdk.utils import compare_capture_records
 
 
 def test_capture(request, snapshot):
@@ -31,8 +35,10 @@ def test_capture(request, snapshot):
     # These fields drift independently of connector behavior: `stats` and
     # `features` are server-side aggregates/flags Sentry toggles over time, and
     # the event-aggregate timestamps move as seeded events age out of the
-    # retention window. Redact every occurrence at any nesting depth (e.g.
-    # `stats` also appears under `lifetime`).
+    # retention window. `access` lists the permissions the test account has on
+    # each project and team, and Sentry adds new ones over time. Redact every
+    # occurrence at any nesting depth (e.g. `stats` also appears under
+    # `lifetime`).
     FIELDS_TO_REDACT = {
         "stats",
         "features",
@@ -40,6 +46,7 @@ def test_capture(request, snapshot):
         "lastEvent",
         "firstSeen",
         "lastSeen",
+        "access",
     }
 
     def redact(value):
@@ -66,7 +73,20 @@ def test_capture(request, snapshot):
 
     unique_stream_lines.sort(key=lambda l: l[0])
 
-    assert snapshot("stdout.json") == unique_stream_lines
+    snapshot_path = (
+        Path(request.fspath.dirname) / "snapshots" / "snapshots__capture__stdout.json"
+    )
+    insta_mode = request.config.getoption("--insta", default=None)
+
+    if insta_mode == "update" or not snapshot_path.exists():
+        # Update snapshot or create initial baseline.
+        assert snapshot("stdout.json") == unique_stream_lines
+    else:
+        # Compare capture snapshots. New fields are allowed, but missing or changed fields cause a failure.
+        expected = json.loads(snapshot_path.read_text())
+        errors = compare_capture_records(actual=unique_stream_lines, expected=expected)
+        if errors:
+            pytest.fail("Capture snapshots are different:\n" + "\n".join(errors))
 
 
 def test_discover(request, snapshot):

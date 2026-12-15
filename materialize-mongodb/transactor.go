@@ -52,12 +52,12 @@ type transactor struct {
 	bindings []*binding
 	be       *m.BindingEvents
 
-	// truncateAfterBackfill permits deleting the documents published before
+	// inferredDeletesEnabled permits deleting the documents published before
 	// a completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a completed
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a completed
 	// backfill, for deletion after this transaction's stores.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 }
 
 type binding struct {
@@ -88,19 +88,19 @@ func (t *transactor) RecoverCheckpoint(ctx context.Context, spec pf.Materializat
 func (t *transactor) UnmarshalState(state json.RawMessage) error { return nil }
 
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.truncations = make(map[int]time.Time, len(completes))
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
 	for binding, boundary := range completes {
 		var b = t.bindings[binding]
 		if b.deltaUpdates {
 			continue
-		} else if !t.truncateAfterBackfill {
+		} else if !t.inferredDeletesEnabled {
 			logrus.WithFields(logrus.Fields{
 				"collection": b.path,
 				"boundary":   boundary,
-			}).Info("documents published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
-		t.truncations[binding] = boundary
+		t.inferredDeletes[binding] = boundary
 	}
 	return nil
 }
@@ -249,11 +249,11 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		return nil, err
 	}
 
-	// Truncations run after the stores, because a store of an existing
+	// Inferred deletes run after the stores, because a store of an existing
 	// document replaces it in place and would match nothing once deleted.
-	var truncations = t.truncations
-	t.truncations = nil
-	for binding, boundary := range truncations {
+	var inferredDeletes = t.inferredDeletes
+	t.inferredDeletes = nil
+	for binding, boundary := range inferredDeletes {
 		var b = t.bindings[binding]
 		// A BSON date holds milliseconds, so the boundary is floored to
 		// match the stored precision.
@@ -263,14 +263,14 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 			bson.D{{Key: publishedAtField, Value: bson.D{{Key: "$exists", Value: false}}}},
 		}}})
 		if err != nil {
-			return nil, fmt.Errorf("truncating %s after backfill: %w", b.path, err)
+			return nil, fmt.Errorf("applying inferred deletes to %s: %w", b.path, err)
 		}
 		logrus.WithFields(logrus.Fields{
 			"collection": b.path,
 			"boundary":   boundary,
 			"before":     before.Time().UTC(),
 			"deleted":    res.DeletedCount,
-		}).Info("truncated documents published before the backfill")
+		}).Info("applied inferred deletes")
 		t.be.ReportRowStats(it.Round, b.path, m.ExactRowStats(0, 0, 0).WithTruncated(res.DeletedCount))
 	}
 

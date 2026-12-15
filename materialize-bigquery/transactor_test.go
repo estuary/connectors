@@ -56,7 +56,7 @@ func TestAcknowledgeSubsetLeavesOtherKeysPending(t *testing.T) {
 	require.NotNil(t, tr.cp["b_table.v1"][fullRangeKey])
 }
 
-func TestEntryWithoutTruncationOmitsIt(t *testing.T) {
+func TestEntryWithoutInferredDeletesOmitsIt(t *testing.T) {
 	var fields map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(mustMarshal(t, &checkpointItem{JobPrefix: "jp"}), &fields))
 	require.NotContains(t, fields, "TruncateBefore")

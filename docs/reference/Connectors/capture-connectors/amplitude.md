@@ -38,6 +38,7 @@ See [connectors](../../../concepts/connectors.md#using-connectors) to learn more
 | **`/api_key`** | API Key | Amplitude API Key. | string | Required |
 | **`/secret_key`** | Secret Key | Amplitude Secret Key. | string | Required |
 | **`/start_date`** | Replication Start Date | UTC date and time in the format 2021-01-25T00:00:00Z. Any data before this date will not be replicated. | string | Required |
+| `/request_time_range` | Request time range | Hours of events to request from Amplitude's Export API at a time, from 1 to 8760. See [Large event volumes](#large-event-volumes). | integer | `24` |
 
 #### Bindings
 
@@ -45,6 +46,10 @@ See [connectors](../../../concepts/connectors.md#using-connectors) to learn more
 |---|---|---|---|---|
 | **`/stream`** | Stream | Resource of your Amplitude project from which collections are captured. | string | Required |
 | **`/syncMode`** | Sync Mode | Connection method. | string | Required |
+
+### Large event volumes
+
+The connector holds each Export API response in memory before writing it to the collection. If the `events` binding runs out of memory or times out, for example during a backfill of a busy project, lower **Request time range** so each request covers fewer hours. The capture keeps its progress when you change it.
 
 ### Sample
 

@@ -6,6 +6,15 @@ description: Pull Apple App Store data into Estuary, including customer reviews 
 
 This connector captures data from [Apple App Store Connect API](https://developer.apple.com/documentation/appstoreconnectapi) into Estuary collections.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Data sync interval | ✅ | Configure sync interval by data stream |
+| [Terraform configuration](/guides/terraform) | ✅ | Manage Apple App Store connector tasks with Terraform |
+
 ## Supported data resources
 
 The following data resources are supported:

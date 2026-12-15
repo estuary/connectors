@@ -282,3 +282,16 @@ func TestConfigURI(t *testing.T) {
 		})
 	}
 }
+
+func TestEncodeIntegerNumberKey(t *testing.T) {
+	var colType = oracleColumnType{Precision: 5, Format: "integer", JsonType: "string"}
+	for value, want := range map[string]string{
+		"42":     "00042",
+		"-42":    "-0042",
+		"-12345": "-12345",
+	} {
+		var got, err = encodeKeyFDB(value, colType)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+}

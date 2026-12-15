@@ -453,9 +453,14 @@ func (c *protoCodec) RecvMsg(m interface{}) error {
 
 	var b, err = c.peekMessage(len)
 	if err != nil {
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
 		return err
 	}
 
+	// Unmarshal copies every field it decodes, including the bytes fields cast
+	// to json.RawMessage. After this call it is safe to read another message.
 	if err := proto.Unmarshal(b, m.(proto.Message)); err != nil {
 		return fmt.Errorf("decoding message: %w", err)
 	}
@@ -471,42 +476,31 @@ func (c *protoCodec) SetTrailer(metadata.MD) {
 	panic("SetTrailer is not supported")
 }
 
+// peekMessage returns the next `size` bytes of input. The returned slice is
+// valid only until the next read of `c.r`.
 func (c *protoCodec) peekMessage(size int) ([]byte, error) {
-	// TODO(johnny): Remove me when we resolve the json.RawMessage casting issue.
-	var buf = make([]byte, size)
-	if _, err := io.ReadFull(c.r, buf); err != nil {
-		return nil, fmt.Errorf("reading message (directly): %w", err)
-	}
-	return buf, nil
-
-	// Fetch next length-delimited message into a buffer.
-	// In the garden-path case, we decode directly from the
-	// bufio.Reader internal buffer without copying
-	// (having just read the length, the message itself
-	// is probably _already_ in the bufio.Reader buffer).
-	//
-	// If the message is larger than the internal buffer,
-	// we allocate and read it directly.
+	// When the message fits within the bufio.Reader buffer, return a slice of
+	// that buffer without copying.
 	var bs, err = c.r.Peek(size)
 	if err == nil {
-		// The Discard contract guarantees we won't error.
-		// It's safe to reference |bs| until the next Peek.
+		// Discard of buffered bytes cannot fail.
 		if _, err = c.r.Discard(size); err != nil {
 			panic(err)
 		}
 		return bs, nil
 	}
 
-	// Non-garden path: we must allocate and read a larger buffer.
+	// The message is larger than the bufio.Reader buffer, so read it into its
+	// own allocation.
 	if errors.Is(err, bufio.ErrBufferFull) {
 		bs = make([]byte, size)
 		if _, err = io.ReadFull(c.r, bs); err != nil {
-			return nil, fmt.Errorf("reading message (directly): %w", err)
+			return nil, fmt.Errorf("reading message: %w", err)
 		}
 		return bs, nil
 	}
 
-	return nil, fmt.Errorf("reading message (into buffer): %w", err)
+	return nil, fmt.Errorf("reading message: %w", err)
 }
 
 func newJsonCodec(ctx context.Context, r io.Reader, w io.Writer) streamCodec {

@@ -59,9 +59,10 @@ func PrepareTestTask[EC boilerplate.EndpointConfiger, RC boilerplate.Resourcer[R
 	taskName string,
 	cfg EC,
 	makeResourceFn func(string, bool) RC,
+	runtime RuntimeConfig,
 ) testutil.TestTask {
 	t.Helper()
-	return testutil.PrepareTestTask(t, driver.NewMaterializer, bundled, taskName, cfg, makeResourceFn)
+	return testutil.PrepareTestTask(t, driver.NewMaterializer, bundled, taskName, cfg, makeResourceFn, runtime)
 }
 
 func RunApplyTest[EC boilerplate.EndpointConfiger, RC boilerplate.Resourcer[RC, EC]](
@@ -492,7 +493,7 @@ func RunSqlGenTests(
 }
 
 func ListCheckpointsEntries(ctx context.Context, db *stdsql.DB, tableIdentifier string) ([]string, error) {
-	rows, err := db.QueryContext(ctx, fmt.Sprintf("select materialization from %s;", tableIdentifier))
+	rows, err := db.QueryContext(ctx, fmt.Sprintf("select materialization from %s", tableIdentifier))
 	if err != nil {
 		return nil, fmt.Errorf("querying materializations from checkpoints table: %w", err)
 	}
@@ -515,7 +516,7 @@ func ListCheckpointsEntries(ctx context.Context, db *stdsql.DB, tableIdentifier 
 
 func DeleteCheckpointsEntry(ctx context.Context, db *stdsql.DB, tableIdentifier, taskName string) error {
 	_, err := db.ExecContext(ctx, fmt.Sprintf(
-		"delete from %s where materialization='%s';",
+		"delete from %s where materialization='%s'",
 		tableIdentifier,
 		taskName,
 	))
@@ -524,7 +525,7 @@ func DeleteCheckpointsEntry(ctx context.Context, db *stdsql.DB, tableIdentifier,
 }
 
 func SnapshotTestTable(ctx context.Context, db *stdsql.DB, tableIdentifier string) ([]string, [][]any, error) {
-	return SnapshotTestTableQuery(ctx, db, tableIdentifier, fmt.Sprintf("select * from %s;", tableIdentifier))
+	return SnapshotTestTableQuery(ctx, db, tableIdentifier, fmt.Sprintf("select * from %s", tableIdentifier))
 }
 
 // SnapshotTestTableQuery runs an arbitrary SELECT query and formats its rows
@@ -667,4 +668,30 @@ func compareValues(a, b any) int {
 	}
 
 	return cmp.Compare(fmtValue(a), fmtValue(b))
+}
+
+// InferredDeletesRow formats a row of an inferred deletes test as its id,
+// suffixed with "d" when its _meta/op marks it deleted.
+func InferredDeletesRow(id int64, op *string) string {
+	if op != nil && *op == "d" {
+		return fmt.Sprintf("%dd", id)
+	}
+	return fmt.Sprint(id)
+}
+
+// ScanInferredDeletesRows reads rows that select an id and _meta/op, formats
+// each with InferredDeletesRow, and closes rows.
+func ScanInferredDeletesRows(t *testing.T, rows *stdsql.Rows) []string {
+	t.Helper()
+	defer rows.Close()
+
+	var got []string
+	for rows.Next() {
+		var id int64
+		var op *string
+		require.NoError(t, rows.Scan(&id, &op))
+		got = append(got, InferredDeletesRow(id, op))
+	}
+	require.NoError(t, rows.Err())
+	return got
 }

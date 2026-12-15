@@ -23,10 +23,13 @@ type binding struct {
 	nullFieldsToStrip []string
 	hasBinaryColumns  bool
 
-	// publishedAtColumn is the column that holds each document's publication
-	// time, used to delete rows published before a completed backfill. Nil
-	// if the binding excludes flow_published_at.
-	publishedAtColumn *sql.Column
+	// publishedAtColumn and opColumn are the columns that inferred deletes
+	// use. opColumn is nil when the rows are deleted rather than marked
+	// deleted. Both are nil when inferredDeletesReason states why inferred
+	// deletes cannot be applied to the table.
+	publishedAtColumn     *sql.Column
+	opColumn              *sql.Column
+	inferredDeletesReason error
 
 	load struct {
 		mergeBounds *sql.MergeBoundsBuilder
@@ -51,13 +54,14 @@ type transactor struct {
 	loadFiles  *boilerplate.StagedFiles
 	bindings   []*binding
 	be         *m.BindingEvents
+	profiler   *boilerplate.QueryProfiler
 
-	// truncateAfterBackfill permits deleting rows published before a
+	// inferredDeletesEnabled permits deleting rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a completed
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a completed
 	// backfill, for deletion in this transaction's commit.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 }
 
 func newTransactor(
@@ -71,10 +75,6 @@ func newTransactor(
 	is *boilerplate.InfoSchema,
 	be *m.BindingEvents,
 ) (m.Transactor, error) {
-	if err := boilerplate.RequireSingleShard(open); err != nil {
-		return nil, err
-	}
-
 	var cfg = ep.Config
 	bucket, err := blob.NewAzureBlobBucket(
 		ctx,
@@ -89,13 +89,13 @@ func newTransactor(
 	templates := renderTemplates(ep.Dialect)
 
 	t := &transactor{
-		cfg:                   cfg,
-		templates:             templates,
-		fence:                 fence,
-		be:                    be,
-		loadFiles:             boilerplate.NewStagedFiles(stagedFileClient{}, bucket, fileSizeLimit, cfg.Directory, false, false),
-		storeFiles:            boilerplate.NewStagedFiles(stagedFileClient{}, bucket, fileSizeLimit, cfg.Directory, true, false),
-		truncateAfterBackfill: sql.TruncateAfterBackfill(featureFlags),
+		cfg:                    cfg,
+		templates:              templates,
+		fence:                  fence,
+		be:                     be,
+		loadFiles:              boilerplate.NewStagedFiles(stagedFileClient{}, bucket, fileSizeLimit, cfg.Directory, false, false),
+		storeFiles:             boilerplate.NewStagedFiles(stagedFileClient{}, bucket, fileSizeLimit, cfg.Directory, true, false),
+		inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
 	}
 
 	for idx, target := range bindings {
@@ -113,9 +113,7 @@ func newTransactor(
 			target:           target,
 			hasBinaryColumns: hasBinaryColumns,
 		}
-		if col, err := target.PublishedAtColumn(); err == nil {
-			b.publishedAtColumn = col
-		}
+		b.publishedAtColumn, b.opColumn, b.inferredDeletesReason = setupInferredDeletes(target, cfg.HardDelete)
 		if ep.Config.Advanced.NoFlowDocument {
 			b.nullFieldsToStrip = target.NullablePropertiesToStrip()
 		}
@@ -123,31 +121,47 @@ func newTransactor(
 		b.store.mergeBounds = sql.NewMergeBoundsBuilder(target.Keys, ep.Dialect.Literal)
 		t.bindings = append(t.bindings, b)
 	}
+	t.profiler = newQueryProfiler(cfg, t.bindings)
 
 	return t, nil
+}
+
+// setupInferredDeletes returns the columns that inferred deletes of target
+// use: flow_published_at, plus _meta/op unless hardDelete is set. If target
+// can't apply inferred deletes, it returns the reason instead.
+func setupInferredDeletes(target sql.Table, hardDelete bool) (published, op *sql.Column, err error) {
+	if published, err = target.PublishedAtColumn(); err != nil {
+		return nil, nil, err
+	}
+	if hardDelete {
+		return published, nil, nil
+	}
+	if op, err = target.MetaOpColumn(); err != nil {
+		return nil, nil, err
+	}
+	return published, op, nil
 }
 
 func (t *transactor) UnmarshalState(state json.RawMessage) error { return nil }
 
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.truncations = make(map[int]time.Time, len(completes))
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
 	for binding, boundary := range completes {
 		var b = t.bindings[binding]
 		if b.target.DeltaUpdates {
 			continue
-		} else if !t.truncateAfterBackfill {
+		} else if !t.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
-		if b.publishedAtColumn == nil {
-			var _, reason = b.target.PublishedAtColumn()
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, reason))
+		if b.inferredDeletesReason != nil {
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, b.inferredDeletesReason))
 			continue
 		}
-		t.truncations[binding] = boundary
+		t.inferredDeletes[binding] = boundary
 	}
 	return nil
 }
@@ -160,12 +174,14 @@ func (t *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSp
 	return t.fence.Checkpoint, nil
 }
 
-func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) error) error {
+func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) error) (returnErr error) {
 	var ctx = it.Context()
 
 	hadLoads := false
+	var profile = t.profiler.NewProfile()
 	for it.Next() {
 		hadLoads = true
+		profile.AddKeys(it.Binding, 1)
 		b := t.bindings[it.Binding]
 
 		if converted, err := b.target.ConvertKey(it.Key); err != nil {
@@ -211,17 +227,19 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 			return fmt.Errorf("flushing store file: %w", err)
 		}
 
+		var bounds = b.load.mergeBounds.Build()
+		profile.SetBounds(idx, bounds)
 		params := &queryParams{
 			Table:             b.target,
 			URIs:              uris,
 			StorageAccountKey: t.cfg.StorageAccountKey,
-			Bounds:            b.load.mergeBounds.Build(),
+			Bounds:            bounds,
 		}
 
 		var createQuery strings.Builder
 		if err := t.templates.createLoadTable.Execute(&createQuery, params); err != nil {
 			return fmt.Errorf("rendering create load table: %w", err)
-		} else if _, err := txn.ExecContext(ctx, createQuery.String()); err != nil {
+		} else if _, err := execTraced(ctx, txn, profile, idx, createQuery.String()); err != nil {
 			log.WithField(
 				"query", redactedQuery(createQuery, t.cfg.StorageAccountKey),
 			).Error("create load table query failed")
@@ -248,12 +266,15 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	}
 
 	q := strings.Join(unionQueries, "\nUNION ALL\n")
-	rows, err := txn.QueryContext(ctx, q)
+	var _, trace = profile.TraceAll(ctx, "load")
+	defer func() { trace.Finish(returnErr) }()
+	rows, err := txn.QueryContext(ctx, labelQuery(trace, q))
 	if err != nil {
 		log.WithField("query", q).Error("load query failed")
 		return fmt.Errorf("querying load documents: %w", err)
 	}
 	defer rows.Close()
+	trace.Executed()
 	t.be.FinishedEvaluatingLoads()
 
 	for rows.Next() {
@@ -265,6 +286,7 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		}
 
 		doc := json.RawMessage(document)
+		trace.AddDocument(len(doc))
 		if b := t.bindings[binding]; len(b.nullFieldsToStrip) > 0 {
 			if doc, err = sql.StripNullFields(doc, b.nullFieldsToStrip); err != nil {
 				return fmt.Errorf("stripping null fields: %w", err)
@@ -366,12 +388,19 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 			}
 		}
 
-		// affected and truncated accumulate each binding's row counts for
-		// the attempt that ultimately commits; row stats are only reported
-		// once, after that attempt, since a rolled-back attempt is redone
-		// from scratch.
+		// affected and inferredDeleted accumulate each binding's row counts
+		// for the attempt that ultimately commits; row stats are only
+		// reported once, after that attempt, since a rolled-back attempt is
+		// redone from scratch.
 		affected := make([]int64, len(t.bindings))
-		truncated := make(map[int]int64, len(t.truncations))
+		inferredDeleted := make(map[int]int64, len(t.inferredDeletes))
+
+		var profile = t.profiler.NewProfile()
+		for idx, b := range t.bindings {
+			if parameters[idx] != nil && b.store.mustMerge {
+				profile.SetBounds(idx, sql.MergeBounds(parameters[idx].Bounds))
+			}
+		}
 
 		if err := commitRetry.Do(ctx, "committing store transaction", func(ctx context.Context) error {
 			txn, err := db.BeginTx(ctx, nil)
@@ -394,7 +423,7 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 					if err := tpl.Execute(&query, params); err != nil {
 						return 0, err
 					}
-					res, err := txn.ExecContext(ctx, query.String())
+					res, err := execTraced(ctx, txn, profile, idx, query.String())
 					if err != nil {
 						log.WithField(
 							"query", redactedQuery(query, t.cfg.StorageAccountKey),
@@ -438,27 +467,28 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 				affected[idx] = bindingAffected
 			}
 
-			// Truncations run after the stores, because a store of an existing
-			// row is a DELETE-then-INSERT that would match nothing if its old
-			// row were already deleted.
-			for binding, boundary := range t.truncations {
+			// Inferred deletes run after the stores, because a store of an
+			// existing row is a DELETE-then-INSERT that would match nothing if
+			// its old row were already deleted.
+			for binding, boundary := range t.inferredDeletes {
 				b := t.bindings[binding]
 
 				var query strings.Builder
-				if err := t.templates.truncateQuery.Execute(&query, truncateParams{
+				if err := t.templates.inferredDeletesQuery.Execute(&query, inferredDeletesParams{
 					Table:             b.target,
-					PublishedAtColumn: b.publishedAtColumn.Identifier,
+					PublishedAtColumn: b.publishedAtColumn,
+					OpColumn:          b.opColumn,
 					Boundary:          boundary.UTC().Format("2006-01-02T15:04:05.999999"),
 				}); err != nil {
-					return fmt.Errorf("evaluating truncate query for %s: %w", b.target.Identifier, err)
+					return fmt.Errorf("evaluating inferred deletes query for %s: %w", b.target.Identifier, err)
 				}
-				res, err := txn.ExecContext(ctx, query.String())
+				res, err := execTraced(ctx, txn, t.profiler.NewProfile(), binding, query.String())
 				if err != nil {
-					log.WithField("query", redactedQuery(query, t.cfg.StorageAccountKey)).Error("truncate query failed")
-					return fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err)
+					log.WithField("query", redactedQuery(query, t.cfg.StorageAccountKey)).Error("inferred deletes query failed")
+					return fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
 				}
 				deleted, _ := res.RowsAffected()
-				truncated[binding] = deleted
+				inferredDeleted[binding] = deleted
 			}
 
 			if res, err := txn.ExecContext(ctx, fenceUpdate.String()); err != nil {
@@ -467,7 +497,7 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 				return fmt.Errorf("getting fence update rows affected: %w", err)
 			} else if rows != 1 {
 				return fmt.Errorf("this instance was fenced off by another")
-			} else if err := txn.Commit(); err != nil {
+			} else if err := commitTraced(ctx, txn, t.profiler); err != nil {
 				return fmt.Errorf("committing store transaction: %w", err)
 			}
 
@@ -487,14 +517,13 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 			b.store.mustMerge, b.store.updates = false, 0
 		}
 
-		for binding, boundary := range t.truncations {
+		for binding, boundary := range t.inferredDeletes {
 			b := t.bindings[binding]
-			deleted := truncated[binding]
-			log.WithFields(log.Fields{
+			deleted := inferredDeleted[binding]
+			boilerplate.LogInferredDeletes(map[string]any{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-				"deleted":  deleted,
-			}).Info("truncated rows published before the backfill")
+			}, deleted, t.cfg.HardDelete)
 			t.be.ReportRowStats(round, b.target.Path, m.TotalRowStats(0).WithTruncated(deleted))
 		}
 
@@ -506,7 +535,9 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 	}, nil
 }
 
-func (t *transactor) Destroy() {}
+func (t *transactor) Destroy() {
+	t.profiler.Stop()
+}
 
 func redactedQuery(query strings.Builder, storageAccountKey string) string {
 	return strings.ReplaceAll(query.String(), storageAccountKey, "REDACTED")

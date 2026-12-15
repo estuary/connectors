@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"math"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -149,21 +150,41 @@ func TestRunApply(t *testing.T) {
 			},
 		},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			req := &pm.Request_Apply{
-				Materialization:     tt.newSpec,
-				Version:             "thisone",
-				LastMaterialization: tt.originalSpec,
-				LastVersion:         "oldone",
-			}
+		for _, form := range specForms {
+			t.Run(tt.name+"/"+form.name, func(t *testing.T) {
+				req := &pm.Request_Apply{
+					Materialization:     form.next(tt.newSpec),
+					Version:             "thisone",
+					LastMaterialization: form.last(tt.originalSpec),
+					LastVersion:         "oldone",
+				}
 
-			is := testInfoSchemaFromSpec(t, tt.originalSpec, func(in string) string { return in })
-			got := &testCalls{}
+				is := testInfoSchemaFromSpec(t, req.LastMaterialization, func(in string) string { return in })
+				got := &testCalls{}
 
-			_, err := RunApply(ctx, req, makeTestMaterializerFn(got, is))
-			require.NoError(t, err)
-			require.Equal(t, tt.want, *got)
-		})
+				_, err := RunApply(ctx, req, makeTestMaterializerFn(got, is))
+				require.NoError(t, err)
+				require.Equal(t, tt.want, *got)
+			})
+		}
+	}
+}
+
+func TestBuildMappedBindingIndirect(t *testing.T) {
+	inline := loadMaterializerSpec(t, "base.flow.proto")
+	second := *inline.Bindings[0]
+	second.ResourcePath = []string{"key_value_2"}
+	inline.Bindings = append(inline.Bindings, &second)
+
+	indirect := indirectSpec(inline)
+	require.Len(t, indirect.LinkedCollections, 1)
+
+	for idx := range inline.Bindings {
+		want, err := buildMappedBinding(testEndpointConfiger{}, &testMaterializer{}, *inline, idx)
+		require.NoError(t, err)
+		got, err := buildMappedBinding(testEndpointConfiger{}, &testMaterializer{}, *indirect, idx)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
 	}
 }
 
@@ -456,6 +477,7 @@ var _ Materializer[testEndpointConfiger, testFieldConfiger, testResourcer, testM
 type testMaterializer struct {
 	calls *testCalls
 	is    *InfoSchema
+	cfg   MaterializeCfg
 }
 
 // TestRunApplyResolvesFlagsFromCreatedAt verifies that Apply resolves a
@@ -500,6 +522,61 @@ func TestRunApplyResolvesFlagsFromCreatedAt(t *testing.T) {
 	}
 }
 
+// TestRunNewTransactorSingleShardGuard verifies that Open refuses a split shard
+// unless the materialization's config declares multi-shard support.
+func TestRunNewTransactorSingleShardGuard(t *testing.T) {
+	ctx := context.Background()
+	spec := loadMaterializerSpec(t, "base.flow.proto")
+	is := testInfoSchemaFromSpec(t, spec, func(in string) string { return in })
+
+	fullRange := &pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32}
+	lowerHalf := &pf.RangeSpec{KeyEnd: 0x7fffffff, RClockEnd: math.MaxUint32}
+	upperHalf := &pf.RangeSpec{KeyBegin: 0x80000000, KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32}
+
+	for _, tc := range []struct {
+		name       string
+		multiShard bool
+		r          *pf.RangeSpec
+		wantErr    bool
+	}{
+		{name: "single-shard, full key range", r: fullRange},
+		{name: "single-shard, lower half", r: lowerHalf, wantErr: true},
+		{name: "single-shard, upper half", r: upperHalf, wantErr: true},
+		{name: "multi-shard, full key range", multiShard: true, r: fullRange},
+		{name: "multi-shard, lower half", multiShard: true, r: lowerHalf},
+		{name: "multi-shard, upper half", multiShard: true, r: upperHalf},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fn := func(
+				context.Context,
+				string,
+				testEndpointConfiger,
+				map[string]bool,
+			) (Materializer[testEndpointConfiger, testFieldConfiger, testResourcer, testMappedTyper], error) {
+				return &testMaterializer{calls: &testCalls{}, is: is, cfg: MaterializeCfg{MultiShard: tc.multiShard}}, nil
+			}
+
+			transactor, opened, _, err := RunNewTransactor(ctx, pm.Request_Open{
+				Materialization: spec,
+				Version:         "aVersion",
+				Range:           tc.r,
+			}, nil, fn)
+
+			if tc.wantErr {
+				var userErr *cerrors.UserError
+				require.ErrorAs(t, err, &userErr)
+				require.ErrorContains(t, err, "does not support tasks split into multiple shards")
+				require.Nil(t, transactor)
+				require.Nil(t, opened)
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, transactor)
+				require.NotNil(t, opened)
+			}
+		})
+	}
+}
+
 func makeTestMaterializerFn(got *testCalls, is *InfoSchema) NewMaterializerFn[testEndpointConfiger, testFieldConfiger, testResourcer, testMappedTyper] {
 	return func(
 		ctx context.Context,
@@ -524,7 +601,7 @@ var testMaterializerFn NewMaterializerFn[testEndpointConfiger, testFieldConfiger
 }
 
 func (m *testMaterializer) Config() MaterializeCfg {
-	return MaterializeCfg{}
+	return m.cfg
 }
 
 func (m *testMaterializer) PopulateInfoSchema(ctx context.Context, is *InfoSchema, paths [][]string) error {

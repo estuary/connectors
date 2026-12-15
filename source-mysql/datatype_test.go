@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"testing"
@@ -37,6 +39,61 @@ func TestTemporalKeyEncoding(t *testing.T) {
 			require.NoError(t, replicationErr)
 			require.Equal(t, backfillKey, replicationKey)
 		})
+	}
+}
+
+// TestEmptyBinaryEncoding checks that an empty binary value is captured as "" and not null.
+// During a backfill the client library returns an empty value as a nil []byte until that
+// column has held a non-empty value earlier in the same query, so both forms must encode
+// the same way.
+func TestEmptyBinaryEncoding(t *testing.T) {
+	for _, columnType := range []string{"tinyblob", "blob", "mediumblob", "longblob", "varbinary"} {
+		for _, isBackfill := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/backfill=%v", columnType, isBackfill), func(t *testing.T) {
+				var db mysqlDatabase
+				var transcoder, err = db.constructJSONTranscoder(isBackfill, columnType)
+				require.NoError(t, err)
+				for _, val := range [][]byte{nil, {}} {
+					var bs, err = transcoder.TranscodeJSON(nil, val)
+					require.NoError(t, err)
+					require.Equal(t, `""`, string(bs), "value %#v", val)
+				}
+			})
+		}
+	}
+}
+
+func TestSetKeyEncoding(t *testing.T) {
+	var members = []string{"c", "a", "b"}
+	for len(members) < 64 {
+		members = append(members, fmt.Sprintf("m%d", len(members)))
+	}
+	var db mysqlDatabase
+	var columnType = &mysqlColumnType{Type: "set", EnumValues: members}
+	var backfillTranscoder, err = db.constructFDBTranscoder(true, columnType)
+	require.NoError(t, err)
+	replicationTranscoder, err := db.constructFDBTranscoder(false, columnType)
+	require.NoError(t, err)
+
+	// Cases are in MySQL's sort order. The binlog returns a value with the 64th member as a
+	// negative int64.
+	var previousKey []byte
+	for _, tc := range []struct {
+		text string
+		bits int64
+	}{
+		{"", 0},
+		{"c", 1},
+		{"c,a", 3},
+		{"m63", math.MinInt64},
+	} {
+		var backfillKey, backfillErr = backfillTranscoder.TranscodeFDB(nil, []byte(tc.text))
+		var replicationKey, replicationErr = replicationTranscoder.TranscodeFDB(nil, tc.bits)
+		require.NoError(t, backfillErr)
+		require.NoError(t, replicationErr)
+		require.Equal(t, backfillKey, replicationKey, "value %q", tc.text)
+		require.Positive(t, bytes.Compare(backfillKey, previousKey), "value %q", tc.text)
+		previousKey = backfillKey
 	}
 }
 
@@ -266,6 +323,7 @@ func TestScanKeyTypes(t *testing.T) {
 			[]byte{0x00, 0x00, 0x43, 0x44},
 			[]byte{0x00, 0x00, 0x00, 0x44},
 		}},
+		{"Set", "SET('c','a','b')", []interface{}{"", "a", "b", "c", "a,b", "a,c", "b,c", "a,b,c"}},
 	} {
 		t.Run(tc.Name, func(t *testing.T) {
 			var uniqueID = fmt.Sprintf("75416126%04d", idx)

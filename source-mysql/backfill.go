@@ -15,6 +15,11 @@ import (
 
 var statementTimeoutRegexp = regexp.MustCompile(`maximum statement execution time exceeded`)
 
+// MySQL compares a SET column with a number by converting both to doubles, which hold
+// whole numbers exactly only up to 2^53. A SET with more members can hold larger values,
+// so a keyed backfill's resume query could skip rows.
+const maxBackfillKeySetMembers = 53
+
 func (db *mysqlDatabase) ScanTableChunk(ctx context.Context, info *sqlcapture.DiscoveryInfo, state *sqlcapture.TableState, backfillFilter string, callback func(event sqlcapture.ChangeEvent) error) (bool, []byte, error) {
 	var keyColumns = state.KeyColumns
 	var resumeAfter = state.Scanned
@@ -39,6 +44,11 @@ func (db *mysqlDatabase) ScanTableChunk(ctx context.Context, info *sqlcapture.Di
 		query = db.keylessScanQuery(info, backfillFilter)
 		args = []any{state.BackfilledCount}
 	case sqlcapture.TableStatePreciseBackfill, sqlcapture.TableStateUnfilteredBackfill:
+		for _, colName := range keyColumns {
+			if colType, ok := columnTypes[colName].(*mysqlColumnType); ok && colType.Type == "set" && len(colType.EnumValues) > maxBackfillKeySetMembers {
+				return false, nil, fmt.Errorf("can't backfill by key column %q because it's a SET with more than %d members; use the %q backfill mode instead", colName, maxBackfillKeySetMembers, sqlcapture.BackfillModeWithoutKey)
+			}
+		}
 		var isPrecise = (state.Mode == sqlcapture.TableStatePreciseBackfill)
 		if resumeAfter != nil {
 			var resumeKey, err = sqlcapture.UnpackTuple(resumeAfter, decodeKeyFDB)
