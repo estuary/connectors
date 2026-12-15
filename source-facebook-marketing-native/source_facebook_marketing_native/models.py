@@ -10,9 +10,7 @@ from typing import (
     ClassVar,
     AsyncGenerator,
     Callable,
-    Generic,
     Set,
-    TypeVar,
 )
 
 from pydantic import (
@@ -818,10 +816,7 @@ class FacebookResource(BaseDocument, extra="allow"):
         return data
 
 
-TFacebookResource = TypeVar("TFacebookResource", bound=FacebookResource)
-
-
-class FacebookPaginatedResponse(BaseModel, Generic[TFacebookResource]):
+class FacebookPaginatedResponse[TFacebookResource: FacebookResource](BaseModel):
     data: list[TFacebookResource]
     paging: FacebookPaging | None = None
     error: FacebookError | None = None
@@ -840,7 +835,9 @@ class FacebookPaginatedResponse(BaseModel, Generic[TFacebookResource]):
 
 # This model handles non-paginated responses. Facebook's API will return a single resource object
 # as the root of the JSON response or an "error" object in case of an error.
-class FacebookSingleResponse(RootModel[TFacebookResource | FacebookError]):
+class FacebookSingleResponse[TFacebookResource: FacebookResource](
+    RootModel[TFacebookResource | FacebookError]
+):
     @property
     def error(self) -> FacebookError | None:
         return self.root if isinstance(self.root, FacebookError) else None
