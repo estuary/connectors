@@ -1,5 +1,5 @@
 """
-Integration tests for job manager with mocked HTTP responses.
+Integration tests for `InsightsScheduler.fetch_insights` with mocked HTTP responses.
 
 These tests validate the orchestration logic, splitting behavior, and error
 handling using a MockHTTPSession that simulates Facebook's API behavior.
@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from source_facebook_marketing_native.insights import FacebookInsightsJobManager
+from source_facebook_marketing_native.insights import InsightsScheduler
 from source_facebook_marketing_native.insights.errors import CannotSplitFurtherError
 from source_facebook_marketing_native.models import (
     AdsInsights,
@@ -38,9 +38,9 @@ from tests.factories import (
 def throttle_requests(mock_http, throttled_method: str, times: int = 5) -> dict[str, int]:
     """Answer each distinct request with a 613 `times` times before the real response.
 
-    The default is more than any retry budget in the job manager, so a 613 that
-    counted as a failed attempt would exhaust it. Returns a counter of the 613s
-    sent so a test can check the throttling happened.
+    The default is more than any retry budget in the runner or field split, so a
+    613 that counted as a failed attempt would exhaust it. Returns a counter of
+    the 613s sent so a test can check the throttling happened.
     """
     real_request = mock_http.request
     sent: dict[str, int] = {}
@@ -71,7 +71,7 @@ class TestSuccessfulJob:
 
     @pytest.mark.asyncio
     async def test_account_job_succeeds_first_try(
-        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
         """Account-level job succeeds without any splitting."""
         mock_http.add_response(create_job_submission_response("job_123"))
@@ -86,7 +86,7 @@ class TestSuccessfulJob:
         )
 
         results = []
-        async for record in job_manager.fetch_insights(
+        async for record in scheduler.fetch_insights(
             mock_log, mock_model, "act_123", time_range
         ):
             results.append(record)
@@ -98,7 +98,7 @@ class TestSuccessfulJob:
 
     @pytest.mark.asyncio
     async def test_handles_pagination(
-        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
         """Correctly handles paginated results."""
         mock_http.add_response(create_job_submission_response("job_456"))
@@ -114,7 +114,7 @@ class TestSuccessfulJob:
         )
 
         results = []
-        async for record in job_manager.fetch_insights(
+        async for record in scheduler.fetch_insights(
             mock_log, mock_model, "act_123", time_range
         ):
             results.append(record)
@@ -133,20 +133,20 @@ class TestErrorHandling:
 
     @pytest.mark.asyncio
     async def test_unknown_error_propagates(
-        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
         """Non-Facebook exceptions propagate without retry/split."""
         mock_http.add_response(RuntimeError("Network failure"))
 
         with pytest.raises(RuntimeError, match="Network failure"):
-            async for _ in job_manager.fetch_insights(
+            async for _ in scheduler.fetch_insights(
                 mock_log, mock_model, "act_123", time_range
             ):
                 pass
 
     @pytest.mark.asyncio
     async def test_job_failed_status_triggers_retry_then_split(
-        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
         """Job Failed status retries MAX_RETRIES times, then splits."""
         job_counter = {"account_submits": 0, "campaign_submits": 0}
@@ -181,7 +181,7 @@ class TestErrorHandling:
         mock_http.add_handler(r"/insights$", handle_results, method="GET")
 
         results = []
-        async for record in job_manager.fetch_insights(
+        async for record in scheduler.fetch_insights(
             mock_log, mock_model, "act_123", time_range
         ):
             results.append(record)
@@ -201,7 +201,7 @@ class TestDataLimitError:
 
     @pytest.mark.asyncio
     async def test_data_limit_triggers_immediate_split_without_retries(
-        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
         """Data limit error (code 100, subcode 1487534) splits immediately - no retries."""
         call_count = {"account_submits": 0, "campaign_submits": 0}
@@ -233,7 +233,7 @@ class TestDataLimitError:
         mock_http.add_handler(r"_job_\d+/insights", handle_results, method="GET")
 
         results = []
-        async for record in job_manager.fetch_insights(
+        async for record in scheduler.fetch_insights(
             mock_log, mock_model, "act_123", time_range
         ):
             results.append(record)
@@ -254,7 +254,7 @@ class TestJobSplitting:
 
     @pytest.mark.asyncio
     async def test_verifies_filtering_params_on_split(
-        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
         """Verify split jobs include correct filtering parameters."""
         submitted_requests = []
@@ -284,7 +284,7 @@ class TestJobSplitting:
         mock_http.add_handler(r"_job_\d+$", handle_status, method="GET")
 
         results = []
-        async for record in job_manager.fetch_insights(
+        async for record in scheduler.fetch_insights(
             mock_log, mock_model, "act_123", time_range
         ):
             results.append(record)
@@ -302,7 +302,7 @@ class TestJobSplitting:
 
     @pytest.mark.asyncio
     async def test_binary_split_at_campaign_level(
-        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
         """When account fails and discovers 4 campaigns, binary splits to 2x2."""
         submitted_filters = []
@@ -336,7 +336,7 @@ class TestJobSplitting:
         mock_http.add_handler(r"_job_\d+$", handle_status, method="GET")
 
         results = []
-        async for record in job_manager.fetch_insights(
+        async for record in scheduler.fetch_insights(
             mock_log, mock_model, "act_123", time_range
         ):
             results.append(record)
@@ -357,7 +357,7 @@ class TestJobSplitting:
 
     @pytest.mark.asyncio
     async def test_full_hierarchy_descent(
-        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
         """Test full descent: Account -> Campaign -> AdSet -> Ad (single entities)."""
         discovery_calls = []
@@ -393,7 +393,7 @@ class TestJobSplitting:
         # Every job fails, so the single ad ends up with no fetchable field and
         # the capture stops rather than advancing past it.
         with pytest.raises(CannotSplitFurtherError):
-            async for _ in job_manager.fetch_insights(
+            async for _ in scheduler.fetch_insights(
                 mock_log, mock_model, "act_123", time_range
             ):
                 pass
@@ -416,7 +416,7 @@ class TestAtomicFailure:
 
     @pytest.mark.asyncio
     async def test_entity_unfetchable_at_any_granularity_fails_the_capture(
-        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
         """An entity that yields no field at all must stop the capture.
 
@@ -449,14 +449,14 @@ class TestAtomicFailure:
         # Every request fails, so every field is dropped and nothing is left to
         # emit. That is a broken entity, not degradation.
         with pytest.raises(CannotSplitFurtherError):
-            async for _ in job_manager.fetch_insights(
+            async for _ in scheduler.fetch_insights(
                 mock_log, mock_model, "act_123", time_range
             ):
                 pass
 
     @pytest.mark.asyncio
     async def test_empty_discovery_results(
-        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
         """Account job fails, campaign discovery returns empty list - completes gracefully."""
 
@@ -474,7 +474,7 @@ class TestAtomicFailure:
         mock_http.add_handler(r"/job_", handle_status, method="GET")
 
         results = []
-        async for record in job_manager.fetch_insights(
+        async for record in scheduler.fetch_insights(
             mock_log, mock_model, "act_123", time_range
         ):
             results.append(record)
@@ -557,7 +557,7 @@ class TestFieldSplitting:
 
     @pytest.mark.asyncio
     async def test_recovers_every_field_that_can_be_fetched(
-        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
         """Only the offending field is lost; the rest are merged into one record.
 
@@ -568,7 +568,7 @@ class TestFieldSplitting:
         self._wire(mock_http, failing_fields={"impressions"}, submits=submits)
 
         results = []
-        async for record in job_manager.fetch_insights(
+        async for record in scheduler.fetch_insights(
             mock_log, mock_model, "act_123", time_range
         ):
             results.append(record)
@@ -584,7 +584,7 @@ class TestFieldSplitting:
 
     @pytest.mark.asyncio
     async def test_rate_limited_submissions_do_not_cost_a_field(
-        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
         """A rate limit is waited out, so it never counts as a failed field set.
 
@@ -597,7 +597,7 @@ class TestFieldSplitting:
         throttled = throttle_requests(mock_http, "POST")
 
         results = []
-        async for record in job_manager.fetch_insights(
+        async for record in scheduler.fetch_insights(
             mock_log, mock_model, "act_123", time_range
         ):
             results.append(record)
@@ -609,13 +609,13 @@ class TestFieldSplitting:
 
     @pytest.mark.asyncio
     async def test_leaf_retries_before_declaring_a_field_unfetchable(
-        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
         """Dropping a field is irreversible, so the leaf gets a second chance."""
         submits = {"count": 0}
         self._wire(mock_http, failing_fields={"impressions"}, submits=submits)
 
-        async for _ in job_manager.fetch_insights(
+        async for _ in scheduler.fetch_insights(
             mock_log, mock_model, "act_123", time_range
         ):
             pass
@@ -629,7 +629,7 @@ class TestFieldSplitting:
 
     @pytest.mark.asyncio
     async def test_reproduces_measured_behaviour_for_the_real_model(
-        self, job_manager, mock_http, mock_log, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, time_range, mock_sleep
     ):
         """Pin the algorithm to what was measured against the live API.
 
@@ -641,7 +641,7 @@ class TestFieldSplitting:
         self._wire(mock_http, failing_fields={"actions"}, submits=submits)
 
         results = []
-        async for record in job_manager.fetch_insights(
+        async for record in scheduler.fetch_insights(
             mock_log, AdsInsights, "act_123", time_range
         ):
             results.append(record)
@@ -656,7 +656,7 @@ class TestFieldSplitting:
 
     @pytest.mark.asyncio
     async def test_breakdown_rows_survive_field_splitting(
-        self, job_manager, mock_http, mock_log, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, time_range, mock_sleep
     ):
         """A breakdown stream keeps one record per segment, not one per ad-day.
 
@@ -681,7 +681,7 @@ class TestFieldSplitting:
         )
 
         results = []
-        async for record in job_manager.fetch_insights(
+        async for record in scheduler.fetch_insights(
             mock_log, AdsInsightsAgeAndGender, "act_123", time_range
         ):
             results.append(record)
@@ -704,7 +704,7 @@ class TestFieldSplitting:
 
     @pytest.mark.asyncio
     async def test_rows_missing_a_key_column_fail_rather_than_collapse(
-        self, job_manager, mock_http, mock_log, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, time_range, mock_sleep
     ):
         """Facebook omitting a key column must fail the day, not merge blindly.
 
@@ -725,7 +725,7 @@ class TestFieldSplitting:
         )
 
         with pytest.raises(CannotSplitFurtherError, match=r"\['gender'\]"):
-            async for _ in job_manager.fetch_insights(
+            async for _ in scheduler.fetch_insights(
                 mock_log, AdsInsightsAgeAndGender, "act_123", time_range
             ):
                 pass
@@ -733,7 +733,7 @@ class TestFieldSplitting:
     @pytest.mark.asyncio
     async def test_chunk_that_returns_no_rows_is_reported_as_degraded(
         self,
-        job_manager,
+        scheduler,
         mock_http,
         mock_log,
         mock_model,
@@ -787,7 +787,7 @@ class TestFieldSplitting:
 
         with caplog.at_level(logging.WARNING):
             results = []
-            async for record in job_manager.fetch_insights(
+            async for record in scheduler.fetch_insights(
                 mock_log, mock_model, "act_123", time_range
             ):
                 results.append(record)
@@ -808,7 +808,7 @@ class TestFieldSplitting:
     @pytest.mark.asyncio
     async def test_entity_with_no_activity_is_not_treated_as_broken(
         self,
-        job_manager,
+        scheduler,
         mock_http,
         mock_log,
         mock_model,
@@ -853,7 +853,7 @@ class TestFieldSplitting:
 
         with caplog.at_level(logging.WARNING):
             results = []
-            async for record in job_manager.fetch_insights(
+            async for record in scheduler.fetch_insights(
                 mock_log, mock_model, "act_123", time_range
             ):
                 results.append(record)
@@ -870,7 +870,7 @@ class TestFieldSplitting:
 
     @pytest.mark.asyncio
     async def test_all_fields_fetchable_after_split_loses_nothing(
-        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
         """When only the full field set is too large, no data is lost at all."""
         submits = {"count": 0}
@@ -909,7 +909,7 @@ class TestFieldSplitting:
         original_add(r"job_\d+/insights", handle_results, method="GET")
 
         results = []
-        async for record in job_manager.fetch_insights(
+        async for record in scheduler.fetch_insights(
             mock_log, mock_model, "act_123", time_range
         ):
             results.append(record)
@@ -929,7 +929,7 @@ class TestRateLimitedRequests:
 
     @pytest.mark.asyncio
     async def test_throttled_job_does_not_use_up_its_attempts(
-        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
         """Waiting out a 613 leaves the retry budget alone, so the job is not split."""
         mock_http.add_response(create_job_submission_response("job_123"))
@@ -938,7 +938,7 @@ class TestRateLimitedRequests:
         throttled = throttle_requests(mock_http, "POST")
 
         results = []
-        async for record in job_manager.fetch_insights(
+        async for record in scheduler.fetch_insights(
             mock_log, mock_model, "act_123", time_range
         ):
             results.append(record)
@@ -951,20 +951,20 @@ class TestRateLimitedRequests:
 
     @pytest.mark.asyncio
     async def test_giving_up_fails_the_task_instead_of_splitting_the_job(
-        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
         """A request throttled for too long ends the task, not the field set."""
         throttle_requests(mock_http, "POST", times=10**6)
 
         with pytest.raises(RateLimitWaitExceededError):
-            async for _ in job_manager.fetch_insights(
+            async for _ in scheduler.fetch_insights(
                 mock_log, mock_model, "act_123", time_range
             ):
                 pass
 
     @pytest.mark.asyncio
     async def test_throttled_entity_discovery_is_retried(
-        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+        self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
         """Splitting a job lists its entities, and a 613 there must not end the task."""
 
@@ -993,7 +993,7 @@ class TestRateLimitedRequests:
         throttled = throttle_requests(mock_http, "GET")
 
         results = []
-        async for record in job_manager.fetch_insights(
+        async for record in scheduler.fetch_insights(
             mock_log, mock_model, "act_123", time_range
         ):
             results.append(record)
@@ -1016,11 +1016,11 @@ class TestConcurrency:
     ):
         """Verify concurrent jobs don't exceed semaphore limit."""
         test_max_concurrent = 5
-        job_manager = FacebookInsightsJobManager(
+        scheduler = InsightsScheduler(
             graph_api=GraphAPIClient(mock_http, base_url="https://graph.facebook.com/v21.0"),
             max_concurrent_jobs=test_max_concurrent,
         )
-        semaphore = job_manager._account_semaphore("act_123")
+        semaphore = scheduler._account_semaphore("act_123")
 
         many_campaigns = [f"c{i}" for i in range(20)]
         jobs = {"started": 0, "running": 0, "max_running": 0}
@@ -1063,7 +1063,7 @@ class TestConcurrency:
         mock_http.add_handler(r"/campaign_job_\d+$", handle_status, method="GET")
 
         results = []
-        async for record in job_manager.fetch_insights(
+        async for record in scheduler.fetch_insights(
             mock_log, mock_model, "act_123", time_range
         ):
             results.append(record)
@@ -1076,7 +1076,7 @@ class TestConcurrency:
         self, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
         """Each account has its own limit, so one account's jobs don't wait on another's."""
-        job_manager = FacebookInsightsJobManager(
+        scheduler = InsightsScheduler(
             graph_api=GraphAPIClient(mock_http, base_url="https://graph.facebook.com/v21.0"),
             max_concurrent_jobs=1,
         )
@@ -1108,7 +1108,7 @@ class TestConcurrency:
 
         async def fetch(account_id):
             results = []
-            async for record in job_manager.fetch_insights(mock_log, mock_model, account_id, time_range):
+            async for record in scheduler.fetch_insights(mock_log, mock_model, account_id, time_range):
                 results.append(record)
             return results
 

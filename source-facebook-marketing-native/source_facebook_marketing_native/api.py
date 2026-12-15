@@ -8,7 +8,7 @@ from estuary_cdk.capture.common import (
 )
 
 from .edge_client import EdgeClient
-from .insights import FacebookInsightsJobManager, TimeRange
+from .insights import InsightsScheduler, TimeRange
 from .models import (
     FacebookCursor,
     FacebookInsightsResource,
@@ -351,7 +351,7 @@ async def fetch_changes_reverse_order(
 
 
 async def fetch_page_insights(
-    job_manager: FacebookInsightsJobManager,
+    scheduler: InsightsScheduler,
     model: type[FacebookInsightsResource],
     account_id: str,
     start_date: datetime,
@@ -379,7 +379,7 @@ async def fetch_page_insights(
     }
 
     try:
-        async for result in job_manager.fetch_insights(
+        async for result in scheduler.fetch_insights(
             log=log,
             model=model,
             account_id=account_id,
@@ -399,7 +399,7 @@ async def fetch_page_insights(
 
 
 async def fetch_changes_insights(
-    job_manager: FacebookInsightsJobManager,
+    scheduler: InsightsScheduler,
     model: type[FacebookInsightsResource],
     account_id: str,
     log: Logger,
@@ -436,7 +436,7 @@ async def fetch_changes_insights(
         "until": end_date.strftime("%Y-%m-%d"),
     }
 
-    async for result in job_manager.fetch_insights(
+    async for result in scheduler.fetch_insights(
         log=log,
         model=model,
         account_id=account_id,

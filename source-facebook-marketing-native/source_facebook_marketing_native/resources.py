@@ -22,7 +22,7 @@ from estuary_cdk.flow import ValidationError
 from .utils import validate_credentials, validate_access_to_accounts, str_to_list
 from .edge_client import EdgeClient
 from .graph_api_client import GraphAPIClient
-from .insights import FacebookInsightsJobManager
+from .insights import InsightsScheduler
 from .api import (
     snapshot_resource,
     snapshot_ad_creatives,
@@ -386,7 +386,7 @@ def incremental_resource(
 
 def incremental_resources(
     client: EdgeClient,
-    job_manager: FacebookInsightsJobManager,
+    scheduler: InsightsScheduler,
     start_date: datetime,
     accounts: list[str],
     initial_state: ResourceState,
@@ -434,7 +434,7 @@ def incremental_resources(
         def create_fetch_page(account_id: str) -> Callable:
             return functools.partial(
                 fetch_page_insights,
-                job_manager,
+                scheduler,
                 model,
                 account_id,
                 start_date,
@@ -443,7 +443,7 @@ def incremental_resources(
         def create_fetch_changes(account_id: str) -> Callable:
             return functools.partial(
                 fetch_changes_insights,
-                job_manager,
+                scheduler,
                 model,
                 account_id,
                 lookback_window=insights_lookback_window,
@@ -488,7 +488,7 @@ async def all_resources(
     )
     graph_api = GraphAPIClient(http)
     client = EdgeClient(graph_api)
-    job_manager = FacebookInsightsJobManager(graph_api)
+    scheduler = InsightsScheduler(graph_api)
 
     if (
         should_validate_access
@@ -512,7 +512,7 @@ async def all_resources(
         ),
         *incremental_resources(
             client=client,
-            job_manager=job_manager,
+            scheduler=scheduler,
             start_date=config.start_date,
             accounts=config.accounts,
             initial_state=initial_state,
