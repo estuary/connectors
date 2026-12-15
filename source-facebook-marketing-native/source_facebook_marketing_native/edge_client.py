@@ -91,7 +91,13 @@ def is_permission_error(error: FacebookAPIError) -> bool:
 # Although Facebook already has a Python client SDK, it is not asynchronous. We could use asyncio.to_thread to
 # run the synchronous methods in a thread, but we've seen that approach lead to performance issues in high-load scenarios.
 # So we've implemented a minimal async client with only the functionality we need.
-class FacebookAPIClient:
+class EdgeClient:
+    """
+    Reads an ad account and its edges for the snapshot and listing streams.
+    An edge is a list of objects under a Graph API node, such as
+    `/act_{id}/campaigns`.
+    """
+
     def __init__(
         self,
         graph_api: GraphAPIClient,

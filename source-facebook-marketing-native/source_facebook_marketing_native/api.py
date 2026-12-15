@@ -7,7 +7,7 @@ from estuary_cdk.capture.common import (
     LogCursor,
 )
 
-from .client import FacebookAPIClient
+from .edge_client import EdgeClient
 from .insights import FacebookInsightsJobManager, TimeRange
 from .models import (
     FacebookCursor,
@@ -19,7 +19,7 @@ from .models import (
 
 
 async def snapshot_resource(
-    client: FacebookAPIClient,
+    client: EdgeClient,
     resource_model: type[FacebookResource],
     accounts: list[str],
     log: Logger,
@@ -39,7 +39,7 @@ async def snapshot_resource(
 
 
 async def snapshot_ad_creatives(
-    client: FacebookAPIClient,
+    client: EdgeClient,
     resource_model: type[FacebookResource],
     accounts: list[str],
     log: Logger,
@@ -88,7 +88,7 @@ async def snapshot_ad_creatives(
 
 
 async def fetch_page(
-    client: FacebookAPIClient,
+    client: EdgeClient,
     model: type[FacebookResource],
     account_id: str,
     start_date: datetime,
@@ -172,7 +172,7 @@ async def fetch_page(
 
 
 async def fetch_changes(
-    client: FacebookAPIClient,
+    client: EdgeClient,
     model: type[FacebookResource],
     account_id: str,
     include_deleted: bool,
@@ -248,7 +248,7 @@ async def fetch_changes(
 
 
 async def fetch_page_reverse_order(
-    client: FacebookAPIClient,
+    client: EdgeClient,
     resource_model: type[FacebookResource],
     account_id: str,
     start_date: datetime,
@@ -293,7 +293,7 @@ async def fetch_page_reverse_order(
 
 
 async def fetch_changes_reverse_order(
-    client: FacebookAPIClient,
+    client: EdgeClient,
     model: type[FacebookResource],
     account_id: str,
     include_deleted: bool,

@@ -229,7 +229,7 @@ OAUTH2_SPEC = OAuth2Spec(
 )
 
 if TYPE_CHECKING:
-    from .client import FacebookAPIClient
+    from .edge_client import EdgeClient
     from .job_manager import FacebookInsightsJobManager
 
     OAuth2Credentials = LongLivedClientCredentialsOAuth2Credentials
@@ -854,13 +854,13 @@ class FacebookSingleResponse[TFacebookResource: FacebookResource](
 
 
 FullRefreshFetchFn = Callable[
-    ["FacebookAPIClient", type[FacebookResource], list[str], Logger],
+    ["EdgeClient", type[FacebookResource], list[str], Logger],
     AsyncGenerator[FacebookResource, None],
 ]
 
 IncrementalFetchPageFn = Callable[
     [
-        "FacebookAPIClient",
+        "EdgeClient",
         type[FacebookResource],
         str,
         datetime,
@@ -873,7 +873,7 @@ IncrementalFetchPageFn = Callable[
 ]
 
 IncrementalFetchChangesFn = Callable[
-    ["FacebookAPIClient", type[FacebookResource], str, bool, Logger, LogCursor],
+    ["EdgeClient", type[FacebookResource], str, bool, Logger, LogCursor],
     AsyncGenerator[FacebookResource | LogCursor, None],
 ]
 
