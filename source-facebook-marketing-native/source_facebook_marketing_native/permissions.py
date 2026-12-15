@@ -2,38 +2,15 @@ from logging import Logger
 from typing import Dict, Set
 
 from estuary_cdk.http import HTTPSession
-from pydantic import BaseModel
 
-from .models import FacebookResource, AdAccount
+from .models import (
+    AdAccount,
+    AssignedUsersResponse,
+    BusinessUsersResponse,
+    FacebookResource,
+    ResourcePermissionRequirement,
+)
 from .rate_limit import RateLimitWaitExceededError, request_with_rate_limit_retry
-
-
-class BusinessUser(BaseModel):
-    class Business(BaseModel):
-        id: str
-        name: str
-
-    id: str
-    business: Business
-
-
-class BusinessUsersResponse(BaseModel):
-    data: list[BusinessUser] = []
-
-
-class AssignedUser(BaseModel):
-    id: str
-    tasks: list[str] = []
-
-
-class AssignedUsersResponse(BaseModel):
-    data: list[AssignedUser] = []
-
-
-class ResourcePermissionRequirement(BaseModel):
-    field_name: str
-    required_permissions: Set[str]
-    description: str | None = None
 
 
 class PermissionManager:

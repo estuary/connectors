@@ -4,42 +4,28 @@ import re
 from dataclasses import dataclass
 from enum import Enum
 from logging import Logger
-from typing import AsyncGenerator, Generic, TypeVar, Any
+from typing import AsyncGenerator, Any
 
 from estuary_cdk.http import HTTPSession, Headers, ShouldRetryProtocol
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    RootModel,
-    TypeAdapter,
-    field_serializer,
-    ValidationError,
-)
+from pydantic import TypeAdapter
 
 from .constants import BASE_URL
-from .models import FacebookResource
+from .models import (
+    FacebookCursor,
+    FacebookError,
+    FacebookPaginatedResponse,
+    FacebookRequestParams,
+    FacebookResource,
+    FacebookSingleResponse,
+    TFacebookResource,
+)
 from .permissions import PermissionManager
 from .rate_limit import request_with_rate_limit_retry
 from .fields import DELIVERY_INFO_FIELDS
-from .enums import Field
 
 
 MAX_500_ERROR_RETRY_ATTEMPTS = 15
-DEFAULT_PAGE_SIZE = 25
 MIN_PAGE_SIZE = 1
-UNSUPPORTED_FIELDS = {
-    Field.UNIQUE_CONVERSIONS,
-    Field.UNIQUE_CTR,
-    Field.UNIQUE_CLICKS,
-    Field.AGE_TARGETING,
-    Field.GENDER_TARGETING,
-    Field.LABELS,
-    Field.LOCATION,
-    Field.ESTIMATED_AD_RECALL_RATE_LOWER_BOUND,
-    Field.ESTIMATED_AD_RECALL_RATE_UPPER_BOUND,
-    Field.ESTIMATED_AD_RECALLERS_LOWER_BOUND,
-    Field.ESTIMATED_AD_RECALLERS_UPPER_BOUND,
-}
 
 # Permission error codes defined by Facebook API
 PERMISSION_ERROR_CODES = {100, 200, 10}
@@ -91,60 +77,6 @@ ERROR_PATTERNS = (
 )
 
 
-TFacebookResource = TypeVar("TFacebookResource", bound=FacebookResource)
-
-
-class FacebookError(BaseModel):
-    message: str
-    type: str
-    code: int
-    error_subcode: int | None = None
-    fbtrace_id: str | None = None
-
-
-class FacebookPaging(BaseModel):
-    """Facebook pagination information."""
-
-    class Cursors(BaseModel):
-        after: str | None = None
-
-        model_config = ConfigDict(extra="allow")
-
-    cursors: Cursors | None = None
-    next: str | None = None  # Full URL for next page
-
-    model_config = ConfigDict(extra="allow")
-
-
-class FacebookPaginatedResponse(BaseModel, Generic[TFacebookResource]):
-    data: list[TFacebookResource]
-    paging: FacebookPaging | None = None
-    error: FacebookError | None = None
-
-    @property
-    def next_cursor(self) -> str | None:
-        if (
-            self.paging is not None
-            and self.paging.cursors is not None
-            and self.paging.cursors.after is not None
-        ):
-            return self.paging.cursors.after
-
-        return None
-
-
-# This model handles non-paginated responses. Facebook's API will return a single resource object
-# as the root of the JSON response or an "error" object in case of an error.
-class FacebookSingleResponse(RootModel[TFacebookResource | FacebookError]):
-    @property
-    def error(self) -> FacebookError | None:
-        return self.root if isinstance(self.root, FacebookError) else None
-
-    @property
-    def resource(self) -> TFacebookResource | None:
-        return self.root if not isinstance(self.root, FacebookError) else None
-
-
 FacebookResourceType = (
     FacebookSingleResponse[FacebookResource]
     | FacebookPaginatedResponse[FacebookResource]
@@ -163,49 +95,6 @@ class FacebookAPIError(Exception):
             return True
 
         return any(pattern.matches(self.error.message) for pattern in ERROR_PATTERNS)
-
-
-class FacebookCursor(BaseModel):
-    cursor: str | None
-
-
-class FacebookRequestParams(BaseModel):
-    fields: list[str] = []
-    limit: int = DEFAULT_PAGE_SIZE
-    after_cursor: str | None = None
-    since: int | None = None  # Used for Activities stream (Unix timestamp)
-    filtering: list[dict] | None = None  # Used for standard incremental streams
-
-    model_config = ConfigDict(
-        extra="forbid",
-        validate_assignment=True,
-    )
-
-    @field_serializer("fields", mode="plain")
-    def serialize_fields(self, fields: list[str]) -> str | None:
-        request_fields = set(fields or [])
-        if unsupported := request_fields.intersection(UNSUPPORTED_FIELDS):
-            raise ValidationError(
-                f"The following fields are unsupported and will possibly lead to errors on Facebook side: {unsupported}"
-            )
-
-        return ",".join(fields) if fields else None
-
-    @field_serializer("filtering", mode="plain")
-    def serialize_filtering(self, filtering: list[dict] | None) -> str | None:
-        if not filtering:
-            return None
-
-        return json.dumps(filtering)
-
-    def model_dump(self, **kwargs) -> dict:
-        data = super().model_dump(**kwargs)
-        if "after_cursor" in data:
-            # API request uses "after" instead of the easier to understand "after_cursor"
-            data["after"] = data.pop("after_cursor")
-
-        # Remove None values to avoid sending them to the API
-        return {k: v for k, v in data.items() if v is not None}
 
 
 # Although Facebook already has a Python client SDK, it is not asynchronous. We could use asyncio.to_thread to

@@ -7,9 +7,15 @@ from estuary_cdk.capture.common import (
     LogCursor,
 )
 
-from .client import FacebookAPIClient, FacebookRequestParams, FacebookCursor
+from .client import FacebookAPIClient
 from .insights import FacebookInsightsJobManager, TimeRange
-from .models import FacebookResource, FacebookInsightsResource, Images
+from .models import (
+    FacebookCursor,
+    FacebookInsightsResource,
+    FacebookRequestParams,
+    FacebookResource,
+    Images,
+)
 
 
 async def snapshot_resource(
