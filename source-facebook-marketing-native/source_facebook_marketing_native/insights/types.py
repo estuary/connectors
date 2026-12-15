@@ -133,6 +133,48 @@ class InsightsJob:
 
         return False
 
+    def describe(self) -> str:
+        """
+        Create human-readable job description for logging.
+
+        Format: "SCOPE job (N entities) [depth=D, from PARENT]"
+        Examples:
+            - "ACCOUNT job [depth=0]"
+            - "campaigns job (2 entities) [depth=1, from ACCOUNT]"
+            - "adsets job (1 entities, ids=[123]) [depth=2, from campaigns]"
+
+        Small jobs name their entities, since those are the ones that fail
+        unsplittably and a bare count doesn't say which entity to go look at.
+        """
+        if self.scope == JobScope.ACCOUNT:
+            return f"ACCOUNT job [depth={self.depth}]"
+
+        count = len(self.entity_ids) if self.entity_ids else 0
+        ids_info = (
+            f", ids={self.entity_ids}" if self.entity_ids and count <= 3 else ""
+        )
+        parent_info = f", from {self.parent_scope.value}" if self.parent_scope else ""
+        return (
+            f"{self.scope.value} job ({count} entities{ids_info}) "
+            f"[depth={self.depth}{parent_info}]"
+        )
+
+    def filter(self) -> InsightsFilter | None:
+        """Build InsightsFilter from job scope and entity IDs."""
+        if self.scope == JobScope.ACCOUNT or not self.entity_ids:
+            return None
+
+        field_map: dict[JobScope, FilterField] = {
+            JobScope.CAMPAIGNS: FilterField.CAMPAIGN,
+            JobScope.ADSETS: FilterField.ADSET,
+            JobScope.ADS: FilterField.AD,
+        }
+
+        return InsightsFilter(
+            field=field_map[self.scope],
+            value=self.entity_ids,
+        )
+
 
 @dataclass
 class FieldSplitPart:

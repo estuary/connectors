@@ -90,48 +90,6 @@ class FacebookInsightsJobManager:
             self._semaphores[account_id] = asyncio.Semaphore(self._max_concurrent_jobs)
         return self._semaphores[account_id]
 
-    def _describe_job(self, job: InsightsJob) -> str:
-        """
-        Create human-readable job description for logging.
-
-        Format: "SCOPE job (N entities) [depth=D, from PARENT]"
-        Examples:
-            - "ACCOUNT job [depth=0]"
-            - "campaigns job (2 entities) [depth=1, from ACCOUNT]"
-            - "adsets job (1 entities, ids=[123]) [depth=2, from campaigns]"
-
-        Small jobs name their entities, since those are the ones that fail
-        unsplittably and a bare count doesn't say which entity to go look at.
-        """
-        if job.scope == JobScope.ACCOUNT:
-            return f"ACCOUNT job [depth={job.depth}]"
-
-        count = len(job.entity_ids) if job.entity_ids else 0
-        ids_info = (
-            f", ids={job.entity_ids}" if job.entity_ids and count <= 3 else ""
-        )
-        parent_info = f", from {job.parent_scope.value}" if job.parent_scope else ""
-        return (
-            f"{job.scope.value} job ({count} entities{ids_info}) "
-            f"[depth={job.depth}{parent_info}]"
-        )
-
-    def _build_filter(self, job: InsightsJob) -> InsightsFilter | None:
-        """Build InsightsFilter from job scope and entity IDs."""
-        if job.scope == JobScope.ACCOUNT or not job.entity_ids:
-            return None
-
-        field_map: dict[JobScope, FilterField] = {
-            JobScope.CAMPAIGNS: FilterField.CAMPAIGN,
-            JobScope.ADSETS: FilterField.ADSET,
-            JobScope.ADS: FilterField.AD,
-        }
-
-        return InsightsFilter(
-            field=field_map[job.scope],
-            value=job.entity_ids,
-        )
-
     async def _execute_job(
         self,
         log: Logger,
@@ -149,14 +107,14 @@ class FacebookInsightsJobManager:
         if the job was split into child jobs. A job that cannot be split by
         entity falls back to splitting its field set.
         """
-        job_desc = self._describe_job(job)
+        job_desc = job.describe()
         last_error: Exception | None = None
 
         for attempt in range(1, MAX_RETRIES + 1):
             try:
                 log.info(f"Executing {job_desc} (attempt {attempt}/{MAX_RETRIES})")
 
-                filtering = self._build_filter(job)
+                filtering = job.filter()
                 job_id = await self._submit_job(
                     log=log,
                     account_id=account_id,
@@ -325,7 +283,7 @@ class FacebookInsightsJobManager:
             breakdowns=model.breakdowns,
             action_breakdowns=model.action_breakdowns,
             action_attribution_windows=model.action_attribution_windows,
-            filtering=self._build_filter(job),
+            filtering=job.filter(),
             job_desc=job_desc,
         )
 
@@ -777,7 +735,7 @@ class FacebookInsightsJobManager:
             CannotSplitFurtherError: If job is at atomic level (single ad).
         """
         child_depth = failed_job.depth + 1
-        job_desc = self._describe_job(failed_job)
+        job_desc = failed_job.describe()
 
         # Case 1: Account scope - discover campaigns
         if failed_job.scope == JobScope.ACCOUNT:
@@ -898,7 +856,7 @@ class FacebookInsightsJobManager:
                     pending[task] = job
                     metrics.track_submit(job)
                     log.info(
-                        f"Launched {self._describe_job(job)}, "
+                        f"Launched {job.describe()}, "
                         f"queue={len(queue)}, pending={len(pending)}"
                     )
 
@@ -920,7 +878,7 @@ class FacebookInsightsJobManager:
 
                 for task in done:
                     job = pending.pop(task)
-                    job_desc = self._describe_job(job)
+                    job_desc = job.describe()
 
                     try:
                         outcome = task.result()
