@@ -319,7 +319,7 @@ class Annotation(ProjectEntity[int]):
 
 
 class Insight(ProjectScopedMixin, ProjectEntity[int]):
-    """Saved PostHog insight, with the results PostHog has cached for it.
+    """PostHog insight that is saved or on a dashboard, with its cached results.
 
     Listing never starts a calculation: the list's `refresh` defaults to
     `force_cache`, so `result` is whatever PostHog last computed, or null.
@@ -330,9 +330,9 @@ class Insight(ProjectScopedMixin, ProjectEntity[int]):
     resource_name: ClassVar[str] = "Insights"
     api_path: ClassVar[str] = "insights"
     # The insights list rejects `-updated_at` with a 400. `id` never changes,
-    # so offset paging cannot skip or repeat an insight edited mid-read.
+    # so editing an insight mid-read does not move it to another page.
     # `saved=true` also returns insights with `saved: false` that are on a
-    # dashboard, like the ones PostHog creates from templates.
+    # dashboard PostHog lists, like the ones it creates from templates.
     list_query: ClassVar[str] = "order=id&saved=true"
 
 

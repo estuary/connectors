@@ -25,6 +25,8 @@ FIELDS_TO_REDACT = [
     # PostHog or its cache expires, with no change to the insight itself.
     "cache_target_age",
     "columns",
+    # The key of the cached results. PostHog changes it without an edit.
+    "filters_hash",
     "hasMore",
     "hogql",
     "is_cached",
