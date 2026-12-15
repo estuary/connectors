@@ -1,24 +1,14 @@
 """Facebook Insights Job Manager for async job processing with automatic splitting."""
 
 import asyncio
-import json
 from collections import deque
-from datetime import datetime, timedelta, UTC
-from dateutil.relativedelta import relativedelta
 from logging import Logger
 from typing import AsyncGenerator, Any
 
 from estuary_cdk.http import HTTPError
 
-from ..models import (
-    DATA_RETENTION_PERIOD,
-    AsyncJobStatusResponse,
-    AsyncJobSubmissionResponse,
-    FacebookError,
-    FacebookInsightsResource,
-    FacebookPaginatedInsightsResponse,
-)
-from ..enums import ActionBreakdown, ApiLevel, AsyncJobStatus, AttributionWindow, Breakdown
+from ..models import FacebookInsightsResource
+from ..enums import ApiLevel
 from ..fields import OPT_IN_REQUIRED_BREAKDOWNS
 from ..graph_api_client import FacebookAPIError, GraphAPIClient
 
@@ -33,14 +23,13 @@ from .types import (
     InsightRecord,
     InsightsFilter,
     InsightsJob,
-    InternalJobErrorType,
     JobOutcome,
     JobScope,
     JobSplit,
     JobSuccess,
-    PROPAGATING_JOB_ERRORS,
     TimeRange,
 )
+from .job_client import InsightsJobClient
 from .metrics import JobMetrics
 
 
@@ -59,18 +48,6 @@ MAX_CONCURRENT_JOBS: int = 100
 # Maximum jobs queued per fetch_insights invocation (may be waiting on semaphore)
 MAX_PENDING_PER_FETCH: int = 100
 
-# Maximum time to wait for a single job before timing out
-MAX_JOB_WAIT_TIME: timedelta = timedelta(hours=1)
-
-# Polling interval for checking async job status
-POLL_INTERVAL_SECONDS: int = 30
-
-# Lookback window for entity ID discovery (28-day attribution + 1 day buffer)
-ENTITY_ID_LOOKBACK_DAYS: int = 29
-
-# Page sizes for API requests
-INSIGHTS_PAGE_SIZE: int = 100
-DISCOVERY_PAGE_SIZE: int = 500
 
 
 class FacebookInsightsJobManager:
@@ -81,7 +58,7 @@ class FacebookInsightsJobManager:
         # Tests set max_concurrent_jobs to run with a smaller limit.
         max_concurrent_jobs: int = MAX_CONCURRENT_JOBS,
     ):
-        self._graph_api = graph_api
+        self._job_client = InsightsJobClient(graph_api)
         self._max_concurrent_jobs = max_concurrent_jobs
         self._semaphores: dict[str, asyncio.Semaphore] = {}
 
@@ -115,7 +92,7 @@ class FacebookInsightsJobManager:
                 log.info(f"Executing {job_desc} (attempt {attempt}/{MAX_RETRIES})")
 
                 filtering = job.filter()
-                job_id = await self._submit_job(
+                job_id = await self._job_client.submit_job(
                     log=log,
                     account_id=account_id,
                     level=model.level,
@@ -128,10 +105,10 @@ class FacebookInsightsJobManager:
                     job_desc=job_desc,
                 )
 
-                await self._wait_for_completion(log, job_id, job_desc)
+                await self._job_client.wait_for_completion(log, job_id, job_desc)
 
                 records_count = 0
-                async for record in self._fetch_results(log, job_id, account_id, model.level):
+                async for record in self._job_client.fetch_results(log, job_id, account_id, model.level):
                     await result_queue.put(record)
                     records_count += 1
 
@@ -212,9 +189,10 @@ class FacebookInsightsJobManager:
         Which columns Facebook returns unasked is not knowable from the model:
         breakdown columns come from `breakdowns`, `date_start` and `date_stop`
         from the unconditional `time_increment=1`, and `account_id` is stamped
-        on by `_fetch_results`. Custom insights models rely on that - they key
-        on `/date_start` without listing it in `fields`. `_verify_join_key`
-        checks the returned rows instead of trying to predict them.
+        on by `InsightsJobClient.fetch_results`. Custom insights models rely on
+        that - they key on `/date_start` without listing it in `fields`.
+        `_verify_join_key` checks the returned rows instead of trying to
+        predict them.
         """
         pointers = [key.lstrip("/") for key in model.primary_keys]
         assert all("/" not in p for p in pointers), (
@@ -274,7 +252,7 @@ class FacebookInsightsJobManager:
         job_desc: str,
     ) -> list[InsightRecord]:
         """Run one field subset to completion, returning its verified rows."""
-        job_id = await self._submit_job(
+        job_id = await self._job_client.submit_job(
             log=log,
             account_id=account_id,
             level=model.level,
@@ -287,11 +265,11 @@ class FacebookInsightsJobManager:
             job_desc=job_desc,
         )
 
-        await self._wait_for_completion(log, job_id, job_desc)
+        await self._job_client.wait_for_completion(log, job_id, job_desc)
 
         records = [
             record
-            async for record in self._fetch_results(
+            async for record in self._job_client.fetch_results(
                 log, job_id, account_id, model.level
             )
         ]
@@ -477,178 +455,6 @@ class FacebookInsightsJobManager:
         )
         return JobSuccess(records_count=len(records))
 
-    async def _submit_job(
-        self,
-        log: Logger,
-        account_id: str,
-        level: ApiLevel,
-        fields: list[str],
-        time_range: TimeRange,
-        breakdowns: list[Breakdown] | None = None,
-        action_breakdowns: list[ActionBreakdown] | None = None,
-        action_attribution_windows: list[AttributionWindow] | None = None,
-        filtering: InsightsFilter | None = None,
-        job_desc: str | None = None,
-    ) -> str:
-        url = f"{self._graph_api.base_url}/act_{account_id}/insights"
-
-        params = {
-            "level": level,
-            "fields": ",".join(fields),
-            "time_range": json.dumps(time_range),
-            "time_increment": 1,
-            "limit": INSIGHTS_PAGE_SIZE,
-        }
-
-        if breakdowns:
-            params["breakdowns"] = ",".join(breakdowns)
-        if action_breakdowns:
-            params["action_breakdowns"] = ",".join(action_breakdowns)
-        if action_attribution_windows:
-            params["action_attribution_windows"] = ",".join(action_attribution_windows)
-        if filtering:
-            params["filtering"] = json.dumps([filtering.to_dict()])
-
-        filter_desc = f" with {filtering.field} filter ({len(filtering.value)} entities)" if filtering else ""
-        log.debug(f"Submitting async insights job{filter_desc}", {"params": params})
-
-        response = AsyncJobSubmissionResponse.model_validate_json(
-            await self._graph_api.request(log, url, method="POST", params=params)
-        )
-
-        if response.error:
-            raise FacebookAPIError(error=response.error)
-
-        # Name the job alongside its id: with MAX_CONCURRENT_JOBS in flight,
-        # a bare id can't be tied back to the scope that produced it.
-        log.info(
-            f"Submitted async insights job for {job_desc or 'job'}: "
-            f"{response.report_run_id}"
-        )
-        return response.report_run_id
-
-    async def _check_job_status(
-        self, log: Logger, job_id: str
-    ) -> AsyncJobStatusResponse:
-        url = f"{self._graph_api.base_url}/{job_id}"
-
-        log.debug(f"Checking status for job: {job_id}")
-
-        response = AsyncJobStatusResponse.model_validate_json(
-            await self._graph_api.request(log, url)
-        )
-
-        if response.error:
-            raise FacebookAPIError(error=response.error)
-
-        return response
-
-    async def _fetch_job_results(
-        self, log: Logger, job_id: str
-    ) -> AsyncGenerator[InsightRecord, None]:
-        url = f"{self._graph_api.base_url}/{job_id}/insights"
-        params = {"limit": INSIGHTS_PAGE_SIZE}
-
-        log.debug(f"Fetching results for job: {job_id}")
-
-        while True:
-            response = FacebookPaginatedInsightsResponse.model_validate_json(
-                await self._graph_api.request(log, url, params=params)
-            )
-
-            if response.error:
-                raise FacebookAPIError(error=response.error)
-
-            log.debug(f"Got {len(response.data)} results from job {job_id}")
-
-            for item in response.data:
-                yield item
-
-            if not response.paging or not response.paging.next:
-                log.debug(f"No more pages for job {job_id}")
-                break
-
-            url = response.paging.next
-            params = {}
-
-    async def _discover_entity_ids(
-        self,
-        log: Logger,
-        account_id: str,
-        level: ApiLevel,
-        id_field: str,
-        time_range: TimeRange,
-        parent_filter: InsightsFilter | None = None,
-    ) -> list[str]:
-        """
-        Discover entity IDs that have insights data within the lookback window.
-
-        Used when splitting jobs by hierarchy descent to find child entities
-        (e.g., campaigns for an account, adsets for a campaign). Uses a
-        synchronous insights query with minimal fields for efficiency.
-        """
-        original_since = datetime.strptime(time_range["since"], "%Y-%m-%d")
-        lookback_start = original_since - timedelta(days=ENTITY_ID_LOOKBACK_DAYS)
-
-        # Respect 37-month data retention limit
-        oldest_allowed = datetime.now(UTC) - relativedelta(months=DATA_RETENTION_PERIOD)
-        if lookback_start < oldest_allowed.replace(tzinfo=None):
-            lookback_start = oldest_allowed.replace(tzinfo=None)
-
-        lookback_range = {
-            "since": lookback_start.strftime("%Y-%m-%d"),
-            "until": time_range["until"],
-        }
-
-        url = f"{self._graph_api.base_url}/act_{account_id}/insights"
-        params: dict[str, Any] = {
-            "level": level.value,
-            "fields": id_field,
-            "time_range": json.dumps(lookback_range),
-            "limit": DISCOVERY_PAGE_SIZE,
-        }
-
-        if parent_filter:
-            params["filtering"] = json.dumps([parent_filter.to_dict()])
-
-        entity_ids: set[str] = set()
-
-        while True:
-            response = FacebookPaginatedInsightsResponse.model_validate_json(
-                await self._graph_api.request(log, url, params=params)
-            )
-
-            if response.error:
-                raise FacebookAPIError(error=response.error)
-
-            for item in response.data:
-                if id_field in item:
-                    entity_ids.add(item[id_field])
-
-            if not response.paging or not response.paging.next:
-                break
-
-            url = response.paging.next
-            params = {}
-
-        log.info(
-            f"Discovered {len(entity_ids)} {level.value}s via insights lookback",
-            {
-                "account_id": account_id,
-                "level": level.value,
-                "lookback_since": lookback_range["since"],
-                "parent_filter": parent_filter.field if parent_filter else None,
-            },
-        )
-
-        if len(entity_ids) > 5000:
-            log.warning(
-                f"Large account: {len(entity_ids)} {level.value}s discovered",
-                {"account_id": account_id},
-            )
-
-        return list(entity_ids)
-
     def _binary_split(
         self,
         entity_ids: list[str],
@@ -739,7 +545,7 @@ class FacebookInsightsJobManager:
 
         # Case 1: Account scope - discover campaigns
         if failed_job.scope == JobScope.ACCOUNT:
-            campaign_ids = await self._discover_entity_ids(
+            campaign_ids = await self._job_client.discover_entity_ids(
                 log, account_id, ApiLevel.CAMPAIGN, "campaign_id", time_range
             )
             children = self._binary_split(
@@ -771,7 +577,7 @@ class FacebookInsightsJobManager:
             parent_filter = InsightsFilter(
                 field=FilterField.CAMPAIGN, value=failed_job.entity_ids or []
             )
-            adset_ids = await self._discover_entity_ids(
+            adset_ids = await self._job_client.discover_entity_ids(
                 log, account_id, ApiLevel.ADSET, "adset_id", time_range, parent_filter
             )
             children = self._binary_split(
@@ -788,7 +594,7 @@ class FacebookInsightsJobManager:
             parent_filter = InsightsFilter(
                 field=FilterField.ADSET, value=failed_job.entity_ids or []
             )
-            ad_ids = await self._discover_entity_ids(
+            ad_ids = await self._job_client.discover_entity_ids(
                 log, account_id, ApiLevel.AD, "ad_id", time_range, parent_filter
             )
             children = self._binary_split(
@@ -961,134 +767,3 @@ class FacebookInsightsJobManager:
                     f"https://developers.facebook.com/documentation/ads-commerce"
                     f"/marketing-api/out-of-cycle-changes/occ-2026"
                 )
-
-    async def _wait_for_completion(
-        self,
-        log: Logger,
-        job_id: str,
-        job_desc: str | None = None,
-    ) -> None:
-        """Wait for an async job to complete, polling at regular intervals."""
-        start_time = datetime.now(UTC)
-        desc = job_desc or f"job {job_id}"
-        last_logged_milestone = 0  # Track last logged 25% milestone to avoid duplicates
-
-        while datetime.now(UTC) - start_time < MAX_JOB_WAIT_TIME:
-            try:
-                status = await self._check_job_status(log, job_id)
-
-                log.debug(
-                    f"{desc}: status={status.async_status}, "
-                    f"progress={status.async_percent_completion}%, job_id={job_id}"
-                )
-
-                if status.async_status == AsyncJobStatus.JOB_COMPLETED:
-                    log.info(f"{desc}: completed successfully (job_id={job_id})")
-                    return
-
-                elif status.async_status == AsyncJobStatus.JOB_FAILED:
-                    # No "%" in this message: it becomes the FacebookError message,
-                    # which is interpolated into log calls that carry structured
-                    # fields, where logging would read it as a format placeholder.
-                    parts = [
-                        f"{desc}: job failed at {status.async_percent_completion} percent "
-                        f"(job_id={job_id})"
-                    ]
-                    if status.error_code is not None:
-                        code_desc = f"code={status.error_code}"
-                        if status.error_subcode is not None:
-                            code_desc += f", subcode={status.error_subcode}"
-                        parts.append(code_desc)
-                    if status.error_message:
-                        parts.append(status.error_message)
-                    if status.error_user_title:
-                        parts.append(f"reason: {status.error_user_title}")
-                    if status.error_user_msg:
-                        parts.append(status.error_user_msg)
-                    error_msg = " — ".join(parts)
-                    log.error(
-                        error_msg,
-                        extra={
-                            "job_id": job_id,
-                            "error_code": status.error_code,
-                            "error_subcode": status.error_subcode,
-                            "async_percent_completion": status.async_percent_completion,
-                        },
-                    )
-
-                    raise FacebookAPIError(
-                        error=FacebookError(
-                            message=error_msg,
-                            type=InternalJobErrorType.JOB_FAILURE,
-                            code=status.error_code if status.error_code is not None else 100,
-                            error_subcode=status.error_subcode,
-                        )
-                    )
-
-                elif status.async_status == AsyncJobStatus.JOB_SKIPPED:
-                    error_msg = f"{desc}: job was skipped (job_id={job_id})"
-                    log.warning(error_msg)
-
-                    raise FacebookAPIError(
-                        error=FacebookError(
-                            message=error_msg,
-                            type=InternalJobErrorType.JOB_SKIPPED,
-                            code=100,
-                        )
-                    )
-
-                # Log progress at INFO level at 25% milestones (25%, 50%, 75%)
-                # Skip 0% (not started) and 100% (handled by completion check above)
-                current_milestone = (status.async_percent_completion // 25) * 25
-                if current_milestone > last_logged_milestone and current_milestone < 100:
-                    log.info(
-                        f"{desc}: {status.async_percent_completion}% complete (job_id={job_id})"
-                    )
-                    last_logged_milestone = current_milestone
-
-                await asyncio.sleep(POLL_INTERVAL_SECONDS)
-
-            except FacebookAPIError as e:
-                # Re-raise job failure/skip/timeout errors - these should propagate
-                if e.error and e.error.type in PROPAGATING_JOB_ERRORS:
-                    raise
-                # Re-raise if job no longer exists
-                if "does not exist" in str(e).lower():
-                    error_msg = f"{desc}: job no longer exists (job_id={job_id})"
-                    log.error(error_msg)
-                    raise
-                # Transient status check errors - retry
-                log.warning(
-                    f"{desc}: error checking status: {e}. Retrying in {POLL_INTERVAL_SECONDS}s (job_id={job_id})"
-                )
-                await asyncio.sleep(POLL_INTERVAL_SECONDS)
-
-        error_msg = f"{desc}: timed out after {MAX_JOB_WAIT_TIME} (job_id={job_id})"
-        log.error(error_msg)
-
-        raise FacebookAPIError(
-            error=FacebookError(
-                message=error_msg,
-                type=InternalJobErrorType.JOB_TIMEOUT,
-                code=100,
-            )
-        )
-
-    async def _fetch_results(
-        self,
-        log: Logger,
-        job_id: str,
-        account_id: str,
-        level: ApiLevel,
-    ) -> AsyncGenerator[InsightRecord, None]:
-        try:
-            async for item in self._fetch_job_results(log, job_id):
-                if isinstance(item, dict):
-                    item["account_id"] = account_id
-                    item["level"] = level
-                    yield item
-
-        except FacebookAPIError as e:
-            error_msg = f"Failed to fetch results for job {job_id}: {e}"
-            log.error(error_msg)
-            raise
