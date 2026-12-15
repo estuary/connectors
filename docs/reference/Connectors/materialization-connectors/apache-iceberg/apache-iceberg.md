@@ -845,6 +845,38 @@ If you do not use Glue for your catalog or otherwise do not configure automatic 
 you should conduct [regular maintenance](https://iceberg.apache.org/docs/latest/maintenance/)
 for your materialized tables to ensure optimal query performance.
 
+### Expire old snapshots
+
+Each transaction adds a snapshot to every table that received data. Iceberg keeps every snapshot in
+the table's metadata file until something expires it, so without expiry that file grows without
+limit. A large metadata file slows down every commit, and it can make the connector run out of
+memory.
+
+We strongly recommend that you expire old snapshots on every table the connector writes to. An
+expired snapshot can no longer be used for time travel, so choose a retention period that covers
+the history you need to query. Whether your catalog does this for you depends on the catalog:
+
+- **AWS Glue:** Snapshot retention is off by default. Set
+  [`/glue_optimizers/enable_retention`](#glue-table-optimizers) to `true`, and the connector enables
+  Glue's [snapshot retention
+  optimizer](https://docs.aws.amazon.com/glue/latest/dg/snapshot-retention-management.html) on each
+  table it manages. You can also enable the optimizer yourself by following [Enabling snapshot
+  retention optimizer](https://docs.aws.amazon.com/glue/latest/dg/enable-snapshot-retention.html).
+- **S3 Table Buckets:** [Snapshot
+  management](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-maintenance.html#s3-tables-maintenance-snapshot)
+  is on by default. It keeps snapshots for 120 hours and always keeps at least 1. It stops working
+  for the whole table if the table has a user-defined tag or branch, or if the
+  `history.expire.max-snapshot-age-ms` or `history.expire.min-snapshots-to-keep` table property is
+  set. For this reason, do not set those properties in `additional_table_properties`.
+- **Snowflake Open Catalog and other Apache Polaris catalogs:** The catalog does not expire
+  snapshots. Run Iceberg's
+  [`expire_snapshots`](https://iceberg.apache.org/docs/latest/spark-procedures/#expire_snapshots)
+  procedure on a schedule.
+- **Dremio Cloud:** [Automatic
+  optimization](https://docs.dremio.com/dremio-cloud/manage-govern/optimization) compacts files but
+  does not expire snapshots. Run [`VACUUM TABLE ... EXPIRE
+  SNAPSHOTS`](https://docs.dremio.com/dremio-cloud/sql/commands/vacuum-table) on a schedule.
+
 Every backfill drops and recreates the table. With S3 Tables, the connector requests a purge of the
 dropped table's files. Other catalogs, including AWS Glue, remove only the catalog entry by default
 and keep the files in storage. To delete them, run Iceberg's
