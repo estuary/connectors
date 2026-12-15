@@ -232,6 +232,7 @@ fn binding_info(
             let (shape, is_required) = field_to_shape(
                 field,
                 collection_projections,
+                &collection_shape,
                 &collection_locations,
                 avro_logical_types,
             );
@@ -271,30 +272,32 @@ fn binding_info(
     })
 }
 
+/// Returns the shape of a selected field and whether it is required.
+///
+/// The shape is built from the projection's inference, whatever the field's name. Projection
+/// inference doesn't describe nested properties or items, so for an object or an array the shape is
+/// instead copied from the collection schema at the projection's location.
+///
+/// When `avro_logical_types` is false, the shape of a field named for a location the
+/// collection schema declares is copied from that location, and other scalar fields ignore the
+/// format in their inference. This preserves backwards compatible behavior for these tasks.
 fn field_to_shape(
     field: &str,
     collection_projections: &[Projection],
+    collection_shape: &Shape,
     collection_locations: &[(Pointer, bool, &Shape, doc::shape::location::Exists)],
     avro_logical_types: bool,
 ) -> (Shape, bool) {
-    let ptr = Pointer::from_str(field);
-
-    if let Ok(idx) =
-        collection_locations.binary_search_by_key(&ptr, |(loc_ptr, ..)| loc_ptr.clone())
-    {
-        // This is an actual field from the collection.
-        let (_, _, shape, exists) = collection_locations[idx];
-        return (
-            shape.to_owned(),
-            matches!(exists, doc::shape::location::Exists::Must),
-        );
+    if !avro_logical_types {
+        let name_ptr = Pointer::from_str(field);
+        if let Ok(idx) =
+            collection_locations.binary_search_by_key(&name_ptr, |(loc_ptr, ..)| loc_ptr.clone())
+        {
+            let (_, _, shape, exists) = collection_locations[idx];
+            return (shape.to_owned(), exists.must());
+        }
     }
-    // This is a synthetic projection like flow_published_at, flow_document,
-    // etc., or a user-defined projection that gives a location a different
-    // field name. General cases of those are handled below, by conjuring up an
-    // appropriate shape for single scalar type. More complex types for
-    // synthetic projections aren't handled right now and hopefully never will
-    // need to be.
+
     let projection = match collection_projections
         .binary_search_by_key(&field, |projection| projection.field.as_str())
     {
@@ -355,24 +358,11 @@ fn field_to_shape(
         acc | types::Set::for_type_name(&ty.to_lowercase()).unwrap()
     });
 
-    if !shape.type_.is_single_scalar_type() {
-        // A user-defined projection that gives a location a different field
-        // name misses the lookup by field name above. Use the shape at its
-        // location, as for a field selected under its own name. Scalar
-        // projections keep the shape built from inference above, so their
-        // existing schemas don't change.
-        let loc_ptr = Pointer::from_str(&projection.ptr);
-        if let Ok(idx) =
-            collection_locations.binary_search_by_key(&loc_ptr, |(loc_ptr, ..)| loc_ptr.clone())
-        {
-            let (_, _, shape, exists) = collection_locations[idx];
-            return (
-                shape.to_owned(),
-                matches!(exists, doc::shape::location::Exists::Must),
-            );
-        }
-
-        panic!("synthetic projections that are not a single scalar type are not supported");
+    // A single object or array type, nullable or not, is copied from the
+    // collection schema at the projection's location.
+    if matches!(shape.type_ - types::NULL, types::OBJECT | types::ARRAY) {
+        let (shape, exists) = collection_shape.locate(&Pointer::from_str(&projection.ptr));
+        return (shape.to_owned(), exists.must());
     }
 
     (shape, inference.exists() == inference::Exists::Must)
@@ -381,6 +371,7 @@ fn field_to_shape(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use inference::Exists::{May, Must};
     use proto_flow::flow::{materialization_spec, FieldSelection, Inference};
 
     fn projection(field: &str, ptr: &str, types: &[&str], exists: inference::Exists) -> Projection {
@@ -396,41 +387,98 @@ mod tests {
         }
     }
 
+    fn date_time(mut projection: Projection) -> Projection {
+        projection.inference.as_mut().unwrap().string = Some(inference::String {
+            format: "date-time".to_string(),
+            ..Default::default()
+        });
+        projection
+    }
+
     #[test]
-    fn test_projections_renaming_locations() {
+    fn test_projections() {
+        let computed = projections_binding_info(true);
+        insta::assert_snapshot!(serde_json::to_string_pretty(&computed.schema).unwrap());
+    }
+
+    #[test]
+    fn test_projections_no_avro_logical_types() {
+        let computed = projections_binding_info(false);
+        // Without logical types the schema is registered in Parsing Canonical
+        // Form, so that is what consumers of the topic see.
+        let registered: serde_json::Value =
+            serde_json::from_str(&computed.schema.canonical_form()).unwrap();
+        insta::assert_snapshot!(serde_json::to_string_pretty(&registered).unwrap());
+    }
+
+    fn projections_binding_info(avro_logical_types: bool) -> ComputedBinding {
         let schema = serde_json::json!({
             "type": "object",
             "properties": {
                 "id": { "type": "integer" },
                 "label": { "type": "string" },
+                "stamp": { "type": "string", "format": "date-time" },
                 "nestedObj": {
                     "type": "object",
                     "properties": { "inner": { "type": "string" } },
                     "required": ["inner"]
                 },
-                "tagList": { "type": "array", "items": { "type": "string" } }
+                "tagList": { "type": "array", "items": { "type": "string" } },
+                "multi": { "type": ["integer", "string"] },
+                "someMap": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "object",
+                        "properties": { "inner": { "type": "string" } },
+                        "required": ["inner"]
+                    }
+                },
+                "patMap": {
+                    "type": "object",
+                    "patternProperties": {
+                        "^k": { "type": "array", "items": { "type": "string" } }
+                    }
+                },
+                "rows": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": { "n": { "type": "integer" } }
+                    }
+                },
+                "slash/obj": {
+                    "type": "object",
+                    "properties": { "x": { "type": "boolean" } }
+                }
             },
+            "additionalProperties": { "type": "string", "format": "date-time" },
             "required": ["id", "nestedObj"]
         });
 
         let mut projections = vec![
-            projection("id", "/id", &["integer"], inference::Exists::Must),
-            projection("label", "/label", &["string"], inference::Exists::May),
-            projection("label_alias", "/label", &["string"], inference::Exists::May),
-            projection(
-                "nested_obj",
-                "/nestedObj",
-                &["object"],
-                inference::Exists::Must,
-            ),
-            projection(
-                "nestedObj",
-                "/nestedObj",
-                &["object"],
-                inference::Exists::Must,
-            ),
-            projection("tag_list", "/tagList", &["array"], inference::Exists::May),
-            projection("tagList", "/tagList", &["array"], inference::Exists::May),
+            // Fields named for their locations.
+            projection("id", "/id", &["integer"], Must),
+            projection("label", "/label", &["string"], May),
+            date_time(projection("stamp", "/stamp", &["string"], May)),
+            projection("nestedObj", "/nestedObj", &["object"], Must),
+            projection("tagList", "/tagList", &["array"], May),
+            projection("multi", "/multi", &["integer", "string"], May),
+            projection("someMap", "/someMap", &["object"], May),
+            projection("patMap", "/patMap", &["object"], May),
+            projection("rows", "/rows", &["array"], May),
+            // Not a valid Avro name, so it's encoded in _flow_extra.
+            projection("slash~1obj", "/slash~1obj", &["object"], May),
+            // A user-defined projection named for a location the schema
+            // doesn't declare, covered by additionalProperties.
+            date_time(projection("extraStamp", "/extraStamp", &["string"], May)),
+            // User-defined projections that give a location a different name.
+            projection("label_alias", "/label", &["string"], May),
+            projection("nested_obj", "/nestedObj", &["object"], Must),
+            projection("tag_list", "/tagList", &["array"], May),
+            projection("multi_alias", "/multi", &["integer", "string"], May),
+            projection("known_key", "/someMap/knownKey", &["object"], May),
+            projection("pat_key", "/patMap/k1", &["array"], May),
+            projection("first_row", "/rows/0", &["object"], May),
         ];
         projections.sort_by(|a, b| a.field.cmp(&b.field));
 
@@ -446,28 +494,46 @@ mod tests {
             resource_path: vec!["topic".to_string()],
             field_selection: Some(FieldSelection {
                 keys: vec!["id".to_string()],
-                values: ["label_alias", "nested_obj", "tag_list"]
-                    .iter()
-                    .map(|f| f.to_string())
-                    .collect(),
+                values: [
+                    "extraStamp",
+                    "first_row",
+                    "known_key",
+                    "label_alias",
+                    "multi_alias",
+                    "nested_obj",
+                    "pat_key",
+                    "slash~1obj",
+                    "stamp",
+                    "tag_list",
+                ]
+                .iter()
+                .map(|f| f.to_string())
+                .collect(),
                 ..Default::default()
             }),
             ..Default::default()
         };
 
-        let computed = binding_info(&binding, &collection, true).unwrap();
-        insta::assert_snapshot!(serde_json::to_string_pretty(&computed.schema).unwrap());
+        let computed = binding_info(&binding, &collection, avro_logical_types).unwrap();
 
         // The transactor builds documents keyed by field name, so the renamed
         // fields must encode against the schema under those names.
         let doc = serde_json::json!({
             "id": 1,
+            "extraStamp": "2026-01-02T03:04:05Z",
+            "first_row": { "n": 2 },
+            "known_key": { "inner": "a value" },
             "label_alias": "a label",
+            "multi_alias": 3,
             "nested_obj": { "inner": "a value" },
+            "pat_key": ["one"],
+            "slash~1obj": { "x": true },
+            "stamp": "2026-01-02T03:04:05Z",
             "tag_list": ["one", "two"]
         });
         let mut buf = Vec::new();
         avro::encode(&mut buf, &computed.schema, &doc).unwrap();
-        assert!(!buf.is_empty());
+
+        computed
     }
 }

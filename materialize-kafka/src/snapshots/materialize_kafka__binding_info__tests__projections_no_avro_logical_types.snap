@@ -1,0 +1,197 @@
+---
+source: src/binding_info.rs
+expression: "serde_json::to_string_pretty(&registered).unwrap()"
+---
+{
+  "fields": [
+    {
+      "name": "extraStamp",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    {
+      "name": "first_row",
+      "type": [
+        {
+          "fields": [
+            {
+              "name": "n",
+              "type": [
+                "long",
+                "null"
+              ]
+            },
+            {
+              "name": "_flow_extra",
+              "type": {
+                "type": "map",
+                "values": [
+                  {
+                    "fields": [
+                      {
+                        "name": "json",
+                        "type": "string"
+                      }
+                    ],
+                    "name": "root.first_row._flow_extra.RawJSON",
+                    "type": "record"
+                  },
+                  "null"
+                ]
+              }
+            }
+          ],
+          "name": "root.first_row",
+          "type": "record"
+        },
+        "null"
+      ]
+    },
+    {
+      "name": "id",
+      "type": "long"
+    },
+    {
+      "name": "known_key",
+      "type": [
+        {
+          "fields": [
+            {
+              "name": "inner",
+              "type": "string"
+            },
+            {
+              "name": "_flow_extra",
+              "type": {
+                "type": "map",
+                "values": [
+                  {
+                    "fields": [
+                      {
+                        "name": "json",
+                        "type": "string"
+                      }
+                    ],
+                    "name": "root.known_key._flow_extra.RawJSON",
+                    "type": "record"
+                  },
+                  "null"
+                ]
+              }
+            }
+          ],
+          "name": "root.known_key",
+          "type": "record"
+        },
+        "null"
+      ]
+    },
+    {
+      "name": "label_alias",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    {
+      "name": "multi_alias",
+      "type": [
+        {
+          "fields": [
+            {
+              "name": "json",
+              "type": "string"
+            }
+          ],
+          "name": "root.multi_alias.RawJSON",
+          "type": "record"
+        },
+        "null"
+      ]
+    },
+    {
+      "name": "nested_obj",
+      "type": {
+        "fields": [
+          {
+            "name": "inner",
+            "type": "string"
+          },
+          {
+            "name": "_flow_extra",
+            "type": {
+              "type": "map",
+              "values": [
+                {
+                  "fields": [
+                    {
+                      "name": "json",
+                      "type": "string"
+                    }
+                  ],
+                  "name": "root.nested_obj._flow_extra.RawJSON",
+                  "type": "record"
+                },
+                "null"
+              ]
+            }
+          }
+        ],
+        "name": "root.nested_obj",
+        "type": "record"
+      }
+    },
+    {
+      "name": "pat_key",
+      "type": [
+        {
+          "items": "string",
+          "type": "array"
+        },
+        "null"
+      ]
+    },
+    {
+      "name": "stamp",
+      "type": [
+        {
+          "type": "long"
+        },
+        "null"
+      ]
+    },
+    {
+      "name": "tag_list",
+      "type": [
+        {
+          "items": "string",
+          "type": "array"
+        },
+        "null"
+      ]
+    },
+    {
+      "name": "_flow_extra",
+      "type": {
+        "type": "map",
+        "values": [
+          {
+            "fields": [
+              {
+                "name": "json",
+                "type": "string"
+              }
+            ],
+            "name": "root._flow_extra.RawJSON",
+            "type": "record"
+          },
+          "null"
+        ]
+      }
+    }
+  ],
+  "name": "root",
+  "type": "record"
+}
