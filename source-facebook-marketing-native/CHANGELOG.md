@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-15
+
+### Changed
+- Log messages from streams other than insights, such as rate-limit waits,
+  now show which binding they came from.
+
 ## 2026-12-14
 
 ### Fixed

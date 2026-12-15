@@ -12,14 +12,13 @@ from .graph_api_client import GraphAPIClient, RateLimitWaitExceededError
 
 
 class PermissionManager:
-    def __init__(self, graph_api: GraphAPIClient, log: Logger):
+    def __init__(self, graph_api: GraphAPIClient):
         self.graph_api = graph_api
-        self.log = log
 
         self._permissions_cache: Dict[str, Set[str]] = {}
         self._filtered_fields_cache: Dict[str, Dict[str, list[str]]] = {}
 
-    async def get_account_permissions(self, account_id: str) -> Set[str]:
+    async def get_account_permissions(self, log: Logger, account_id: str) -> Set[str]:
         if account_id in self._permissions_cache:
             return self._permissions_cache[account_id]
 
@@ -27,7 +26,7 @@ class PermissionManager:
         try:
             business_user_response = BusinessUsersResponse.model_validate_json(
                 await self.graph_api.request(
-                    self.log,
+                    log,
                     f"{self.graph_api.base_url}/me/business_users",
                     params={"fields": "business,id"},
                 )
@@ -40,7 +39,7 @@ class PermissionManager:
 
                 assigned_users_response = AssignedUsersResponse.model_validate_json(
                     await self.graph_api.request(
-                        self.log,
+                        log,
                         f"{self.graph_api.base_url}/act_{account_id}/assigned_users",
                         params={"business": business_id, "fields": "id,tasks"},
                     )
@@ -53,7 +52,7 @@ class PermissionManager:
         except RateLimitWaitExceededError:
             raise
         except Exception as e:
-            self.log.warning(f"Failed to get permissions for account {account_id}: {e}")
+            log.warning(f"Failed to get permissions for account {account_id}: {e}")
             # Return empty set if we can't determine permissions
             permissions = set()
 
@@ -86,7 +85,7 @@ class PermissionManager:
                 return []
 
     async def get_filtered_fields(
-        self, resource_model: type[FacebookResource], account_id: str
+        self, log: Logger, resource_model: type[FacebookResource], account_id: str
     ) -> list[str]:
         resource_name = resource_model.__name__
 
@@ -102,7 +101,7 @@ class PermissionManager:
         )
 
         if permission_requirements:
-            user_permissions = await self.get_account_permissions(account_id)
+            user_permissions = await self.get_account_permissions(log, account_id)
 
             filtered_fields = []
             removed_fields = []
@@ -123,7 +122,7 @@ class PermissionManager:
                             filtered_fields.append(field)
                         else:
                             removed_fields.append(field)
-                            self.log.debug(
+                            log.debug(
                                 f"Removed field '{field}' - requires permissions: {field_requirements.required_permissions}"
                             )
                     case None:
@@ -132,7 +131,7 @@ class PermissionManager:
             available_fields = filtered_fields
 
             if removed_fields:
-                self.log.info(
+                log.info(
                     f"Filtered {len(removed_fields)} fields from {resource_name} for account {account_id}: {removed_fields}"
                 )
 

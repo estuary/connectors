@@ -33,7 +33,7 @@ async def snapshot_resource(
     # account one at a time to reduce memory usage.
     for account_id in accounts:
         async for item in client.fetch_all(
-            resource_model, params, include_deleted, account_id=account_id
+            log, resource_model, params, include_deleted, account_id=account_id
         ):
             yield item
 
@@ -52,6 +52,7 @@ async def snapshot_ad_creatives(
         account_id: str,
     ) -> AsyncGenerator[FacebookResource, None]:
         async for creative in client.fetch_all(
+            log,
             resource_model,
             params,
             include_deleted,
@@ -65,7 +66,7 @@ async def snapshot_ad_creatives(
 
             if thumbnail_url:
                 thumbnail_data_url = await client.fetch_thumbnail_data_url(
-                    thumbnail_url
+                    log, thumbnail_url
                 )
                 creative = creative.model_copy(
                     update={
@@ -145,7 +146,7 @@ async def fetch_page(
         params.after_cursor = page_cursor
 
     async for doc in client.fetch_page(
-        model, params, include_deleted, account_id=account_id
+        log, model, params, include_deleted, account_id=account_id
     ):
         if isinstance(doc, FacebookCursor):
             if doc.cursor:
@@ -221,7 +222,7 @@ async def fetch_changes(
     has_results = False
 
     async for doc in client.fetch_all(
-        model, params, include_deleted, account_id=account_id
+        log, model, params, include_deleted, account_id=account_id
     ):
         try:
             cursor_value_str = getattr(doc, model.cursor_field, "")
@@ -268,7 +269,7 @@ async def fetch_page_reverse_order(
         params.after_cursor = page_cursor
 
     async for doc in client.fetch_page(
-        resource_model, params, include_deleted, account_id=account_id
+        log, resource_model, params, include_deleted, account_id=account_id
     ):
         if isinstance(doc, FacebookCursor):
             if doc.cursor:
@@ -309,7 +310,7 @@ async def fetch_changes_reverse_order(
     has_results = False
 
     async for doc in client.fetch_all(
-        model, params, include_deleted, account_id=account_id
+        log, model, params, include_deleted, account_id=account_id
     ):
         # Facebook's API returns deleted images regardless of filtering, so filter them
         # client-side if the include_deleted flag is not set

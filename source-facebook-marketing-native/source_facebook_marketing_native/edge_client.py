@@ -101,14 +101,13 @@ class EdgeClient:
     def __init__(
         self,
         graph_api: GraphAPIClient,
-        log: Logger,
     ):
         self.graph_api = graph_api
-        self.log = log
-        self.permission_manager = PermissionManager(graph_api, log)
+        self.permission_manager = PermissionManager(graph_api)
 
     def _make_should_retry(
         self,
+        log: Logger,
         params: dict[str, Any] | None = None,
     ) -> ShouldRetryProtocol:
         """
@@ -155,7 +154,7 @@ class EdgeClient:
 
             if should_reduce:
                 new_limit = max(MIN_PAGE_SIZE, current_limit // 2)
-                self.log.warning(
+                log.warning(
                     f"Reducing page size from {current_limit} to {new_limit} due to server error message: {msg}"
                 )
                 params["limit"] = new_limit
@@ -166,6 +165,7 @@ class EdgeClient:
 
     async def _fetch_resource_data(
         self,
+        log: Logger,
         resource_model: type[FacebookResource],
         adapter: FacebookTypeAdapter,
         url: str,
@@ -184,17 +184,17 @@ class EdgeClient:
                 else:
                     params.filtering = [filter]
             else:
-                self.log.debug(
+                log.debug(
                     f"Resource {resource_model.__name__} does not have entity_prefix, skipping delivery_info filter"
                 )
 
         request_params = params.model_dump(exclude_none=True)
         response = adapter.validate_json(
             await self.graph_api.request(
-                self.log,
+                log,
                 url,
                 params=request_params,
-                should_retry=self._make_should_retry(request_params),
+                should_retry=self._make_should_retry(log, request_params),
             )
         )
 
@@ -214,6 +214,7 @@ class EdgeClient:
 
     def _build_url(
         self,
+        log: Logger,
         resource_model: type[FacebookResource],
         account_id: str | None = None,
     ) -> str:
@@ -221,26 +222,27 @@ class EdgeClient:
         if account_id:
             url = f"{self.graph_api.base_url}/act_{account_id}/{resource_model.endpoint}"
 
-        self.log.debug(f"Built URL for {resource_model.name}: {url}")
+        log.debug(f"Built URL for {resource_model.name}: {url}")
 
         return url
 
     async def _prepare_fetch_request(
         self,
+        log: Logger,
         resource_model: type[FacebookResource],
         params: FacebookRequestParams,
         account_id: str | None = None,
     ) -> tuple[str, FacebookTypeAdapter, FacebookRequestParams]:
-        url = self._build_url(resource_model, account_id)
+        url = self._build_url(log, resource_model, account_id)
         adapter = self._build_adapter(resource_model)
         request_params = params.model_copy()
 
         if account_id:
             filtered_fields = await self.permission_manager.get_filtered_fields(
-                resource_model, account_id
+                log, resource_model, account_id
             )
             if filtered_fields != params.fields:
-                self.log.info(
+                log.info(
                     f"Using permission-filtered fields for {resource_model.name}: {len(filtered_fields)} fields"
                 )
                 request_params.fields = filtered_fields
@@ -249,6 +251,7 @@ class EdgeClient:
 
     async def _fetch_with_error_handling(
         self,
+        log: Logger,
         resource_model: type[FacebookResource],
         adapter: FacebookTypeAdapter,
         url: str,
@@ -258,11 +261,12 @@ class EdgeClient:
     ) -> FacebookResourceType:
         try:
             return await self._fetch_resource_data(
-                resource_model, adapter, url, request_params, include_deleted
+                log, resource_model, adapter, url, request_params, include_deleted
             )
         except FacebookAPIError as e:
             if is_permission_error(e) and account_id:
                 return await self._handle_permission_error(
+                    log,
                     e,
                     resource_model,
                     adapter,
@@ -275,17 +279,19 @@ class EdgeClient:
 
     async def fetch_all(
         self,
+        log: Logger,
         resource_model: type[FacebookResource],
         params: FacebookRequestParams,
         include_deleted: bool,
         account_id: str | None = None,
     ) -> AsyncGenerator[FacebookResource, None]:
         url, adapter, request_params = await self._prepare_fetch_request(
-            resource_model, params, account_id
+            log, resource_model, params, account_id
         )
 
         while True:
             response: FacebookResourceType = await self._fetch_with_error_handling(
+                log,
                 resource_model,
                 adapter,
                 url,
@@ -296,38 +302,39 @@ class EdgeClient:
 
             if isinstance(response, FacebookSingleResponse):
                 if response.resource is not None:
-                    self.log.debug(
+                    log.debug(
                         f"Yielding single resource from response.resource: {response.resource}"
                     )
                     yield response.resource
                 break
 
-            self.log.debug(
+            log.debug(
                 f"Got {len(response.data)} items in paginated response, next_cursor: {response.next_cursor}"
             )
             for item in response.data:
                 yield item
 
             if not response.next_cursor:
-                self.log.debug("No next_cursor found, ending pagination")
+                log.debug("No next_cursor found, ending pagination")
                 break
 
-            self.log.debug(f"Setting after_cursor to: {response.next_cursor}")
+            log.debug(f"Setting after_cursor to: {response.next_cursor}")
             request_params.after_cursor = response.next_cursor
 
     async def fetch_page(
         self,
+        log: Logger,
         resource_model: type[FacebookResource],
         params: FacebookRequestParams,
         include_deleted: bool,
         account_id: str | None = None,
     ) -> AsyncGenerator[FacebookResource | FacebookCursor, None]:
         url, adapter, request_params = await self._prepare_fetch_request(
-            resource_model, params, account_id
+            log, resource_model, params, account_id
         )
 
         response: FacebookResourceType = await self._fetch_with_error_handling(
-            resource_model, adapter, url, request_params, include_deleted, account_id
+            log, resource_model, adapter, url, request_params, include_deleted, account_id
         )
 
         match response:
@@ -345,7 +352,7 @@ class EdgeClient:
                 except Exception:
                     raw_json = repr(response)
 
-                self.log.error(
+                log.error(
                     "Unknown Facebook API response type detected",
                     extra={"type": str(type(response)), "content": raw_json},
                 )
@@ -353,14 +360,14 @@ class EdgeClient:
                     f"Unexpected response type: {type(response)}; content: {raw_json}"
                 )
 
-    async def fetch_thumbnail_data_url(self, url: str) -> str | None:
+    async def fetch_thumbnail_data_url(self, log: Logger, url: str) -> str | None:
         try:
             # Thumbnails come from image URLs, not the Graph API, so they
             # skip the Graph API client's rate-limit handling.
             headers, body = await self.graph_api.http.request_stream(
-                self.log,
+                log,
                 url,
-                should_retry=self._make_should_retry(),
+                should_retry=self._make_should_retry(log),
             )
             content_type = headers.get("Content-Type")
             if not content_type:
@@ -373,7 +380,7 @@ class EdgeClient:
             data = base64.b64encode(response_bytes)
             return f"data:{content_type};base64,{data.decode('ascii')}"
         except Exception as exc:
-            self.log.warning(
+            log.warning(
                 f"Got {str(exc)} while requesting thumbnail image from {url}"
             )
 
@@ -388,6 +395,7 @@ class EdgeClient:
 
     async def _handle_permission_error(
         self,
+        log: Logger,
         error: FacebookAPIError,
         resource_model: type[FacebookResource],
         adapter: TypeAdapter,
@@ -398,19 +406,19 @@ class EdgeClient:
         field_to_remove = self._identify_problematic_field(error.error.message)
 
         if field_to_remove is None:
-            self.log.warning(
+            log.warning(
                 f"Could not identify problematic field from error message: {error.error.message}"
             )
             raise error
 
         if field_to_remove not in request_params.fields:
-            self.log.debug(
+            log.debug(
                 f"Identified problematic field '{field_to_remove}' but it's not in current request fields"
             )
             raise error
 
         # Field identified and present in request - remove it and retry
-        self.log.warning(
+        log.warning(
             f"Removing field '{field_to_remove}' due to permission error: {error.error.message}"
         )
 
@@ -418,5 +426,5 @@ class EdgeClient:
         request_params.fields = updated_fields
 
         return await self._fetch_resource_data(
-            resource_model, adapter, url, request_params, include_deleted
+            log, resource_model, adapter, url, request_params, include_deleted
         )

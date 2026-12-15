@@ -487,10 +487,7 @@ async def all_resources(
         oauth_spec=OAUTH2_SPEC, credentials=config.credentials
     )
     graph_api = GraphAPIClient(http)
-    client = EdgeClient(
-        graph_api,
-        log,
-    )
+    client = EdgeClient(graph_api)
     job_manager = FacebookInsightsJobManager(graph_api)
 
     if (
