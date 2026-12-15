@@ -1,13 +1,10 @@
 """Error types and parsing for Facebook Insights jobs."""
 
-import json
 from typing import TypeAlias
 
-from pydantic import ValidationError
 from estuary_cdk.http import HTTPError
 
-from ..client import FacebookAPIError
-from ..models import FacebookError
+from ..graph_api_client import FacebookAPIError, parse_facebook_error
 
 
 # Facebook error codes indicating query scope is too broad.
@@ -51,23 +48,16 @@ def try_parse_facebook_api_error(error: HTTPError) -> ParsedFacebookError | None
     a FacebookAPIError for other recognized Facebook errors, or None if the response
     cannot be parsed as a Facebook error.
     """
-    try:
-        if "Response:" not in error.message:
-            return None
-        response_json = error.message.split("Response:", 1)[1].strip()
-        data = json.loads(response_json)
-        if "error" not in data:
-            return None
-        fb_error = FacebookError.model_validate(data["error"])
-
-        if (
-            fb_error.code == DATA_LIMIT_ERROR_CODE
-            and fb_error.error_subcode == DATA_LIMIT_ERROR_SUBCODE
-        ):
-            return DataLimitExceededError(
-                f"Facebook API Error ({fb_error.code}): {fb_error.message}"
-            )
-
-        return FacebookAPIError(fb_error, error.code)
-    except (IndexError, json.JSONDecodeError, ValidationError):
+    parsed = parse_facebook_error(error)
+    if parsed is None:
         return None
+
+    if (
+        parsed.error.code == DATA_LIMIT_ERROR_CODE
+        and parsed.error.error_subcode == DATA_LIMIT_ERROR_SUBCODE
+    ):
+        return DataLimitExceededError(
+            f"Facebook API Error ({parsed.error.code}): {parsed.error.message}"
+        )
+
+    return parsed

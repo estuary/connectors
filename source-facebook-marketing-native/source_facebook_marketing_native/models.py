@@ -454,6 +454,12 @@ class FacebookError(BaseModel):
     fbtrace_id: str | None = None
 
 
+class FacebookErrorResponse(BaseModel):
+    """An error response body, with the whole `error` object."""
+
+    error: FacebookError | None = None
+
+
 class FacebookPaging(BaseModel):
     """Facebook pagination information."""
 

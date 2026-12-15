@@ -11,7 +11,7 @@ import pytest
 
 from estuary_cdk.http import HTTPError
 
-from source_facebook_marketing_native.client import FacebookAPIError
+from source_facebook_marketing_native.graph_api_client import FacebookAPIError
 from source_facebook_marketing_native.insights import FacebookInsightsJobManager
 from source_facebook_marketing_native.insights.errors import CannotSplitFurtherError
 from source_facebook_marketing_native.models import (
@@ -427,13 +427,9 @@ class TestTryParseFacebookApiError:
             '{"error": {"message": "Please reduce the amount of data...", '
             '"type": "OAuthException", "code": 100, "error_subcode": 1487534}}'
         )
-        error = HTTPError(
-            "Encountered HTTP error status 400 which cannot be retried.\n"
-            "URL: https://graph.facebook.com/v21.0/act_123/insights\n"
-            f"Response:\n{body}",
-            400,
-            body.encode(),
-        )
+        # The message doesn't include the body, so this only passes if the error
+        # is read from the body.
+        error = HTTPError("Request failed", 400, body.encode())
         result = try_parse_facebook_api_error(error)
         assert isinstance(result, DataLimitExceededError)
 
@@ -450,7 +446,7 @@ class TestTryParseFacebookApiError:
 
     def test_returns_none_for_non_facebook_errors(self):
         """Non-Facebook error formats return None (no special handling)."""
-        # Missing Response: section
+        # No response body
         assert try_parse_facebook_api_error(HTTPError("Network error", 500)) is None
         # Malformed JSON
         assert try_parse_facebook_api_error(HTTPError("Response:\nnot json", 400, b"not json")) is None

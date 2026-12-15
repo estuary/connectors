@@ -11,14 +11,13 @@ from pydantic import TypeAdapter
 
 from .models import (
     FacebookCursor,
-    FacebookError,
     FacebookPaginatedResponse,
     FacebookRequestParams,
     FacebookResource,
     FacebookSingleResponse,
 )
 from .permissions import PermissionManager
-from .graph_api_client import GraphAPIClient
+from .graph_api_client import FacebookAPIError, GraphAPIClient
 from .fields import DELIVERY_INFO_FIELDS
 
 
@@ -82,17 +81,11 @@ FacebookResourceType = (
 FacebookTypeAdapter = TypeAdapter[FacebookResourceType]
 
 
-class FacebookAPIError(Exception):
-    def __init__(self, error: FacebookError, status_code: int = 400):
-        self.error = error
-        self.status_code = status_code
-        super().__init__(f"Facebook API Error ({error.code}): {error.message}")
+def is_permission_error(error: FacebookAPIError) -> bool:
+    if error.error.code in PERMISSION_ERROR_CODES:
+        return True
 
-    def is_permission_error(self) -> bool:
-        if self.error.code in PERMISSION_ERROR_CODES:
-            return True
-
-        return any(pattern.matches(self.error.message) for pattern in ERROR_PATTERNS)
+    return any(pattern.matches(error.error.message) for pattern in ERROR_PATTERNS)
 
 
 # Although Facebook already has a Python client SDK, it is not asynchronous. We could use asyncio.to_thread to
@@ -262,7 +255,7 @@ class FacebookAPIClient:
                 resource_model, adapter, url, request_params, include_deleted
             )
         except FacebookAPIError as e:
-            if e.is_permission_error() and account_id:
+            if is_permission_error(e) and account_id:
                 return await self._handle_permission_error(
                     e,
                     resource_model,
