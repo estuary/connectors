@@ -23,7 +23,7 @@ from source_facebook_marketing_native.graph_api_client import (
     RateLimitWaitExceededError,
 )
 from source_facebook_marketing_native.insights.field_split import MAX_FIELD_LEAF_RETRIES
-from source_facebook_marketing_native.insights.manager import MAX_RETRIES
+from source_facebook_marketing_native.insights.runner import MAX_RETRIES
 
 from tests.factories import (
     create_job_submission_response,

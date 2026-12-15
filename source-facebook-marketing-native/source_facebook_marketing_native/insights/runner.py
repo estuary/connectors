@@ -1,0 +1,311 @@
+"""Runs one insights job until it succeeds or splits into smaller jobs."""
+
+import asyncio
+from logging import Logger
+
+from estuary_cdk.http import HTTPError
+
+from ..enums import ApiLevel
+from ..graph_api_client import FacebookAPIError
+from ..models import FacebookInsightsResource
+
+from .errors import (
+    CannotSplitFurtherError,
+    DataLimitExceededError,
+    try_parse_facebook_api_error,
+)
+from .field_split import FieldSplitter
+from .job_client import InsightsJobClient
+from .metrics import JobMetrics
+from .types import (
+    FilterField,
+    InsightRecord,
+    InsightsFilter,
+    InsightsJob,
+    JobOutcome,
+    JobScope,
+    JobSplit,
+    JobSuccess,
+    TimeRange,
+)
+
+
+# Job retry configuration - each split job gets a fresh retry budget
+MAX_RETRIES: int = 3
+
+
+class JobRunner:
+    """
+    Runs one insights job and retries it when Facebook fails it. A job that
+    keeps failing splits into smaller jobs by entity. A job for a single ad
+    can't split that way, so it falls back to splitting its fields.
+    """
+
+    def __init__(self, job_client: InsightsJobClient):
+        self._job_client = job_client
+        self._field_splitter = FieldSplitter(job_client)
+
+    async def run(
+        self,
+        log: Logger,
+        job: InsightsJob,
+        model: type[FacebookInsightsResource],
+        account_id: str,
+        time_range: TimeRange,
+        result_queue: asyncio.Queue[InsightRecord],
+        metrics: JobMetrics,
+    ) -> JobOutcome:
+        """
+        Execute a single insights job with retry logic.
+
+        Returns JobSuccess if records were streamed to the queue, or JobSplit
+        if the job was split into child jobs. A job that cannot be split by
+        entity falls back to splitting its field set.
+        """
+        job_desc = job.describe()
+        last_error: Exception | None = None
+
+        for attempt in range(1, MAX_RETRIES + 1):
+            try:
+                log.info(f"Executing {job_desc} (attempt {attempt}/{MAX_RETRIES})")
+
+                filtering = job.filter()
+                job_id = await self._job_client.submit_job(
+                    log=log,
+                    account_id=account_id,
+                    level=model.level,
+                    fields=model.fields,
+                    time_range=time_range,
+                    breakdowns=model.breakdowns,
+                    action_breakdowns=model.action_breakdowns,
+                    action_attribution_windows=model.action_attribution_windows,
+                    filtering=filtering,
+                    job_desc=job_desc,
+                )
+
+                await self._job_client.wait_for_completion(log, job_id, job_desc)
+
+                records_count = 0
+                async for record in self._job_client.fetch_results(log, job_id, account_id, model.level):
+                    await result_queue.put(record)
+                    records_count += 1
+
+                log.info(f"Completed {job_desc}: {records_count} records")
+                return JobSuccess(records_count=records_count)
+
+            except HTTPError as e:
+                converted = try_parse_facebook_api_error(e)
+                if converted is None:
+                    raise
+                if isinstance(converted, DataLimitExceededError):
+                    log.info(f"{job_desc} hit data limits, splitting immediately")
+                    return await self._split_or_degrade(
+                        log, job, model, account_id, time_range, job_desc,
+                        result_queue, metrics, converted,
+                    )
+                last_error = converted
+                log.warning(f"{job_desc} failed (attempt {attempt}/{MAX_RETRIES}): {converted}")
+
+            except DataLimitExceededError as e:
+                log.info(f"{job_desc} hit data limits, splitting immediately")
+                return await self._split_or_degrade(
+                    log, job, model, account_id, time_range, job_desc,
+                    result_queue, metrics, e,
+                )
+
+            except FacebookAPIError as e:
+                last_error = e
+                log.warning(f"{job_desc} failed (attempt {attempt}/{MAX_RETRIES}): {e}")
+
+        # All retries exhausted
+        log.warning(f"{job_desc} failed after {MAX_RETRIES} attempts: {last_error}")
+        return await self._split_or_degrade(
+            log, job, model, account_id, time_range, job_desc,
+            result_queue, metrics, last_error,
+        )
+
+    async def _split_or_degrade(
+        self,
+        log: Logger,
+        job: InsightsJob,
+        model: type[FacebookInsightsResource],
+        account_id: str,
+        time_range: TimeRange,
+        job_desc: str,
+        result_queue: asyncio.Queue[InsightRecord],
+        metrics: JobMetrics,
+        error: Exception | None = None,
+    ) -> JobOutcome:
+        """
+        Split a job into children, or split it by field if it is already atomic.
+
+        A single-ad job cannot be narrowed any further by entity, but the failure
+        may live inside one field rather than in the breadth of the request - a
+        single ad whose `actions` array explodes across the action breakdowns
+        will fail no matter how few ads are asked for. Splitting the field set
+        recovers everything except the offending field.
+        """
+        if not job.can_split():
+            return await self._field_splitter.run(
+                log, job, model, account_id, time_range, job_desc,
+                result_queue, metrics, error,
+            )
+        children = await self._split_job(log, job, account_id, time_range)
+        return JobSplit(children=children)
+
+    async def _split_job(
+        self,
+        log: Logger,
+        failed_job: InsightsJob,
+        account_id: str,
+        time_range: TimeRange,
+    ) -> list[InsightsJob]:
+        """
+        Split a failed job into smaller jobs using logarithmic bisection.
+
+        Strategy:
+        1. Prefer binary splitting at the current level (fewer API calls)
+        2. Only descend the hierarchy when we have a single entity that fails
+        3. Stop at single-ad level (atomic, cannot split further)
+
+        Decision tree:
+        - ACCOUNT scope: Discover campaigns -> binary split into CAMPAIGNS jobs
+        - Multiple entity_ids: Binary split at current scope level
+        - Single CAMPAIGN: Discover adsets -> binary split into ADSETS jobs
+        - Single ADSET: Discover ads -> binary split into ADS jobs
+        - Single AD: Raise CannotSplitFurtherError (atomic level)
+
+        Args:
+            log: Logger for debugging.
+            failed_job: The job that failed and needs splitting.
+            account_id: Facebook ad account ID.
+            time_range: Original time range for the insights query.
+
+        Returns:
+            List of child jobs to execute. May be empty if no data exists.
+
+        Raises:
+            CannotSplitFurtherError: If job is at atomic level (single ad).
+        """
+        child_depth = failed_job.depth + 1
+        job_desc = failed_job.describe()
+
+        # Case 1: Account scope - discover campaigns
+        if failed_job.scope == JobScope.ACCOUNT:
+            campaign_ids = await self._job_client.discover_entity_ids(
+                log, account_id, ApiLevel.CAMPAIGN, "campaign_id", time_range
+            )
+            children = binary_split(
+                campaign_ids, JobScope.CAMPAIGNS, child_depth, JobScope.ACCOUNT
+            )
+            log.info(
+                f"Split {job_desc} -> {len(children)} CAMPAIGNS jobs "
+                f"({len(campaign_ids)} campaigns discovered, child_depth={child_depth})"
+            )
+            return children
+
+        # Case 2: Multiple entities - binary split at current level
+        if failed_job.entity_ids and len(failed_job.entity_ids) > 1:
+            children = binary_split(
+                failed_job.entity_ids, failed_job.scope, child_depth, failed_job.scope
+            )
+            # children always have entity_ids set since we created them from binary_split
+            first_count = len(children[0].entity_ids) if children[0].entity_ids else 0
+            second_count = len(children[1].entity_ids) if children[1].entity_ids else 0
+            log.info(
+                f"Binary split {job_desc}: "
+                f"{len(failed_job.entity_ids)} entities -> {first_count} + {second_count} "
+                f"(child_depth={child_depth})"
+            )
+            return children
+
+        # Case 3: Single campaign - descend to adsets
+        if failed_job.scope == JobScope.CAMPAIGNS:
+            parent_filter = InsightsFilter(
+                field=FilterField.CAMPAIGN, value=failed_job.entity_ids or []
+            )
+            adset_ids = await self._job_client.discover_entity_ids(
+                log, account_id, ApiLevel.ADSET, "adset_id", time_range, parent_filter
+            )
+            children = binary_split(
+                adset_ids, JobScope.ADSETS, child_depth, JobScope.CAMPAIGNS
+            )
+            log.info(
+                f"Split {job_desc} -> {len(children)} ADSETS jobs "
+                f"({len(adset_ids)} adsets discovered, child_depth={child_depth})"
+            )
+            return children
+
+        # Case 4: Single adset - descend to ads
+        if failed_job.scope == JobScope.ADSETS:
+            parent_filter = InsightsFilter(
+                field=FilterField.ADSET, value=failed_job.entity_ids or []
+            )
+            ad_ids = await self._job_client.discover_entity_ids(
+                log, account_id, ApiLevel.AD, "ad_id", time_range, parent_filter
+            )
+            children = binary_split(
+                ad_ids, JobScope.ADS, child_depth, JobScope.ADSETS
+            )
+            log.info(
+                f"Split {job_desc} -> {len(children)} ADS jobs "
+                f"({len(ad_ids)} ads discovered, child_depth={child_depth})"
+            )
+            return children
+
+        # Case 5: Single ad - cannot split further
+        raise CannotSplitFurtherError(
+            f"Cannot split job further: {failed_job.scope} with "
+            f"entity_ids={failed_job.entity_ids}"
+        )
+
+
+def binary_split(
+    entity_ids: list[str],
+    scope: JobScope,
+    depth: int,
+    parent_scope: JobScope,
+) -> list[InsightsJob]:
+    """
+    Split a list of entity IDs into at most 2 jobs.
+
+    Handles edge cases:
+    - Empty list: Returns empty list (no data exists)
+    - Single ID: Returns single job
+    - 2+ IDs: Splits in half (first half gets smaller portion on odd counts)
+
+    Args:
+        entity_ids: List of entity IDs to split.
+        scope: The JobScope for the resulting jobs.
+        depth: Split depth for the child jobs.
+        parent_scope: Parent job's scope for logging context.
+
+    Returns:
+        List of InsightsJob instances (0, 1, or 2 jobs).
+    """
+    if not entity_ids:
+        return []
+
+    if len(entity_ids) == 1:
+        return [InsightsJob(
+            scope=scope,
+            entity_ids=entity_ids,
+            depth=depth,
+            parent_scope=parent_scope,
+        )]
+
+    mid = len(entity_ids) // 2
+    return [
+        InsightsJob(
+            scope=scope,
+            entity_ids=entity_ids[:mid],
+            depth=depth,
+            parent_scope=parent_scope,
+        ),
+        InsightsJob(
+            scope=scope,
+            entity_ids=entity_ids[mid:],
+            depth=depth,
+            parent_scope=parent_scope,
+        ),
+    ]
