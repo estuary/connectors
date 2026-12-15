@@ -427,25 +427,27 @@ class TestTryParseFacebookApiError:
 
     def test_returns_data_limit_exceeded_for_code_100_subcode_1487534(self):
         """Data limit error (code 100, subcode 1487534) triggers immediate split."""
+        body = (
+            '{"error": {"message": "Please reduce the amount of data...", '
+            '"type": "OAuthException", "code": 100, "error_subcode": 1487534}}'
+        )
         error = HTTPError(
             "Encountered HTTP error status 400 which cannot be retried.\n"
             "URL: https://graph.facebook.com/v21.0/act_123/insights\n"
-            "Response:\n"
-            '{"error": {"message": "Please reduce the amount of data...", '
-            '"type": "OAuthException", "code": 100, "error_subcode": 1487534}}',
+            f"Response:\n{body}",
             400,
+            body.encode(),
         )
         result = try_parse_facebook_api_error(error)
         assert isinstance(result, DataLimitExceededError)
 
     def test_returns_facebook_api_error_for_other_errors(self):
         """Other Facebook errors are parsed but don't trigger immediate split."""
-        error = HTTPError(
-            "Response:\n"
+        body = (
             '{"error": {"message": "Invalid token", "type": "OAuthException", '
-            '"code": 190, "error_subcode": 463}}',
-            400,
+            '"code": 190, "error_subcode": 463}}'
         )
+        error = HTTPError(f"Response:\n{body}", 400, body.encode())
         result = try_parse_facebook_api_error(error)
         assert isinstance(result, FacebookAPIError)
         assert result.error.code == 190
@@ -455,6 +457,6 @@ class TestTryParseFacebookApiError:
         # Missing Response: section
         assert try_parse_facebook_api_error(HTTPError("Network error", 500)) is None
         # Malformed JSON
-        assert try_parse_facebook_api_error(HTTPError("Response:\nnot json", 400)) is None
+        assert try_parse_facebook_api_error(HTTPError("Response:\nnot json", 400, b"not json")) is None
         # Missing error key
-        assert try_parse_facebook_api_error(HTTPError('Response:\n{"data": []}', 400)) is None
+        assert try_parse_facebook_api_error(HTTPError('Response:\n{"data": []}', 400, b'{"data": []}')) is None
