@@ -11,6 +11,11 @@
 - An incremental binding no longer stops capturing new rows when only some of the rows it captures have a NULL cursor value.
 - An incremental binding no longer skips rows when it restarts partway through a query whose rows include NULL cursor values.
 
+## 2026-12-15
+
+### Added
+- Support for capture specs that list each collection once and refer to it from each binding.
+
 ## 2026-11-24
 
 ### Changed
