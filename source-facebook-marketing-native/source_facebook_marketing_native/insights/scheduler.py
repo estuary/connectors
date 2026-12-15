@@ -1,4 +1,4 @@
-"""Facebook Insights Job Manager for async job processing with automatic splitting."""
+"""Schedules each `fetch_insights` call's insights jobs and delivers their rows."""
 
 import asyncio
 from collections import deque
@@ -32,7 +32,11 @@ MAX_CONCURRENT_JOBS: int = 100
 MAX_PENDING_PER_FETCH: int = 100
 
 
-class FacebookInsightsJobManager:
+class InsightsScheduler:
+    """
+    One per capture. It limits how many insights jobs run at once for each ad
+    account, runs each `fetch_insights` call's jobs, and delivers their rows.
+    """
 
     def __init__(
         self,

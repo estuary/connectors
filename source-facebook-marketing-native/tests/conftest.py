@@ -10,7 +10,7 @@ import pytest
 from source_facebook_marketing_native.enums import ApiLevel
 from source_facebook_marketing_native.graph_api_client import GraphAPIClient
 from source_facebook_marketing_native.insights import (
-    FacebookInsightsJobManager,
+    InsightsScheduler,
     TimeRange,
 )
 
@@ -51,12 +51,12 @@ def mock_log(request: pytest.FixtureRequest) -> logging.Logger:
 
 
 @pytest.fixture
-def job_manager(
+def scheduler(
     mock_http: MockHTTPSession,
     mock_log: logging.Logger,
-) -> FacebookInsightsJobManager:
-    """Create a job manager with mock HTTP session."""
-    return FacebookInsightsJobManager(
+) -> InsightsScheduler:
+    """Create an insights scheduler with mock HTTP session."""
+    return InsightsScheduler(
         graph_api=GraphAPIClient(
             mock_http,  # type: ignore[arg-type]
             base_url="https://graph.facebook.com/v21.0",

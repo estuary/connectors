@@ -38,7 +38,7 @@ class InternalJobErrorType(StrEnum):
     """
     Error types for internally-generated job failures.
 
-    These are used when the job manager creates FacebookAPIError
+    These are used when the job client creates FacebookAPIError
     exceptions for job status failures (not from Facebook's API directly).
     """
 

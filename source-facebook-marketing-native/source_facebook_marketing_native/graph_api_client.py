@@ -39,7 +39,7 @@ class RateLimitWaitExceededError(Exception):
     `RATE_LIMIT_MAX_TOTAL_WAIT_SECONDS` in total.
 
     This is deliberately not an `HTTPError` or a `FacebookAPIError`. The
-    insights job manager treats those as a request Facebook refuses to run and
+    insights job runner treats those as a request Facebook refuses to run and
     splits the job, which would send even more requests while Facebook is
     already limiting them.
     """
