@@ -20,7 +20,7 @@ from estuary_cdk.http import HTTPMixin, TokenSource
 from estuary_cdk.flow import ValidationError
 
 from .utils import validate_credentials, validate_access_to_accounts, str_to_list
-from .client import FacebookAPIClient
+from .edge_client import EdgeClient
 from .graph_api_client import GraphAPIClient
 from .insights import FacebookInsightsJobManager
 from .api import (
@@ -274,7 +274,7 @@ def validate_custom_insights(
 
 def full_refresh_resource(
     model: type[FacebookResource],
-    client: FacebookAPIClient,
+    client: EdgeClient,
     accounts: list[str],
     snapshot_fn: FullRefreshFetchFn,
     use_sourced_schemas: bool = False,
@@ -321,7 +321,7 @@ def full_refresh_resource(
 
 
 def full_refresh_resources(
-    client: FacebookAPIClient,
+    client: EdgeClient,
     accounts: list[str],
     include_deleted: bool,
     use_sourced_schemas: bool = False,
@@ -404,7 +404,7 @@ def incremental_resource(
 
 
 def incremental_resources(
-    client: FacebookAPIClient,
+    client: EdgeClient,
     graph_api: GraphAPIClient,
     log: Logger,
     start_date: datetime,
@@ -513,7 +513,7 @@ async def all_resources(
         oauth_spec=OAUTH2_SPEC, credentials=config.credentials
     )
     graph_api = GraphAPIClient(http)
-    client = FacebookAPIClient(
+    client = EdgeClient(
         graph_api,
         log,
     )

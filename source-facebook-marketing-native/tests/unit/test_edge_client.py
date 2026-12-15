@@ -1,8 +1,8 @@
-"""Unit tests for how the non-insights client handles rate limits."""
+"""Unit tests for how `EdgeClient` handles rate limits."""
 
 import pytest
 
-from source_facebook_marketing_native.client import FacebookAPIClient
+from source_facebook_marketing_native.edge_client import EdgeClient
 from source_facebook_marketing_native.graph_api_client import GraphAPIClient
 from source_facebook_marketing_native.models import Campaigns, FacebookRequestParams
 
@@ -16,7 +16,7 @@ class TestFetchAllRateLimit:
         http = MockHTTPSession()
         http.add_response(create_facebook_api_http_error(code=613))
         http.add_response({"data": [{"id": "1"}]})
-        client = FacebookAPIClient(GraphAPIClient(http), mock_log)  # type: ignore[arg-type]
+        client = EdgeClient(GraphAPIClient(http), mock_log)  # type: ignore[arg-type]
 
         records = [
             record
