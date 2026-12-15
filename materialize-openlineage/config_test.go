@@ -172,6 +172,7 @@ func TestDestinationConfigDecodesByType(t *testing.T) {
 	sf, ok := d.spec.(*snowflakeConfig)
 	require.True(t, ok, "decoded into %T", d.spec)
 	require.Equal(t, "ab12345", sf.Account)
+	require.Equal(t, "jwt", sf.Credentials.AuthType)
 	require.Equal(t, "LINEAGE_SVC", sf.Credentials.User)
 
 	err := json.Unmarshal([]byte(`{"type": "snowflake", "url": "https://example.com/lineage"}`), &d)
@@ -209,7 +210,7 @@ func TestConfigDecodes(t *testing.T) {
 			"host": "ab12345.snowflakecomputing.com",
 			"account": "ab12345",
 			"warehouse": "LINEAGE_WH",
-			"credentials": {"auth_type": "jwt", "user": "LINEAGE_SVC", "private_key": `+strconv.Quote(testPrivateKey)+`}
+			"credentials": {"user": "LINEAGE_SVC", "private_key": `+strconv.Quote(testPrivateKey)+`}
 		},
 		"advanced": {"poll_interval": "30m"}
 	}`), &cfg))
