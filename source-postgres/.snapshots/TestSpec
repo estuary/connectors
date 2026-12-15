@@ -56,7 +56,6 @@
           },
           {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$id": "https://github.com/estuary/connectors/go/auth/iam/aws-config",
             "properties": {
               "auth_type": {
                 "type": "string",
@@ -73,6 +72,11 @@
                 "type": "string",
                 "title": "AWS Role ARN",
                 "description": "AWS Role which has access to the resource which will be assumed by Flow"
+              },
+              "aws_rds_endpoint": {
+                "type": "string",
+                "title": "RDS Endpoint",
+                "description": "The host or host:port of your RDS or Aurora endpoint. The connector generates its authentication tokens for this endpoint. Only needed when Server Address points at something in front of the database such as a PrivateLink endpoint or a load balancer. Defaults to Server Address."
               }
             },
             "type": "object",
