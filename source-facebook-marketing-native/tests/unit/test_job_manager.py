@@ -5,8 +5,6 @@ Tests the core splitting decisions: when jobs can split, how binary splitting
 divides entity lists, and error parsing that triggers splits.
 """
 
-import logging
-
 import pytest
 
 from estuary_cdk.http import HTTPError
@@ -78,8 +76,6 @@ class TestBinarySplit:
         """Create a minimal job manager for testing _binary_split."""
         return FacebookInsightsJobManager(
             graph_api=None,  # type: ignore
-            log=logging.getLogger("test"),
-            account_id="test_account",
         )
 
     def test_empty_list_returns_empty(self, job_manager: FacebookInsightsJobManager):
@@ -136,8 +132,6 @@ class TestFieldSplitJoinKey:
     def job_manager(self) -> FacebookInsightsJobManager:
         return FacebookInsightsJobManager(
             graph_api=None,  # type: ignore
-            log=logging.getLogger("test"),
-            account_id="test_account",
         )
 
     def test_plain_stream_requests_all_its_keys(
@@ -230,8 +224,6 @@ class TestVerifyJoinKey:
     def job_manager(self) -> FacebookInsightsJobManager:
         return FacebookInsightsJobManager(
             graph_api=None,  # type: ignore
-            log=logging.getLogger("test"),
-            account_id="test_account",
         )
 
     def test_rows_carrying_the_whole_key_pass(
@@ -287,8 +279,6 @@ class TestMergeByPrimaryKey:
     def job_manager(self) -> FacebookInsightsJobManager:
         return FacebookInsightsJobManager(
             graph_api=None,  # type: ignore
-            log=logging.getLogger("test"),
-            account_id="test_account",
         )
 
     def test_disjoint_columns_merge_into_one_record(

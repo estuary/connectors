@@ -107,25 +107,6 @@ TEST_CONFIG_CLIENT_ID = "placeholder_client_id"
 TEST_CONFIG_CLIENT_SECRET = "placeholder_client_secret"
 
 
-def create_insights_job_manager(
-    graph_api: GraphAPIClient,
-    log: Logger,
-    account_id: str,
-) -> FacebookInsightsJobManager:
-    """
-    Create a job manager instance for a specific account.
-
-    Each account gets its own job manager with independent concurrency
-    control (semaphore). This aligns with Facebook's per-account rate
-    limiting and provides isolation between accounts.
-    """
-    return FacebookInsightsJobManager(
-        graph_api=graph_api,
-        log=log.getChild(f"insights.{account_id}"),
-        account_id=account_id,
-    )
-
-
 def _create_initial_state(account_ids: str | list[str]) -> ResourceState:
     assert len(account_ids) > 0, "At least one account ID is required"
     cutoff = datetime.now(tz=UTC)
@@ -405,8 +386,7 @@ def incremental_resource(
 
 def incremental_resources(
     client: EdgeClient,
-    graph_api: GraphAPIClient,
-    log: Logger,
+    job_manager: FacebookInsightsJobManager,
     start_date: datetime,
     accounts: list[str],
     initial_state: ResourceState,
@@ -415,12 +395,6 @@ def incremental_resources(
     custom_insights: list[InsightsConfig] | None = None,
 ) -> list[Resource]:
     resources = []
-
-    # Create one job manager per account for isolated concurrency control
-    job_managers: dict[str, FacebookInsightsJobManager] = {
-        account_id: create_insights_job_manager(graph_api, log, account_id)
-        for account_id in accounts
-    }
 
     def create_resource(
         model: type[FacebookResource],
@@ -460,7 +434,7 @@ def incremental_resources(
         def create_fetch_page(account_id: str) -> Callable:
             return functools.partial(
                 fetch_page_insights,
-                job_managers[account_id],
+                job_manager,
                 model,
                 account_id,
                 start_date,
@@ -469,7 +443,7 @@ def incremental_resources(
         def create_fetch_changes(account_id: str) -> Callable:
             return functools.partial(
                 fetch_changes_insights,
-                job_managers[account_id],
+                job_manager,
                 model,
                 account_id,
                 lookback_window=insights_lookback_window,
@@ -517,6 +491,7 @@ async def all_resources(
         graph_api,
         log,
     )
+    job_manager = FacebookInsightsJobManager(graph_api)
 
     if (
         should_validate_access
@@ -540,8 +515,7 @@ async def all_resources(
         ),
         *incremental_resources(
             client=client,
-            graph_api=graph_api,
-            log=log,
+            job_manager=job_manager,
             start_date=config.start_date,
             accounts=config.accounts,
             initial_state=initial_state,

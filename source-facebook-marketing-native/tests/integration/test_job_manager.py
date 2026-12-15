@@ -8,6 +8,8 @@ handling using a MockHTTPSession that simulates Facebook's API behavior.
 import asyncio
 import json
 import logging
+from typing import Any
+
 import pytest
 
 from source_facebook_marketing_native.insights import FacebookInsightsJobManager
@@ -26,7 +28,6 @@ from source_facebook_marketing_native.insights.manager import (
 )
 
 from tests.factories import (
-    MockHTTPSession,
     create_job_submission_response,
     create_job_status_response,
     create_insights_response,
@@ -1019,11 +1020,9 @@ class TestConcurrency:
         test_max_concurrent = 5
         job_manager = FacebookInsightsJobManager(
             graph_api=GraphAPIClient(mock_http, base_url="https://graph.facebook.com/v21.0"),
-            log=mock_log,
-            account_id="test_account",
+            max_concurrent_jobs=test_max_concurrent,
         )
-        semaphore = asyncio.Semaphore(test_max_concurrent)
-        job_manager._semaphore = semaphore
+        semaphore = job_manager._account_semaphore("act_123")
 
         many_campaigns = [f"c{i}" for i in range(20)]
         jobs = {"started": 0, "running": 0, "max_running": 0}
@@ -1076,38 +1075,46 @@ class TestConcurrency:
 
     @pytest.mark.asyncio
     async def test_multiple_accounts_independent_execution(
-        self, mock_log, mock_model, time_range, mock_sleep
+        self, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
-        """Two accounts with separate job managers execute independently."""
-        http_1 = MockHTTPSession()
-        http_2 = MockHTTPSession()
-
-        jm_1 = FacebookInsightsJobManager(
-            graph_api=GraphAPIClient(http_1, base_url="https://graph.facebook.com/v21.0"),
-            log=mock_log,
-            account_id="act_111",
+        """Each account has its own limit, so one account's jobs don't wait on another's."""
+        job_manager = FacebookInsightsJobManager(
+            graph_api=GraphAPIClient(mock_http, base_url="https://graph.facebook.com/v21.0"),
+            max_concurrent_jobs=1,
         )
-        jm_2 = FacebookInsightsJobManager(
-            graph_api=GraphAPIClient(http_2, base_url="https://graph.facebook.com/v21.0"),
-            log=mock_log,
-            account_id="act_222",
-        )
+        impressions = {"111": 1000, "222": 2000}
+        submitted: set[str] = set()
+        both_submitted = asyncio.Event()
 
-        http_1.add_response(create_job_submission_response("job_1"))
-        http_1.add_response(create_job_status_response("job_1", "Job Completed"))
-        http_1.add_response(create_insights_response([{"impressions": 1000}]))
+        def handle_submit(request: dict[str, Any]):
+            account = request["url"].split("/")[-2].rsplit("_", 1)[-1]
+            submitted.add(account)
+            if len(submitted) == len(impressions):
+                both_submitted.set()
+            return create_job_submission_response(f"job_{account}")
 
-        http_2.add_response(create_job_submission_response("job_2"))
-        http_2.add_response(create_job_status_response("job_2", "Job Completed"))
-        http_2.add_response(create_insights_response([{"impressions": 2000}]))
+        async def handle_status(request: dict[str, Any]):
+            # Each account's job only finishes once the other account's job has
+            # started. If the accounts shared one slot, the second job couldn't
+            # start, and this would time out.
+            await asyncio.wait_for(both_submitted.wait(), timeout=5)
+            return create_job_status_response(request["url"].split("/")[-1], "Job Completed")
 
-        async def fetch(jm, account_id):
+        def handle_results(request: dict[str, Any]):
+            account = request["url"].split("/")[-2].removeprefix("job_")
+            return create_insights_response([{"impressions": impressions[account]}])
+
+        mock_http.add_handler(r"/act_[^/]+/insights$", handle_submit, method="POST")
+        mock_http.add_handler(r"/job_\d+/insights$", handle_results, method="GET")
+        mock_http.add_handler(r"/job_\d+$", handle_status, method="GET")
+
+        async def fetch(account_id):
             results = []
-            async for record in jm.fetch_insights(mock_log, mock_model, account_id, time_range):
+            async for record in job_manager.fetch_insights(mock_log, mock_model, account_id, time_range):
                 results.append(record)
             return results
 
-        r1, r2 = await asyncio.gather(fetch(jm_1, "act_111"), fetch(jm_2, "act_222"))
+        r1, r2 = await asyncio.gather(fetch("act_111"), fetch("act_222"))
 
         assert r1[0]["impressions"] == 1000
         assert r1[0]["account_id"] == "act_111"

@@ -78,13 +78,17 @@ class FacebookInsightsJobManager:
     def __init__(
         self,
         graph_api: GraphAPIClient,
-        log: Logger,
-        account_id: str,
+        # Tests set max_concurrent_jobs to run with a smaller limit.
+        max_concurrent_jobs: int = MAX_CONCURRENT_JOBS,
     ):
         self._graph_api = graph_api
-        self._log = log
-        self._account_id = account_id
-        self._semaphore = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
+        self._max_concurrent_jobs = max_concurrent_jobs
+        self._semaphores: dict[str, asyncio.Semaphore] = {}
+
+    def _account_semaphore(self, account_id: str) -> asyncio.Semaphore:
+        if account_id not in self._semaphores:
+            self._semaphores[account_id] = asyncio.Semaphore(self._max_concurrent_jobs)
+        return self._semaphores[account_id]
 
     def _describe_job(self, job: InsightsJob) -> str:
         """
@@ -872,10 +876,11 @@ class FacebookInsightsJobManager:
         result_queue: asyncio.Queue[InsightRecord] = asyncio.Queue()
         metrics = JobMetrics()
         last_progress_log = 0
+        semaphore = self._account_semaphore(account_id)
 
         async def execute_with_semaphore(job: InsightsJob) -> JobOutcome:
             """Wrapper to acquire semaphore before execution."""
-            async with self._semaphore:
+            async with semaphore:
                 return await self._execute_job(
                     log, job, model, account_id, time_range, result_queue, metrics
                 )
