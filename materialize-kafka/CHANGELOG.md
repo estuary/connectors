@@ -1,5 +1,11 @@
 # materialize-kafka
 
+## 2026-12-15
+
+### Fixed
+- A materialization no longer fails on every start when it selects a projection
+  that gives an object or array field a different name.
+
 ## 2026-12-03
 
 ### Added
