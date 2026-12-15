@@ -8,7 +8,7 @@ from dateutil.relativedelta import relativedelta
 from logging import Logger
 from typing import AsyncGenerator, Any
 
-from estuary_cdk.http import HTTPSession, HTTPError
+from estuary_cdk.http import HTTPError
 
 from ..client import FacebookAPIError
 from ..models import (
@@ -21,7 +21,7 @@ from ..models import (
 )
 from ..enums import ActionBreakdown, ApiLevel, AsyncJobStatus, AttributionWindow, Breakdown
 from ..fields import OPT_IN_REQUIRED_BREAKDOWNS
-from ..rate_limit import request_with_rate_limit_retry
+from ..graph_api_client import GraphAPIClient
 
 from .errors import (
     CannotSplitFurtherError,
@@ -78,13 +78,11 @@ class FacebookInsightsJobManager:
 
     def __init__(
         self,
-        http: HTTPSession,
-        base_url: str,
+        graph_api: GraphAPIClient,
         log: Logger,
         account_id: str,
     ):
-        self._http = http
-        self._base_url = base_url
+        self._graph_api = graph_api
         self._log = log
         self._account_id = account_id
         self._semaphore = asyncio.Semaphore(MAX_CONCURRENT_JOBS)
@@ -531,7 +529,7 @@ class FacebookInsightsJobManager:
         filtering: InsightsFilter | None = None,
         job_desc: str | None = None,
     ) -> str:
-        url = f"{self._base_url}/act_{account_id}/insights"
+        url = f"{self._graph_api.base_url}/act_{account_id}/insights"
 
         params = {
             "level": level,
@@ -554,9 +552,7 @@ class FacebookInsightsJobManager:
         log.debug(f"Submitting async insights job{filter_desc}", {"params": params})
 
         response = AsyncJobSubmissionResponse.model_validate_json(
-            await request_with_rate_limit_retry(
-                self._http, log, url, method="POST", params=params
-            )
+            await self._graph_api.request(log, url, method="POST", params=params)
         )
 
         if response.error:
@@ -573,12 +569,12 @@ class FacebookInsightsJobManager:
     async def _check_job_status(
         self, log: Logger, job_id: str
     ) -> AsyncJobStatusResponse:
-        url = f"{self._base_url}/{job_id}"
+        url = f"{self._graph_api.base_url}/{job_id}"
 
         log.debug(f"Checking status for job: {job_id}")
 
         response = AsyncJobStatusResponse.model_validate_json(
-            await request_with_rate_limit_retry(self._http, log, url)
+            await self._graph_api.request(log, url)
         )
 
         if response.error:
@@ -589,16 +585,14 @@ class FacebookInsightsJobManager:
     async def _fetch_job_results(
         self, log: Logger, job_id: str
     ) -> AsyncGenerator[InsightRecord, None]:
-        url = f"{self._base_url}/{job_id}/insights"
+        url = f"{self._graph_api.base_url}/{job_id}/insights"
         params = {"limit": INSIGHTS_PAGE_SIZE}
 
         log.debug(f"Fetching results for job: {job_id}")
 
         while True:
             response = FacebookPaginatedInsightsResponse.model_validate_json(
-                await request_with_rate_limit_retry(
-                    self._http, log, url, params=params
-                )
+                await self._graph_api.request(log, url, params=params)
             )
 
             if response.error:
@@ -645,7 +639,7 @@ class FacebookInsightsJobManager:
             "until": time_range["until"],
         }
 
-        url = f"{self._base_url}/act_{account_id}/insights"
+        url = f"{self._graph_api.base_url}/act_{account_id}/insights"
         params: dict[str, Any] = {
             "level": level.value,
             "fields": id_field,
@@ -660,9 +654,7 @@ class FacebookInsightsJobManager:
 
         while True:
             response = FacebookPaginatedInsightsResponse.model_validate_json(
-                await request_with_rate_limit_retry(
-                    self._http, log, url, params=params
-                )
+                await self._graph_api.request(log, url, params=params)
             )
 
             if response.error:

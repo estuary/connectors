@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from source_facebook_marketing_native.enums import ApiLevel
+from source_facebook_marketing_native.graph_api_client import GraphAPIClient
 from source_facebook_marketing_native.insights import (
     FacebookInsightsJobManager,
     TimeRange,
@@ -56,8 +57,10 @@ def job_manager(
 ) -> FacebookInsightsJobManager:
     """Create a job manager with mock HTTP session."""
     return FacebookInsightsJobManager(
-        http=mock_http,  # type: ignore[arg-type]
-        base_url="https://graph.facebook.com/v21.0",
+        graph_api=GraphAPIClient(
+            mock_http,  # type: ignore[arg-type]
+            base_url="https://graph.facebook.com/v21.0",
+        ),
         log=mock_log,
         account_id="test_account",
     )

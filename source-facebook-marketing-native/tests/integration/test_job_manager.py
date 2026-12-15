@@ -16,7 +16,10 @@ from source_facebook_marketing_native.models import (
     AdsInsights,
     AdsInsightsAgeAndGender,
 )
-from source_facebook_marketing_native.rate_limit import RateLimitWaitExceededError
+from source_facebook_marketing_native.graph_api_client import (
+    GraphAPIClient,
+    RateLimitWaitExceededError,
+)
 from source_facebook_marketing_native.insights.manager import (
     MAX_FIELD_LEAF_RETRIES,
     MAX_RETRIES,
@@ -1015,8 +1018,7 @@ class TestConcurrency:
         """Verify concurrent jobs don't exceed semaphore limit."""
         test_max_concurrent = 5
         job_manager = FacebookInsightsJobManager(
-            http=mock_http,
-            base_url="https://graph.facebook.com/v21.0",
+            graph_api=GraphAPIClient(mock_http, base_url="https://graph.facebook.com/v21.0"),
             log=mock_log,
             account_id="test_account",
         )
@@ -1070,14 +1072,12 @@ class TestConcurrency:
         http_2 = MockHTTPSession()
 
         jm_1 = FacebookInsightsJobManager(
-            http=http_1,
-            base_url="https://graph.facebook.com/v21.0",
+            graph_api=GraphAPIClient(http_1, base_url="https://graph.facebook.com/v21.0"),
             log=mock_log,
             account_id="act_111",
         )
         jm_2 = FacebookInsightsJobManager(
-            http=http_2,
-            base_url="https://graph.facebook.com/v21.0",
+            graph_api=GraphAPIClient(http_2, base_url="https://graph.facebook.com/v21.0"),
             log=mock_log,
             account_id="act_222",
         )

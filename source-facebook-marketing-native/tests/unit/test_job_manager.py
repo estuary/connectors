@@ -77,8 +77,7 @@ class TestBinarySplit:
     def job_manager(self) -> FacebookInsightsJobManager:
         """Create a minimal job manager for testing _binary_split."""
         return FacebookInsightsJobManager(
-            http=None,  # type: ignore
-            base_url="https://graph.facebook.com/v21.0",
+            graph_api=None,  # type: ignore
             log=logging.getLogger("test"),
             account_id="test_account",
         )
@@ -136,8 +135,7 @@ class TestFieldSplitJoinKey:
     @pytest.fixture
     def job_manager(self) -> FacebookInsightsJobManager:
         return FacebookInsightsJobManager(
-            http=None,  # type: ignore
-            base_url="https://graph.facebook.com/v21.0",
+            graph_api=None,  # type: ignore
             log=logging.getLogger("test"),
             account_id="test_account",
         )
@@ -231,8 +229,7 @@ class TestVerifyJoinKey:
     @pytest.fixture
     def job_manager(self) -> FacebookInsightsJobManager:
         return FacebookInsightsJobManager(
-            http=None,  # type: ignore
-            base_url="https://graph.facebook.com/v21.0",
+            graph_api=None,  # type: ignore
             log=logging.getLogger("test"),
             account_id="test_account",
         )
@@ -289,8 +286,7 @@ class TestMergeByPrimaryKey:
     @pytest.fixture
     def job_manager(self) -> FacebookInsightsJobManager:
         return FacebookInsightsJobManager(
-            http=None,  # type: ignore
-            base_url="https://graph.facebook.com/v21.0",
+            graph_api=None,  # type: ignore
             log=logging.getLogger("test"),
             account_id="test_account",
         )

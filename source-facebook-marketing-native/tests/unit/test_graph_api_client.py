@@ -1,8 +1,9 @@
 """
-Unit tests for the rate-limit wait-and-retry helper.
+Unit tests for `GraphAPIClient.request`'s rate-limit handling.
 
-The helper must wait out Facebook's rate-limit error, in either of the two ways
-Facebook reports it, and leave every other outcome exactly as `request` has it.
+It must wait out Facebook's rate-limit error, in either of the two ways
+Facebook reports it, and leave every other outcome exactly as
+`HTTPSession.request` has it.
 """
 
 import json
@@ -12,12 +13,12 @@ import pytest
 
 from estuary_cdk.http import HTTPError
 
-from source_facebook_marketing_native.rate_limit import (
+from source_facebook_marketing_native.graph_api_client import (
     RATE_LIMIT_INITIAL_CAP_SECONDS,
     RATE_LIMIT_MAX_CAP_SECONDS,
     RATE_LIMIT_MAX_TOTAL_WAIT_SECONDS,
+    GraphAPIClient,
     RateLimitWaitExceededError,
-    request_with_rate_limit_retry,
 )
 
 from tests.factories import MockHTTPSession, create_facebook_api_http_error
@@ -37,7 +38,7 @@ def rate_limit_http_error() -> HTTPError:
     return create_facebook_api_http_error(code=613)
 
 
-class TestRequestWithRateLimitRetry:
+class TestRateLimitRetry:
     @pytest.mark.asyncio
     async def test_returns_the_body_without_waiting_when_not_rate_limited(
         self, mock_log, mock_sleep
@@ -45,7 +46,7 @@ class TestRequestWithRateLimitRetry:
         http = MockHTTPSession()
         http.add_response({"data": [{"impressions": 1}]})
 
-        body = await request_with_rate_limit_retry(http, mock_log, URL)  # type: ignore[arg-type]
+        body = await GraphAPIClient(http).request(mock_log, URL)  # type: ignore[arg-type]
 
         assert json.loads(body) == {"data": [{"impressions": 1}]}
         mock_sleep.assert_not_called()
@@ -58,8 +59,8 @@ class TestRequestWithRateLimitRetry:
         http.add_response(rate_limit_http_error())
         http.add_response({"report_run_id": "job_1"})
 
-        body = await request_with_rate_limit_retry(
-            http, mock_log, URL, method="POST", params={"level": "ad"}  # type: ignore[arg-type]
+        body = await GraphAPIClient(http).request(  # type: ignore[arg-type]
+            mock_log, URL, method="POST", params={"level": "ad"}
         )
 
         assert json.loads(body) == {"report_run_id": "job_1"}
@@ -77,7 +78,7 @@ class TestRequestWithRateLimitRetry:
         http.add_response(RATE_LIMIT_BODY)
         http.add_response({"data": []})
 
-        body = await request_with_rate_limit_retry(http, mock_log, URL)  # type: ignore[arg-type]
+        body = await GraphAPIClient(http).request(mock_log, URL)  # type: ignore[arg-type]
 
         assert json.loads(body) == {"data": []}
         assert mock_sleep.call_count == 1
@@ -89,7 +90,7 @@ class TestRequestWithRateLimitRetry:
         http.add_response(error)
 
         with pytest.raises(HTTPError) as raised:
-            await request_with_rate_limit_retry(http, mock_log, URL)  # type: ignore[arg-type]
+            await GraphAPIClient(http).request(mock_log, URL)  # type: ignore[arg-type]
 
         assert raised.value is error
         mock_sleep.assert_not_called()
@@ -102,7 +103,7 @@ class TestRequestWithRateLimitRetry:
         http.add_response(HTTPError(message="Bad gateway", code=502))
 
         with pytest.raises(HTTPError, match="Bad gateway"):
-            await request_with_rate_limit_retry(http, mock_log, URL)  # type: ignore[arg-type]
+            await GraphAPIClient(http).request(mock_log, URL)  # type: ignore[arg-type]
 
         mock_sleep.assert_not_called()
 
@@ -114,7 +115,7 @@ class TestRequestWithRateLimitRetry:
         http = MockHTTPSession()
         http.add_response(other)
 
-        body = await request_with_rate_limit_retry(http, mock_log, URL)  # type: ignore[arg-type]
+        body = await GraphAPIClient(http).request(mock_log, URL)  # type: ignore[arg-type]
 
         assert json.loads(body) == other
         mock_sleep.assert_not_called()
@@ -127,7 +128,7 @@ class TestRequestWithRateLimitRetry:
         http = MockHTTPSession()
         http.add_response(page)
 
-        body = await request_with_rate_limit_retry(http, mock_log, URL)  # type: ignore[arg-type]
+        body = await GraphAPIClient(http).request(mock_log, URL)  # type: ignore[arg-type]
 
         assert json.loads(body) == page
         mock_sleep.assert_not_called()
@@ -142,7 +143,7 @@ class TestRequestWithRateLimitRetry:
             http.add_response(rate_limit_http_error())
         http.add_response({"data": []})
 
-        await request_with_rate_limit_retry(http, mock_log, URL)  # type: ignore[arg-type]
+        await GraphAPIClient(http).request(mock_log, URL)  # type: ignore[arg-type]
 
         delays = [call.args[0] for call in mock_sleep.call_args_list]
         assert len(delays) == throttles
@@ -160,7 +161,7 @@ class TestRequestWithRateLimitRetry:
         http.add_handler(URL, lambda request: rate_limit_http_error())
 
         with pytest.raises(RateLimitWaitExceededError):
-            await request_with_rate_limit_retry(http, mock_log, URL)  # type: ignore[arg-type]
+            await GraphAPIClient(http).request(mock_log, URL)  # type: ignore[arg-type]
 
         waited = sum(call.args[0] for call in mock_sleep.call_args_list)
         assert waited >= RATE_LIMIT_MAX_TOTAL_WAIT_SECONDS
@@ -174,12 +175,12 @@ class TestRequestWithRateLimitRetry:
         for _ in range(10):
             http.add_response(rate_limit_http_error())
         http.add_response({"data": []})
-        await request_with_rate_limit_retry(http, mock_log, URL)  # type: ignore[arg-type]
+        await GraphAPIClient(http).request(mock_log, URL)  # type: ignore[arg-type]
         mock_sleep.reset_mock()
 
         http.add_response(rate_limit_http_error())
         http.add_response({"data": []})
-        await request_with_rate_limit_retry(http, mock_log, URL)  # type: ignore[arg-type]
+        await GraphAPIClient(http).request(mock_log, URL)  # type: ignore[arg-type]
 
         assert mock_sleep.call_args.args[0] <= RATE_LIMIT_INITIAL_CAP_SECONDS
 
@@ -187,14 +188,14 @@ class TestRequestWithRateLimitRetry:
     async def test_each_wait_is_logged_with_the_path_and_not_the_query(
         self, mock_sleep, caplog
     ):
-        log = logging.getLogger("test.rate_limit")
+        log = logging.getLogger("test.graph_api_client")
         http = MockHTTPSession()
         http.add_response(rate_limit_http_error())
         http.add_response({"data": []})
 
         with caplog.at_level(logging.WARNING):
-            await request_with_rate_limit_retry(
-                http, log, URL, params={"access_token": "secret"}  # type: ignore[arg-type]
+            await GraphAPIClient(http).request(  # type: ignore[arg-type]
+                log, URL, params={"access_token": "secret"}
             )
 
         records = [r for r in caplog.records if "rate limited" in r.getMessage()]

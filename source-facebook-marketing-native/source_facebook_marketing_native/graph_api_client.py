@@ -1,4 +1,4 @@
-"""Wait-and-retry for requests that Facebook rejects with a rate-limit error."""
+"""Sends Graph API requests and waits out Facebook's rate limit."""
 
 import asyncio
 import random
@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from estuary_cdk.http import HTTPError, HTTPSession
 from pydantic import ValidationError
 
+from .constants import BASE_URL
 from .models import FacebookErrorEnvelope
 
 
@@ -71,50 +72,55 @@ def _is_rate_limit_body(body: bytes) -> bool:
     return _is_rate_limit_code(body)
 
 
-async def request_with_rate_limit_retry(
-    http: HTTPSession, log: Logger, url: str, **kwargs: Any
-) -> bytes:
-    """
-    Send a request, and send it again after a wait if Facebook rate limits it.
+class GraphAPIClient:
+    """Sends requests to Facebook's Graph API, waiting out its rate limit."""
 
-    Takes the same arguments as `HTTPSession.request` and returns its body.
-    Any other error is raised, or returned in the body, exactly as `request`
-    would. A rate-limited request is never reported as failed, so callers
-    can't mistake it for a request Facebook refuses to run. If it stays rate
-    limited for `RATE_LIMIT_MAX_TOTAL_WAIT_SECONDS`, this raises
-    `RateLimitWaitExceededError`.
-    """
-    cap = RATE_LIMIT_INITIAL_CAP_SECONDS
-    attempt = 0
-    waited = 0.0
+    def __init__(self, http: HTTPSession, base_url: str = BASE_URL):
+        self.http = http
+        self.base_url = base_url
 
-    while True:
-        try:
-            body = await http.request(log, url, **kwargs)
-        except HTTPError as e:
-            if not _is_rate_limit_http_error(e):
-                raise
-        else:
-            if not _is_rate_limit_body(body):
-                return body
+    async def request(self, log: Logger, url: str, **kwargs: Any) -> bytes:
+        """
+        Send a request, and send it again after a wait if Facebook rate limits it.
 
-        if waited >= RATE_LIMIT_MAX_TOTAL_WAIT_SECONDS:
-            raise RateLimitWaitExceededError(
-                f"Facebook was still rate limiting {urlsplit(url).path} after "
-                f"waiting {waited:.0f}s in {attempt} attempts"
+        Takes the same arguments as `HTTPSession.request` and returns its body.
+        Any other error is raised, or returned in the body, exactly as `request`
+        would. A rate-limited request is never reported as failed, so callers
+        can't mistake it for a request Facebook refuses to run. If it stays rate
+        limited for `RATE_LIMIT_MAX_TOTAL_WAIT_SECONDS`, this raises
+        `RateLimitWaitExceededError`.
+        """
+        cap = RATE_LIMIT_INITIAL_CAP_SECONDS
+        attempt = 0
+        waited = 0.0
+
+        while True:
+            try:
+                body = await self.http.request(log, url, **kwargs)
+            except HTTPError as e:
+                if not _is_rate_limit_http_error(e):
+                    raise
+            else:
+                if not _is_rate_limit_body(body):
+                    return body
+
+            if waited >= RATE_LIMIT_MAX_TOTAL_WAIT_SECONDS:
+                raise RateLimitWaitExceededError(
+                    f"Facebook was still rate limiting {urlsplit(url).path} after "
+                    f"waiting {waited:.0f}s in {attempt} attempts"
+                )
+
+            attempt += 1
+            delay = random.uniform(cap / 2, cap)
+            log.warning(
+                f"Facebook rate limited a request (attempt {attempt}), "
+                f"waiting {delay:.1f}s before sending it again",
+                extra={
+                    "path": urlsplit(url).path,
+                    "attempt": attempt,
+                    "delay_seconds": delay,
+                },
             )
-
-        attempt += 1
-        delay = random.uniform(cap / 2, cap)
-        log.warning(
-            f"Facebook rate limited a request (attempt {attempt}), "
-            f"waiting {delay:.1f}s before sending it again",
-            extra={
-                "path": urlsplit(url).path,
-                "attempt": attempt,
-                "delay_seconds": delay,
-            },
-        )
-        await asyncio.sleep(delay)
-        waited += delay
-        cap = min(cap * 2, RATE_LIMIT_MAX_CAP_SECONDS)
+            await asyncio.sleep(delay)
+            waited += delay
+            cap = min(cap * 2, RATE_LIMIT_MAX_CAP_SECONDS)
