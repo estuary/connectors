@@ -6,10 +6,9 @@ from enum import Enum
 from logging import Logger
 from typing import AsyncGenerator, Any
 
-from estuary_cdk.http import HTTPSession, Headers, ShouldRetryProtocol
+from estuary_cdk.http import Headers, ShouldRetryProtocol
 from pydantic import TypeAdapter
 
-from .constants import BASE_URL
 from .models import (
     FacebookCursor,
     FacebookError,
@@ -19,7 +18,7 @@ from .models import (
     FacebookSingleResponse,
 )
 from .permissions import PermissionManager
-from .rate_limit import request_with_rate_limit_retry
+from .graph_api_client import GraphAPIClient
 from .fields import DELIVERY_INFO_FIELDS
 
 
@@ -102,13 +101,12 @@ class FacebookAPIError(Exception):
 class FacebookAPIClient:
     def __init__(
         self,
-        http: HTTPSession,
+        graph_api: GraphAPIClient,
         log: Logger,
     ):
-        self.http = http
-        self.base_url = BASE_URL
+        self.graph_api = graph_api
         self.log = log
-        self.permission_manager = PermissionManager(http, BASE_URL, log)
+        self.permission_manager = PermissionManager(graph_api, log)
 
     def _make_should_retry(
         self,
@@ -193,8 +191,7 @@ class FacebookAPIClient:
 
         request_params = params.model_dump(exclude_none=True)
         response = adapter.validate_json(
-            await request_with_rate_limit_retry(
-                self.http,
+            await self.graph_api.request(
                 self.log,
                 url,
                 params=request_params,
@@ -221,9 +218,9 @@ class FacebookAPIClient:
         resource_model: type[FacebookResource],
         account_id: str | None = None,
     ) -> str:
-        url = f"{self.base_url}/{resource_model.endpoint}"
+        url = f"{self.graph_api.base_url}/{resource_model.endpoint}"
         if account_id:
-            url = f"{self.base_url}/act_{account_id}/{resource_model.endpoint}"
+            url = f"{self.graph_api.base_url}/act_{account_id}/{resource_model.endpoint}"
 
         self.log.debug(f"Built URL for {resource_model.name}: {url}")
 
@@ -359,7 +356,9 @@ class FacebookAPIClient:
 
     async def fetch_thumbnail_data_url(self, url: str) -> str | None:
         try:
-            headers, body = await self.http.request_stream(
+            # Thumbnails come from image URLs, not the Graph API, so they
+            # skip the Graph API client's rate-limit handling.
+            headers, body = await self.graph_api.http.request_stream(
                 self.log,
                 url,
                 should_retry=self._make_should_retry(),

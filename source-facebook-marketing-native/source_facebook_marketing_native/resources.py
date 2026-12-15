@@ -15,13 +15,13 @@ from estuary_cdk.capture.common import (
 )
 from estuary_cdk.capture import Task
 from estuary_cdk.flow import CaptureBinding
-from estuary_cdk.http import HTTPMixin, HTTPSession, TokenSource
+from estuary_cdk.http import HTTPMixin, TokenSource
 
 from estuary_cdk.flow import ValidationError
 
-from .constants import BASE_URL
 from .utils import validate_credentials, validate_access_to_accounts, str_to_list
 from .client import FacebookAPIClient
+from .graph_api_client import GraphAPIClient
 from .insights import FacebookInsightsJobManager
 from .api import (
     snapshot_resource,
@@ -108,8 +108,7 @@ TEST_CONFIG_CLIENT_SECRET = "placeholder_client_secret"
 
 
 def create_insights_job_manager(
-    http: HTTPSession,
-    base_url: str,
+    graph_api: GraphAPIClient,
     log: Logger,
     account_id: str,
 ) -> FacebookInsightsJobManager:
@@ -121,8 +120,7 @@ def create_insights_job_manager(
     limiting and provides isolation between accounts.
     """
     return FacebookInsightsJobManager(
-        http=http,
-        base_url=base_url,
+        graph_api=graph_api,
         log=log.getChild(f"insights.{account_id}"),
         account_id=account_id,
     )
@@ -407,8 +405,7 @@ def incremental_resource(
 
 def incremental_resources(
     client: FacebookAPIClient,
-    http: HTTPSession,
-    base_url: str,
+    graph_api: GraphAPIClient,
     log: Logger,
     start_date: datetime,
     accounts: list[str],
@@ -421,7 +418,7 @@ def incremental_resources(
 
     # Create one job manager per account for isolated concurrency control
     job_managers: dict[str, FacebookInsightsJobManager] = {
-        account_id: create_insights_job_manager(http, base_url, log, account_id)
+        account_id: create_insights_job_manager(graph_api, log, account_id)
         for account_id in accounts
     }
 
@@ -515,8 +512,9 @@ async def all_resources(
     http.token_source = TokenSource(
         oauth_spec=OAUTH2_SPEC, credentials=config.credentials
     )
+    graph_api = GraphAPIClient(http)
     client = FacebookAPIClient(
-        http,
+        graph_api,
         log,
     )
 
@@ -542,8 +540,7 @@ async def all_resources(
         ),
         *incremental_resources(
             client=client,
-            http=http,
-            base_url=BASE_URL,
+            graph_api=graph_api,
             log=log,
             start_date=config.start_date,
             accounts=config.accounts,

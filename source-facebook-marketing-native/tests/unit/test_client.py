@@ -3,6 +3,7 @@
 import pytest
 
 from source_facebook_marketing_native.client import FacebookAPIClient
+from source_facebook_marketing_native.graph_api_client import GraphAPIClient
 from source_facebook_marketing_native.models import Campaigns, FacebookRequestParams
 
 from tests.factories import MockHTTPSession, create_facebook_api_http_error
@@ -15,7 +16,7 @@ class TestFetchAllRateLimit:
         http = MockHTTPSession()
         http.add_response(create_facebook_api_http_error(code=613))
         http.add_response({"data": [{"id": "1"}]})
-        client = FacebookAPIClient(http, mock_log)  # type: ignore[arg-type]
+        client = FacebookAPIClient(GraphAPIClient(http), mock_log)  # type: ignore[arg-type]
 
         records = [
             record

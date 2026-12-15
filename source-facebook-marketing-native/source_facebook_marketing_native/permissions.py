@@ -1,8 +1,6 @@
 from logging import Logger
 from typing import Dict, Set
 
-from estuary_cdk.http import HTTPSession
-
 from .models import (
     AdAccount,
     AssignedUsersResponse,
@@ -10,13 +8,12 @@ from .models import (
     FacebookResource,
     ResourcePermissionRequirement,
 )
-from .rate_limit import RateLimitWaitExceededError, request_with_rate_limit_retry
+from .graph_api_client import GraphAPIClient, RateLimitWaitExceededError
 
 
 class PermissionManager:
-    def __init__(self, http_session: HTTPSession, base_url: str, log: Logger):
-        self.http = http_session
-        self.base_url = base_url
+    def __init__(self, graph_api: GraphAPIClient, log: Logger):
+        self.graph_api = graph_api
         self.log = log
 
         self._permissions_cache: Dict[str, Set[str]] = {}
@@ -29,10 +26,9 @@ class PermissionManager:
         permissions = set()
         try:
             business_user_response = BusinessUsersResponse.model_validate_json(
-                await request_with_rate_limit_retry(
-                    self.http,
+                await self.graph_api.request(
                     self.log,
-                    f"{self.base_url}/me/business_users",
+                    f"{self.graph_api.base_url}/me/business_users",
                     params={"fields": "business,id"},
                 )
             )
@@ -43,10 +39,9 @@ class PermissionManager:
                     continue
 
                 assigned_users_response = AssignedUsersResponse.model_validate_json(
-                    await request_with_rate_limit_retry(
-                        self.http,
+                    await self.graph_api.request(
                         self.log,
-                        f"{self.base_url}/act_{account_id}/assigned_users",
+                        f"{self.graph_api.base_url}/act_{account_id}/assigned_users",
                         params={"business": business_id, "fields": "id,tasks"},
                     )
                 )
