@@ -74,6 +74,7 @@ func TestStateSplitsExistingAndNewRows(t *testing.T) {
 
 func TestAcknowledgeSubsetLeavesOtherKeysPending(t *testing.T) {
 	d := &transactor{
+		primary: true,
 		state: connectorState{StagedFile: shardedEntries[stateStagedFile]{
 			"a_table.v1": {fullRangeKey: {Table: "a_table", Query: "MERGE INTO a", StagedDir: "dir"}},
 		}},
@@ -97,6 +98,7 @@ func TestAcknowledgeSubsetLeavesOtherKeysPending(t *testing.T) {
 // nothing would burn an iteration of the runtime's bounded Apply loop.
 func TestAcknowledgeKeepsStreamV2Item(t *testing.T) {
 	d := &transactor{
+		primary: true,
 		state: connectorState{Streaming: streamingSection{
 			"a_table.v1": {fullRangeKey: {fullKeyRange: {ChannelName: "chan", Routed: 42}}},
 		}},

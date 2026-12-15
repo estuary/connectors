@@ -50,9 +50,6 @@ func (d *transactor) stage(patch *connectorState, stateKey string, e *stateStage
 // recorded in their StartedCommit state patches to the primary's pending
 // entries.
 func (d *transactor) mergePeerStatePatches(patches []json.RawMessage) error {
-	if !d.primary {
-		return nil
-	}
 	for _, patch := range patches {
 		if bytes.Equal(bytes.TrimSpace(patch), []byte("null")) {
 			return fmt.Errorf("unexpected state reset patch in aggregated shard state")

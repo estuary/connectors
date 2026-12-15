@@ -323,8 +323,11 @@ func (d *transactor) UnmarshalState(state json.RawMessage) error {
 	var err error
 	d.state, d.legacyState, err = decodeState(state, streamV2Range{keyBegin: d._range.KeyBegin, keyEnd: d._range.KeyEnd},
 		func(stateKey string) bool { return d.stateKeys[stateKey] })
+	// Only the primary applies pending work, whichever shard recorded it.
 	if !d.primary {
 		d.state.StagedFile = nil
+		d.state.SnowpipeClassic = nil
+		d.state.StreamingLegacy = nil
 	}
 	return err
 }
@@ -1172,6 +1175,9 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 	defer func() {
 		d.didRecovery = true
 	}()
+	if !d.primary {
+		return nil, nil
+	}
 
 	if err := d.mergePeerStatePatches(statePatches); err != nil {
 		return nil, err

@@ -410,6 +410,8 @@ func TestAcknowledgeNonPrimaryLeavesEntriesOfEveryWritePath(t *testing.T) {
 		"pipe.v1": {"00000000-ffffffff": {"snowpipeClassic@v1": {"Table": "PIPED", "PipeName": "OLD_PIPE"}}},
 		"v1.v1": {"00000000-ffffffff": {"streamingLegacy@v1": {"StreamBlobs": []}}}
 	}`)))
+	require.Empty(t, d.state.SnowpipeClassic)
+	require.Empty(t, d.state.StreamingLegacy)
 
 	update, err := d.Acknowledge(context.Background(), nil, nil)
 	require.NoError(t, err)
