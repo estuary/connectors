@@ -61,8 +61,6 @@ def job_manager(
             mock_http,  # type: ignore[arg-type]
             base_url="https://graph.facebook.com/v21.0",
         ),
-        log=mock_log,
-        account_id="test_account",
     )
 
 
