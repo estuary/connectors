@@ -1,4 +1,4 @@
-package main
+package connector
 
 import (
 	"context"
@@ -20,7 +20,7 @@ import (
 
 var featureFlagDefaults = map[string]common.FlagDefault{
 	"retain_existing_data_on_backfill": common.FlagDisabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
 type config struct {
@@ -131,7 +131,7 @@ func (d driver) materializer() boilerplate.NewMaterializerFn[config, fieldConfig
 	return NewMaterializer
 }
 
-var _ boilerplate.Connector = driver{}
+func NewDriver() boilerplate.Connector { return new(driver) }
 
 func (d driver) Spec(ctx context.Context, req *pm.Request_Spec) (*pm.Response_Spec, error) {
 	if err := req.Validate(); err != nil {
@@ -413,8 +413,4 @@ func resolveResourceConfig(specJson json.RawMessage) (resource, error) {
 		return res, fmt.Errorf("parsing resource config: %w", err)
 	}
 	return res, nil
-}
-
-func main() {
-	boilerplate.RunMain(driver{})
 }

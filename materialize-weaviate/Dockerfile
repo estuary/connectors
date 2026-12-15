@@ -17,7 +17,7 @@ COPY materialize-weaviate    ./materialize-weaviate
 
 # Test and build the connector.
 RUN go test -tags nozstd -short -v ./materialize-weaviate/...
-RUN go build -tags nozstd -v -o ./connector ./materialize-weaviate
+RUN go build -tags nozstd -v -o ./connector ./materialize-weaviate/cmd/connector
 
 # Runtime Stage
 ################################################################################
@@ -30,7 +30,7 @@ ENV PATH="/connector:$PATH"
 COPY flow-bin/flow-parser ./
 
 # Bring in the compiled connector artifact from the builder.
-COPY --from=builder /builder/connector /connector/materialize-weaviate
+COPY --from=builder /builder/connector ./materialize-weaviate
 
 # Avoid running the connector as root.
 USER nonroot:nonroot

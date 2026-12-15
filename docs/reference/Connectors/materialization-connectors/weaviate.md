@@ -128,6 +128,16 @@ vector is required. Deleting an object that is already absent succeeds. With `ha
 the deletion document replaces the object like any other document, including normal vector
 validation when `vectorField` is configured.
 
+### Backfills and inferred deletes
+
+When a source backfill completes, inferred deletes remove objects published before the backfill
+began, or mark them as deleted when `hardDelete` is off. Delta updates skip this step. Because
+Weaviate uses delta updates for every binding, an object omitted from a source backfill stays in
+Weaviate even if you enable `inferred_deletes` (formerly `truncate_after_backfill`).
+To rebuild the destination collection, backfill the materialization binding itself.
+
+### Recovery
+
 Weaviate does not provide multi-object transactions. Writes and deletes can become visible before
 an entire Flow transaction finishes, and bindings do not have atomic visibility together. Estuary
 acknowledges a checkpoint only after all writes and deletes succeed. After an interruption, replay

@@ -1,4 +1,4 @@
-package main
+package connector
 
 import (
 	"context"
@@ -29,9 +29,10 @@ func (mappedType) Compatible(boilerplate.ExistingField) bool { return true }
 func (mappedType) CanMigrate(boilerplate.ExistingField) bool { return false }
 
 type materialization struct {
-	cfg        config
-	client     *weaviate.Client
-	httpClient *http.Client
+	cfg          config
+	client       *weaviate.Client
+	httpClient   *http.Client
+	featureFlags map[string]bool
 }
 
 var _ boilerplate.Materializer[config, fieldConfig, resource, mappedType] = &materialization{}
@@ -44,11 +45,15 @@ func NewMaterializer(ctx context.Context, name string, cfg config, flags map[str
 	if err != nil {
 		return nil, err
 	}
-	return &materialization{cfg: cfg, client: client, httpClient: httpClient}, nil
+	return &materialization{cfg: cfg, client: client, httpClient: httpClient, featureFlags: flags}, nil
 }
 
 func (d *materialization) Config() boilerplate.MaterializeCfg {
-	return boilerplate.MaterializeCfg{NoCreateNamespaces: true, NoTruncateResources: true}
+	return boilerplate.MaterializeCfg{
+		MultiShard:          false,
+		NoCreateNamespaces:  true,
+		NoTruncateResources: true,
+	}
 }
 
 func (d *materialization) PopulateInfoSchema(ctx context.Context, is *boilerplate.InfoSchema, paths [][]string) error {
@@ -89,12 +94,44 @@ func (d *materialization) CreateNamespace(context.Context, string) (string, erro
 	return "", nil
 }
 
-func (d *materialization) CreateResource(ctx context.Context, res boilerplate.MappedBinding[config, resource, mappedType]) (string, boilerplate.ActionApplyFn, error) {
+func (d *materialization) newBinding(res boilerplate.MappedBinding[config, resource, mappedType]) (*binding, error) {
 	schema, err := collectionSchema(res.Collection, res.Config)
+	if err != nil {
+		return nil, err
+	}
+	b := &binding{resource: res.Config, schema: schema, path: res.ResourcePath, deltaUpdates: res.DeltaUpdates}
+	if res.Config.VectorField != "" {
+		b.dimensions = schema.atPointer(res.Config.VectorField).dimensions
+	}
+	// Never use a business property as a deletion boundary or overwrite it
+	// with a deletion marker.
+	if !b.deltaUpdates {
+		if schema.properties[publishedAtField] != nil {
+			b.inferredDeletesErr = fmt.Errorf("the source already has a property named %q", publishedAtField)
+		} else if !d.cfg.HardDelete && schema.properties[opField] != nil {
+			b.inferredDeletesErr = fmt.Errorf("the source already has a property named %q", opField)
+		}
+	}
+	return b, nil
+}
+
+func (b *binding) class(hardDelete bool) *models.Class {
+	class := b.schema.class(b.resource)
+	if !b.deltaUpdates && b.inferredDeletesErr == nil {
+		class.Properties = append(class.Properties, &models.Property{Name: publishedAtField, DataType: []string{"date"}})
+		if !hardDelete {
+			class.Properties = append(class.Properties, &models.Property{Name: opField, DataType: []string{"text"}, Tokenization: "field"})
+		}
+	}
+	return class
+}
+
+func (d *materialization) CreateResource(ctx context.Context, res boilerplate.MappedBinding[config, resource, mappedType]) (string, boilerplate.ActionApplyFn, error) {
+	b, err := d.newBinding(res)
 	if err != nil {
 		return "", nil, err
 	}
-	class := schema.class(res.Config)
+	class := b.class(d.cfg.HardDelete)
 	return fmt.Sprintf("create collection %q", class.Class), func(ctx context.Context) error {
 		return requestError(ctx, d.client.Schema().ClassCreator().WithClass(class).Do(ctx))
 	}, nil
@@ -119,11 +156,11 @@ func (d *materialization) MustRecreateResource(*pm.Request_Apply, *pf.Materializ
 }
 
 func (d *materialization) UpdateResource(ctx context.Context, path []string, existing boilerplate.ExistingResource, update boilerplate.BindingUpdate[config, resource, mappedType]) (string, boilerplate.ActionApplyFn, error) {
-	schema, err := collectionSchema(update.Binding.Collection, update.Binding.Config)
+	b, err := d.newBinding(update.Binding)
 	if err != nil {
 		return "", nil, err
 	}
-	additions, err := classUpdates(existing.Meta.(*models.Class), schema.class(update.Binding.Config))
+	additions, err := classUpdates(existing.Meta.(*models.Class), b.class(d.cfg.HardDelete))
 	if err != nil {
 		return "", nil, err
 	} else if len(additions) == 0 {
@@ -191,9 +228,6 @@ func nestedUpdates(existing, desired []*models.NestedProperty, path, collection 
 }
 
 func (d *materialization) NewTransactor(ctx context.Context, req pm.Request_Open, mapped []boilerplate.MappedBinding[config, resource, mappedType], be *m.BindingEvents) (m.Transactor, error) {
-	if err := boilerplate.RequireSingleShard(req); err != nil {
-		return nil, err
-	}
 	paths := make([][]string, 0, len(mapped))
 	for _, b := range mapped {
 		paths = append(paths, b.ResourcePath)
@@ -205,27 +239,29 @@ func (d *materialization) NewTransactor(ctx context.Context, req pm.Request_Open
 
 	var bindings []*binding
 	for _, b := range mapped {
-		schema, err := collectionSchema(b.Collection, b.Config)
+		binding, err := d.newBinding(b)
 		if err != nil {
 			return nil, err
 		}
-		binding := &binding{resource: b.Config, schema: schema, path: b.ResourcePath}
 		// Apply may open the previous spec just to acknowledge pending state.
 		// Report destination schema errors only when Store uses this binding.
 		existing := is.GetResource(b.ResourcePath)
 		if existing == nil {
 			binding.schemaErr = fmt.Errorf("collection %q does not exist", b.Config.Collection)
-		} else if additions, err := classUpdates(existing.Meta.(*models.Class), schema.class(b.Config)); err != nil {
+		} else if additions, err := classUpdates(existing.Meta.(*models.Class), binding.class(d.cfg.HardDelete)); err != nil {
 			binding.schemaErr = err
 		} else if len(additions) != 0 {
 			binding.schemaErr = fmt.Errorf("collection %q must be applied before opening", b.Config.Collection)
 		}
-		if b.Config.VectorField != "" {
-			binding.dimensions = schema.atPointer(b.Config.VectorField).dimensions
+		if binding.schemaErr != nil {
+			binding.inferredDeletesErr = binding.schemaErr
 		}
 		bindings = append(bindings, binding)
 	}
-	return &transactor{client: d.client, httpClient: d.httpClient, bindings: bindings, cfg: d.cfg, be: be}, nil
+	return &transactor{
+		client: d.client, httpClient: d.httpClient, bindings: bindings, cfg: d.cfg, be: be,
+		inferredDeletesEnabled: d.featureFlags["inferred_deletes"] && !d.featureFlags["retain_existing_data_on_backfill"],
+	}, nil
 }
 
 func (d *materialization) ListTestTasks(context.Context) ([]string, error) { return nil, nil }
@@ -245,7 +281,7 @@ func (d *materialization) SnapshotTestResource(ctx context.Context, path []strin
 	for {
 		// Use an explicit class parameter without the client's version probe.
 		query := url.Values{"class": {path[0]}, "after": {after}, "limit": {snapshotPageSize}, "include": {"vector"}}
-		req, err := d.cfg.newRequest(ctx, http.MethodGet, "/v1/objects?"+query.Encode())
+		req, err := d.cfg.newRequest(ctx, http.MethodGet, "/v1/objects?"+query.Encode(), nil)
 		if err != nil {
 			return nil, nil, err
 		}
