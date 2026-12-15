@@ -40,6 +40,7 @@ members = [
     "source-dynamics-365-finance-and-operations",
     "source-estuary",
     "source-facebook-marketing-native",
+    "source-fleetio",
     "source-front",
     "source-gainsight-nxt",
     "source-genesys",

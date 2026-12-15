@@ -1,0 +1,887 @@
+[
+  {
+    "bindings": [
+      {
+        "recommendedName": "accidents",
+        "resourceConfig": {
+          "name": "accidents",
+          "interval": "PT5M"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            },
+            "id": {
+              "title": "Id",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "Accident",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "accidents"
+        ]
+      },
+      {
+        "recommendedName": "fuel_entries",
+        "resourceConfig": {
+          "name": "fuel_entries",
+          "interval": "PT5M"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            },
+            "id": {
+              "title": "Id",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "FuelEntry",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "fuel_entries"
+        ]
+      },
+      {
+        "recommendedName": "issues",
+        "resourceConfig": {
+          "name": "issues",
+          "interval": "PT5M"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            },
+            "id": {
+              "title": "Id",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "Issue",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "issues"
+        ]
+      },
+      {
+        "recommendedName": "service_entries",
+        "resourceConfig": {
+          "name": "service_entries",
+          "interval": "PT5M"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            },
+            "id": {
+              "title": "Id",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "ServiceEntry",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "service_entries"
+        ]
+      },
+      {
+        "recommendedName": "expense_entries",
+        "resourceConfig": {
+          "name": "expense_entries",
+          "interval": "PT5M"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            },
+            "id": {
+              "title": "Id",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "ExpenseEntry",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "expense_entries"
+        ]
+      },
+      {
+        "recommendedName": "purchase_orders",
+        "resourceConfig": {
+          "name": "purchase_orders",
+          "interval": "PT5M"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            },
+            "id": {
+              "title": "Id",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PurchaseOrder",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "purchase_orders"
+        ]
+      },
+      {
+        "recommendedName": "vehicle_assignments",
+        "resourceConfig": {
+          "name": "vehicle_assignments",
+          "interval": "PT5M"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            },
+            "id": {
+              "title": "Id",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "VehicleAssignment",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "vehicle_assignments"
+        ]
+      },
+      {
+        "recommendedName": "submitted_inspection_forms",
+        "resourceConfig": {
+          "name": "submitted_inspection_forms",
+          "interval": "PT5M"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            },
+            "id": {
+              "title": "Id",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "SubmittedInspectionForm",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "submitted_inspection_forms"
+        ]
+      },
+      {
+        "recommendedName": "vehicles",
+        "resourceConfig": {
+          "name": "vehicles",
+          "interval": "PT5M"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            }
+          },
+          "title": "BaseDocument",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/_meta/row_id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "vehicles"
+        ]
+      },
+      {
+        "recommendedName": "contacts",
+        "resourceConfig": {
+          "name": "contacts",
+          "interval": "PT5M"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            }
+          },
+          "title": "BaseDocument",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/_meta/row_id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "contacts"
+        ]
+      },
+      {
+        "recommendedName": "parts",
+        "resourceConfig": {
+          "name": "parts",
+          "interval": "PT5M"
+        },
+        "documentSchema": {
+          "$defs": {
+            "Meta": {
+              "properties": {
+                "op": {
+                  "default": "u",
+                  "description": "Operation type (c: Create, u: Update, d: Delete)",
+                  "enum": [
+                    "c",
+                    "u",
+                    "d"
+                  ],
+                  "title": "Op",
+                  "type": "string"
+                },
+                "row_id": {
+                  "default": -1,
+                  "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+                  "title": "Row Id",
+                  "type": "integer"
+                }
+              },
+              "title": "Meta",
+              "type": "object"
+            }
+          },
+          "additionalProperties": true,
+          "properties": {
+            "_meta": {
+              "$ref": "#/$defs/Meta",
+              "description": "Document metadata"
+            }
+          },
+          "title": "BaseDocument",
+          "type": "object",
+          "x-infer-schema": true,
+          "if": {
+            "required": [
+              "_meta"
+            ],
+            "properties": {
+              "_meta": {
+                "required": [
+                  "op"
+                ],
+                "properties": {
+                  "op": {
+                    "const": "d"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "reduce": {
+              "strategy": "merge",
+              "delete": true
+            }
+          }
+        },
+        "key": [
+          "/_meta/row_id"
+        ],
+        "isFallbackKey": false,
+        "disable": false,
+        "resourcePath": [
+          "parts"
+        ]
+      }
+    ]
+  }
+]
