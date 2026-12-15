@@ -9,7 +9,6 @@ use anyhow::Context;
 use proto_flow::{
     capture::{
         request,
-        request::validate::Binding as ValidateBinding,
         request::Open,
         response,
         response::validated::Binding as ValidatedBinding,
@@ -17,7 +16,7 @@ use proto_flow::{
         response::{Discovered, Opened, Spec, Validated},
         Request, Response,
     },
-    flow::{capture_spec::Binding as ApplyBinding, CaptureSpec, CollectionSpec},
+    flow::CollectionSpec,
 };
 use schemars::{generate, JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
@@ -383,12 +382,7 @@ pub async fn run_connector(
                 do_discover(&discover_req.config_json, &mut stdout).await?
             }
             Some(request::Kind::Validate(validate_req)) => {
-                do_validate(
-                    &validate_req.config_json,
-                    &validate_req.bindings,
-                    &mut stdout,
-                )
-                .await?
+                do_validate(validate_req, &mut stdout).await?
             }
             Some(request::Kind::Apply(_)) => do_apply(&mut stdout).await?,
             Some(request::Kind::Open(open_req)) => return do_pull(open_req, stdin, stdout).await,
@@ -407,29 +401,20 @@ async fn do_pull(
     stdin: io::BufReader<io::Stdin>,
     mut stdout: io::Stdout,
 ) -> anyhow::Result<()> {
-    let Some(CaptureSpec {
-        config_json,
-        bindings,
-        ..
-    }) = &capture
-    else {
+    let Some(capture) = capture else {
         anyhow::bail!("open request is missing capture spec");
     };
 
-    let config = serde_json::from_slice::<EndpointConfig>(&config_json)
+    let config = serde_json::from_slice::<EndpointConfig>(&capture.config_json)
         .context("deserializing endpoint config")?;
-    let mut typed_bindings = Vec::with_capacity(bindings.len());
-    for ApplyBinding {
-        collection,
-        resource_config_json,
-        ..
-    } in bindings
-    {
-        let Some(collection) = collection else {
+    let mut typed_bindings = Vec::with_capacity(capture.bindings.len());
+    for binding in &capture.bindings {
+        let Some((collection, _)) = capture.binding_collection(binding) else {
             anyhow::bail!("binding is missing collection spec");
         };
-        let resource_config = serde_json::from_slice::<ResourceConfig>(&resource_config_json)
-            .context("deserializing resource config")?;
+        let resource_config =
+            serde_json::from_slice::<ResourceConfig>(&binding.resource_config_json)
+                .context("deserializing resource config")?;
         typed_bindings.push(Binding {
             collection: (**collection).clone(),
             resource_config,
@@ -505,11 +490,10 @@ fn generate_discover_response(endpoint_config: EndpointConfig) -> anyhow::Result
 }
 
 async fn do_validate(
-    config: &[u8],
-    bindings: &[ValidateBinding],
+    validate_req: &request::Validate,
     stdout: &mut io::Stdout,
 ) -> anyhow::Result<()> {
-    let config = serde_json::from_slice::<EndpointConfig>(config)
+    let config = serde_json::from_slice::<EndpointConfig>(&validate_req.config_json)
         .context("deserializing endpoint config")?;
     // So that we can validate that they are all present in the bindings.
     let mut endpoint_paths = config
@@ -517,21 +501,16 @@ async fn do_validate(
         .iter()
         .map(|s| s.as_str())
         .collect::<HashSet<_>>();
-    let mut output = Vec::with_capacity(bindings.len());
-    let mut typed_bindings = Vec::with_capacity(bindings.len());
+    let mut output = Vec::with_capacity(validate_req.bindings.len());
+    let mut typed_bindings = Vec::with_capacity(validate_req.bindings.len());
     let mut existing_paths = HashMap::new();
-    for ValidateBinding {
-        collection,
-        resource_config_json,
-        backfill: _,
-        collection_index: _,
-    } in bindings
-    {
-        let Some(collection) = collection else {
+    for binding in &validate_req.bindings {
+        let Some((collection, _)) = validate_req.binding_collection(binding) else {
             anyhow::bail!("missing collection in binding");
         };
-        let resource_config = serde_json::from_slice::<ResourceConfig>(&resource_config_json)
-            .context("deserializing resource config")?;
+        let resource_config =
+            serde_json::from_slice::<ResourceConfig>(&binding.resource_config_json)
+                .context("deserializing resource config")?;
 
         if let Some(rp) = &resource_config.path {
             endpoint_paths.remove(rp.as_str());
