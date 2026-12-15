@@ -17,7 +17,6 @@ from .models import (
     FacebookRequestParams,
     FacebookResource,
     FacebookSingleResponse,
-    TFacebookResource,
 )
 from .permissions import PermissionManager
 from .rate_limit import request_with_rate_limit_retry
@@ -170,7 +169,7 @@ class FacebookAPIClient:
 
     async def _fetch_resource_data(
         self,
-        resource_model: type[TFacebookResource],
+        resource_model: type[FacebookResource],
         adapter: FacebookTypeAdapter,
         url: str,
         params: FacebookRequestParams,
@@ -210,7 +209,7 @@ class FacebookAPIClient:
 
     def _build_adapter(
         self,
-        resource_model: type[TFacebookResource],
+        resource_model: type[FacebookResource],
     ) -> FacebookTypeAdapter:
         return TypeAdapter(
             FacebookSingleResponse[resource_model]
@@ -219,7 +218,7 @@ class FacebookAPIClient:
 
     def _build_url(
         self,
-        resource_model: type[TFacebookResource],
+        resource_model: type[FacebookResource],
         account_id: str | None = None,
     ) -> str:
         url = f"{self.base_url}/{resource_model.endpoint}"
@@ -232,7 +231,7 @@ class FacebookAPIClient:
 
     async def _prepare_fetch_request(
         self,
-        resource_model: type[TFacebookResource],
+        resource_model: type[FacebookResource],
         params: FacebookRequestParams,
         account_id: str | None = None,
     ) -> tuple[str, FacebookTypeAdapter, FacebookRequestParams]:
@@ -254,7 +253,7 @@ class FacebookAPIClient:
 
     async def _fetch_with_error_handling(
         self,
-        resource_model: type[TFacebookResource],
+        resource_model: type[FacebookResource],
         adapter: FacebookTypeAdapter,
         url: str,
         request_params: FacebookRequestParams,
@@ -280,7 +279,7 @@ class FacebookAPIClient:
 
     async def fetch_all(
         self,
-        resource_model: type[TFacebookResource],
+        resource_model: type[FacebookResource],
         params: FacebookRequestParams,
         include_deleted: bool,
         account_id: str | None = None,
@@ -322,7 +321,7 @@ class FacebookAPIClient:
 
     async def fetch_page(
         self,
-        resource_model: type[TFacebookResource],
+        resource_model: type[FacebookResource],
         params: FacebookRequestParams,
         include_deleted: bool,
         account_id: str | None = None,
@@ -392,7 +391,7 @@ class FacebookAPIClient:
     async def _handle_permission_error(
         self,
         error: FacebookAPIError,
-        resource_model: type[TFacebookResource],
+        resource_model: type[FacebookResource],
         adapter: TypeAdapter,
         url: str,
         request_params: FacebookRequestParams,
