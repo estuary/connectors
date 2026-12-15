@@ -103,15 +103,19 @@ def create_data_limit_http_error() -> HTTPError:
     Returns:
         HTTPError with Facebook's data limit error structure
     """
+    body = (
+        '{"error": {"message": "Please reduce the amount of data you\'re asking for", '
+        '"type": "OAuthException", "code": 100, "error_subcode": 1487534}}'
+    )
     return HTTPError(
         message=(
             "Encountered HTTP error status 400 which cannot be retried.\n"
             "URL: https://graph.facebook.com/v21.0/act_123/insights\n"
             "Response:\n"
-            '{"error": {"message": "Please reduce the amount of data you\'re asking for", '
-            '"type": "OAuthException", "code": 100, "error_subcode": 1487534}}'
+            f"{body}"
         ),
         code=400,
+        body=body.encode(),
     )
 
 
