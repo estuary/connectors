@@ -16,7 +16,7 @@ Each collection is keyed on `/_meta/row_id`, the document's position in the snap
 
 ## Authentication
 
-Ask a DealHub CPQ administrator to generate an API token. Set `credentials.access_token` in the endpoint configuration. The connector sends it as a Bearer token. The default API host is `https://api.dealhub.io`. Set `advanced.base_url` to use another DealHub host. It must be an `https://` URL. `https://app.dealhub.io` is one alternate host; the connector has not been tested against it.
+Ask a DealHub CPQ administrator to generate an API token. Set `credentials.access_token` in the endpoint configuration. The connector sends it as a Bearer token. The default API host is `https://api.dealhub.io`. Set `advanced.base_url` to use another DealHub host. It must be an `https://` URL. `https://app.dealhub.io` is one alternate host; on 2026-12-11 it returned the same quotes as the default host for the same token.
 
 ## Quote details and limits
 

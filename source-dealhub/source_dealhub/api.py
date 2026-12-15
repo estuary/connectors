@@ -58,12 +58,10 @@ async def validate_credentials(log: Logger, http: HTTPSession, base_url: str) ->
         )
     except HTTPError as err:
         if err.code in (401, 403):
-            raise ValidationError(
-                [
-                    "Invalid DealHub API token. Ask a DealHub CPQ administrator to generate a new one."
-                ]
-            ) from err
-        raise
+            msg = f"Invalid DealHub API token. Ask a DealHub CPQ administrator to generate a new one.\n\n{err.message}"
+        else:
+            msg = f"Encountered error validating credentials.\n\n{err.message}"
+        raise ValidationError([msg]) from err
 
 
 async def snapshot_quotes(

@@ -378,12 +378,20 @@ async def test_products_only_for_active_versions():
     ]
 
 
-@pytest.mark.parametrize("code", [401, 403])
+@pytest.mark.parametrize(
+    "code, message",
+    [
+        (401, "Invalid DealHub API token"),
+        (403, "Invalid DealHub API token"),
+        (404, "Encountered error validating credentials"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_invalid_token_is_a_validation_error(code: int):
+async def test_failed_credential_check_is_a_validation_error(code: int, message: str):
     http = FakeHTTP({(api.QUOTES_PATH, 0): HTTPError("Denied", code)})
-    with pytest.raises(ValidationError, match="Invalid DealHub API token"):
+    with pytest.raises(ValidationError, match=message) as err:
         await api.validate_credentials(LOG, http, BASE)  # type: ignore[arg-type]
+    assert "Denied" in str(err.value)
 
 
 def test_snapshot_schemas_let_delete_tombstones_through():
