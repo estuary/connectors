@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-17
+
+### Added
+- New optional `aws_rds_endpoint` field in the AWS IAM authentication
+  option makes the connector generate its tokens for the given host and
+  port instead of `address`.
+
 ## 2026-12-09
 
 ### Added
