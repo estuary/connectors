@@ -4,7 +4,7 @@
 
 ### Added
 - Tasks on the v2 materialization runtime can run on more than one shard
-  with bindings that stage files. The shard whose key range begins at zero
+  with standard-updates bindings. The shard whose key range begins at zero
   applies every shard's staged files, and combines the shards' MERGE INTO
   statements into one per table.
 

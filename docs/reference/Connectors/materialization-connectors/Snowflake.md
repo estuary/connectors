@@ -462,12 +462,12 @@ incompatible destination asynchronously, so the connector surfaces it as a failu
 
 ### Running on more than one shard
 
-A task can run on more than one shard when each of its bindings stages files or uses
-[high-performance Snowpipe Streaming](#high-performance-snowpipe-streaming). Standard-updates bindings always stage
-files. Each shard stages its own files, and the shard whose key range begins at zero loads every shard's files. It
-combines the shards' `MERGE INTO` statements into one per table.
+A task can run on more than one shard when each of its bindings uses standard updates, or uses delta updates with
+[high-performance Snowpipe Streaming](#high-performance-snowpipe-streaming). For standard-updates bindings, each shard
+stages its own files, and the shard whose key range begins at zero loads every shard's files. It combines the shards'
+`MERGE INTO` statements into one per table.
 
-Bindings that stage files run on more than one shard only on the v2 materialization runtime, which the task selects
+Standard-updates bindings run on more than one shard only on the v2 materialization runtime, which the task selects
 with the `enable-runtime-v2` shard flag. On any other runtime, a task with such a binding fails at startup if it runs
 on more than one shard.
 
