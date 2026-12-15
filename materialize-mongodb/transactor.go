@@ -11,6 +11,7 @@ import (
 	"time"
 
 	m "github.com/estuary/connectors/go/materialize"
+	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	"github.com/estuary/flow/go/gazette/message"
 	"github.com/estuary/flow/go/protocols/fdb/tuple"
 	pf "github.com/estuary/flow/go/protocols/flow"
@@ -255,26 +256,54 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 	t.inferredDeletes = nil
 	for binding, boundary := range inferredDeletes {
 		var b = t.bindings[binding]
-		// A BSON date holds milliseconds, so the boundary is floored to
-		// match the stored precision.
-		var before = primitive.NewDateTimeFromTime(boundary)
-		res, err := b.collection.DeleteMany(ctx, bson.D{{Key: "$or", Value: bson.A{
-			bson.D{{Key: publishedAtField, Value: bson.D{{Key: "$lt", Value: before}}}},
-			bson.D{{Key: publishedAtField, Value: bson.D{{Key: "$exists", Value: false}}}},
-		}}})
+		applied, err := applyInferredDeletes(ctx, b, boundary, t.cfg.HardDelete)
 		if err != nil {
 			return nil, fmt.Errorf("applying inferred deletes to %s: %w", b.path, err)
 		}
-		logrus.WithFields(logrus.Fields{
+		boilerplate.LogInferredDeletes(map[string]any{
 			"collection": b.path,
 			"boundary":   boundary,
-			"before":     before.Time().UTC(),
-			"deleted":    res.DeletedCount,
-		}).Info("applied inferred deletes")
-		t.be.ReportRowStats(it.Round, b.path, m.ExactRowStats(0, 0, 0).WithTruncated(res.DeletedCount))
+		}, applied, t.cfg.HardDelete)
+		t.be.ReportRowStats(it.Round, b.path, m.ExactRowStats(0, 0, 0).WithTruncated(applied))
 	}
 
 	return nil, nil
+}
+
+// applyInferredDeletes applies inferred deletes to the documents of b's
+// collection published before boundary, or stored without a publication time,
+// returning how many documents it applied them to. With hard deletes it
+// deletes those documents, and with soft deletes it sets their /_meta/op to
+// 'd'. A document already marked 'd' is left alone, so later backfills don't
+// rewrite or count it again.
+func applyInferredDeletes(ctx context.Context, b *binding, boundary time.Time, hardDelete bool) (int64, error) {
+	// A BSON date holds milliseconds, so the boundary is floored to match the
+	// stored precision.
+	before := primitive.NewDateTimeFromTime(boundary)
+	match := bson.D{{Key: "$or", Value: bson.A{
+		bson.D{{Key: publishedAtField, Value: bson.D{{Key: "$lt", Value: before}}}},
+		bson.D{{Key: publishedAtField, Value: bson.D{{Key: "$exists", Value: false}}}},
+	}}}
+
+	if hardDelete {
+		res, err := b.collection.DeleteMany(ctx, match)
+		if err != nil {
+			return 0, err
+		}
+		return res.DeletedCount, nil
+	}
+
+	res, err := b.collection.UpdateMany(ctx,
+		bson.D{{Key: "$and", Value: bson.A{
+			match,
+			bson.D{{Key: "_meta.op", Value: bson.D{{Key: "$ne", Value: "d"}}}},
+		}}},
+		bson.D{{Key: "$set", Value: bson.D{{Key: "_meta.op", Value: "d"}}}},
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.ModifiedCount, nil
 }
 
 func (t *transactor) Destroy() {}
