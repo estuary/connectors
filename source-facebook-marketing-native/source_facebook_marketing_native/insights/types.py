@@ -6,10 +6,6 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Literal, TypeAlias, TypedDict
 
-from pydantic import BaseModel, ConfigDict
-
-from ..client import FacebookError, FacebookPaging
-
 
 class TimeRange(TypedDict):
     """Date range for insights queries. Format: YYYY-MM-DD."""
@@ -50,17 +46,6 @@ class InternalJobErrorType(StrEnum):
     JOB_SKIPPED = "JobSkipped"
     JOB_TIMEOUT = "JobTimeout"
     JOB_RETRY_EXHAUSTED = "JobRetryExhausted"
-
-
-class AsyncJobStatus(StrEnum):
-    """Status values for async insights jobs."""
-
-    JOB_NOT_STARTED = "Job Not Started"
-    JOB_STARTED = "Job Started"
-    JOB_RUNNING = "Job Running"
-    JOB_COMPLETED = "Job Completed"
-    JOB_FAILED = "Job Failed"
-    JOB_SKIPPED = "Job Skipped"
 
 
 class FilterField(StrEnum):
@@ -182,38 +167,3 @@ class JobSplit(JobOutcome):
     """Job was split into child jobs."""
 
     children: list[InsightsJob]
-
-
-class AsyncJobSubmissionResponse(BaseModel):
-    """Response from submitting an async insights job."""
-
-    report_run_id: str
-    error: FacebookError | None = None
-
-    model_config = ConfigDict(extra="allow")
-
-
-class AsyncJobStatusResponse(BaseModel):
-    """Response from checking async insights job status."""
-
-    id: str
-    async_status: AsyncJobStatus
-    async_percent_completion: int
-    error: FacebookError | None = None
-    error_code: int | None = None
-    error_message: str | None = None
-    error_subcode: int | None = None
-    error_user_title: str | None = None
-    error_user_msg: str | None = None
-
-    model_config = ConfigDict(extra="allow")
-
-
-class FacebookPaginatedInsightsResponse(BaseModel):
-    """Paginated response for insights data from async jobs."""
-
-    data: list[dict[str, Any]]
-    paging: FacebookPaging | None = None
-    error: FacebookError | None = None
-
-    model_config = ConfigDict(extra="allow")

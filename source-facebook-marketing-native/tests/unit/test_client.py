@@ -2,11 +2,8 @@
 
 import pytest
 
-from source_facebook_marketing_native.client import (
-    FacebookAPIClient,
-    FacebookRequestParams,
-)
-from source_facebook_marketing_native.models import Campaigns
+from source_facebook_marketing_native.client import FacebookAPIClient
+from source_facebook_marketing_native.models import Campaigns, FacebookRequestParams
 
 from tests.factories import MockHTTPSession, create_facebook_api_http_error
 

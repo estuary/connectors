@@ -10,9 +10,16 @@ from typing import AsyncGenerator, Any
 
 from estuary_cdk.http import HTTPSession, HTTPError
 
-from ..client import FacebookAPIError, FacebookError
-from ..models import DATA_RETENTION_PERIOD, FacebookInsightsResource
-from ..enums import ActionBreakdown, ApiLevel, AttributionWindow, Breakdown
+from ..client import FacebookAPIError
+from ..models import (
+    DATA_RETENTION_PERIOD,
+    AsyncJobStatusResponse,
+    AsyncJobSubmissionResponse,
+    FacebookError,
+    FacebookInsightsResource,
+    FacebookPaginatedInsightsResponse,
+)
+from ..enums import ActionBreakdown, ApiLevel, AsyncJobStatus, AttributionWindow, Breakdown
 from ..fields import OPT_IN_REQUIRED_BREAKDOWNS
 from ..rate_limit import request_with_rate_limit_retry
 
@@ -22,10 +29,6 @@ from .errors import (
     try_parse_facebook_api_error,
 )
 from .types import (
-    AsyncJobStatus,
-    AsyncJobStatusResponse,
-    AsyncJobSubmissionResponse,
-    FacebookPaginatedInsightsResponse,
     FieldSplitPart,
     FilterField,
     InsightRecord,

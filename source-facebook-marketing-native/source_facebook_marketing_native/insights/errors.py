@@ -6,7 +6,8 @@ from typing import TypeAlias
 from pydantic import ValidationError
 from estuary_cdk.http import HTTPError
 
-from ..client import FacebookAPIError, FacebookError
+from ..client import FacebookAPIError
+from ..models import FacebookError
 
 
 # Facebook error codes indicating query scope is too broad.
