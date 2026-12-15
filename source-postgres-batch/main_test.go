@@ -1952,7 +1952,244 @@ func TestBackfillSignals(t *testing.T) {
 		require.ErrorContains(t, cs.Errors[0], "error executing query")
 		require.NotContains(t, cs.Summary(), "backfillBegin")
 	})
+
+	// The first sweep of a binding with the discovered xmin cursor is its backfill.
+	// The poll after it captures what changed in the meantime and completes it, and
+	// later polls send no signals.
+	t.Run("XMIN", func(t *testing.T) {
+		var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+		createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY, data TEXT)")
+		var cs = backfillSignalsCaptureSpec(t)
+		cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+
+		insertRows(t, tableName, 0, 5)
+		cs.Capture(ctx, t, nil)
+		insertRows(t, tableName, 5, 7)
+		executeControlQuery(t, control, fmt.Sprintf("UPDATE %s SET data = data || ' (updated)' WHERE id = 2", tableName))
+		cs.Capture(ctx, t, nil)
+		insertRows(t, tableName, 7, 9)
+		cs.Capture(ctx, t, nil)
+		cupaloy.SnapshotT(t, cs.Summary())
+	})
+
+	// A table with no pages has no chunks to query, and its backfill still has to
+	// send both signals so that the rows it used to have are deleted.
+	t.Run("XMINEmptyTable", func(t *testing.T) {
+		var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+		createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY, data TEXT)")
+		var cs = backfillSignalsCaptureSpec(t)
+		cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+
+		cs.Capture(ctx, t, nil)
+		cs.Capture(ctx, t, nil)
+		cs.Capture(ctx, t, nil)
+		cupaloy.SnapshotT(t, cs.Summary())
+	})
+
+	// A sweep reads the table in chunks, and never captures a row which is updated
+	// before the sweep reaches it. Here the sweep resumes from the fourth page, and
+	// a row on a later page has been updated since the sweep began. BackfillComplete
+	// must wait until that row has been captured too, or materializations would
+	// delete it.
+	t.Run("XMINRowUpdatedDuringSweep", func(t *testing.T) {
+		var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+		createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY, data TEXT)")
+		var cs = backfillSignalsCaptureSpec(t)
+		cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+
+		const rows, resumeAfterCTID = 2000, "(3,0)"
+		insertRows(t, tableName, 0, rows)
+		var sweepXID, unreadRows, updatedID int
+		require.NoError(t, control.QueryRowContext(ctx, "SELECT txid_snapshot_xmin(txid_current_snapshot())").Scan(&sweepXID))
+		require.NoError(t, control.QueryRowContext(ctx, fmt.Sprintf("SELECT count(*), max(id) FROM %s WHERE ctid > $1", tableName), resumeAfterCTID).Scan(&unreadRows, &updatedID))
+		require.Greater(t, unreadRows, 1, "expected the table to span more pages than the sweep has read")
+		executeControlQuery(t, control, fmt.Sprintf("UPDATE %s SET data = data || ' (updated)' WHERE id = $1", tableName), updatedID)
+		var schemaName, unqualifiedName, _ = strings.Cut(tableName, ".")
+		filenodes, err := queryTableFilenodes(ctx, control, schemaName, unqualifiedName)
+		require.NoError(t, err)
+
+		var validator = &sentCaptureValidator{t: t}
+		cs.Validator = validator
+		cs.Checkpoint = json.RawMessage(fmt.Sprintf(
+			`{"bindingStateV1":{%q:{"Mode":"Incremental (XMIN)","CursorNames":["txid"],"ScanTID":%q,"NextXID":%d,"DocumentCount":%d,"IsAwaitingBackfillComplete":true,"BackfillFilenodes":%q}}}`,
+			cs.Bindings[0].StateKey, resumeAfterCTID, sweepXID, rows-unreadRows, filenodes,
+		))
+		cs.Capture(ctx, t, nil)
+		require.Empty(t, cs.Errors)
+		require.Len(t, validator.sent, unreadRows-1, "the rest of the sweep captures every unread row except the updated one")
+		require.NotContains(t, validator.sent, fmt.Sprint(updatedID))
+		require.NotContains(t, validator.sent, "backfillBegin")
+		require.NotContains(t, validator.sent, "backfillComplete")
+
+		validator.Reset()
+		cs.Capture(ctx, t, nil)
+		require.Empty(t, cs.Errors)
+		require.Equal(t, []string{fmt.Sprint(updatedID), "backfillComplete"}, validator.sent)
+	})
+
+	// A table which takes several chunks to read begins its backfill once, at the
+	// first chunk, and the poll which completes it reads every chunk in one snapshot.
+	t.Run("XMINSeveralChunks", func(t *testing.T) {
+		var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+		createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY, data TEXT)")
+		var cs = backfillSignalsCaptureSpec(t)
+		cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+
+		// Rows of about 500 bytes, on enough pages for three chunks.
+		const rows = 80000
+		executeControlQuery(t, control, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN data SET STORAGE PLAIN", tableName))
+		executeControlQuery(t, control, fmt.Sprintf("INSERT INTO %s SELECT i, repeat('x', 500) FROM generate_series(0, $1::int - 1) i", tableName), rows)
+		var pages int
+		require.NoError(t, control.QueryRowContext(ctx, "SELECT pg_relation_size($1::regclass) / current_setting('block_size')::int", tableName).Scan(&pages))
+		var pagesPerChunk = (&postgresTableStatistics{PartitionCount: 1}).PagesPerChunk()
+		require.Greater(t, pages, 2*int(pagesPerChunk), "expected the table to span more than two chunks")
+
+		var validator = &sentCaptureValidator{t: t}
+		cs.Validator = validator
+		cs.Capture(ctx, t, nil)
+		require.Empty(t, cs.Errors)
+		require.Len(t, validator.sent, 1+rows)
+		require.Equal(t, "backfillBegin", validator.sent[0])
+		require.NotContains(t, validator.sent[1:], "backfillBegin")
+
+		// Rows on the first, a middle and the last page change, and one is deleted.
+		executeControlQuery(t, control, fmt.Sprintf("UPDATE %s SET data = repeat('y', 500) WHERE id IN (0, $1, $2)", tableName), rows/2, rows-1)
+		executeControlQuery(t, control, fmt.Sprintf("DELETE FROM %s WHERE id = 1", tableName))
+		insertRows(t, tableName, rows, rows+1)
+		validator.Reset()
+		cs.Capture(ctx, t, nil)
+		require.Empty(t, cs.Errors)
+		require.Len(t, validator.sent, 5)
+		require.ElementsMatch(t, []string{"0", fmt.Sprint(rows / 2), fmt.Sprint(rows - 1), fmt.Sprint(rows)}, validator.sent[:4])
+		require.Equal(t, "backfillComplete", validator.sent[4])
+
+		validator.Reset()
+		cs.Capture(ctx, t, nil)
+		require.Empty(t, cs.Errors)
+		require.Empty(t, validator.sent)
+	})
+
+	// A backfill which can't be finished in one transaction never sends
+	// BackfillComplete, and the binding goes back to ordinary sweeps.
+	t.Run("XMINFinishFails", func(t *testing.T) {
+		var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+		createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY, data TEXT)")
+		var cs = backfillSignalsCaptureSpec(t)
+		cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+
+		insertRows(t, tableName, 0, 5)
+		cs.Capture(ctx, t, nil)
+		executeControlQuery(t, control, fmt.Sprintf("REVOKE SELECT ON %s FROM %s", tableName, *dbCaptureUser))
+		cs.Capture(ctx, t, nil)
+		require.Len(t, cs.Errors, 1)
+		require.ErrorContains(t, cs.Errors[0], "permission denied")
+		cs.Errors = nil
+
+		executeControlQuery(t, control, fmt.Sprintf("GRANT SELECT ON %s TO %s", tableName, *dbCaptureUser))
+		insertRows(t, tableName, 5, 7)
+		cs.Capture(ctx, t, nil)
+		cupaloy.SnapshotT(t, cs.Summary())
+	})
+
+	// A backfill whose first query can't run must not send BackfillBegin either.
+	t.Run("XMINQueryFails", func(t *testing.T) {
+		var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+		createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY, data TEXT)")
+		var cs = backfillSignalsCaptureSpec(t)
+		cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+
+		insertRows(t, tableName, 0, 5)
+		executeControlQuery(t, control, fmt.Sprintf("REVOKE SELECT ON %s FROM %s", tableName, *dbCaptureUser))
+		cs.Capture(ctx, t, nil)
+		require.Len(t, cs.Errors, 1)
+		require.ErrorContains(t, cs.Errors[0], "permission denied")
+		require.NotContains(t, cs.Summary(), "backfillBegin")
+	})
+
+	// A statement timeout before the backfill's first query has started doesn't
+	// fail the task, and the poll is tried again. The retry is still the start of
+	// the backfill, so it sends BackfillBegin.
+	t.Run("XMINStatementTimeout", func(t *testing.T) {
+		var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+		createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY, data TEXT)")
+		var cs = backfillSignalsCaptureSpec(t)
+		cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+		cs.EndpointSpec.(*Config).Advanced.StatementTimeout = "1s"
+		insertRows(t, tableName, 0, 5)
+
+		// The lock holds up the poll's queries until the statement timeout cancels them.
+		var tx, err = control.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { tx.Rollback() })
+		_, err = tx.ExecContext(ctx, fmt.Sprintf("LOCK TABLE %s IN ACCESS EXCLUSIVE MODE", tableName))
+		require.NoError(t, err)
+		time.AfterFunc(3*time.Second, func() { tx.Rollback() })
+
+		var validator = &sentCaptureValidator{t: t}
+		cs.Validator = validator
+		cs.Capture(ctx, t, nil)
+		require.Empty(t, cs.Errors)
+		require.Equal(t, []string{"backfillBegin", "0", "1", "2", "3", "4"}, validator.sent)
+	})
+
+	// A command which rewrites the table moves its rows to other pages, and a rewrite
+	// during the sweep can move rows the sweep hasn't read to pages it has. The
+	// backfill can't tell whether that happened, so it doesn't send BackfillComplete,
+	// and the next poll is an ordinary sweep.
+	t.Run("XMINTableRewritten", func(t *testing.T) {
+		var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+		createTestTable(t, control, tableName, "(id INTEGER PRIMARY KEY, data TEXT)")
+		var cs = backfillSignalsCaptureSpec(t)
+		cs.Bindings = discoverBindings(ctx, t, cs, regexp.MustCompile(uniqueID))
+		var validator = &sentCaptureValidator{t: t}
+		cs.Validator = validator
+
+		insertRows(t, tableName, 0, 5)
+		cs.Capture(ctx, t, nil)
+		require.Empty(t, cs.Errors)
+		require.Equal(t, []string{"backfillBegin", "0", "1", "2", "3", "4"}, validator.sent)
+
+		executeControlQuery(t, control, fmt.Sprintf("VACUUM FULL %s", tableName))
+		insertRows(t, tableName, 5, 7)
+		validator.Reset()
+		cs.Capture(ctx, t, nil)
+		require.Empty(t, cs.Errors)
+		require.Equal(t, []string{"5", "6"}, validator.sent)
+
+		insertRows(t, tableName, 7, 8)
+		validator.Reset()
+		cs.Capture(ctx, t, nil)
+		require.Empty(t, cs.Errors)
+		require.Equal(t, []string{"7"}, validator.sent)
+		require.NotContains(t, string(cs.Checkpoint), "IsAwaitingBackfillComplete")
+		require.NotContains(t, string(cs.Checkpoint), "BackfillFilenodes")
+	})
 }
+
+// sentCaptureValidator is a CaptureValidator which records, in order, the id of
+// each document and the kind of each backfill signal a capture sends. It keeps
+// nothing else, so it suits captures too large to summarize.
+type sentCaptureValidator struct {
+	t    testing.TB
+	sent []string
+}
+
+func (v *sentCaptureValidator) Output(_ string, data json.RawMessage) {
+	var doc struct {
+		ID int `json:"id"`
+	}
+	require.NoError(v.t, json.Unmarshal(data, &doc))
+	v.sent = append(v.sent, fmt.Sprint(doc.ID))
+}
+
+func (v *sentCaptureValidator) BackfillMarker(_ string, kind string) {
+	v.sent = append(v.sent, kind)
+}
+
+func (v *sentCaptureValidator) Checkpoint(json.RawMessage)            {}
+func (v *sentCaptureValidator) SourcedSchema(string, json.RawMessage) {}
+func (v *sentCaptureValidator) Summarize(io.Writer) error             { return nil }
+func (v *sentCaptureValidator) Reset()                                { v.sent = nil }
 
 func TestShouldEmitBackfillSignals(t *testing.T) {
 	// Creation dates on either side of the emit_backfill_signals cutoff.
