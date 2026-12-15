@@ -402,6 +402,21 @@ func TestAcknowledgeNonPrimaryExecutesNothing(t *testing.T) {
 	require.Empty(t, d.state.StagedFile)
 }
 
+// A non-primary shard leaves the Snowpipe and legacy streaming entries of a
+// task recorded before it was split, so that only the primary applies them.
+func TestAcknowledgeNonPrimaryLeavesEntriesOfEveryWritePath(t *testing.T) {
+	var d = stagedTransactor(t, upperRangeKey, "pipe.v1", "v1.v1")
+	require.NoError(t, d.UnmarshalState(json.RawMessage(`{
+		"pipe.v1": {"00000000-ffffffff": {"snowpipeClassic@v1": {"Table": "PIPED", "PipeName": "OLD_PIPE"}}},
+		"v1.v1": {"00000000-ffffffff": {"streamingLegacy@v1": {"StreamBlobs": []}}}
+	}`)))
+
+	update, err := d.Acknowledge(context.Background(), nil, nil)
+	require.NoError(t, err)
+	require.Nil(t, update)
+	require.Empty(t, recordedStatements())
+}
+
 func TestAcknowledgeLeavesEntriesOfRemovedBindings(t *testing.T) {
 	var d = stagedTransactor(t, fullRangeKey, "a_table.v1")
 	d.state.StagedFile.put("gone_table.v1", fullRangeKey, mergeEntry("gone_table", "@flow_v1/g", "v1", "1", "5"))
