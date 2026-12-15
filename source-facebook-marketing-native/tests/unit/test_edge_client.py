@@ -16,12 +16,12 @@ class TestFetchAllRateLimit:
         http = MockHTTPSession()
         http.add_response(create_facebook_api_http_error(code=613))
         http.add_response({"data": [{"id": "1"}]})
-        client = EdgeClient(GraphAPIClient(http), mock_log)  # type: ignore[arg-type]
+        client = EdgeClient(GraphAPIClient(http))  # type: ignore[arg-type]
 
         records = [
             record
             async for record in client.fetch_all(
-                Campaigns, FacebookRequestParams(fields=["id"]), include_deleted=False
+                mock_log, Campaigns, FacebookRequestParams(fields=["id"]), include_deleted=False
             )
         ]
 
