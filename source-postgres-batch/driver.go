@@ -299,6 +299,8 @@ func (drv *BatchSQLDriver) Pull(open *pc.Request_Open, stream *boilerplate.PullO
 			index:         idx,
 			stateKey:      boilerplate.StateKey(binding.StateKey),
 			collectionKey: open.Capture.BindingCollection(binding).Key,
+
+			shouldEmitBackfillSignals: shouldEmitBackfillSignals(&cfg, &res),
 		})
 	}
 
@@ -410,6 +412,13 @@ func updateResourceStates(prevState captureState, bindings []bindingInfo) (captu
 				CursorNames: res.Cursor,
 			}
 		}
+		if state.IsAwaitingBackfillComplete != nil && !binding.shouldEmitBackfillSignals {
+			// This binding no longer sends backfill signals, so the BackfillComplete
+			// it's awaiting must never be sent. The binding's next checkpoint saves
+			// the cleared field.
+			log.WithField("name", res.Name).Warn("binding no longer sends backfill signals, its backfill will not send a BackfillComplete")
+			state.IsAwaitingBackfillComplete = nil
+		}
 		newState.Streams[sk] = state
 	}
 	return newState, nil
@@ -436,6 +445,26 @@ type bindingInfo struct {
 	index         int
 	stateKey      boilerplate.StateKey
 	collectionKey []string // The key of the output collection, as an array of JSON pointers.
+
+	// Whether this binding's backfills are bracketed by BackfillBegin and
+	// BackfillComplete. Decided once at startup by shouldEmitBackfillSignals.
+	shouldEmitBackfillSignals bool
+}
+
+// shouldEmitBackfillSignals reports whether backfills of the resource should be
+// bracketed by BackfillBegin and BackfillComplete. That requires emit_backfill_signals.
+// It also requires a backfill that's certain to capture every row of the source,
+// unless ignore_config_for_backfill_signals is set.
+func shouldEmitBackfillSignals(cfg *Config, res *Resource) bool {
+	if !cfg.Advanced.parsedFeatureFlags["emit_backfill_signals"] {
+		return false
+	}
+	if cfg.Advanced.parsedFeatureFlags["ignore_config_for_backfill_signals"] {
+		return true
+	}
+	// The default templates' first query reads the whole table without a filter.
+	// A template override might not.
+	return res.Template == ""
 }
 
 type captureState struct {
@@ -453,6 +482,12 @@ type streamState struct {
 	BaseXID uint64 // The base XID used in CaptureModeIncremental. This is the value we filter on currently. Zero means no filtering.
 	NextXID uint64 // The next XID to be used in CaptureModeIncremental. After the current scan finishes this will become BaseXID.
 	ScanTID string // The CTID of the last row scanned in CaptureModeIncremental, used to resume after interruption.
+
+	// True from when BackfillBegin is sent until BackfillComplete is sent, or until
+	// the configuration says backfill signals should no longer be sent. It's what
+	// tells a cursor-incremental binding resuming its first query to send
+	// BackfillComplete when the query finishes.
+	IsAwaitingBackfillComplete *bool
 }
 
 func (s *captureState) Validate() error {
@@ -752,6 +787,26 @@ func (c *capture) pollCustomQuery(ctx context.Context, binding *bindingInfo) err
 		}
 	}
 
+	// Begin only when the query starts from the first row. A second BackfillBegin
+	// while resuming a cursor-incremental binding's first query would move the
+	// inferred deletes boundary past the rows already captured, and materializations
+	// would delete them at BackfillComplete.
+	//
+	// Begin is also sent only now that the query is running, so a query which
+	// can't start doesn't mark the collection's documents as stale.
+	//
+	// Other bindings' polls run at the same time as this one, so the signals use
+	// the Flush variants, which checkpoint those polls' documents first.
+	if binding.shouldEmitBackfillSignals && isInitialBackfill {
+		var isAwaiting = true
+		state.IsAwaitingBackfillComplete = &isAwaiting
+		if checkpointJSON, err := marshalStreamState(stateKey, state); err != nil {
+			return err
+		} else if err := c.Output.FlushAndBackfillBegin(binding.index, checkpointJSON, true); err != nil {
+			return fmt.Errorf("error emitting backfill begin: %w", err)
+		}
+	}
+
 	var columnValues = make([]any, len(columnNames))
 	var columnPointers = make([]any, len(columnValues))
 	for i := range columnPointers {
@@ -917,6 +972,17 @@ func (c *capture) pollCustomQuery(ctx context.Context, binding *bindingInfo) err
 	}
 	if err := c.streamStateCheckpoint(stateKey, state); err != nil {
 		return err
+	}
+
+	// No need to check shouldEmitBackfillSignals here. updateResourceStates clears
+	// IsAwaitingBackfillComplete at startup when shouldEmitBackfillSignals is false.
+	if state.IsAwaitingBackfillComplete != nil {
+		state.IsAwaitingBackfillComplete = nil
+		if checkpointJSON, err := marshalStreamState(stateKey, state); err != nil {
+			return err
+		} else if err := c.Output.FlushAndBackfillComplete(binding.index, checkpointJSON, true); err != nil {
+			return fmt.Errorf("error emitting backfill complete: %w", err)
+		}
 	}
 	return nil
 }

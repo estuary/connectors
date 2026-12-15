@@ -1,0 +1,81 @@
+# ================================
+# Collection "acmeCo/test/test/backfillsignals_incrementalresume_291051": 6 Documents
+# ================================
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 0,
+    "row_id": 5,
+    "source": {
+      "resource": "test_backfillsignals_incrementalresume_291051",
+      "schema": "test",
+      "table": "backfillsignals_incrementalresume_291051"
+    }
+  },
+  "data": "Value for row 5",
+  "id": 5
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 1,
+    "row_id": 6,
+    "source": {
+      "resource": "test_backfillsignals_incrementalresume_291051",
+      "schema": "test",
+      "table": "backfillsignals_incrementalresume_291051"
+    }
+  },
+  "data": "Value for row 6",
+  "id": 6
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 2,
+    "row_id": 7,
+    "source": {
+      "resource": "test_backfillsignals_incrementalresume_291051",
+      "schema": "test",
+      "table": "backfillsignals_incrementalresume_291051"
+    }
+  },
+  "data": "Value for row 7",
+  "id": 7
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 3,
+    "row_id": 8,
+    "source": {
+      "resource": "test_backfillsignals_incrementalresume_291051",
+      "schema": "test",
+      "table": "backfillsignals_incrementalresume_291051"
+    }
+  },
+  "data": "Value for row 8",
+  "id": 8
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 4,
+    "row_id": 9,
+    "source": {
+      "resource": "test_backfillsignals_incrementalresume_291051",
+      "schema": "test",
+      "table": "backfillsignals_incrementalresume_291051"
+    }
+  },
+  "data": "Value for row 9",
+  "id": 9
+}
+{
+  "backfillComplete": {}
+}
+# ================================
+# Final State Checkpoint
+# ================================
+{"bindingStateV1":{"test_backfillsignals_incrementalresume_291051":{"BaseXID":999999,"CursorNames":["id"],"CursorValues":[9],"DocumentCount":10,"LastPolled":"<TIMESTAMP>","Mode":"Custom Query","NextXID":0,"ScanTID":""}}}
+
