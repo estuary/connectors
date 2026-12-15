@@ -287,10 +287,8 @@ vulnerabilities:
       fixed yet, and what would change that.
 ```
 
-`@estuary/operations` owns every `.trivyignore.yaml` (see
-`.github/CODEOWNERS`), so an exception needs their approval to merge. A
-change to a connector's file rebuilds and rescans that connector, so the pull
-request shows whether the exception clears it. A change to the root file
+A change to a connector's file rebuilds and rescans that connector, so the
+pull request shows whether the exception clears it. A change to the root file
 rebuilds nothing, so that it can merge without waiting on every connector's
 tests. The Image Scan workflow checks it against the published images instead.
 
