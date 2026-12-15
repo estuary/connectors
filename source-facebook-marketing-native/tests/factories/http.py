@@ -1,11 +1,15 @@
 """Mock HTTP session for testing Facebook API interactions."""
 
 import asyncio
+import inspect
 import json
 import logging
 import re
 from collections import deque
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
+
+HandlerResponse = dict[str, Any] | bytes | Exception
+Handler = Callable[[dict[str, Any]], HandlerResponse | Awaitable[HandlerResponse]]
 
 
 class MockHTTPSession:
@@ -16,6 +20,7 @@ class MockHTTPSession:
     - Method filtering: Optionally filter by HTTP method
     - Concurrency tracking: Track concurrent requests for semaphore testing
     - Fallback FIFO queue: Simple tests can queue responses without patterns
+    - Async handlers: A handler can be async to hold its request open
 
     Example:
         mock_http = MockHTTPSession()
@@ -32,13 +37,7 @@ class MockHTTPSession:
 
     def __init__(self) -> None:
         self.requests: list[dict[str, Any]] = []
-        self._handlers: list[
-            tuple[
-                re.Pattern[str],
-                str | None,
-                Callable[[dict[str, Any]], dict[str, Any] | bytes | Exception],
-            ]
-        ] = []
+        self._handlers: list[tuple[re.Pattern[str], str | None, Handler]] = []
         self._fallback_responses: deque[bytes | Exception] = deque()
         self.concurrent_requests = 0
         self.max_concurrent_seen = 0
@@ -47,14 +46,15 @@ class MockHTTPSession:
     def add_handler(
         self,
         url_pattern: str,
-        handler: Callable[[dict[str, Any]], dict[str, Any] | bytes | Exception],
+        handler: Handler,
         method: str | None = None,
     ) -> None:
         """Add URL pattern handler.
 
         Args:
             url_pattern: Regex pattern to match URLs
-            handler: Function that takes request dict and returns response
+            handler: Sync or async function that takes the request dict and
+                returns the response
             method: Optional HTTP method filter (GET, POST, etc.)
 
         Note:
@@ -117,6 +117,8 @@ class MockHTTPSession:
                 if pattern.search(url):
                     if handler_method is None or handler_method == method:
                         response = handler(request_info)
+                        if inspect.isawaitable(response):
+                            response = await response
                         break
             else:
                 # Fall back to FIFO queue

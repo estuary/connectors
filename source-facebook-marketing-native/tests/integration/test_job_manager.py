@@ -1022,25 +1022,39 @@ class TestConcurrency:
             log=mock_log,
             account_id="test_account",
         )
-        job_manager._semaphore = asyncio.Semaphore(test_max_concurrent)
+        semaphore = asyncio.Semaphore(test_max_concurrent)
+        job_manager._semaphore = semaphore
 
-        job_counter = {"submissions": 0}
         many_campaigns = [f"c{i}" for i in range(20)]
+        jobs = {"started": 0, "running": 0, "max_running": 0}
+        # Each job's status check waits until no more jobs can start, which
+        # happens once every slot holds a running job or every job has started.
+        # So jobs overlap as much as the limit allows. Without the limit, all of
+        # them would run at once.
+        no_more_can_start = asyncio.Event()
 
         def handle_submit(request):
-            job_counter["submissions"] += 1
-            params = request.get("params", {})
-            if params and "filtering" in params:
-                return create_job_submission_response(f"campaign_job_{job_counter['submissions']}")
-            return create_job_submission_response("account_job_1")
+            params = request.get("params") or {}
+            campaigns = json.loads(params["filtering"])[0]["value"] if "filtering" in params else []
+            if len(campaigns) != 1:
+                # Splitting down to one campaign per job makes more jobs than the limit.
+                return create_data_limit_http_error()
+            jobs["started"] += 1
+            jobs["running"] += 1
+            jobs["max_running"] = max(jobs["max_running"], jobs["running"])
+            slots_full = jobs["running"] >= test_max_concurrent and semaphore.locked()
+            if slots_full or jobs["started"] == len(many_campaigns):
+                no_more_can_start.set()
+            return create_job_submission_response(f"campaign_job_{jobs['started']}")
 
-        def handle_status(request):
-            job_id = request["url"].split("/")[-1]
-            if job_id == "account_job_1":
-                return create_job_status_response(job_id, "Job Failed")
-            return create_job_status_response(job_id, "Job Completed")
+        async def handle_status(request):
+            # The timeout fails the test instead of letting it hang if fewer
+            # jobs than the limit ever run at once.
+            await asyncio.wait_for(no_more_can_start.wait(), timeout=5)
+            return create_job_status_response(request["url"].split("/")[-1], "Job Completed")
 
         def handle_results(request):
+            jobs["running"] -= 1
             return create_insights_response([{"impressions": 1}])
 
         def handle_discovery(request):
@@ -1049,7 +1063,6 @@ class TestConcurrency:
         mock_http.add_handler(r"/act_[^/]+/insights$", handle_submit, method="POST")
         mock_http.add_handler(r"/act_[^/]+/insights$", handle_discovery, method="GET")
         mock_http.add_handler(r"_job_\d+/insights$", handle_results, method="GET")
-        mock_http.add_handler(r"/account_job_\d+$", handle_status, method="GET")
         mock_http.add_handler(r"/campaign_job_\d+$", handle_status, method="GET")
 
         results = []
@@ -1058,10 +1071,8 @@ class TestConcurrency:
         ):
             results.append(record)
 
-        # Factor of 3 accounts for concurrent operations per job: submission, status
-        # polling, and result fetching can overlap across different jobs in flight
-        assert mock_http.max_concurrent_seen <= test_max_concurrent * 3
-        assert len(results) >= 1
+        assert jobs["max_running"] == test_max_concurrent
+        assert len(results) == len(many_campaigns)
 
     @pytest.mark.asyncio
     async def test_multiple_accounts_independent_execution(
