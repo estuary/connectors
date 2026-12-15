@@ -130,10 +130,8 @@ validation when `vectorField` is configured.
 
 ### Backfills and inferred deletes
 
-When a source backfill completes, inferred deletes remove objects published before the backfill
-began, or mark them as deleted when `hardDelete` is off. Delta updates skip this step. Because
-Weaviate uses delta updates for every binding, an object omitted from a source backfill stays in
-Weaviate even if you enable `inferred_deletes` (formerly `truncate_after_backfill`).
+This connector does not support inferred deletes, because every binding uses delta updates. An
+object omitted from a source backfill stays in Weaviate.
 To rebuild the destination collection, backfill the materialization binding itself.
 
 ### Recovery

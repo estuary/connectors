@@ -12,12 +12,9 @@ import (
 	"time"
 
 	m "github.com/estuary/connectors/go/materialize"
-	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
-	"github.com/estuary/flow/go/gazette/message"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	"github.com/go-openapi/strfmt"
 	"github.com/google/uuid"
-	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
 	"github.com/weaviate/weaviate-go-client/v5/weaviate"
 	"github.com/weaviate/weaviate/entities/models"
@@ -27,19 +24,12 @@ import (
 // tuned for Weaviate.
 const batchSize = 100
 
-const (
-	publishedAtField = "flow_published_at"
-	opField          = "flow_op"
-)
-
 type binding struct {
-	resource           resource
-	schema             *propertySchema
-	schemaErr          error
-	path               []string
-	dimensions         int
-	deltaUpdates       bool
-	inferredDeletesErr error
+	resource   resource
+	schema     *propertySchema
+	schemaErr  error
+	path       []string
+	dimensions int
 }
 
 type transactor struct {
@@ -48,40 +38,17 @@ type transactor struct {
 	bindings   []*binding
 	cfg        config
 	be         *m.BindingEvents
-
-	inferredDeletesEnabled bool
-	inferredDeletes        map[int]time.Time
 }
 
 // No connector state: Store writes synchronously, so a restart may replay the
 // last transaction, which objectID and deleteObject make safe.
 func (t *transactor) UnmarshalState(json.RawMessage) error { return nil }
+
+// Flush does nothing: every binding uses delta updates, which inferred deletes skip.
+func (t *transactor) Flush(context.Context, map[int]time.Time) error { return nil }
+
 func (t *transactor) Acknowledge(context.Context, []json.RawMessage, []string) (*pf.ConnectorState, error) {
 	return nil, nil
-}
-
-func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.inferredDeletes = make(map[int]time.Time, len(completes))
-	for idx, boundary := range completes {
-		if idx < 0 || idx >= len(t.bindings) {
-			return fmt.Errorf("invalid binding index %d", idx)
-		}
-		b := t.bindings[idx]
-		if b.deltaUpdates {
-			continue
-		} else if !t.inferredDeletesEnabled {
-			log.WithFields(log.Fields{
-				"collection": b.resource.Collection,
-				"boundary":   boundary,
-			}).Info("inferred deletes are disabled by feature flags")
-			continue
-		} else if b.inferredDeletesErr != nil {
-			t.be.Warn(b.resource.Collection, fmt.Sprintf("Inferred deletes were not applied to collection %q because %s.", b.resource.Collection, b.inferredDeletesErr))
-			continue
-		}
-		t.inferredDeletes[idx] = boundary
-	}
-	return nil
 }
 
 func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) error) error {
@@ -157,11 +124,6 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		if err != nil {
 			return nil, fmt.Errorf("collection %q object %s: %w", b.resource.Collection, id, err)
 		}
-		if !b.deltaUpdates && b.inferredDeletesErr == nil {
-			if err := setPublicationMetadata(object, it.RawJSON, t.cfg.HardDelete); err != nil {
-				return nil, fmt.Errorf("collection %q object %s: %w", b.resource.Collection, id, err)
-			}
-		}
 		batch = append(batch, object)
 		seen[id] = true
 		if len(batch) == batchSize {
@@ -177,20 +139,6 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 	} else if err := flush(); err != nil {
 		return nil, err
 	}
-	// A replacement in the final batch may refresh an otherwise stale object.
-	for idx, boundary := range t.inferredDeletes {
-		b := t.bindings[idx]
-		applied, err := t.applyInferredDeletes(ctx, b.resource.Collection, boundary)
-		if err != nil {
-			return nil, fmt.Errorf("applying inferred deletes to collection %q: %w", b.resource.Collection, err)
-		}
-		boilerplate.LogInferredDeletes(map[string]any{
-			"collection": b.resource.Collection,
-			"boundary":   boundary,
-		}, applied, t.cfg.HardDelete)
-		t.be.ReportRowStats(it.Round, b.path, m.TotalRowStats(0).WithTruncated(applied))
-	}
-	clear(t.inferredDeletes)
 	if t.be != nil {
 		for i, count := range counts {
 			if count > 0 {
@@ -201,29 +149,10 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 	return nil, nil
 }
 
-// Flow encodes the publication time in the document UUID. Leave objects
-// without a UUID out of the date filter.
-func setPublicationMetadata(object *models.Object, raw json.RawMessage, hardDelete bool) error {
-	properties := object.Properties.(map[string]any)
-	if value := gjson.GetBytes(raw, "_meta.uuid"); value.Type != gjson.Null {
-		id, err := uuid.Parse(value.String())
-		if err != nil {
-			return fmt.Errorf("parsing /_meta/uuid: %w", err)
-		} else if id.Version() != 1 {
-			return fmt.Errorf("/_meta/uuid must be a version 1 UUID to determine the publication time")
-		}
-		properties[publishedAtField] = message.GetClock(id).AsTime().UTC().Format(time.RFC3339Nano)
-	}
-	if !hardDelete {
-		properties[opField] = gjson.GetBytes(raw, "_meta.op").String()
-	}
-	return nil
-}
-
 func (t *transactor) deleteObject(ctx context.Context, collection string, id strfmt.UUID) error {
 	// The client's deleter probes the server version with context.Background()
 	// and can fall back to an unqualified UUID path if the probe fails.
-	req, err := t.cfg.newRequest(ctx, http.MethodDelete, "/v1/objects/"+collection+"/"+string(id), nil)
+	req, err := t.cfg.newRequest(ctx, http.MethodDelete, "/v1/objects/"+collection+"/"+string(id))
 	if err != nil {
 		return err
 	}

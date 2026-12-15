@@ -65,7 +65,7 @@ func TestEndpointConfig(t *testing.T) {
 }
 
 // TestFeatureFlags guards config parsing of hardDelete and feature flags, and the default and
-// overridden values of inferred_deletes and retain_existing_data_on_backfill.
+// overridden values of retain_existing_data_on_backfill.
 func TestFeatureFlags(t *testing.T) {
 	cfg, err := resolveEndpointConfig(json.RawMessage(`{
 		"endpoint":"http://factory-weaviate:8080",
@@ -80,21 +80,17 @@ func TestFeatureFlags(t *testing.T) {
 	flags, err := boilerplate.ResolveFlags(cfg, nil)
 	require.NoError(t, err)
 	require.True(t, flags["allow_existing_tables_for_new_bindings"])
-	require.True(t, flags["inferred_deletes"])
-	require.NotContains(t, flags, "truncate_after_backfill")
 	require.False(t, flags["retain_existing_data_on_backfill"])
 
 	cfg.Advanced.FeatureFlags = ""
 	flags, err = boilerplate.ResolveFlags(cfg, nil)
 	require.NoError(t, err)
 	require.False(t, flags["allow_existing_tables_for_new_bindings"])
-	require.True(t, flags["inferred_deletes"])
 	require.False(t, flags["retain_existing_data_on_backfill"])
 
-	cfg.Advanced.FeatureFlags = "no_truncate_after_backfill,retain_existing_data_on_backfill"
+	cfg.Advanced.FeatureFlags = "retain_existing_data_on_backfill"
 	flags, err = boilerplate.ResolveFlags(cfg, nil)
 	require.NoError(t, err)
-	require.False(t, flags["inferred_deletes"])
 	require.True(t, flags["retain_existing_data_on_backfill"])
 }
 

@@ -123,17 +123,6 @@ func (s *restFixture) roundTrip(req *http.Request) (*http.Response, error) {
 			require.Equal(s.t, http.MethodGet, req.Method)
 			write(class)
 		}
-	case path == "batch/objects" && req.Method == http.MethodDelete:
-		write(s.batchDelete(req))
-	case strings.HasPrefix(path, "objects/") && req.Method == http.MethodPatch:
-		var patch models.Object
-		require.NoError(s.t, json.NewDecoder(req.Body).Decode(&patch))
-		key := strings.TrimPrefix(path, "objects/")
-		require.Equal(s.t, patch.Class+"/"+string(patch.ID), key)
-		require.Equal(s.t, map[string]any{"flow_op": "d"}, patch.Properties)
-		require.Contains(s.t, s.objects, key)
-		s.objects[key].Properties.(map[string]any)["flow_op"] = "d"
-		w.WriteHeader(http.StatusNoContent)
 	// POST /v1/batch/objects: upsert a batch, applying the fault switches.
 	case path == "batch/objects":
 		require.Equal(s.t, http.MethodPost, req.Method)

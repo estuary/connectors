@@ -3,7 +3,6 @@ package connector
 import (
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -50,8 +49,8 @@ func requestError(ctx context.Context, err error) error {
 
 // newRequest builds a raw REST request with the headers the Weaviate client
 // sends, for calls that bypass the client (see deleteObject for why).
-func (c config) newRequest(ctx context.Context, method, pathAndQuery string, body io.Reader) (*http.Request, error) {
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.Endpoint, "/")+pathAndQuery, body)
+func (c config) newRequest(ctx context.Context, method, pathAndQuery string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.Endpoint, "/")+pathAndQuery, nil)
 	if err != nil {
 		return nil, err
 	}
