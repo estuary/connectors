@@ -361,7 +361,9 @@ fn field_to_shape(
     // A single object or array type, nullable or not, is copied from the
     // collection schema at the projection's location.
     if matches!(shape.type_ - types::NULL, types::OBJECT | types::ARRAY) {
-        let (shape, exists) = collection_shape.locate(&Pointer::from_str(&projection.ptr));
+        let ptr = &projection.ptr;
+        let (shape, exists) = collection_shape.locate(&Pointer::from_str(ptr));
+        assert!(!exists.cannot(), "no shape for field {field} at {ptr}");
         return (shape.to_owned(), exists.must());
     }
 
