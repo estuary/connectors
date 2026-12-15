@@ -51,7 +51,7 @@ Fast, isolated tests for pure functions and data structures. No mocking of exter
 | Test Class | Description |
 |------------|-------------|
 | `TestInsightsJobCanSplit` | Tests `InsightsJob.can_split()` decision logic |
-| `TestBinarySplit` | Tests `_binary_split()` algorithm for dividing entity lists |
+| `TestBinarySplit` | Tests `binary_split()` algorithm for dividing entity lists |
 | `TestTryParseFacebookApiError` | Tests error parsing that triggers job splitting |
 
 ### Integration Tests (`tests/integration/`)
@@ -190,7 +190,7 @@ CAMPAIGNS (filtered by campaign.id)
 ADSETS (filtered by adset.id)
     ↓ fails → binary split OR descend to ads
 ADS (filtered by ad.id)
-    ↓ fails → binary split OR CannotSplitFurtherError
+    ↓ fails → binary split OR split the ad's fields
 ```
 
 **Binary Split**: When multiple entities exist, split the list in half:
@@ -200,7 +200,9 @@ ADS (filtered by ad.id)
 **Hierarchy Descent**: When a single entity fails, discover child entities:
 - 1 campaign fails → discover its adsets
 - 1 adset fails → discover its ads
-- 1 ad fails → `CannotSplitFurtherError`
+- 1 ad fails → split its fields
+
+**Field Splitting**: When a single ad fails, split its fields in half, and keep halving any part that fails. Every part keeps the key fields, and the parts' rows are merged back into whole rows. A field that fails twice on its own is dropped and logged. If every field fails, or a row is missing a key column, the field split raises `CannotSplitFurtherError`.
 
 ### Data Limit Error
 

@@ -1,16 +1,13 @@
 """
 Unit tests for job splitting logic.
 
-Tests the core splitting decisions: when jobs can split, how binary splitting
-divides entity lists, and error parsing that triggers splits.
+Tests the core splitting decisions: when jobs can split, and error parsing
+that triggers splits.
 """
-
-import pytest
 
 from estuary_cdk.http import HTTPError
 
 from source_facebook_marketing_native.graph_api_client import FacebookAPIError
-from source_facebook_marketing_native.insights import FacebookInsightsJobManager
 from source_facebook_marketing_native.insights.types import (
     JobScope,
     InsightsJob,
@@ -53,63 +50,6 @@ class TestInsightsJobCanSplit:
         """ADS scope with empty entity_ids cannot split."""
         job = InsightsJob(scope=JobScope.ADS, entity_ids=[])
         assert job.can_split() is False
-
-
-class TestBinarySplit:
-    """Tests for _binary_split - how entity lists are divided."""
-
-    @pytest.fixture
-    def job_manager(self) -> FacebookInsightsJobManager:
-        """Create a minimal job manager for testing _binary_split."""
-        return FacebookInsightsJobManager(
-            graph_api=None,  # type: ignore
-        )
-
-    def test_empty_list_returns_empty(self, job_manager: FacebookInsightsJobManager):
-        """Empty entity list returns empty job list."""
-        result = job_manager._binary_split([], JobScope.CAMPAIGNS, depth=1, parent_scope=JobScope.ACCOUNT)
-        assert result == []
-
-    def test_single_entity_returns_single_job(
-        self, job_manager: FacebookInsightsJobManager
-    ):
-        """Single entity returns one job (no split possible)."""
-        result = job_manager._binary_split(["1"], JobScope.CAMPAIGNS, depth=1, parent_scope=JobScope.ACCOUNT)
-        assert len(result) == 1
-        assert result[0].entity_ids == ["1"]
-        assert result[0].depth == 1
-        assert result[0].parent_scope == JobScope.ACCOUNT
-
-    def test_two_entities_split_evenly(self, job_manager: FacebookInsightsJobManager):
-        """Two entities split into two jobs with one each."""
-        result = job_manager._binary_split(["1", "2"], JobScope.CAMPAIGNS, depth=1, parent_scope=JobScope.ACCOUNT)
-        assert len(result) == 2
-        assert result[0].entity_ids == ["1"]
-        assert result[1].entity_ids == ["2"]
-        # Verify depth and parent_scope are propagated
-        for job in result:
-            assert job.depth == 1
-            assert job.parent_scope == JobScope.ACCOUNT
-
-    def test_odd_number_split(self, job_manager: FacebookInsightsJobManager):
-        """Odd counts: first half gets floor(n/2), second gets ceil(n/2)."""
-        result = job_manager._binary_split(
-            ["a", "b", "c", "d", "e"], JobScope.CAMPAIGNS, depth=2, parent_scope=JobScope.CAMPAIGNS
-        )
-        assert len(result) == 2
-        assert result[0].entity_ids == ["a", "b"]
-        assert result[1].entity_ids == ["c", "d", "e"]
-
-    def test_large_list_splits_evenly(self, job_manager: FacebookInsightsJobManager):
-        """Large list splits into two equal halves."""
-        ids = [str(i) for i in range(1000)]
-        result = job_manager._binary_split(ids, JobScope.ADS, depth=3, parent_scope=JobScope.ADSETS)
-        assert len(result) == 2
-        assert len(result[0].entity_ids or []) == 500
-        assert len(result[1].entity_ids or []) == 500
-        # Verify depth tracking on large splits
-        assert result[0].depth == 3
-        assert result[1].depth == 3
 
 
 class TestTryParseFacebookApiError:
