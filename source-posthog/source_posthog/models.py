@@ -147,7 +147,7 @@ class ProjectEntity[T: PostHogPrimaryKey](BasePostHogEntity[T], metaclass=ABCMet
     """Entity fetched from project-scoped REST API endpoint."""
 
     api_path: ClassVar[str]
-    list_order: ClassVar[str] = "-updated_at"
+    list_query: ClassVar[str] = "order=-updated_at"
 
     @classmethod
     def get_api_endpoint_url(cls, base_url: str, project_id: int) -> str:
@@ -159,7 +159,7 @@ class ProjectEntity[T: PostHogPrimaryKey](BasePostHogEntity[T], metaclass=ABCMet
                 "projects/",
                 f"{project_id}/",
                 f"{cls.api_path}/",
-                f"?order={cls.list_order}",
+                f"?{cls.list_query}",
             ],
         )
 
@@ -331,7 +331,9 @@ class Insight(ProjectScopedMixin, ProjectEntity[int]):
     api_path: ClassVar[str] = "insights"
     # The insights list rejects `-updated_at` with a 400. `id` never changes,
     # so offset paging cannot skip or repeat an insight edited mid-read.
-    list_order: ClassVar[str] = "id"
+    # `saved=true` also returns insights with `saved: false` that are on a
+    # dashboard, like the ones PostHog creates from templates.
+    list_query: ClassVar[str] = "order=id&saved=true"
 
 
 class PropertyDefinition(ProjectScopedMixin, ProjectEntity[str], metaclass=ABCMeta):
