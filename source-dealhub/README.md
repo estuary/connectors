@@ -12,6 +12,10 @@ The connector takes a full snapshot of each collection every hour by default.
 | versions | Catalog versions across all statuses |
 | products | Products, prices by currency, and attributes from ACTIVE versions |
 
+## How it works
+
+Start in `models.py` for the configuration and response shapes. `__init__.py` handles discovery, validation and opening the capture. `resources.py` sets up authentication and connects each collection to its `snapshot_*` function in `api.py`. The CDK's `_binding_snapshot_task` owns row IDs, deletes and checkpoints.
+
 Each collection is keyed on `/_meta/row_id`, the document's position in the snapshot. When a snapshot returns fewer rows than the last one, the connector deletes the rows past the new end.
 
 ## Authentication

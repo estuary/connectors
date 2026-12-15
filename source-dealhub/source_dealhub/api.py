@@ -68,7 +68,7 @@ async def snapshot_quotes(
     http: HTTPSession, base_url: str, log: Logger
 ) -> AsyncGenerator[Quote, None]:
     """Every quote, each with its details where DealHub returns them."""
-    total = unavailable = gone = 0
+    quotes_not_gone = refused_quotes = gone = 0
     async for batch in _quote_batches(http, base_url, log):
         quotes = await asyncio.gather(
             *(_fetch_quote_details(log, http, base_url, item) for item in batch)
@@ -77,16 +77,18 @@ async def snapshot_quotes(
             if doc == "gone":
                 gone += 1
                 continue
-            total += 1
-            unavailable += not doc.details_available
+            quotes_not_gone += 1
+            refused_quotes += not doc.details_available
             yield doc
 
     _log_gone(log, gone)
-    _fail_if_all_refused(log, total + gone, unavailable, gone, "details")
-    if unavailable and unavailable < total:
+    _check_quote_snapshot_outcome(
+        log, quotes_not_gone + gone, refused_quotes, gone, "details"
+    )
+    if refused_quotes and refused_quotes < quotes_not_gone:
         log.warning(
             "DealHub refused the details request for some quotes; they were captured with list fields only.",
-            {"quotes_without_details": unavailable},
+            {"quotes_without_details": refused_quotes},
         )
 
 
@@ -94,7 +96,7 @@ async def snapshot_line_items(
     http: HTTPSession, base_url: str, log: Logger
 ) -> AsyncGenerator[LineItem, None]:
     """One document per product line on every quote, tagged with its quote."""
-    total = unavailable = gone = 0
+    quotes_not_gone = refused_quotes = gone = 0
     async for batch in _quote_batches(http, base_url, log):
         per_quote = await asyncio.gather(
             *(_fetch_line_items(log, http, base_url, item) for item in batch)
@@ -103,19 +105,21 @@ async def snapshot_line_items(
             if line_items == "gone":
                 gone += 1
                 continue
-            total += 1
+            quotes_not_gone += 1
             if line_items == "refused":
-                unavailable += 1
+                refused_quotes += 1
                 continue
             for line_item in line_items:
                 yield line_item
 
     _log_gone(log, gone)
-    _fail_if_all_refused(log, total + gone, unavailable, gone, "line items")
-    if unavailable and unavailable < total:
+    _check_quote_snapshot_outcome(
+        log, quotes_not_gone + gone, refused_quotes, gone, "line items"
+    )
+    if refused_quotes and refused_quotes < quotes_not_gone:
         log.warning(
             "DealHub refused the line items request for some quotes; their line items are missing.",
-            {"quotes_without_line_items": unavailable},
+            {"quotes_without_line_items": refused_quotes},
         )
 
 
@@ -181,6 +185,9 @@ async def _quote_batches(
     twice is kept once, and one skipped is picked up by the next snapshot.
     The list is read without `feature`: one quote whose details DealHub
     refuses makes a whole featured page fail.
+
+    Both callers use gather, which keeps list order within a batch: row IDs
+    are positions, so they must not depend on which request finishes first.
     """
     quotes: dict[str, QuoteListItem] = {}
     offset = 0
@@ -199,8 +206,8 @@ async def _quote_batches(
         if offset is None:
             break
         if offset > MAX_QUOTES_OFFSET:
-            # Stopping here would commit a partial snapshot, and the CDK would
-            # then delete every quote it didn't see.
+            # A shorter snapshot would delete the rows past its new end. Fail here
+            # before either stream can commit an incomplete list.
             raise RuntimeError(
                 "DealHub can list at most 10,050 quotes, and this account has more. "
                 "The quotes snapshot can't be completed."
@@ -211,12 +218,16 @@ async def _quote_batches(
         yield items[start : start + DETAILS_CONCURRENCY]
 
 
+def _quote_detail_url(base_url: str, item: QuoteListItem) -> str:
+    return f"{base_url}/api/v2/quote/{url_quote(item.dealhub_quote_id, safe='')}"
+
+
 async def _fetch_quote_details(
     log: Logger, http: HTTPSession, base_url: str, item: QuoteListItem
 ) -> Quote | Literal["gone"]:
     """The quote with its details, or "gone" when it was deleted after the
     list was read."""
-    url = f"{base_url}/api/v2/quote/{url_quote(item.dealhub_quote_id, safe='')}"
+    url = _quote_detail_url(base_url, item)
     try:
         # A list value is sent as a repeated `feature` parameter.
         body = await http.request(log, url, params={"feature": QUOTE_FEATURES})
@@ -240,7 +251,7 @@ async def _fetch_line_items(
 ) -> list[LineItem] | Literal["refused", "gone"]:
     """The quote's line items, "refused" when DealHub refuses its details, or
     "gone" when it was deleted after the list was read."""
-    url = f"{base_url}/api/v2/quote/{url_quote(item.dealhub_quote_id, safe='')}"
+    url = _quote_detail_url(base_url, item)
     try:
         body = await http.request(log, url, params={"feature": LINE_ITEMS_FEATURE})
     except HTTPError as err:
@@ -260,6 +271,8 @@ def _next_offset(info: PageInfo, offset: int, rows: int) -> int | None:
     """The next page's offset, or None after the last page."""
     if not info.more_results_matching_the_request:
         return None
+    # A short page can still have more results, so advance by the returned limit
+    # even when fewer rows arrived.
     next_offset = offset + info.limit
     if rows == 0 or next_offset <= offset:
         # Asking again would return the same page forever.
@@ -270,7 +283,7 @@ def _next_offset(info: PageInfo, offset: int, rows: int) -> int | None:
     return next_offset
 
 
-def _fail_if_all_refused(
+def _check_quote_snapshot_outcome(
     log: Logger, listed: int, refused: int, gone: int, what: str
 ) -> None:
     """Refusals or "not found" answers for every listed quote point at the

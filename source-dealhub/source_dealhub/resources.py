@@ -40,7 +40,13 @@ def all_resources(
     """DealHub has no last-modified field or changed-since filter, so every
     stream is a snapshot: re-read in full each interval. The CDK keys snapshot
     documents on /_meta/row_id and, when a snapshot is shorter than the last,
-    deletes the rows past the new count."""
+    deletes the rows past the new count.
+
+    The CDK checkpoints the snapshot time, row count and digest after a complete
+    read. A restart reads the whole collection again when it is next due. A
+    matching digest means nothing changed, so no documents are emitted."""
+    # Opening a capture calls this without validate_credentials, so it has to
+    # set up authentication itself.
     http.token_source = TokenSource(oauth_spec=None, credentials=config.credentials)
     base_url = config.advanced.base_url
 
