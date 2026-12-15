@@ -10,7 +10,6 @@ from typing import AsyncGenerator, Any
 
 from estuary_cdk.http import HTTPError
 
-from ..client import FacebookAPIError
 from ..models import (
     DATA_RETENTION_PERIOD,
     AsyncJobStatusResponse,
@@ -21,7 +20,7 @@ from ..models import (
 )
 from ..enums import ActionBreakdown, ApiLevel, AsyncJobStatus, AttributionWindow, Breakdown
 from ..fields import OPT_IN_REQUIRED_BREAKDOWNS
-from ..graph_api_client import GraphAPIClient
+from ..graph_api_client import FacebookAPIError, GraphAPIClient
 
 from .errors import (
     CannotSplitFurtherError,

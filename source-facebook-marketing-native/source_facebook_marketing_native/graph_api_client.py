@@ -1,4 +1,4 @@
-"""Sends Graph API requests and waits out Facebook's rate limit."""
+"""Sends Graph API requests, waits out rate limits, and parses Facebook's errors."""
 
 import asyncio
 import random
@@ -10,7 +10,7 @@ from estuary_cdk.http import HTTPError, HTTPSession
 from pydantic import ValidationError
 
 from .constants import BASE_URL
-from .models import FacebookErrorEnvelope
+from .models import FacebookError, FacebookErrorEnvelope, FacebookErrorResponse
 
 
 # Code 613 is "Calls to this api have exceeded the rate limit". Other
@@ -70,6 +70,32 @@ def _is_rate_limit_body(body: bytes) -> bool:
         return False
 
     return _is_rate_limit_code(body)
+
+
+class FacebookAPIError(Exception):
+    def __init__(self, error: FacebookError, status_code: int = 400):
+        self.error = error
+        self.status_code = status_code
+        super().__init__(f"Facebook API Error ({error.code}): {error.message}")
+
+
+def parse_facebook_error(error: HTTPError) -> FacebookAPIError | None:
+    """
+    Return the Facebook error in an `HTTPError`'s response body, or None if
+    the body doesn't hold one.
+    """
+    if error.body is None:
+        return None
+
+    try:
+        response = FacebookErrorResponse.model_validate_json(error.body)
+    except ValidationError:
+        return None
+
+    if response.error is None:
+        return None
+
+    return FacebookAPIError(response.error, error.code)
 
 
 class GraphAPIClient:
