@@ -1,5 +1,6 @@
 [
   {
+    "protocol": 3032023,
     "configSchema": {
       "$defs": {
         "ApiKey": {
@@ -63,7 +64,6 @@
     },
     "resourceConfigSchema": {
       "additionalProperties": false,
-      "description": "ResourceConfig is a common resource configuration shape.",
       "properties": {
         "_meta": {
           "anyOf": [
@@ -79,13 +79,13 @@
           "title": "Meta"
         },
         "name": {
-          "description": "Name of this resource",
+          "description": "The Lob resource you want to capture.",
           "title": "Name",
           "type": "string"
         },
         "interval": {
-          "default": "PT0S",
-          "description": "Interval between updates for this resource",
+          "advanced": true,
+          "description": "How often you want to poll Lob. Defaults to 30 minutes for mail and one hour for other resources.",
           "format": "duration",
           "nonsensitive": true,
           "title": "Interval",
@@ -101,7 +101,6 @@
     "documentationUrl": "https://go.estuary.dev/source-lob",
     "resourcePathPointers": [
       "/name"
-    ],
-    "protocol": 3032023
+    ]
   }
 ]

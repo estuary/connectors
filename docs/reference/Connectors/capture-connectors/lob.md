@@ -14,21 +14,21 @@ Some resources depend on your Lob plan. Lob makes self mailers, snap packs, book
 
 The connector supports the following resources through the [Lob API](https://docs.lob.com/):
 
-| Resource | Replication mode | Collection key | Recommended interval |
+| Resource | Replication mode | Collection key | Default interval |
 |---|---|---|---|
-| `letters` | Incremental with lookback | `/id` | `PT30M` |
-| `postcards` | Incremental with lookback | `/id` | `PT30M` |
-| `checks` | Incremental with lookback | `/id` | `PT30M` |
-| `self_mailers` | Incremental with lookback | `/id` | `PT30M` |
-| `snap_packs` | Incremental with lookback | `/id` | `PT30M` |
-| `booklets` | Incremental with lookback | `/id` | `PT30M` |
-| `addresses` | Full refresh | `/_meta/row_id` | `PT1H` |
-| `templates` | Full refresh | `/_meta/row_id` | `PT1H` |
-| `campaigns` | Full refresh | `/_meta/row_id` | `PT1H` |
-| `buckslips` | Full refresh | `/_meta/row_id` | `PT1H` |
-| `cards` | Full refresh | `/_meta/row_id` | `PT1H` |
-| `uploads` | Full refresh | `/_meta/row_id` | `PT1H` |
-| `billing_groups` | Full refresh | `/_meta/row_id` | `PT1H` |
+| [`letters`](https://docs.lob.com/#tag/Letters/operation/letters_list) | Incremental with lookback | `/id` | `PT30M` |
+| [`postcards`](https://docs.lob.com/#tag/Postcards/operation/postcards_list) | Incremental with lookback | `/id` | `PT30M` |
+| [`checks`](https://docs.lob.com/#tag/Checks/operation/checks_list) | Incremental with lookback | `/id` | `PT30M` |
+| [`self_mailers`](https://docs.lob.com/#tag/Self-Mailers/operation/self_mailers_list) | Incremental with lookback | `/id` | `PT30M` |
+| [`snap_packs`](https://docs.lob.com/#tag/Snap-Packs/operation/snap_packs_list) | Incremental with lookback | `/id` | `PT30M` |
+| [`booklets`](https://docs.lob.com/#tag/Booklets/operation/booklets_list) | Incremental with lookback | `/id` | `PT30M` |
+| [`addresses`](https://docs.lob.com/#tag/Addresses/operation/addresses_list) | Full refresh | `/_meta/row_id` | `PT1H` |
+| [`templates`](https://docs.lob.com/#tag/Templates/operation/templates_list) | Full refresh | `/_meta/row_id` | `PT1H` |
+| [`campaigns`](https://docs.lob.com/#tag/Campaigns/operation/campaigns_list) | Full refresh | `/_meta/row_id` | `PT1H` |
+| [`buckslips`](https://docs.lob.com/#tag/Buckslips/operation/buckslips_list) | Full refresh | `/_meta/row_id` | `PT1H` |
+| [`cards`](https://docs.lob.com/#tag/Cards/operation/cards_list) | Full refresh | `/_meta/row_id` | `PT1H` |
+| [`uploads`](https://docs.lob.com/#tag/Uploads/operation/uploads_list) | Full refresh | `/_meta/row_id` | `PT1H` |
+| [`billing_groups`](https://docs.lob.com/#tag/Billing-Groups/operation/billing_groups_list) | Full refresh | `/_meta/row_id` | `PT1H` |
 
 Each available resource is mapped to a separate collection. Discovery checks access to every resource and omits those that return HTTP 403, HTTP 404, or HTTP 422 with an `error.code` ending in `_not_allowed`. Availability depends on your account and API key; HTTP 401 fails discovery as an authentication error, and other HTTP 422 responses also fail discovery.
 
@@ -38,7 +38,7 @@ API fields retain their original names and values, including nested objects, arr
 
 ### Mail pieces
 
-The connector first backfills mail created from `start_date` up to a fixed cutoff. Backfills checkpoint progress by creation time. After an interruption, a backfill resumes at the saved timestamp, including mail sharing that timestamp. Polling for each mail resource starts only after its backfill has completed, so a slow or resumed backfill cannot overwrite a newer polled status.
+The connector first backfills mail created from `start_date` up to a fixed cutoff. Backfills checkpoint progress by creation time. After an interruption, a backfill resumes at the later of the saved timestamp and your current `start_date`, including all mail created at that time. Polling for each mail resource starts only after its backfill has completed, so a slow or resumed backfill cannot overwrite a newer polled status.
 
 Each poll reads mail created from `lookback_days` before the previous poll's upper bound through a new upper bound, bounded by `start_date`. The first poll uses the backfill cutoff as the previous upper bound. This retains the lookback across long backfills and outages, so mail in that window is read again for status changes even if it has since aged out. Polls trail the present by approximately 61 seconds, so newly created mail becomes eligible on a later poll.
 
@@ -81,9 +81,9 @@ You configure connectors in the Estuary web app or by editing the catalog specif
 | Property | Title | Description | Type | Required/Default |
 |---|---|---|---|---|
 | **`/name`** | Data resource | Name of the Lob resource to capture. | string | Required |
-| `/interval` | Interval | Time between polls, as an ISO 8601 duration. Discovery supplies the recommended interval for each resource. | string | `PT30M` for mail, `PT1H` for full refresh resources |
+| `/interval` | Interval | Time between polls, as a positive ISO 8601 duration. | string | `PT30M` for mail, `PT1H` for full refresh resources |
 
-Retain the discovered interval or set it explicitly when writing a catalog. Rate limits can delay a poll; the connector waits for Lob's retry time and retries the same request.
+If you omit `interval` from a catalog binding, the connector uses the default for that resource. Rate limits can delay a poll. The connector waits for Lob's retry time and retries the same request.
 
 ### Sample
 

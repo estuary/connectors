@@ -4,6 +4,14 @@ Captures Lob mail pieces with a rolling creation-time lookback, and addresses, t
 
 See [connector documentation](../docs/reference/Connectors/capture-connectors/lob.md) for streams, configuration, and replication limits.
 
+## How it works
+
+1. `resources.py` `all_resources` probes every resource in `models.py` order and drops the ones the account can't use.
+2. Each mail stream opens with `_open_mail`: `api.py` `backfill_mail` reads from `start_date` up to a fixed cutoff, checkpointing creation timestamps.
+3. `fetch_mail` polls each interval, re-reading mail created from `lookback_days` before the previous poll's upper bound. It stays shut until that binding's backfill has committed.
+4. Other resources open with `_open_snapshot` and are re-read whole each interval by `snapshot_resources`.
+5. `LobHTTPMixin` handles 429 waits and refuses redirects; `LobClient.pages` follows `next_url` only on the configured origin and base path.
+
 ## Development
 
 This connector uses the root uv workspace and `estuary-cdk/common.Dockerfile`, like `source-pylon` and `source-hibob`.

@@ -4,13 +4,10 @@ import json
 from collections.abc import Coroutine
 from datetime import datetime, timedelta
 from typing import Any
-from unittest.mock import Mock
 
 import pytest
 from estuary_cdk.capture import Task, _emit, common
-from estuary_cdk.capture.common import ResourceConfig, ResourceState
-from estuary_cdk.capture.transactor import Transactor
-from estuary_cdk.flow import CaptureBinding
+from estuary_cdk.capture.common import ResourceState
 from estuary_cdk.utils import json_merge_patch
 from freezegun import freeze_time
 
@@ -22,8 +19,10 @@ from .test_connector import (
     BASE_URL,
     LOG,
     NOW,
+    capture_task,
     config,
     connector,
+    letters_binding,
     page,
     probe_responses,
     response,
@@ -35,6 +34,7 @@ from .test_connector import (
 async def test_backfill_resumes_from_timestamp_cursor(
     monkeypatch: pytest.MonkeyPatch, documents_after_cursor: int
 ):
+    """Guards that a backfill resumed from its saved timestamp loses no mail."""
     monkeypatch.setattr(api, "PAGE_SIZE", 3)
     start = config().start_date
     dates = [5, 4, 4, 4, 3, 3, 3, 3, 2, 1, 1, 0.5, 0.5]
@@ -58,6 +58,7 @@ async def test_backfill_resumes_from_timestamp_cursor(
         c, transport = connector(*replies)
         return api.LobClient(c, BASE_URL), transport
 
+    # Interrupt: stop at the first saved cursor, optionally after reading past it.
     client, _ = paginated_client(rows)
     backfill = api.backfill_mail(client, "letters", start, LOG, None, NOW)
     captured: list[MailPiece] = []
@@ -79,6 +80,7 @@ async def test_backfill_resumes_from_timestamp_cursor(
     finally:
         await backfill.aclose()
 
+    # Resume: round-trip the saved state and read on from its timestamp.
     state = ResourceState.Backfill(cutoff=NOW, next_page=cursor)
     restored = ResourceState.Backfill.model_validate_json(state.model_dump_json())
     client, transport = paginated_client(rows[4:])
@@ -114,7 +116,74 @@ async def test_backfill_resumes_from_timestamp_cursor(
 
 
 @pytest.mark.asyncio
+@freeze_time(NOW, real_asyncio=True)
+async def test_raised_start_date_on_resume(monkeypatch: pytest.MonkeyPatch):
+    """A newer start date takes precedence over an interrupted backfill's cursor."""
+    monkeypatch.setattr(api, "PAGE_SIZE", 1)
+    rows = [
+        {"id": day, "date_created": f"{day}T00:00:00+00:00"}
+        for day in ("2025-12-31", "2026-01-01", "2026-01-05", "2026-10-01")
+    ]
+    c, transport = connector(*probe_responses())
+    resources = await all_resources(LOG, c, config())
+    letters = next(r for r in resources if r.name == "letters")
+    transport.side_effect = [
+        response(page(rows[0], next_url=f"{BASE_URL}/letters?after=1")),
+        response(page(rows[1], next_url=f"{BASE_URL}/letters?after=2")),
+        RuntimeError("interrupted"),
+    ]
+    output = io.BytesIO()
+    stopping = Task.Stopping()
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tg:
+        letters.open(
+            letters_binding("PT1M"),
+            0,
+            letters.initial_state,
+            capture_task(output, stopping, tg),
+            [],
+        )
+    assert isinstance(stopping.first_error, RuntimeError)
+    checkpoint = json.loads(output.getvalue().splitlines()[-1])["checkpoint"]
+    saved = ResourceState.model_validate(
+        checkpoint["state"]["updated"]["bindingStateV1"]["letters"]
+    )
+    assert isinstance(saved.backfill, ResourceState.Backfill)
+    assert saved.backfill.next_page == rows[1]["date_created"]
+
+    def mail_response(**kwargs: Any) -> Any:
+        bounds = json.loads(kwargs["params"]["date_created"])
+        return response(
+            page(
+                *(r for r in rows if bounds["gte"] <= r["date_created"] < bounds["lt"])
+            )
+        )
+
+    resumed, requests = connector()
+    requests.side_effect = mail_response
+    start = config(start_date=rows[-1]["date_created"]).start_date
+    documents = [
+        item.id
+        async for item in api.backfill_mail(
+            api.LobClient(resumed, BASE_URL),
+            "letters",
+            start,
+            LOG,
+            saved.backfill.next_page,
+            saved.backfill.cutoff,
+        )
+        if isinstance(item, MailPiece)
+    ]
+    assert documents == ["2026-10-01"]
+    assert isinstance(saved.backfill.cutoff, datetime)
+    assert json.loads(requests.await_args_list[0].kwargs["params"]["date_created"]) == {
+        "gte": start.isoformat(),
+        "lt": saved.backfill.cutoff.isoformat(),
+    }
+
+
+@pytest.mark.asyncio
 async def test_resumed_backfill_without_documents_finishes():
+    """Guards that a resume with nothing left ends without a cursor."""
     c, transport = connector(response(page()))
     cursor = (NOW - timedelta(days=1)).isoformat()
     output = [
@@ -129,6 +198,7 @@ async def test_resumed_backfill_without_documents_finishes():
 
 @pytest.mark.asyncio
 async def test_first_poll_rereads_mail_aged_out_during_backfill():
+    """Guards that the first poll re-reads backfilled mail that aged out since."""
     cutoff = NOW - api.LAG
     row = {
         "id": "ltr_updated",
@@ -174,18 +244,16 @@ async def test_first_poll_rereads_mail_aged_out_during_backfill():
 async def test_incremental_waits_for_backfill_commit(
     monkeypatch: pytest.MonkeyPatch, delay: timedelta
 ):
+    """Guards that polling stays shut until the backfill's final commit lands.
+
+    Forced order: backfill page held, poll idles; page done but commit held,
+    poll still idles; commit lands; the next poll reads its window once.
+    """
     c, transport = connector(*probe_responses())
     endpoint = config(lookback_days=1)
     resources = await all_resources(LOG, c, endpoint)
     resource = next(r for r in resources if r.name == "letters")
-    binding = CaptureBinding[ResourceConfig].model_validate(
-        {
-            "resourceConfig": {"name": "letters", "interval": "PT1M"},
-            "resourcePath": ["letters"],
-            "stateKey": "letters",
-            "collection": {"name": "test/letters", "writeSchema": {}, "key": ["/id"]},
-        }
-    )
+    binding = letters_binding("PT1M")
     cursor = NOW - timedelta(minutes=2)
     cutoff = cursor - api.LAG
     state = ResourceState(
@@ -272,16 +340,7 @@ async def test_incremental_waits_for_backfill_commit(
                 binding,
                 0,
                 state,
-                Task(
-                    log=LOG,
-                    connector_status=Mock(),
-                    name="capture",
-                    output=output,
-                    stopping=stopping,
-                    tg=tg,
-                    transactor=Transactor(output),
-                    catalog_task_name="test/source-lob",
-                ),
+                capture_task(output, stopping, tg),
                 [],
             )
             await page_pending.wait()
@@ -330,17 +389,11 @@ async def test_incremental_waits_for_backfill_commit(
 @pytest.mark.asyncio
 @freeze_time(NOW, real_asyncio=True)
 async def test_failed_backfill_keeps_incremental_gated(monkeypatch: pytest.MonkeyPatch):
+    """Guards that a failed backfill keeps polling shut, so nothing is captured."""
     c, transport = connector(*probe_responses())
     resources = await all_resources(LOG, c, config())
     resource = next(r for r in resources if r.name == "letters")
-    binding = CaptureBinding[ResourceConfig].model_validate(
-        {
-            "resourceConfig": {"name": "letters", "interval": "PT1M"},
-            "resourcePath": ["letters"],
-            "stateKey": "letters",
-            "collection": {"name": "test/letters", "writeSchema": {}, "key": ["/id"]},
-        }
-    )
+    binding = letters_binding("PT1M")
     cursor = NOW - timedelta(minutes=2)
     cutoff = cursor - api.LAG
     state = ResourceState(
@@ -378,16 +431,7 @@ async def test_failed_backfill_keeps_incremental_gated(monkeypatch: pytest.Monke
             binding,
             0,
             state,
-            Task(
-                log=LOG,
-                connector_status=Mock(),
-                name="capture",
-                output=output,
-                stopping=stopping,
-                tg=tg,
-                transactor=Transactor(output),
-                catalog_task_name="test/source-lob",
-            ),
+            capture_task(output, stopping, tg),
             [],
         )
 

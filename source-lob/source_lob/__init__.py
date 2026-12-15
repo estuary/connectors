@@ -9,13 +9,12 @@ from estuary_cdk.capture import (
     request,
     response,
 )
-from estuary_cdk.capture.common import ResourceConfig
 from estuary_cdk.flow import ConnectorSpec
 from typing_extensions import override
 
 from .api import LobHTTPMixin
-from .models import ConnectorState, EndpointConfig
-from .resources import all_resources
+from .models import ConnectorState, EndpointConfig, ResourceConfig
+from .resources import all_resources, validate_credentials
 
 
 class Connector(
@@ -43,7 +42,10 @@ class Connector(
     async def discover(
         self, log: Logger, discover: request.Discover[EndpointConfig]
     ) -> response.Discovered[ResourceConfig]:
-        resources = await all_resources(log, self, discover.config)
+        letters_available = await validate_credentials(log, self, discover.config)
+        resources = await all_resources(
+            log, self, discover.config, letters_available=letters_available
+        )
         return common.discovered(resources)
 
     @override
@@ -52,7 +54,10 @@ class Connector(
         log: Logger,
         validate: request.Validate[EndpointConfig, ResourceConfig],
     ) -> response.Validated:
-        resources = await all_resources(log, self, validate.config)
+        letters_available = await validate_credentials(log, self, validate.config)
+        resources = await all_resources(
+            log, self, validate.config, letters_available=letters_available
+        )
         resolved = common.resolve_bindings(validate.bindings, resources)
         return common.validated(resolved)
 

@@ -1,12 +1,20 @@
-from datetime import UTC, datetime
-from typing import Literal
-from urllib.parse import unquote, urlsplit
+from datetime import UTC, datetime, timedelta
+from typing import ClassVar, Literal
+from urllib.parse import SplitResult, unquote, urlsplit
 
 from estuary_cdk.capture.common import ConnectorState as GenericConnectorState
+from estuary_cdk.capture.common import ResourceConfig as GenericResourceConfig
 from estuary_cdk.capture.common import ResourceState
 from estuary_cdk.capture.document import BaseDocument
 from estuary_cdk.flow import AccessToken
-from pydantic import AwareDatetime, BaseModel, Field, RootModel, field_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    RootModel,
+    field_validator,
+)
 
 
 class ApiKey(AccessToken):
@@ -54,30 +62,56 @@ class EndpointConfig(BaseModel):
         if (
             parsed.scheme not in ("http", "https")
             or not parsed.hostname
-            or parsed.username is not None
-            or parsed.password is not None
             or parsed.query
-            or parsed.fragment
-            or any(char.isspace() for char in value)
-            or "\\" in value
-            or unquote(parsed.path) != parsed.path
-            or any(part in (".", "..") for part in parsed.path.split("/"))
+            or has_unsafe_url_parts(value, parsed)
         ):
             raise ValueError(
                 "API Base URL must be an HTTP(S) URL without credentials, query parameters, or a fragment."
             )
+        # Reading .port raises ValueError for a port that is not a number.
         _ = parsed.port
         return value.rstrip("/")
+
+
+MAIL_INTERVAL = timedelta(minutes=30)
+SNAPSHOT_INTERVAL = timedelta(hours=1)
+
+
+class ResourceConfig(GenericResourceConfig):
+    name: str = Field(title="Name", description="The Lob resource you want to capture.")
+    interval: timedelta = Field(
+        default_factory=lambda data: (
+            MAIL_INTERVAL if data["name"] in INCREMENTAL_STREAMS else SNAPSHOT_INTERVAL
+        ),
+        gt=timedelta(),
+        title="Interval",
+        description="How often you want to poll Lob. Defaults to 30 minutes for mail and one hour for other resources.",
+        json_schema_extra={"advanced": True, "nonsensitive": True},
+    )
 
 
 ConnectorState = GenericConnectorState[ResourceState]
 
 
 class MailPiece(BaseDocument, extra="allow"):
+    PATH: ClassVar[str] = "{name}"
+    CURSOR_PARAM: ClassVar[str] = "date_created"
+    SORT_PARAM: ClassVar[str] = "sort_by"
+
     id: str
+    # Kept as Lob's string so captured documents carry the value unchanged.
     date_created: str
 
+    def get_cursor(self) -> datetime:
+        try:
+            return datetime.fromisoformat(self.date_created)
+        except ValueError:
+            raise ValueError(
+                "Invalid date_created timestamp in Lob mail piece."
+            ) from None
 
+
+# Only error.code is read, to spot a 422 code ending in _not_allowed.
 class ErrorResponse(BaseModel):
     class Error(BaseModel):
         code: str
@@ -86,6 +120,8 @@ class ErrorResponse(BaseModel):
 
 
 class ListResponse[Document: BaseDocument](BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     object: Literal["list"]
     data: list[Document]
     count: int
@@ -94,9 +130,10 @@ class ListResponse[Document: BaseDocument](BaseModel):
 
 
 class UploadsResponse(RootModel[list[BaseDocument]]):
-    pass
+    model_config = ConfigDict(hide_input_in_errors=True)
 
 
+# Mail pieces: backfilled, then re-read over a rolling date_created lookback.
 INCREMENTAL_STREAMS = (
     "letters",
     "postcards",
@@ -105,6 +142,7 @@ INCREMENTAL_STREAMS = (
     "snap_packs",
     "booklets",
 )
+# Read whole on every interval, with no date filter.
 SNAPSHOT_STREAMS = (
     "addresses",
     "templates",
@@ -114,3 +152,17 @@ SNAPSHOT_STREAMS = (
     "uploads",
     "billing_groups",
 )
+
+
+def has_unsafe_url_parts(url: str, parts: SplitResult) -> bool:
+    """Checks shared by the base URL and every next_url: credentials, fragment,
+    whitespace, backslash, percent-encoded path, or a "." or ".." segment."""
+    return (
+        parts.username is not None
+        or parts.password is not None
+        or bool(parts.fragment)
+        or any(char.isspace() for char in url)
+        or "\\" in url
+        or unquote(parts.path) != parts.path
+        or any(part in (".", "..") for part in parts.path.split("/"))
+    )
