@@ -1,0 +1,24 @@
+info:
+  name: List Billing Groups
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/billing_groups?limit=1"
+  params:
+    - name: limit
+      value: "1"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  followRedirects: false
+
+docs: |-
+  **REFERENCE:** https://docs.lob.com/#tag/Billing-Groups/operation/billing_groups_list
+
+  **DOCUMENTED (2026-12-15):** https://docs.lob.com/#tag/Billing-Groups/operation/billing_groups_list The list operation accepts limit and offset.
+
+  **PENDING:** The test account returned 403. With access to two or more billing groups, request limit=1 and check whether next_url retrieves the second group or pagination requires an explicit offset.
