@@ -146,6 +146,35 @@
     }
   ],
   [
+    "acmeCo/EventPropertyDefinitions",
+    {
+      "_meta": {
+        "op": "c",
+        "project_id": 304748,
+        "row_id": 0,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "description": null,
+      "example_values": null,
+      "group_type_index": null,
+      "hidden": null,
+      "id": "01a0d0be-d450-7ca2-a6a5-94c3d899598d",
+      "is_numerical": false,
+      "is_seen_on_filtered_events": null,
+      "name": "$browser",
+      "property_type": "String",
+      "query_usage": null,
+      "tags": [],
+      "type": "event",
+      "updated_at": "redacted",
+      "updated_by": null,
+      "verified": null,
+      "verified_at": null,
+      "verified_by": null,
+      "warehouse_origin": null
+    }
+  ],
+  [
     "acmeCo/Events",
     {
       "$group_0": "",
@@ -352,6 +381,35 @@
       ],
       "updated_at": "redacted",
       "uses_most_specific_access_resolution": true
+    }
+  ],
+  [
+    "acmeCo/PersonPropertyDefinitions",
+    {
+      "_meta": {
+        "op": "c",
+        "project_id": 304748,
+        "row_id": 0,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "description": null,
+      "example_values": null,
+      "group_type_index": null,
+      "hidden": null,
+      "id": "01a0d0be-d450-7ca2-a6a5-94df130e5226",
+      "is_numerical": false,
+      "is_seen_on_filtered_events": null,
+      "name": "$browser",
+      "property_type": "String",
+      "query_usage": null,
+      "tags": [],
+      "type": "person",
+      "updated_at": "redacted",
+      "updated_by": null,
+      "verified": null,
+      "verified_at": null,
+      "verified_by": null,
+      "warehouse_origin": null
     }
   ],
   [
@@ -592,6 +650,23 @@
         "workflow_task_rate_limit_per_day": null,
         "workflow_task_team_rate_limit_per_day": null
       }
+    }
+  ],
+  [
+    "acmeCo/SessionPropertyDefinitions",
+    {
+      "_meta": {
+        "op": "c",
+        "project_id": 304748,
+        "row_id": 0,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "id": "$start_timestamp",
+      "is_numerical": false,
+      "is_seen_on_filtered_events": null,
+      "name": "$start_timestamp",
+      "property_type": "DateTime",
+      "tags": []
     }
   ],
   [

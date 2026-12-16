@@ -1,5 +1,5 @@
 ---
-description: Use the PostHog connector to capture organizations, projects, persons, cohorts, annotations, insights, events, and feature flags, using API key authentication.
+description: Use the PostHog connector to capture organizations, projects, persons, cohorts, annotations, insights, property definitions, events, and feature flags, using API key authentication.
 ---
 
 # PostHog
@@ -14,9 +14,12 @@ The connector captures the following PostHog resources:
 
 - Annotations
 - Cohorts
+- Event Property Definitions
 - Insights
 - Organizations
+- Person Property Definitions
 - Projects
+- Session Property Definitions
 
 **Incremental resources** (cursor-based change tracking):
 
@@ -46,7 +49,8 @@ The connector automatically discovers and captures data from all projects within
   | `feature_flag:read` | Feature Flags   |
   | `annotation:read`   | Annotations     |
   | `insight:read`      | Insights        |
-  | `query:read`        | Events, Persons, Sessions |
+  | `property_definition:read` | Event Property Definitions, Person Property Definitions |
+  | `query:read`        | Events, Persons, Sessions, Session Property Definitions |
 
   A wildcard scope grants access to all resources.
 

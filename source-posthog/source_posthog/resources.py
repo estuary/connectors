@@ -41,14 +41,17 @@ from .models import (
     Cohort,
     EndpointConfig,
     Event,
+    EventPropertyDefinition,
     FeatureFlag,
     Insight,
     Organization,
     Person,
+    PersonPropertyDefinition,
     Project,
     ResourceConfig,
     ResourceState,
     Session,
+    SessionPropertyDefinition,
 )
 
 # Standard tombstone for snapshot resources (CDK convention)
@@ -62,6 +65,9 @@ RESOURCE_REQUIRED_SCOPES: dict[str, str] = {
     "FeatureFlags": "feature_flag:read",
     "Annotations": "annotation:read",
     "Insights": "insight:read",
+    "EventPropertyDefinitions": "property_definition:read",
+    "PersonPropertyDefinitions": "property_definition:read",
+    "SessionPropertyDefinitions": "query:read",
     "Events": "query:read",
     "Persons": "query:read",
     "Sessions": "query:read",
@@ -79,9 +85,12 @@ PostHogSnapshotResource = SnapshotResource[
 SNAPSHOT_RESOURCES = [
     Annotation,
     Cohort,
+    EventPropertyDefinition,
     Insight,
     Organization,
+    PersonPropertyDefinition,
     Project,
+    SessionPropertyDefinition,
 ]
 
 
@@ -168,6 +177,15 @@ def snapshot_resources(
             fetch_project_entity, Annotation, http, config
         ),
         "Insights": functools.partial(fetch_project_entity, Insight, http, config),
+        "EventPropertyDefinitions": functools.partial(
+            fetch_project_entity, EventPropertyDefinition, http, config
+        ),
+        "PersonPropertyDefinitions": functools.partial(
+            fetch_project_entity, PersonPropertyDefinition, http, config
+        ),
+        "SessionPropertyDefinitions": functools.partial(
+            fetch_project_entity, SessionPropertyDefinition, http, config
+        ),
     }
 
     def open(
