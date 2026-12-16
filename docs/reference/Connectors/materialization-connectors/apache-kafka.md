@@ -38,6 +38,49 @@ written by an older materialization. Enabling it on an existing materialization
 changes the type of those fields in its topics, which may break consumers that
 expect a string.
 
+### Avro record names
+
+Each binding's Avro schemas have a record name, which consumers that use
+generated classes, such as Java `SpecificRecord` readers, look up by its full
+name. Set a binding's `avro_record_name` to the full name your consumers
+expect, such as `com.acme.orders.Order`. The key schema is then named
+`com.acme.orders.OrderKey`, and the record holding its key fields is
+`com.acme.orders.OrderKeyParts`. Nested records share the namespace and extend
+the record's name, such as `com.acme.orders.Order_address`. A name must not be
+an Avro type name such as `string` unless it has a namespace.
+
+Set `avro_record_name` to `root` to use the names of materializations created
+before January 1, 2027: `root` for records and `root.Key` for keys.
+
+When `avro_record_name` is empty, the name depends on when the materialization
+was created:
+
+- A materialization created on or after January 1, 2027 names its records
+  after the collection. The last part of the collection name becomes the record
+  name, and the parts before it become the namespace under `dev.estuary`. For
+  a collection `acmeCo/prod/orders`, the record is
+  `dev.estuary.acmeco.prod.orders`.
+  - Namespace parts are lowercased and keep only letters and digits, so
+    `acme-co/prod_eu/orders` becomes `dev.estuary.acmeco.prodeu.orders`.
+  - In the record name, characters that Avro names don't allow become `_`.
+  - A part that starts with a digit gets a leading `_`, so
+    `acmeCo/2024.orders` becomes `dev.estuary.acmeco._2024_orders`.
+- An older materialization keeps the name `root` for its records, and `root.Key`
+  for its key, so its consumers are unaffected.
+
+A name built from the collection changes when the binding reads from a
+different collection, and when the materialization is deleted and created again
+after that date. Set `avro_record_name` to keep the name fixed.
+
+A binding can fail to publish with an error that two records share a name. That
+happens when two nested fields map to the same name, such as a field `a_b` next
+to a field `a` that holds `b`. Deselect one of those fields to resolve it.
+
+Changing the record name of a live binding registers a new schema. The topic
+then holds messages under both the old and new names, so a consumer that reads
+the topic from the beginning into generated classes may fail on the older
+messages.
+
 JSON messages may be materialized without a schema registry.
 
 ## Prerequisites
@@ -126,6 +169,7 @@ Note that, by default, all top-level fields are recommended for materialization.
 | Property     | Title | Description                                | Type   | Required/Default |
 |--------------|-------|--------------------------------------------|--------|------------------|
 | **`/topic`** | Topic | Name of the Kafka topic to materialize to. | string | Required         |
+| `/avro_record_name` | Avro Record Name | Full name of the Avro record for this topic's messages, such as `com.acme.orders.Order`. See [Avro record names](#avro-record-names). | string |  |
 
 ### Sample
 

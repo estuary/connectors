@@ -8,6 +8,7 @@ use rdkafka::{
 };
 
 use crate::{
+    binding_info::compute_bindings,
     configuration::{EndpointConfig, Resource},
     KAFKA_TIMEOUT,
 };
@@ -18,6 +19,7 @@ pub async fn do_apply(req: Apply) -> Result<String> {
         .expect("must have a materialization spec");
 
     let config: EndpointConfig = serde_json::from_slice(&spec.config_json)?;
+    compute_bindings(&spec, &config.message_format, config.avro_logical_types)?;
     let admin = config.to_admin()?;
     let admin_opts = AdminOptions::default().request_timeout(Some(KAFKA_TIMEOUT));
 

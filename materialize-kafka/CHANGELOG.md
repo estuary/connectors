@@ -1,5 +1,19 @@
 # materialize-kafka
 
+## 2026-12-17
+
+### Added
+- New `avro_record_name` binding configuration field sets the full name of
+  the binding's Avro records, such as `com.acme.orders.Order`, so consumers
+  that use generated classes can read them. The key record is then named
+  `com.acme.orders.OrderKey`. Changing it on a live binding leaves the topic
+  with messages under both the old and new names.
+- Materializations created on or after 2027-01-01 name a binding's Avro records
+  after its collection when `avro_record_name` is empty, such as
+  `dev.estuary.acmeco.prod.orders` for `acmeCo/prod/orders`. Older
+  materializations keep the name `root`, and any binding can set
+  `avro_record_name` to `root` to keep it too.
+
 ## 2026-12-15
 
 ### Fixed

@@ -336,6 +336,54 @@ impl EndpointConfig {
 #[derive(Serialize, Deserialize)]
 pub struct Resource {
     pub topic: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avro_record_name: Option<String>,
+}
+
+/// How a binding names its top-level Avro record.
+#[derive(Debug, PartialEq)]
+pub enum RecordNaming {
+    /// No name was configured, so the task's creation date decides.
+    Default,
+    /// The name `root`, with the key record `root.Key` and nested records
+    /// named by their location under `root`.
+    Legacy,
+    /// The configured fullname.
+    Named(avro::RecordName),
+}
+
+/// The configured name that selects [`RecordNaming::Legacy`].
+const LEGACY_RECORD_NAME: &str = "root";
+
+/// Avro's primitive type names, which a schema may not redefine as the name of
+/// a record without a namespace.
+const AVRO_PRIMITIVES: [&str; 8] = [
+    "null", "boolean", "int", "long", "float", "double", "bytes", "string",
+];
+
+impl Resource {
+    pub fn record_naming(&self) -> Result<RecordNaming> {
+        let name = match self.avro_record_name.as_deref() {
+            None | Some("") => return Ok(RecordNaming::Default),
+            Some(LEGACY_RECORD_NAME) => return Ok(RecordNaming::Legacy),
+            Some(name) => name,
+        };
+        if AVRO_PRIMITIVES.contains(&name) {
+            anyhow::bail!(
+                "invalid Avro record name {name:?}: it is an Avro type name, so give it a \
+                 namespace, such as com.acme.{name}"
+            );
+        }
+        avro::RecordName::new(name)
+            .map(RecordNaming::Named)
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "invalid Avro record name {name:?}: use names of letters, digits and \
+                     underscores joined by dots, none starting with a digit, such as \
+                     com.acme.orders.Order"
+                )
+            })
+    }
 }
 
 impl JsonSchema for Resource {
@@ -357,6 +405,11 @@ impl JsonSchema for Resource {
                     "description": "Name of the Kafka topic to materialize to.",
                     "type": "string",
                     "x-collection-name": true
+                },
+                "avro_record_name": {
+                    "title": "Avro Record Name",
+                    "description": "Full name of the Avro record for this topic's messages, such as com.acme.orders.Order. Leave empty for the default name, and see the connector documentation for what that is. Changing this on a live binding means the topic will hold messages under both the old and new names.",
+                    "type": "string"
                 }
             }
         }))

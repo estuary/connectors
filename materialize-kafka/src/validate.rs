@@ -43,6 +43,8 @@ pub async fn do_validate(req: Validate) -> Result<Vec<Binding>> {
     req.resolved_bindings()
         .map(|(binding, resolved)| {
             let res: Resource = serde_json::from_slice(&binding.resource_config_json)?;
+            res.record_naming()
+                .with_context(|| format!("binding for topic {:?}", res.topic))?;
             let (collection, _) = resolved.with_context(|| {
                 format!("binding for topic {:?} must have a collection spec", res.topic)
             })?;

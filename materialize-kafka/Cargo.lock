@@ -108,7 +108,7 @@ checksum = "c08606f8c3cbf4ce6ec8e28fb0014a2c086708fe954eaa885384a6165172e7e8"
 [[package]]
 name = "avro"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#09381ecd6489261b15d755f22825988d9960d8c2"
+source = "git+https://github.com/estuary/flow#ddd7740c26f5bc9ac6d52c72e3a4521ec99284cd"
 dependencies = [
  "apache-avro",
  "doc",
@@ -417,7 +417,7 @@ dependencies = [
 [[package]]
 name = "doc"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#09381ecd6489261b15d755f22825988d9960d8c2"
+source = "git+https://github.com/estuary/flow#ddd7740c26f5bc9ac6d52c72e3a4521ec99284cd"
 dependencies = [
  "base64",
  "bigdecimal",
@@ -1072,7 +1072,7 @@ dependencies = [
 [[package]]
 name = "json"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#09381ecd6489261b15d755f22825988d9960d8c2"
+source = "git+https://github.com/estuary/flow#ddd7740c26f5bc9ac6d52c72e3a4521ec99284cd"
 dependencies = [
  "addr",
  "bigdecimal",
@@ -1652,7 +1652,7 @@ dependencies = [
 [[package]]
 name = "proto-flow"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#09381ecd6489261b15d755f22825988d9960d8c2"
+source = "git+https://github.com/estuary/flow#ddd7740c26f5bc9ac6d52c72e3a4521ec99284cd"
 dependencies = [
  "bytes",
  "pbjson",
@@ -1667,7 +1667,7 @@ dependencies = [
 [[package]]
 name = "proto-gazette"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#09381ecd6489261b15d755f22825988d9960d8c2"
+source = "git+https://github.com/estuary/flow#ddd7740c26f5bc9ac6d52c72e3a4521ec99284cd"
 dependencies = [
  "bytes",
  "pbjson",
@@ -2735,7 +2735,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 [[package]]
 name = "tuple"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#09381ecd6489261b15d755f22825988d9960d8c2"
+source = "git+https://github.com/estuary/flow#ddd7740c26f5bc9ac6d52c72e3a4521ec99284cd"
 dependencies = [
  "memchr",
  "serde_json",

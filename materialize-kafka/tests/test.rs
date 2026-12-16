@@ -194,6 +194,19 @@ async fn snapshot_topic(topic: &str) -> String {
         }
     }
     rows.sort();
+
+    let mut record_names = schema_cache
+        .values()
+        .filter_map(|schema| match schema {
+            AvroSchema::Record(record) => Some(record.name.fullname(None)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if !record_names.is_empty() {
+        record_names.sort();
+        rows.insert(0, format!("records: {}", record_names.join(", ")));
+    }
+
     rows.join("\n")
 }
 
