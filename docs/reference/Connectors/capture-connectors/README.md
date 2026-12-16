@@ -141,6 +141,7 @@ Integrations with streaming systems, queue services, and webhooks.
 - [Ashby](./ashby.md)
 - [AWS Cost Explorer](./aws-cost-explorer.md)
 - [Greenhouse](./greenhouse-native.md)
+- [HiBob](./hibob.md)
 - [Microsoft Dynamics 365 Finance and Operations](./dynamics-365-finance-and-operations.md)
 - [Sage Intacct](./sage-intacct.md)
 
@@ -160,6 +161,7 @@ Integrations with streaming systems, queue services, and webhooks.
 
 #### Other applications
 
+- [Anthropic](./anthropic.md)
 - [Apple App Store](./apple-app-store.md)
 - [Estuary](./estuary.md)
 - [Google Play](./google-play.md)
@@ -181,7 +183,6 @@ Typically, we enable SaaS connectors from third parties to allow more diverse da
 
 - [Amazon Ads](./amazon-ads.md)
 - [Amplitude](./amplitude.md)
-- [Bing Ads](./bing-ads.md)
 - [Braze](./braze.md)
 - [Confluence](./confluence.md)
 - [Exchange Rates API](./exchange-rates.md)

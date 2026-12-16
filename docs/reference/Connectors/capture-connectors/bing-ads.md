@@ -1,12 +1,21 @@
 ---
-description: Centralize Bing Ads reporting in Estuary with accounts, campaigns, ad groups, ads, and performance reports. Configure OAuth2, start date, and lookback windows.
+title: Bing Ads (deprecated)
+description: Deprecated Bing Ads capture connector. Use Estuary's native Microsoft Advertising connector instead to sync Bing ads and reports.
 ---
 
-# Bing Ads
+<head>
+  <meta name="robots" content="noindex, follow" />
+</head>
+
+# Bing Ads (deprecated)
 
 This connector captures data from Bing Ads into Estuary collections via the [Bing Ads API](https://learn.microsoft.com/en-us/advertising/guides/?view=bingads-13).
 
 This connector is based on an open-source connector from a third party, with modifications for performance in the Estuary system.
+
+:::deprecated
+This connector is deprecated. For the best experience, we recommend using our native [Microsoft Advertising connector](./bing-ads-native.md) instead.
+:::
 
 ## Supported data resources
 
