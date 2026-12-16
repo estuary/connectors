@@ -1,4 +1,4 @@
-use crate::configuration::{MessageFormat, SchemaRegistryConfig};
+use crate::configuration::{MessageFormat, RecordNaming, Resource, SchemaRegistryConfig};
 use anyhow::{Context, Result};
 use doc::{shape::ObjProperty, Shape};
 use json::{ptr::Token, Pointer};
@@ -30,24 +30,18 @@ pub struct BindingSchema {
     pub schema_id: u32,
 }
 
+/// Tasks created on or after this date, a UTC date in the same form as a
+/// spec's `created_at`, name a binding's Avro records after its collection
+/// when the binding doesn't configure a name.
+const COLLECTION_RECORD_NAMES_FROM: &str = "2027-01-01";
+
 pub async fn get_binding_info(
     spec: &MaterializationSpec,
     message_format: &MessageFormat,
     schema_registry_config: Option<&SchemaRegistryConfig>,
     avro_logical_types: bool,
 ) -> Result<Vec<BindingInfo>> {
-    let computed = spec
-        .resolved_bindings()
-        .map(|(binding, resolved)| {
-            let (collection, _) = resolved.with_context(|| {
-                format!(
-                    "binding {:?} must have a collection spec",
-                    binding.resource_path
-                )
-            })?;
-            binding_info(binding, collection, avro_logical_types)
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let computed = compute_bindings(spec, message_format, avro_logical_types)?;
 
     if matches!(message_format, MessageFormat::JSON) {
         return Ok(computed
@@ -181,7 +175,103 @@ async fn upsert_schema(
     Ok(res.id)
 }
 
-struct ComputedBinding {
+/// Builds each binding's key and value Avro schemas and field layout.
+pub fn compute_bindings(
+    spec: &MaterializationSpec,
+    message_format: &MessageFormat,
+    avro_logical_types: bool,
+) -> Result<Vec<ComputedBinding>> {
+    spec.resolved_bindings()
+        .map(|(binding, resolved)| {
+            let (collection, _) = resolved.with_context(|| {
+                format!(
+                    "binding {:?} must have a collection spec",
+                    binding.resource_path
+                )
+            })?;
+            let record_name = match message_format {
+                MessageFormat::Avro => record_name(binding, collection, &spec.created_at)?,
+                MessageFormat::JSON => None,
+            };
+            binding_info(
+                binding,
+                collection,
+                record_name.as_ref(),
+                avro_logical_types,
+            )
+            .with_context(|| format!("binding for topic {:?}", binding.resource_path[0]))
+        })
+        .collect()
+}
+
+/// The fullname of a binding's top-level Avro record, or None to name it
+/// `root`. `created_at` is the task's creation date as its spec carries it.
+/// An empty date orders before the cutoff, so a spec without one keeps `root`.
+fn record_name(
+    binding: &Binding,
+    collection: &CollectionSpec,
+    created_at: &str,
+) -> Result<Option<avro::RecordName>> {
+    let resource: Resource = serde_json::from_slice(&binding.resource_config_json)
+        .context("parsing resource configuration")?;
+    match resource.record_naming()? {
+        RecordNaming::Named(name) => Ok(Some(name)),
+        RecordNaming::Legacy => Ok(None),
+        // Dates in this form are fixed-width, so they order as strings.
+        RecordNaming::Default if created_at < COLLECTION_RECORD_NAMES_FROM => Ok(None),
+        RecordNaming::Default => Ok(Some(collection_record_name(&collection.name))),
+    }
+}
+
+/// Namespace prefix of every collection-derived record name. Consumers often
+/// map a namespace onto a package, so it starts with a domain Estuary owns.
+const COLLECTION_NAMESPACE_PREFIX: &str = "dev.estuary";
+
+/// Maps a collection name to an Avro fullname. The collection's final path
+/// segment is the record name, and the segments before it follow
+/// [`COLLECTION_NAMESPACE_PREFIX`] as the namespace. Namespace segments are
+/// lowercased and keep only ASCII letters and digits, as Java package names
+/// conventionally do.
+fn collection_record_name(collection: &str) -> avro::RecordName {
+    let (name, namespace) = collection
+        .rsplit_once('/')
+        .map_or((collection, ""), |(namespace, name)| (name, namespace));
+
+    let namespace = namespace.split('/').filter_map(|segment| {
+        let part: String = segment
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        (!part.is_empty()).then(|| valid_start(part))
+    });
+
+    let name = valid_start(
+        name.chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect(),
+    );
+
+    let fullname = std::iter::once(COLLECTION_NAMESPACE_PREFIX.to_string())
+        .chain(namespace)
+        .chain(std::iter::once(name))
+        .collect::<Vec<_>>()
+        .join(".");
+
+    avro::RecordName::new(&fullname)
+        .expect("every segment is a valid Avro name, so the fullname is too")
+}
+
+/// Prefixes `_` to `part` if it is empty or starts with a digit, either of
+/// which Avro forbids in a name.
+fn valid_start(mut part: String) -> String {
+    if part.is_empty() || part.starts_with(|c: char| c.is_ascii_digit()) {
+        part.insert(0, '_');
+    }
+    part
+}
+
+pub struct ComputedBinding {
     topic: String,
     key_schema: avro::Schema,
     schema: avro::Schema,
@@ -192,6 +282,7 @@ struct ComputedBinding {
 fn binding_info(
     binding: &Binding,
     collection: &CollectionSpec,
+    record_name: Option<&avro::RecordName>,
     avro_logical_types: bool,
 ) -> Result<ComputedBinding> {
     let field_selection = binding.field_selection.to_owned().unwrap();
@@ -260,8 +351,16 @@ fn binding_info(
         })
         .collect::<Vec<Pointer>>();
 
-    let key_schema = avro::key_to_avro(&key_ptr, shape.clone());
-    let schema = avro::shape_to_avro(shape);
+    let (key_schema, schema) = match record_name {
+        Some(name) => (
+            avro::key_to_avro_named(name, &key_ptr, shape.clone())?,
+            avro::shape_to_avro_named(name, shape)?,
+        ),
+        None => (
+            avro::key_to_avro(&key_ptr, shape.clone()),
+            avro::shape_to_avro(shape),
+        ),
+    };
 
     Ok(ComputedBinding {
         topic: binding.resource_path[0].to_string(),
@@ -375,6 +474,13 @@ mod tests {
     use super::*;
     use inference::Exists::{May, Must};
     use proto_flow::flow::{materialization_spec, FieldSelection, Inference};
+
+    fn binding(resource: serde_json::Value) -> Binding {
+        Binding {
+            resource_config_json: serde_json::to_vec(&resource).unwrap().into(),
+            ..Default::default()
+        }
+    }
 
     fn projection(field: &str, ptr: &str, types: &[&str], exists: inference::Exists) -> Projection {
         Projection {
@@ -516,7 +622,7 @@ mod tests {
             ..Default::default()
         };
 
-        let computed = binding_info(&binding, &collection, avro_logical_types).unwrap();
+        let computed = binding_info(&binding, &collection, None, avro_logical_types).unwrap();
 
         // The transactor builds documents keyed by field name, so the renamed
         // fields must encode against the schema under those names.
@@ -537,5 +643,199 @@ mod tests {
         avro::encode(&mut buf, &computed.schema, &doc).unwrap();
 
         computed
+    }
+
+    fn collection(name: &str) -> CollectionSpec {
+        CollectionSpec {
+            name: name.to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn fullname(name: Option<avro::RecordName>) -> Option<String> {
+        name.map(|n| n.fullname(None))
+    }
+
+    #[test]
+    fn test_collection_record_name() {
+        for (collection, expected) in [
+            ("acmeCo/prod/orders", "dev.estuary.acmeco.prod.orders"),
+            (
+                "acme-co/prod_eu/orders-v2",
+                "dev.estuary.acmeco.prodeu.orders_v2",
+            ),
+            (
+                "acmeCo/v1.2/2024/orders",
+                "dev.estuary.acmeco.v12._2024.orders",
+            ),
+            ("acmeCo/-_-/orders", "dev.estuary.acmeco.orders"),
+            ("naïveCo/2024.orders", "dev.estuary.naveco._2024_orders"),
+            ("acmeCo/naïve", "dev.estuary.acmeco.na_ve"),
+            ("acmeCo/_flow_key", "dev.estuary.acmeco._flow_key"),
+            ("orders", "dev.estuary.orders"),
+        ] {
+            assert_eq!(
+                collection_record_name(collection).fullname(None),
+                expected,
+                "collection {collection}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_record_name() {
+        let unnamed = binding(serde_json::json!({"topic": "orders"}));
+        let empty = binding(serde_json::json!({"topic": "orders", "avro_record_name": ""}));
+        let named = binding(
+            serde_json::json!({"topic": "orders", "avro_record_name": "com.acme.orders.Order"}),
+        );
+        let legacy = binding(serde_json::json!({"topic": "orders", "avro_record_name": "root"}));
+        let coll = collection("acmeCo/prod/orders");
+
+        for (binding, created_at, expected) in [
+            (&unnamed, "", None),
+            (&unnamed, "2026-12-31", None),
+            (
+                &unnamed,
+                "2027-01-01",
+                Some("dev.estuary.acmeco.prod.orders"),
+            ),
+            (&empty, "2026-12-31", None),
+            (&empty, "2027-01-01", Some("dev.estuary.acmeco.prod.orders")),
+            (&named, "", Some("com.acme.orders.Order")),
+            (&named, "2026-12-31", Some("com.acme.orders.Order")),
+            (&named, "2027-01-01", Some("com.acme.orders.Order")),
+            (&legacy, "", None),
+            (&legacy, "2027-01-01", None),
+        ] {
+            assert_eq!(
+                fullname(record_name(binding, &coll, created_at).unwrap()).as_deref(),
+                expected,
+                "created_at {created_at:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_record_name_invalid() {
+        let invalid = binding(
+            serde_json::json!({"topic": "orders", "avro_record_name": "com.acme.orders-v2"}),
+        );
+        let err = record_name(&invalid, &collection("acmeCo/orders"), "2027-01-01").unwrap_err();
+        insta::assert_snapshot!(err.to_string());
+    }
+
+    /// A spec created on `created_at` whose one binding, configured by
+    /// `resource`, selects the objects `/a` and `/a_b`. Under a flat record
+    /// name both nested records are named `<name>_a_b`.
+    fn spec(created_at: &str, resource: serde_json::Value) -> MaterializationSpec {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "id": { "type": "integer" },
+                "a": {
+                    "type": "object",
+                    "properties": {
+                        "b": {
+                            "type": "object",
+                            "properties": { "x": { "type": "integer" } },
+                            "required": ["x"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "required": ["b"],
+                    "additionalProperties": false
+                },
+                "a_b": {
+                    "type": "object",
+                    "properties": { "y": { "type": "string" } },
+                    "required": ["y"],
+                    "additionalProperties": false
+                }
+            },
+            "required": ["id", "a", "a_b"],
+            "additionalProperties": false
+        });
+        let collection = CollectionSpec {
+            name: "acmeCo/orders".to_string(),
+            write_schema_json: serde_json::to_vec(&schema).unwrap().into(),
+            key: vec!["/id".to_string()],
+            projections: vec![
+                projection("a", "/a", &["object"], Must),
+                projection("a_b", "/a_b", &["object"], Must),
+                projection("id", "/id", &["integer"], Must),
+            ],
+            ..Default::default()
+        };
+        MaterializationSpec {
+            created_at: created_at.to_string(),
+            bindings: vec![materialization_spec::Binding {
+                resource_config_json: serde_json::to_vec(&resource).unwrap().into(),
+                resource_path: vec!["orders".to_string()],
+                collection: Some(collection.into()),
+                field_selection: Some(FieldSelection {
+                    keys: vec!["id".to_string()],
+                    values: vec!["a".to_string(), "a_b".to_string()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn record_fullname(schema: &avro::Schema) -> String {
+        match schema {
+            avro::Schema::Record(record) => record.name.fullname(None),
+            other => panic!("expected a record, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_compute_bindings_names() {
+        let unnamed = serde_json::json!({"topic": "orders"});
+        let legacy = serde_json::json!({"topic": "orders", "avro_record_name": "root"});
+        for (created_at, resource, format) in [
+            ("", &unnamed, MessageFormat::Avro),
+            ("2027-01-01", &legacy, MessageFormat::Avro),
+            ("2027-01-01", &unnamed, MessageFormat::JSON),
+        ] {
+            let computed = compute_bindings(&spec(created_at, resource.clone()), &format, true)
+                .unwrap()
+                .remove(0);
+            assert_eq!(
+                (
+                    record_fullname(&computed.schema),
+                    record_fullname(&computed.key_schema)
+                ),
+                ("root".to_string(), "root.Key".to_string()),
+                "created_at {created_at:?}, resource {resource}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_compute_bindings_duplicate_names() {
+        let named = serde_json::json!({"topic": "orders", "avro_record_name": "com.acme.Order"});
+        let err = compute_bindings(&spec("", named), &MessageFormat::Avro, true)
+            .err()
+            .unwrap();
+        insta::assert_snapshot!(format!("{err:#}"));
+    }
+
+    #[test]
+    fn test_record_naming_invalid() {
+        for name in ["string", "com.acme.orders-v2"] {
+            let resource: Resource = serde_json::from_value(
+                serde_json::json!({"topic": "orders", "avro_record_name": name}),
+            )
+            .unwrap();
+            assert!(resource.record_naming().is_err(), "name {name:?}");
+        }
+        let resource: Resource = serde_json::from_value(
+            serde_json::json!({"topic": "orders", "avro_record_name": "com.acme.string"}),
+        )
+        .unwrap();
+        assert!(resource.record_naming().is_ok());
     }
 }

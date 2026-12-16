@@ -1,0 +1,5 @@
+---
+source: src/binding_info.rs
+expression: err.to_string()
+---
+invalid Avro record name "com.acme.orders-v2": use names of letters, digits and underscores joined by dots, none starting with a digit, such as com.acme.orders.Order
