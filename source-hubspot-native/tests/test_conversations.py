@@ -164,30 +164,58 @@ async def test_messages_of_an_unchanged_thread_are_not_read_again():
 
 
 @pytest.mark.asyncio
-async def test_messages_backfill_checkpoints_drained_threads_and_resumes_after_them():
-    http = FakeHTTP(
-        [
-            _page([_thread("1", RECENT), _thread("2", RECENT)]),
-            _page([_message("a", STALE)]),
-            _page([_message("b", STALE)]),
-        ]
-    )
+async def test_messages_backfill_checkpoints_each_page_of_threads():
+    first_page = _page([_thread("1", RECENT)], after="next")
+    second_page = _page([_thread("2", RECENT)])
+    http = FakeHTTP([first_page, _page([_message("a", STALE)])])
 
     emitted = await _collect(
-        backfill_conversation_messages(http, log, None, LOG_CURSOR)
-    )  # type: ignore[arg-type]
-
-    # The last thread isn't checkpointed: the backfill ends with it.
-    assert [d if isinstance(d, str) else d.id for d in emitted] == ["a", "1", "b"]
-
-    resumed_http = FakeHTTP(
-        [
-            _page([_thread("1", RECENT), _thread("2", RECENT)]),
-            _page([_message("b", STALE)]),
-        ]
+        backfill_conversation_messages(http, log, None, LOG_CURSOR)  # type: ignore[arg-type]
     )
+
+    assert [d if isinstance(d, str) else d.id for d in emitted] == ["a", "1"]
+
+    resumed_http = FakeHTTP([first_page, second_page, _page([_message("b", STALE)])])
     resumed = await _collect(
         backfill_conversation_messages(resumed_http, log, "1", LOG_CURSOR)  # type: ignore[arg-type]
     )
 
+    # The last page ends the backfill without a checkpoint.
     assert [d.id for d in resumed] == ["b"]
+
+
+@pytest.mark.asyncio
+async def test_thread_listings_ask_for_ticket_associations():
+    http = FakeHTTP([_page([]), _page([])])
+
+    await _collect(fetch_conversation_threads(http, log, LOG_CURSOR))  # type: ignore[arg-type]
+    await _collect(backfill_conversation_threads(http, log, None, LOG_CURSOR))  # type: ignore[arg-type]
+
+    assert [p["association"] for _, p in http.requests] == ["TICKET", "TICKET"]
+
+
+@pytest.mark.asyncio
+async def test_threads_after_the_last_elapsed_tick_wait_for_the_next_poll():
+    future = datetime.now(tz=UTC) + timedelta(minutes=1)
+    http = FakeHTTP([_page([_thread("1", RECENT), _thread("2", future)])])
+
+    emitted = await _collect(fetch_conversation_threads(http, log, LOG_CURSOR))  # type: ignore[arg-type]
+
+    assert [d.id for d in emitted if isinstance(d, ConversationThread)] == ["1"]
+    assert emitted[-1] < future
+
+
+@pytest.mark.asyncio
+async def test_messages_name_the_kind_of_each_actor():
+    message = _message("m", RECENT)
+    message["createdBy"] = "A-123"
+    message["senders"] = [{"actorId": "A-123"}, {"actorId": "X-9"}]
+    message["recipients"] = [{"actorId": "V-55"}]
+    http = FakeHTTP([_page([_thread("7", RECENT)]), _page([message])])
+
+    emitted = await _collect(fetch_conversation_messages(http, log, LOG_CURSOR))  # type: ignore[arg-type]
+    doc = next(d for d in emitted if isinstance(d, ConversationMessage)).model_dump()
+
+    assert doc["createdByActorType"] == "AGENT"
+    assert [s["actorType"] for s in doc["senders"]] == ["AGENT", None]
+    assert [r["actorType"] for r in doc["recipients"]] == ["VISITOR"]

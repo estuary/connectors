@@ -109,7 +109,8 @@ The `conversation_threads`, `conversation_messages`, `conversation_inboxes`, `co
 
 - `type` tells customer-facing messages (`MESSAGE`, `WELCOME_MESSAGE`) apart from internal comments (`COMMENT`) and thread events (`ASSIGNMENT`, `THREAD_STATUS_CHANGE`, `THREAD_INBOX_CHANGE`).
 - `direction` is `INCOMING` or `OUTGOING`, and `channelId` and `channelAccountId` resolve through `conversation_channels` and `conversation_channel_accounts`.
-- The prefix of each `senders[].actorId` identifies the kind of sender: `A-` is a HubSpot user (join its number to `owners.userId`), `V-` a visitor (join its number to a contact `id`), `E-` an email address, `I-` an integration, `L-` a HubSpot AI agent, and `S-` HubSpot itself. `client.clientType` tells messages sent through HubSpot apart from those sent by integrations or the system.
+- `createdByActorType`, and `actorType` on each of `senders` and `recipients`, name the kind of actor: `AGENT` (a HubSpot user), `VISITOR` (a contact), `EMAIL`, `INTEGRATOR`, `LLM` (a HubSpot AI agent) or `SYSTEM`. They're `null` for an actor of any other kind. `client.clientType` tells messages sent through HubSpot apart from those sent by integrations or the system.
+- Actor IDs keep HubSpot's prefixes: the number after `A-` is an owner's `userId`, and the number after `V-` is a contact's `id`.
 
 Threads carry `associatedContactId`, `inboxId`, `assignedTo` (an `A-` actor ID) and, for threads linked to a ticket, `threadAssociations.associatedTicketId`.
 

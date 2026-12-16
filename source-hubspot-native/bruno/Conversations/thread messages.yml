@@ -22,10 +22,11 @@ docs: |-
 
   **DOCUMENTED (2026-12-16):** results are a `oneOf` of `MESSAGE`, `COMMENT`,
   `WELCOME_MESSAGE`, `ASSIGNMENT`, `THREAD_STATUS_CHANGE` and `THREAD_INBOX_CHANGE`;
-  only some carry `conversationsThreadId`, so the connector stamps `threadId`.
+  only some carry `conversationsThreadId`, so the connector stamps `threadId`. Actor IDs are prefixed by kind (`A-` agent, `V-` visitor, `E-` email, `I-` integration, `L-` customer agent, `S-` system); the connector adds `createdByActorType` and `senders[]` / `recipients[]` `actorType` from the prefix.
 
-  **PENDING:** the maximum `limit`, the default order and valid `sort` values, and the
-  WhatsApp `channelId`.
+  **PENDING:** the maximum `limit`, the default order and valid `sort` values, the
+  WhatsApp `channelId`, the prefix of BOT actors, and that `L-` actors are the API's
+  `LLM` type.
 
   **LIMITATION:** messages can't be filtered by time, so a busy thread is re-read in
   full each time it gets a new message.

@@ -959,7 +959,31 @@ class ConversationsPage[ItemT](BaseModel, extra="allow"):
         return self.paging.next.after
 
 
+# The kind of actor an actor id names, by its prefix. The names are those of
+# the Conversations API's actor `type`s. Which prefix a BOT actor has is
+# undocumented, and that `L-` (a "Customer Agent") actor is an LLM is
+# unverified.
+ACTOR_TYPES_BY_PREFIX = {
+    "A": "AGENT",
+    "E": "EMAIL",
+    "I": "INTEGRATOR",
+    "L": "LLM",
+    "S": "SYSTEM",
+    "V": "VISITOR",
+}
+
+
+def actor_type(actor_id: str) -> str | None:
+    prefix, sep, _ = actor_id.partition("-")
+    return ACTOR_TYPES_BY_PREFIX.get(prefix) if sep else None
+
+
 class ConversationThread(BaseDocument, extra="allow"):
+    PATH: ClassVar[str] = "threads"
+    SINCE_PARAM: ClassVar[str] = "latestMessageTimestampAfter"
+    # Asks for `threadAssociations`, which holds a thread's ticket id.
+    ASSOCIATION: ClassVar[str] = "TICKET"
+
     id: str
     archived: bool
     # Absent on threads without any message.
@@ -970,7 +994,8 @@ class ConversationMessage(BaseDocument, extra="allow"):
     # Every item a thread's message listing returns: customer-facing messages,
     # internal comments, and assignment, status and inbox changes. `type` tells
     # them apart.
-    #
+    PATH: ClassVar[str] = "threads/{thread_id}/messages"
+
     # The id of the thread the message belongs to. Only some message types
     # carry it (as `conversationsThreadId`), so it's added from the request.
     threadId: str
@@ -980,9 +1005,18 @@ class ConversationMessage(BaseDocument, extra="allow"):
 
 
 class ConversationMessagesPage(ConversationsPage[ConversationMessage]):
+    """
+    A page of one thread's messages, validated with that thread's id as its
+    context. Each message gains `threadId`, and the kind of each actor it
+    names: `createdByActorType` beside `createdBy`, and `actorType` on each
+    of `senders` and `recipients`. A kind is null when its prefix is unknown.
+    """
+
     @model_validator(mode="before")
     @classmethod
-    def _set_message_thread_ids(cls, values: dict[str, Any], info: ValidationInfo):
+    def _add_thread_ids_and_actor_types(
+        cls, values: dict[str, Any], info: ValidationInfo
+    ):
         if not isinstance(info.context, str):
             raise RuntimeError(
                 f"Validation context is not a conversation thread id: {info.context}"
@@ -991,16 +1025,29 @@ class ConversationMessagesPage(ConversationsPage[ConversationMessage]):
         for message in values["results"]:
             message["threadId"] = info.context
 
+            if isinstance(message.get("createdBy"), str):
+                message["createdByActorType"] = actor_type(message["createdBy"])
+
+            for actor in (*message.get("senders", []), *message.get("recipients", [])):
+                if isinstance(actor.get("actorId"), str):
+                    actor["actorType"] = actor_type(actor["actorId"])
+
         return values
 
 
 class ConversationInbox(BaseDocument, extra="allow"):
+    PATH: ClassVar[str] = "inboxes"
+
     id: str
 
 
 class ConversationChannel(BaseDocument, extra="allow"):
+    PATH: ClassVar[str] = "channels"
+
     id: str
 
 
 class ConversationChannelAccount(BaseDocument, extra="allow"):
+    PATH: ClassVar[str] = "channel-accounts"
+
     id: str

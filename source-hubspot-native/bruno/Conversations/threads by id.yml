@@ -5,7 +5,7 @@ info:
 
 http:
   method: GET
-  url: "{{base_url}}/conversations/conversations/2026-09/threads?limit=500&sort=id&archived=false"
+  url: "{{base_url}}/conversations/conversations/2026-09/threads?limit=500&sort=id&archived=false&association=TICKET"
   auth: inherit
 
 settings:
@@ -20,7 +20,7 @@ docs: |-
   **WHY:** the walk `backfill_conversation_threads` and `backfill_conversation_messages`
   make; the threads backfill repeats it with `archived=true`.
 
-  **DOCUMENTED (2026-12-16):** `archived=true` returns only archived (trashed) threads,
+  **DOCUMENTED (2026-12-16):** `association=TICKET` adds `threadAssociations.associatedTicketId` to threads linked to a ticket. `archived=true` returns only archived (trashed) threads,
   which HubSpot deletes for good after 30 days.
 
   **PENDING:** that thread ids are numeric (the messages backfill checkpoints the last

@@ -5,7 +5,7 @@ info:
 
 http:
   method: GET
-  url: "{{base_url}}/conversations/conversations/2026-09/threads?limit=500&sort=latestMessageTimestamp&latestMessageTimestampAfter=2026-12-01T00:00:00.000000Z"
+  url: "{{base_url}}/conversations/conversations/2026-09/threads?limit=500&sort=latestMessageTimestamp&latestMessageTimestampAfter=2026-12-01T00:00:00.000000Z&association=TICKET"
   auth: inherit
 
 settings:
@@ -20,7 +20,7 @@ docs: |-
   **WHY:** the call `fetch_conversation_threads` and `fetch_conversation_messages`
   (`api/conversations.py`) make every 5 minutes, with the cursor minus `DELAYED_LAG`.
 
-  **DOCUMENTED (2026-12-16):** `limit` is at most 500. `sort=latestMessageTimestamp`
+  **DOCUMENTED (2026-12-16):** `association=TICKET` adds `threadAssociations.associatedTicketId` to threads linked to a ticket. `limit` is at most 500. `sort=latestMessageTimestamp`
   requires `latestMessageTimestampAfter`; results are always ascending.
 
   **PENDING:** whether `after` pages under this sort (the guide ties `after` to sorting

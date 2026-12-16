@@ -1,5 +1,5 @@
 from collections.abc import AsyncGenerator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from logging import Logger
 from typing import Any
 
@@ -33,6 +33,9 @@ CONVERSATIONS = f"{HUB}/conversations/conversations/2026-09"
 THREADS_PAGE_SIZE = 500
 PAGE_SIZE = 100
 
+# The resolution of latestMessageTimestamp, createdAt and updatedAt.
+TICK = timedelta(milliseconds=1)
+
 # The backfill of conversation_threads walks active threads first, then
 # checkpoints this page cursor and walks the archived (trashed) ones.
 ARCHIVED_THREADS = "archived"
@@ -42,39 +45,60 @@ ARCHIVED_THREADS = "archived"
 MESSAGES_READ_THROUGH = f"{Names.conversation_messages}_read_through"
 
 
+def _last_elapsed_tick() -> datetime:
+    now = datetime.now(tz=UTC)
+    return now.replace(microsecond=now.microsecond // 1000 * 1000) - TICK
+
+
 async def check_conversations_access(
     http: HTTPSession, log: Logger
 ) -> AsyncGenerator[ConversationInbox, None]:
     response = ConversationsPage[ConversationInbox].model_validate_json(
-        await http.request(log, f"{CONVERSATIONS}/inboxes", params={"limit": 1})
+        await http.request(
+            log, f"{CONVERSATIONS}/{ConversationInbox.PATH}", params={"limit": 1}
+        )
     )
 
     for inbox in response.results:
         yield inbox
 
 
-async def _request_all[ItemT](
+async def _request_pages[ItemT](
     http: HTTPSession,
     log: Logger,
-    url: str,
     model: type[ConversationsPage[ItemT]],
+    path: str,
     request_params: dict[str, Any],
-) -> AsyncGenerator[ItemT, None]:
+) -> AsyncGenerator[tuple[list[ItemT], bool], None]:
+    """
+    Yields each page of a listing as its results and whether it's the last.
+    """
     params = dict(request_params)
 
     while True:
         response = model.model_validate_json(
-            await http.request(log, url, params=params)
+            await http.request(log, f"{CONVERSATIONS}/{path}", params=params)
         )
-
-        for item in response.results:
-            yield item
-
         next_cursor = response.get_next_cursor()
+
+        yield response.results, next_cursor is None
+
         if next_cursor is None:
             return
 
         params["after"] = next_cursor
+
+
+async def _request_all[ItemT](
+    http: HTTPSession,
+    log: Logger,
+    model: type[ConversationsPage[ItemT]],
+    path: str,
+    request_params: dict[str, Any],
+) -> AsyncGenerator[ItemT, None]:
+    async for results, _ in _request_pages(http, log, model, path, request_params):
+        for item in results:
+            yield item
 
 
 async def snapshot_conversation_inboxes(
@@ -86,8 +110,8 @@ async def snapshot_conversation_inboxes(
         async for inbox in _request_all(
             http,
             log,
-            f"{CONVERSATIONS}/inboxes",
             ConversationsPage[ConversationInbox],
+            ConversationInbox.PATH,
             {"limit": PAGE_SIZE, "archived": archived},
         ):
             yield inbox
@@ -99,8 +123,8 @@ async def snapshot_conversation_channels(
     async for channel in _request_all(
         http,
         log,
-        f"{CONVERSATIONS}/channels",
         ConversationsPage[ConversationChannel],
+        ConversationChannel.PATH,
         {"limit": PAGE_SIZE},
     ):
         yield channel
@@ -114,59 +138,61 @@ async def snapshot_conversation_channel_accounts(
         async for account in _request_all(
             http,
             log,
-            f"{CONVERSATIONS}/channel-accounts",
             ConversationsPage[ConversationChannelAccount],
+            ConversationChannelAccount.PATH,
             {"limit": PAGE_SIZE, "archived": archived},
         ):
             yield account
 
 
-async def _request_threads_by_id(
+def _request_thread_pages_by_id(
     http: HTTPSession, log: Logger, archived: bool
-) -> AsyncGenerator[ConversationThread, None]:
+) -> AsyncGenerator[tuple[list[ConversationThread], bool], None]:
     """
-    Yields every active thread, or every archived one, in ascending id order.
+    Yields the pages of every active thread, or every archived one, in
+    ascending id order.
     """
-    async for thread in _request_all(
+    return _request_pages(
         http,
         log,
-        f"{CONVERSATIONS}/threads",
         ConversationsPage[ConversationThread],
+        ConversationThread.PATH,
         {
             "limit": THREADS_PAGE_SIZE,
             "sort": "id",
             "archived": "true" if archived else "false",
+            "association": ConversationThread.ASSOCIATION,
         },
-    ):
-        yield thread
+    )
 
 
-async def _request_threads_with_messages_since(
-    http: HTTPSession, log: Logger, start: datetime
+async def _request_threads_with_messages_between(
+    http: HTTPSession, log: Logger, start: datetime, end: datetime
 ) -> AsyncGenerator[ConversationThread, None]:
     """
-    Yields the active threads whose latest message is at or after `start`, in
+    Yields the active threads whose latest message is in [start, end], in
     ascending order of that message's timestamp.
 
     Whether `latestMessageTimestampAfter` includes its bound is undocumented,
-    so the bound is also applied here.
+    so both bounds are applied here.
     """
     async for thread in _request_all(
         http,
         log,
-        f"{CONVERSATIONS}/threads",
         ConversationsPage[ConversationThread],
+        ConversationThread.PATH,
         {
             "limit": THREADS_PAGE_SIZE,
             "sort": "latestMessageTimestamp",
-            "latestMessageTimestampAfter": dt_to_str(start),
+            ConversationThread.SINCE_PARAM: dt_to_str(start),
+            "association": ConversationThread.ASSOCIATION,
         },
     ):
-        if (
-            thread.latestMessageTimestamp is None
-            or thread.latestMessageTimestamp < start
-        ):
+        latest = thread.latestMessageTimestamp
+        if latest is None or latest < start:
             continue
+        if latest > end:
+            return
 
         yield thread
 
@@ -174,12 +200,12 @@ async def _request_threads_with_messages_since(
 async def _request_thread_messages(
     http: HTTPSession, log: Logger, thread_id: str
 ) -> AsyncGenerator[ConversationMessage, None]:
-    url = f"{CONVERSATIONS}/threads/{thread_id}/messages"
+    path = ConversationMessage.PATH.format(thread_id=thread_id)
     params: dict[str, Any] = {"limit": PAGE_SIZE}
 
     while True:
         response = ConversationMessagesPage.model_validate_json(
-            await http.request(log, url, params=params),
+            await http.request(log, f"{CONVERSATIONS}/{path}", params=params),
             context=thread_id,
         )
 
@@ -197,34 +223,42 @@ async def fetch_conversation_threads(
     http: HTTPSession, log: Logger, log_cursor: LogCursor
 ) -> AsyncGenerator[ConversationThread | LogCursor, None]:
     """
-    Emits the active threads that received or sent a message since the
+    Emits the active threads that received or sent a message after the
     cursor, looking back by DELAYED_LAG for messages HubSpot indexes late.
+    Like fetch_campaigns, it drops threads already emitted with the
+    emitted-changes cache.
 
-                   start = cursor − DELAYED_LAG   cursor        now
-    ──────────────────────────┼─────────────────────┼────────────┼──▶ time
-                              │                     │            │
-    latestMessageTimestamp ───[═════════════════════╪════════════╪══▶
-    emitted ──────────────────[═════════════════════╪════════════]
-                              │                     │            └─ next cursor
-                              └─ re-read every poll; the emitted-changes
-                                 cache drops threads already emitted
+            start = cursor − DELAYED_LAG     cursor     horizon
+    ───────────────────┼──────────────────────┼────────────┼─────▶ time
+                       │                      │            │      (1ms)
+    SINCE_PARAM ───────[══════════════════════╪════════════╪═════▶
+    emitted ───────────[══════════════════════╪════════════]
+                       │                      │            └─ last elapsed
+                       │                      │               ms: next cursor
+                       └─ re-read every poll; the cache drops threads
+                          already emitted
 
     A thread moves forward only when a message is added to it, so changes
     to its status or assignee alone are picked up with its next message.
     """
     assert isinstance(log_cursor, datetime)
 
-    start = log_cursor - DELAYED_LAG
-    now = datetime.now(tz=UTC)
+    horizon = _last_elapsed_tick()
+    if horizon <= log_cursor:
+        return
 
-    async for thread in _request_threads_with_messages_since(http, log, start):
+    start = log_cursor - DELAYED_LAG
+
+    async for thread in _request_threads_with_messages_between(
+        http, log, start, horizon
+    ):
         assert thread.latestMessageTimestamp is not None
         if cache.should_yield(
             Names.conversation_threads, thread.id, thread.latestMessageTimestamp
         ):
             yield thread
 
-    yield now
+    yield horizon
 
 
 async def backfill_conversation_threads(
@@ -242,8 +276,9 @@ async def backfill_conversation_threads(
 
     archived = page == ARCHIVED_THREADS
 
-    async for thread in _request_threads_by_id(http, log, archived):
-        yield thread
+    async for threads, _ in _request_thread_pages_by_id(http, log, archived):
+        for thread in threads:
+            yield thread
 
     if not archived:
         yield ARCHIVED_THREADS
@@ -253,19 +288,18 @@ async def fetch_conversation_messages(
     http: HTTPSession, log: Logger, log_cursor: LogCursor
 ) -> AsyncGenerator[ConversationMessage | LogCursor, None]:
     """
-    Emits the messages of active threads that were created or updated since
-    the cursor, looking back by DELAYED_LAG like fetch_conversation_threads.
+    Emits the messages of active threads that were created or updated after
+    the cursor, over the same window as fetch_conversation_threads.
 
-                   start = cursor − DELAYED_LAG   cursor        now
-    ──────────────────────────┼─────────────────────┼────────────┼──▶ time
-                              │                     │            │
-    latestMessageTimestamp ───[═════════════════════╪════════════╪══▶
-    message updated/created ──[═════════════════════╪════════════╪══▶
-    emitted ──────────────────[═════════════════════╪════════════]
-                              │                     │            └─ next cursor
-                              └─ a thread's messages are re-read only when
-                                 its latest message is newer than the
-                                 last read
+            start = cursor − DELAYED_LAG     cursor     horizon
+    ───────────────────┼──────────────────────┼────────────┼─────▶ time
+                       │                      │            │      (1ms)
+    SINCE_PARAM ───────[══════════════════════╪════════════╪═════▶
+    emitted ───────────[══════════════════════╪════════════]
+                       │                      │            └─ last elapsed
+                       │                      │               ms: next cursor
+                       └─ a thread's messages are re-read only when
+                          its latest message is newer than the last read
 
     Messages can't be filtered by time, so a thread's messages are read in
     full whenever a new message lands in it. An update to an older message
@@ -274,10 +308,15 @@ async def fetch_conversation_messages(
     """
     assert isinstance(log_cursor, datetime)
 
-    start = log_cursor - DELAYED_LAG
-    now = datetime.now(tz=UTC)
+    horizon = _last_elapsed_tick()
+    if horizon <= log_cursor:
+        return
 
-    async for thread in _request_threads_with_messages_since(http, log, start):
+    start = log_cursor - DELAYED_LAG
+
+    async for thread in _request_threads_with_messages_between(
+        http, log, start, horizon
+    ):
         assert thread.latestMessageTimestamp is not None
         if not cache.should_yield(
             MESSAGES_READ_THROUGH, thread.id, thread.latestMessageTimestamp
@@ -286,12 +325,12 @@ async def fetch_conversation_messages(
 
         async for message in _request_thread_messages(http, log, thread.id):
             changed_at = message.updatedAt or message.createdAt
-            if changed_at >= start and cache.should_yield(
+            if start <= changed_at <= horizon and cache.should_yield(
                 Names.conversation_messages, message.id, changed_at
             ):
                 yield message
 
-    yield now
+    yield horizon
 
 
 async def backfill_conversation_messages(
@@ -301,10 +340,10 @@ async def backfill_conversation_messages(
     cutoff: LogCursor,
 ) -> AsyncGenerator[ConversationMessage | PageCursor, None]:
     """
-    Emits the messages of every active thread, walking threads in ascending
-    id order. The page cursor is the id of the last thread whose messages
-    were all emitted; a resumed backfill skips that thread and every earlier
-    one.
+    Emits the messages of every active thread, a page of threads at a time
+    in ascending id order. The page cursor is the id of the last thread
+    whose messages were all emitted; a resumed backfill emits the messages
+    of the threads after it.
 
     Messages created after the cutoff are emitted again by the incremental
     task, which the collection key collapses.
@@ -312,18 +351,18 @@ async def backfill_conversation_messages(
     assert page is None or isinstance(page, str)
 
     watermark = int(page) if page is not None else None
-    drained: str | None = None
 
-    async for thread in _request_threads_by_id(http, log, False):
-        if watermark is not None and int(thread.id) <= watermark:
+    async for threads, is_last_page in _request_thread_pages_by_id(http, log, False):
+        pending = [t for t in threads if watermark is None or int(t.id) > watermark]
+        if not pending:
             continue
 
-        # The previous thread is drained, so checkpoint it now. The last
-        # thread is never checkpointed: the backfill ends with it.
-        if drained is not None:
-            yield drained
+        for thread in pending:
+            async for message in _request_thread_messages(http, log, thread.id):
+                yield message
 
-        async for message in _request_thread_messages(http, log, thread.id):
-            yield message
+        # The backfill ends with the last page, which needs no checkpoint.
+        if not is_last_page:
+            yield pending[-1].id
 
-        drained = thread.id
+        return
