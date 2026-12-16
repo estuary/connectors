@@ -24,6 +24,7 @@ from .models import (
     HogQLRow,
     Person,
     PersonalApiKeyInfo,
+    PersonDistinctId,
     PostHogEntity,
     Project,
     ProjectEntity,
@@ -77,6 +78,11 @@ _project_ids_cache = None
 # lookup before each one would double its requests against PostHog's hourly
 # limit. A column that PostHog adds is picked up at the next restart.
 _hogql_columns_cache: dict[tuple[str, int], list[str]] = {}
+
+# Columns of each HogQL table, by table alone, for the streams that probe once
+# and share the answer across projects: PostHog defines its HogQL tables in
+# code, not per project.
+_hogql_shared_columns_cache: dict[str, list[str]] = {}
 
 
 async def fetch_project_ids(
@@ -213,7 +219,7 @@ async def snapshot_projects(
 
 
 async def _get_hogql_columns(
-    model: type[HogQLEntity[str] | HogQLEntity[int]],
+    model: type[HogQLEntity[str] | HogQLEntity[int] | PersonDistinctId],
     base_url: str,
     project_id: int,
     http: HTTPSession,
@@ -464,6 +470,64 @@ async def fetch_feature_flags(
 
     if new_cursor > cursor:
         yield new_cursor
+
+
+async def backfill_person_distinct_ids(
+    http: HTTPSession,
+    base_url: str,
+    project_id: int,
+    log: Logger,
+    page: PageCursor | None,
+    _cutoff: LogCursor,
+) -> AsyncGenerator[PersonDistinctId | PageCursor, None]:
+    """Each distinct id in the project, with the person it belongs to.
+
+    `person_distinct_ids` has no timestamp, so every run reads the whole table.
+    Pages run in `distinct_id` order and resume after the last id read."""
+    assert isinstance(page, str | None)
+
+    columns = _hogql_shared_columns_cache.get(PersonDistinctId.table_name)
+    if columns is None:
+        columns = await _get_hogql_columns(
+            PersonDistinctId, base_url, project_id, http, log
+        )
+        _hogql_shared_columns_cache[PersonDistinctId.table_name] = columns
+
+    url = PersonDistinctId.get_api_endpoint_url(base_url, project_id)
+    # The first page has no lower bound, so an empty distinct id is read too.
+    lower_bound = (
+        f"WHERE distinct_id > {_hogql_string(page)} " if page is not None else ""
+    )
+    payload = {
+        "query": {
+            "kind": "HogQLQuery",
+            "query": f"SELECT {', '.join(columns)} "
+            + f"FROM {PersonDistinctId.table_name} "
+            + lower_bound
+            + "ORDER BY distinct_id ASC "
+            + f"LIMIT {HOGQL_PAGE_SIZE}",
+        },
+    }
+
+    _, body = await http.request_stream(log, url, method="POST", json=payload)
+    processor = IncrementalJsonProcessor(body(), "results.item", HogQLRow)
+    ctx = ProjectIdValidationContext(project_id)
+
+    count = 0
+    last_id: str | None = None
+    async for row in processor:
+        item = PersonDistinctId.model_validate(
+            dict(zip(columns, row.root, strict=True)), context=ctx
+        )
+        last_id = item.id
+        count += 1
+        yield item
+
+    log.info(f"Backfilled {count} person distinct ids from project {project_id}")
+
+    if count == HOGQL_PAGE_SIZE:
+        assert last_id is not None
+        yield last_id
 
 
 def backfill_timeout(timeout_period: timedelta):

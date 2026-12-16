@@ -151,9 +151,11 @@ def small_pages(monkeypatch):
     monkeypatch.setattr(api, "HOGQL_PAGE_SIZE", 3)
     cache.emitted_cache.clear()
     api._hogql_columns_cache.clear()
+    api._hogql_shared_columns_cache.clear()
     yield
     cache.emitted_cache.clear()
     api._hogql_columns_cache.clear()
+    api._hogql_shared_columns_cache.clear()
 
 
 # Paging
@@ -679,3 +681,99 @@ def test_property_definitions_are_read_per_kind_and_project(
         (f"{BASE_URL}api/projects/1/{path}", params),
         (f"{BASE_URL}api/projects/2/{path}", params),
     ]
+
+
+# Person distinct ids
+
+
+class FakePersonDistinctIds:
+    """Answers person_distinct_ids pages from rows held in memory.
+
+    It applies the query's `distinct_id` lower bound, order and LIMIT, so a
+    test checks what the connector asks for.
+    """
+
+    # What PostHog returns for `SELECT *`, which leaves out `team_id`.
+    columns = ["distinct_id", "person_id"]
+
+    def __init__(self, rows: list[dict[str, Any]]):
+        self.rows = rows
+        self.queries: list[str] = []
+
+    async def request(self, *_: Any, json: dict[str, Any], **__: Any) -> bytes:
+        query = json["query"]["query"]
+        self.queries.append(query)
+        assert query == "SELECT * FROM person_distinct_ids LIMIT 0"
+        return _dumps({"columns": self.columns, "results": []})
+
+    async def request_stream(self, *_: Any, json: dict[str, Any], **__: Any):
+        query = json["query"]["query"]
+        self.queries.append(query)
+        assert query.startswith(f"SELECT {', '.join(self.columns)} FROM ")
+
+        after: str | None = None
+        if m := re.search(r"WHERE distinct_id > '((?:[^'\\]|\\.)*)' ", query):
+            after = re.sub(r"\\(.)", r"\1", m.group(1))
+        limit_match = re.search(r"LIMIT (\d+)$", query)
+        assert limit_match
+
+        selected = sorted(
+            (r for r in self.rows if after is None or r["distinct_id"] > after),
+            key=lambda r: r["distinct_id"],
+        )
+        results = [
+            [r[c] for c in self.columns] for r in selected[: int(limit_match.group(1))]
+        ]
+        body = _dumps({"results": results})
+
+        async def gen() -> AsyncGenerator[bytes, None]:
+            yield body
+
+        return None, gen
+
+
+def _backfill_person_distinct_ids(fake: Any, page: str | None) -> list[Any]:
+    return _run(
+        api.backfill_person_distinct_ids(fake, BASE_URL, PROJECT_ID, LOG, page, T0)
+    )
+
+
+def test_person_distinct_ids_backfill_resumes_after_the_last_id_of_a_full_page():
+    fake = FakePersonDistinctIds(
+        [{"distinct_id": d, "person_id": "p1"} for d in ["d", "", "b", "a", "c"]]
+    )
+
+    first = _backfill_person_distinct_ids(fake, None)
+    assert [i.id for i in first[:-1]] == ["", "a", "b"]
+    assert first[-1] == "b"
+    assert all(i.meta_.project_id == PROJECT_ID for i in first[:-1])
+
+    # A short page ends the backfill without a cursor.
+    second = _backfill_person_distinct_ids(fake, first[-1])
+    assert [i.id for i in second] == ["c", "d"]
+
+    assert "WHERE" not in fake.queries[1]
+    assert "WHERE distinct_id > 'b' " in fake.queries[2]
+
+
+def test_person_distinct_ids_backfill_quotes_the_watermark():
+    fake = FakePersonDistinctIds(
+        [{"distinct_id": d, "person_id": "p1"} for d in ["o'brien", "o'brien\\x", "z"]]
+    )
+
+    items = _backfill_person_distinct_ids(fake, "o'brien")
+
+    assert [i.id for i in items] == ["o'brien\\x", "z"]
+    assert "WHERE distinct_id > 'o\\'brien' " in fake.queries[1]
+
+
+def test_person_distinct_ids_probe_their_columns_once_for_every_project():
+    fake: Any = FakePersonDistinctIds([{"distinct_id": "a", "person_id": "p1"}])
+
+    for project_id in [1, 2]:
+        _run(
+            api.backfill_person_distinct_ids(fake, BASE_URL, project_id, LOG, None, T0)
+        )
+
+    probes = [q for q in fake.queries if q.endswith("LIMIT 0")]
+    assert len(probes) == 1
