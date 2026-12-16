@@ -632,6 +632,51 @@ func TestCaptureWithTwoColumnCursor(t *testing.T) {
 	})
 }
 
+// TestCaptureWithDateTimeCursor captures a table twice for each date and time
+// cursor type. The second capture starts from the checkpoint of the first, which
+// holds the cursor value as text.
+func TestCaptureWithDateTimeCursor(t *testing.T) {
+	// The driver gives the session this process's time zone, which must not change
+	// the rows a cursor returns. A zone east of UTC is where comparing a DATE or
+	// TIMESTAMP column with a zoned value would skip rows.
+	var local = time.Local
+	time.Local = time.FixedZone("", 5*60*60+30*60)
+	t.Cleanup(func() { time.Local = local })
+
+	var ctx = context.Background()
+	var control = testControlClient(ctx, t)
+	for _, tc := range []struct {
+		name       string
+		columnType string
+		value      string // The cursor value of row %d
+	}{
+		{"Date", "DATE", "DATE '2026-01-01' + %d / 24"},
+		{"Timestamp", "TIMESTAMP(6)", "TIMESTAMP '2026-01-01 00:00:00' + NUMTODSINTERVAL(%d / 1000000, 'SECOND')"},
+		{"TimestampTZ", "TIMESTAMP(6) WITH TIME ZONE", "TIMESTAMP '2026-01-01 00:00:00 America/New_York' + NUMTODSINTERVAL(%d / 1000000, 'SECOND')"},
+		{"TimestampLTZ", "TIMESTAMP(6) WITH LOCAL TIME ZONE", "TIMESTAMP '2026-01-01 00:00:00 America/New_York' + NUMTODSINTERVAL(%d / 1000000, 'SECOND')"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var tableName, uniqueID = testTableName(t, uniqueTableID(t))
+			createTestTable(ctx, t, control, tableName, fmt.Sprintf(`(id INTEGER PRIMARY KEY, updated_at %s NOT NULL)`, tc.columnType))
+
+			var cs = testCaptureSpec(t)
+			cs.Bindings = discoverStreams(ctx, t, cs, regexp.MustCompile(uniqueID))
+			setResourceCursor(t, cs.Bindings[0], "UPDATED_AT")
+
+			for i := 0; i < 3; i++ {
+				executeControlQuery(ctx, t, control, fmt.Sprintf("INSERT INTO %s VALUES (%d, "+tc.value+")", tableName, i, i))
+			}
+			cs.Capture(ctx, t, nil)
+
+			for i := 3; i < 5; i++ {
+				executeControlQuery(ctx, t, control, fmt.Sprintf("INSERT INTO %s VALUES (%d, "+tc.value+")", tableName, i, i))
+			}
+			cs.Capture(ctx, t, nil)
+			cupaloy.SnapshotT(t, cs.Summary())
+		})
+	}
+}
+
 // TestCaptureWithNullCursor exercises the handling of NULL values in cursor columns.
 func TestCaptureWithNullCursor(t *testing.T) {
 	var ctx, cs = context.Background(), testCaptureSpec(t)
@@ -968,7 +1013,8 @@ func TestQueryTemplates(t *testing.T) {
 		name         string
 		cursor       []string
 		cursorValues []any
-		nullsFirst   []bool // As cursorNullsFirst returns for the cursor columns
+		nullsFirst   []bool   // As cursorNullsFirst returns for the cursor columns
+		cursorTypes  []string // As cursorDateTimeTypes returns for the cursor columns
 	}{
 		{name: "SCNFirstQuery", cursor: []string{"TXID"}},
 		{name: "SCNSubsequentQuery", cursor: []string{"TXID"}, cursorValues: []any{12345}},
@@ -979,6 +1025,11 @@ func TestQueryTemplates(t *testing.T) {
 		{name: "MultiCursorFirstQueryNullsFirst", cursor: []string{"AUDIT_ID", "TIMESTAMP"}, nullsFirst: []bool{true, true}},
 		{name: "MultiCursorSubsequentQuery", cursor: []string{"AUDIT_ID", "TIMESTAMP"}, cursorValues: []any{100, "2024-01-01"}, nullsFirst: []bool{false, false}},
 		{name: "MultiCursorSubsequentQueryNullsFirst", cursor: []string{"AUDIT_ID", "TIMESTAMP"}, cursorValues: []any{100, "2024-01-01"}, nullsFirst: []bool{false, true}},
+		{name: "DateCursorSubsequentQuery", cursor: []string{"UPDATED_AT"}, cursorValues: []any{"2024-01-01T00:00:00Z"}, nullsFirst: []bool{false}, cursorTypes: []string{"DATE"}},
+		{name: "TimestampCursorSubsequentQuery", cursor: []string{"UPDATED_AT"}, cursorValues: []any{"2024-01-01T00:00:00Z"}, nullsFirst: []bool{false}, cursorTypes: []string{"TIMESTAMP(6)"}},
+		{name: "TimestampTZCursorSubsequentQuery", cursor: []string{"UPDATED_AT"}, cursorValues: []any{"2024-01-01T00:00:00Z"}, nullsFirst: []bool{false}, cursorTypes: []string{"TIMESTAMP(6) WITH TIME ZONE"}},
+		{name: "TimestampLTZCursorSubsequentQuery", cursor: []string{"UPDATED_AT"}, cursorValues: []any{"2024-01-01T00:00:00Z"}, nullsFirst: []bool{false}, cursorTypes: []string{"TIMESTAMP(6) WITH LOCAL TIME ZONE"}},
+		{name: "MultiCursorDateTimeSubsequentQuery", cursor: []string{"CREATED_ON", "UPDATED_AT"}, cursorValues: []any{"2024-01-01T00:00:00Z", "2024-01-01T00:00:00Z"}, nullsFirst: []bool{false, false}, cursorTypes: []string{"DATE", "TIMESTAMP(6)"}},
 	}
 
 	for _, tc := range testCases {
@@ -993,9 +1044,58 @@ func TestQueryTemplates(t *testing.T) {
 				CursorNames:  tc.cursor,
 				CursorValues: tc.cursorValues,
 			}
-			var query, err = oracleDriver.buildQuery(resource, state, tc.nullsFirst)
+			var cursorTypes = tc.cursorTypes
+			if cursorTypes == nil {
+				cursorTypes = make([]string, len(tc.cursor))
+			}
+			var query, err = oracleDriver.buildQuery(resource, state, tc.nullsFirst, cursorTypes)
 			require.NoError(t, err)
 			cupaloy.SnapshotT(t, query)
+		})
+	}
+}
+
+// TestCursorArgValue checks the text bound for a DATE or TIMESTAMP cursor value,
+// both as a running capture holds it and as a checkpoint does.
+func TestCursorArgValue(t *testing.T) {
+	var west = time.FixedZone("", -8*60*60)
+	for _, tc := range []struct {
+		name     string
+		dataType string
+		val      any
+		want     any
+	}{
+		{"OtherTypeText", "", "2026-01-01T02:00:00Z", "2026-01-01T02:00:00Z"},
+		{"OtherTypeNumber", "", 100, 100},
+		{"Null", "DATE", nil, nil},
+		{"DateTime", "DATE", time.Date(2026, 1, 1, 2, 0, 0, 0, time.UTC), "2026-01-01T02:00:00"},
+		{"DateCheckpoint", "DATE", "2026-01-01T02:00:00Z", "2026-01-01T02:00:00"},
+		{"DateKeepsItsOwnTime", "DATE", time.Date(2026, 1, 1, 2, 0, 0, 0, west), "2026-01-01T02:00:00"},
+		{"TimestampTime", "TIMESTAMP(6)", time.Date(2026, 1, 1, 0, 0, 0, 4000, time.UTC), "2026-01-01T00:00:00.000004000"},
+		{"TimestampCheckpoint", "TIMESTAMP(6)", "2026-01-01T00:00:00.000004Z", "2026-01-01T00:00:00.000004000"},
+		{"TimestampNanoseconds", "TIMESTAMP(9)", "2026-01-01T00:00:00.123456789Z", "2026-01-01T00:00:00.123456789"},
+		{"TimestampTZTime", "TIMESTAMP(6) WITH TIME ZONE", time.Date(2026, 1, 1, 0, 0, 0, 4000, west), "2026-01-01T08:00:00.000004000"},
+		{"TimestampTZCheckpoint", "TIMESTAMP(6) WITH TIME ZONE", "2026-01-01T00:00:00.000004-05:00", "2026-01-01T05:00:00.000004000"},
+		{"TimestampLTZTime", "TIMESTAMP(6) WITH LOCAL TIME ZONE", time.Date(2026, 1, 1, 0, 0, 0, 4000, west), "2026-01-01T08:00:00.000004000"},
+		{"TimestampLTZCheckpoint", "TIMESTAMP(6) WITH LOCAL TIME ZONE", "2026-01-01T05:00:00.000004Z", "2026-01-01T05:00:00.000004000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got, err = cursorArgValue(tc.val, tc.dataType)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		val  any
+	}{
+		{"TextIsNotATimestamp", "2026-01-01"},
+		{"NumberIsNotATimestamp", 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var _, err = cursorArgValue(tc.val, "DATE")
+			require.ErrorContains(t, err, "isn't a timestamp")
 		})
 	}
 }

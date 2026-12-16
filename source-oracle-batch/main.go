@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"text/template"
+	"time"
 
 	"github.com/estuary/connectors/go/common"
 	networkTunnel "github.com/estuary/connectors/go/network-tunnel"
@@ -175,9 +176,9 @@ const tableQueryTemplateCursor = `{{if .CursorFields -}}
 	    {{- if eq $i 0}} WHERE ({{else}}) OR ({{end -}}
         {{- range $j, $n := $.CursorFields -}}
 		  {{- if lt $j $i -}}
-		    {{$n}} = :{{add $j 1}} AND {{end -}}
+		    {{$n}} = {{index $.CursorArgs $j}} AND {{end -}}
 	    {{- end -}}
-	    {{$k}} > :{{add $i 1}}
+	    {{$k}} > {{index $.CursorArgs $i}}
 	  {{- end -}}
 	  )
     {{- end}} ORDER BY {{range $i, $k := $.CursorFields}}{{if gt $i 0}}, {{end}}{{$k}}{{if index $.CursorNullsFirst $i}} NULLS FIRST{{end}}{{end}}
@@ -270,6 +271,97 @@ func generateOracleResource(resourceName, owner, tableName, tableType string) (*
 		TableName: tableName,
 		Cursor:    []string{"TXID"},
 	}, nil
+}
+
+// The formats cursorArgValue writes a cursor value in and cursorArgSQL reads.
+const (
+	cursorDateFormat      = `'YYYY-MM-DD"T"HH24:MI:SS'`
+	cursorTimestampFormat = `'YYYY-MM-DD"T"HH24:MI:SS.FF'`
+)
+
+// cursorDateTimeTypes returns the data type of each cursor column which is a
+// DATE or TIMESTAMP, and "" for every other one.
+//
+// The cursor of a query template override gets no types, because it might not be
+// a column of the table.
+func (c *capture) cursorDateTimeTypes(ctx context.Context, res *Resource) ([]string, error) {
+	var types = make([]string, len(res.Cursor))
+	if res.Template != "" || isRowSCNCursor(res.Cursor) || len(res.Cursor) == 0 {
+		return types, nil
+	}
+
+	// The lookup is a query, so it takes a query slot like a poll does.
+	if err := c.Sempahore.Acquire(ctx, 1); err != nil {
+		return nil, fmt.Errorf("error acquiring semaphore: %w", err)
+	}
+	defer c.Sempahore.Release(1)
+
+	const query = `SELECT column_name, data_type FROM all_tab_columns WHERE owner = :1 AND table_name = :2 AND (data_type = 'DATE' OR data_type LIKE 'TIMESTAMP%')`
+	var rows, err = c.DB.QueryContext(ctx, query, res.Owner, res.TableName)
+	if err != nil {
+		return nil, fmt.Errorf("error executing query %q: %w", query, err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var columnName, dataType string
+		if err := rows.Scan(&columnName, &dataType); err != nil {
+			return nil, fmt.Errorf("error scanning result row: %w", err)
+		}
+		if i := slices.Index(res.Cursor, columnName); i >= 0 {
+			types[i] = dataType
+		}
+	}
+	return types, rows.Err()
+}
+
+// cursorArgSQL returns the SQL a query compares a cursor column with. For a DATE
+// or TIMESTAMP column it converts the bound text to the column's own type, which
+// lets Oracle use an index on the column.
+func cursorArgSQL(placeholder, dataType string) string {
+	switch {
+	case dataType == "":
+		return placeholder
+	case dataType == "DATE":
+		return fmt.Sprintf("TO_DATE(%s, %s)", placeholder, cursorDateFormat)
+	case strings.Contains(dataType, "LOCAL TIME ZONE"):
+		return fmt.Sprintf("CAST(FROM_TZ(TO_TIMESTAMP(%s, %s), 'UTC') AS TIMESTAMP WITH LOCAL TIME ZONE)", placeholder, cursorTimestampFormat)
+	case strings.Contains(dataType, "TIME ZONE"):
+		return fmt.Sprintf("FROM_TZ(TO_TIMESTAMP(%s, %s), 'UTC')", placeholder, cursorTimestampFormat)
+	default:
+		return fmt.Sprintf("TO_TIMESTAMP(%s, %s)", placeholder, cursorTimestampFormat)
+	}
+}
+
+// cursorArgValue returns the text cursorArgSQL converts for a DATE or TIMESTAMP
+// cursor value, and any other value unchanged. The value is a time while the
+// capture runs and RFC 3339 text once loaded from a checkpoint. Zoned types are
+// written in UTC, as cursorArgSQL reads them.
+func cursorArgValue(val any, dataType string) (any, error) {
+	if dataType == "" || val == nil {
+		return val, nil
+	}
+
+	var t time.Time
+	switch val := val.(type) {
+	case time.Time:
+		t = val
+	case string:
+		var err error
+		if t, err = time.Parse(time.RFC3339Nano, val); err != nil {
+			return nil, fmt.Errorf("value %q isn't a timestamp: %w", val, err)
+		}
+	default:
+		return nil, fmt.Errorf("value %v of type %T isn't a timestamp", val, val)
+	}
+
+	if dataType == "DATE" {
+		return t.Format("2006-01-02T15:04:05"), nil
+	}
+	if strings.Contains(dataType, "TIME ZONE") {
+		t = t.UTC()
+	}
+	return t.Format("2006-01-02T15:04:05.000000000"), nil
 }
 
 func translateOracleValue(val any, databaseTypeName string) (any, error) {

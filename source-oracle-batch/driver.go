@@ -365,6 +365,9 @@ type bindingInfo struct {
 	// Whether this binding's backfills are bracketed by BackfillBegin and
 	// BackfillComplete. Decided once at startup by shouldEmitBackfillSignals.
 	shouldEmitBackfillSignals bool
+
+	// As cursorDateTimeTypes returns, looked up once when the worker starts.
+	cursorTypes []string
 }
 
 // shouldEmitBackfillSignals reports whether backfills of the resource should be
@@ -497,6 +500,10 @@ func (c *capture) worker(ctx context.Context, binding *bindingInfo) error {
 		"last":   state.LastPolled.Format(time.RFC3339Nano),
 	}).Info("starting worker")
 
+	if binding.cursorTypes, err = c.cursorDateTimeTypes(ctx, res); err != nil {
+		return fmt.Errorf("error looking up the cursor column types of binding %q: %w", res.Name, err)
+	}
+
 	for ctx.Err() == nil {
 		time.Sleep(100 * time.Millisecond) // Short delay to make startup logs tidier
 
@@ -560,14 +567,21 @@ func (c *capture) poll(ctx context.Context, binding *bindingInfo) error {
 	if err != nil {
 		return fmt.Errorf("error checking which cursor columns can be NULL: %w", err)
 	}
-	query, err := c.Driver.buildQuery(res, state, nullsFirst)
+	query, err := c.Driver.buildQuery(res, state, nullsFirst, binding.cursorTypes)
 	if err != nil {
 		return fmt.Errorf("error building query: %w", err)
 	}
 
+	var cursorArgs = make([]any, len(cursorValues))
+	for i, val := range cursorValues {
+		if cursorArgs[i], err = cursorArgValue(val, binding.cursorTypes[i]); err != nil {
+			return fmt.Errorf("error converting the value of cursor column %q: %w", cursorNames[i], err)
+		}
+	}
+
 	log.WithFields(log.Fields{
 		"query": query,
-		"args":  cursorValues,
+		"args":  cursorArgs,
 	}).Info("executing query")
 	var pollTime = time.Now().UTC()
 
@@ -581,7 +595,7 @@ func (c *capture) poll(ctx context.Context, binding *bindingInfo) error {
 
 	var queryExpanded string
 	var queryArgs []any
-	queryExpanded, queryArgs, err = expandQueryPlaceholders(query, cursorValues)
+	queryExpanded, queryArgs, err = expandQueryPlaceholders(query, cursorArgs)
 	if err != nil {
 		return fmt.Errorf("error expanding query placeholders: %w", err)
 	}
@@ -853,7 +867,7 @@ func expandQueryPlaceholders(query string, argvals []any) (string, []any, error)
 	return query, argseq, errReturn
 }
 
-func (drv *BatchSQLDriver) buildQuery(res *Resource, state *streamState, cursorNullsFirst []bool) (string, error) {
+func (drv *BatchSQLDriver) buildQuery(res *Resource, state *streamState, cursorNullsFirst []bool, cursorTypes []string) (string, error) {
 	templateString, err := drv.SelectQueryTemplate(res)
 	if err != nil {
 		return "", fmt.Errorf("error selecting query template: %w", err)
@@ -866,14 +880,16 @@ func (drv *BatchSQLDriver) buildQuery(res *Resource, state *streamState, cursorN
 	var cursorNames = state.CursorNames
 	var cursorValues = state.CursorValues
 
-	var quotedCursorNames []string
-	for _, cursorName := range cursorNames {
+	var quotedCursorNames, cursorArgs []string
+	for i, cursorName := range cursorNames {
 		quotedCursorNames = append(quotedCursorNames, quoteIdentifier(cursorName))
+		cursorArgs = append(cursorArgs, cursorArgSQL(fmt.Sprintf(":%d", i+1), cursorTypes[i]))
 	}
 
 	var templateArg = map[string]any{
 		"IsFirstQuery":     len(cursorValues) == 0,
 		"CursorFields":     quotedCursorNames,
+		"CursorArgs":       cursorArgs,
 		"CursorNullsFirst": cursorNullsFirst,
 		"Owner":            res.Owner,
 		"TableName":        res.TableName,
