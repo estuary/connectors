@@ -77,6 +77,8 @@ class FakeMaxio:
         self.requests: list[dict[str, Any]] = []
         # Records sent in response bodies, wanted or not.
         self.records_sent = 0
+        self.in_flight = 0
+        self.most_in_flight = 0
 
     async def request_stream(
         self,
@@ -90,6 +92,11 @@ class FakeMaxio:
         self.requests.append(params)
         if self.before_request:
             self.before_request(self)
+        self.in_flight += 1
+        self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        # Lets the other requests in flight start before this one answers.
+        await asyncio.sleep(0)
+        self.in_flight -= 1
 
         matches = sorted(
             (r for r in self.records if _matches(r, params)), key=lambda r: r["id"]
@@ -430,6 +437,26 @@ async def test_more_than_a_page_sharing_one_timestamp_is_paged():
 
 
 @pytest.mark.asyncio
+async def test_pages_of_a_range_are_requested_several_at_a_time():
+    at = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    records = [contract(i, at + timedelta(seconds=i)) for i in range(1, 2_001)]
+    http = FakeMaxio(records)
+
+    start, cutoff = at - timedelta(days=1), at + timedelta(days=1)
+    items = await collect(
+        backfill_records(session(http), URL, Contract, start, LOG, None, cutoff)
+    )
+
+    ids = [i.id for i in items if isinstance(i, Contract)]
+    assert sorted(ids) == list(range(1, 2_001))
+    assert http.most_in_flight == api.MAX_CONCURRENT_REQUESTS
+    # No page is requested twice, and none past a range's last.
+    pages = [(r.get("modified__gte"), r.get("modified__lte"), r.get("page", 1)) for r in http.requests]
+    assert len(pages) == len(set(pages))
+    assert http.records_sent == 2_000
+
+
+@pytest.mark.asyncio
 async def test_a_large_group_sharing_one_timestamp_is_read_without_holding_it():
     at = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     group = 20_000
@@ -451,8 +478,9 @@ async def test_a_large_group_sharing_one_timestamp_is_read_without_holding_it():
             most_held = max(most_held, held)
 
     assert emitted == group and ids == set(range(1, group + 1))
-    # The group's first page and the page being parsed: never the group.
-    assert 0 < most_held <= 2 * PAGE_SIZE
+    # The group's first page, the page being read and the pages requested
+    # ahead of it: never the group.
+    assert 0 < most_held <= (api.MAX_CONCURRENT_REQUESTS + 2) * PAGE_SIZE
     assert api.MAX_RANGE_RECORDS < group
 
 

@@ -1,5 +1,7 @@
 import asyncio
+import math
 import time
+from collections import deque
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -568,30 +570,46 @@ async def _read_pages[T: BaseModel](
     model: type[T],
     first_page: tuple[list[T], PageMetadata] | None = None,
 ) -> AsyncGenerator[tuple[list[T], PageMetadata], None]:
-    """The pages of the list at `url`, in turn, starting with `first_page` when
-    it was already requested. Raises UnsettledList when a page counts a
-    different number of records than the first."""
-    number = 1
-    count: int | None = None
-    while True:
-        if number == 1 and first_page is not None:
-            records, metadata = first_page
-        else:
-            records, metadata = await _request_page(
-                log, http, url, request_params | {"page": number}, model
-            )
-        if count is None:
-            count = metadata.count
-        elif metadata.count != count:
-            log.info(
-                "list changed while it was read",
-                {"url": url, "page": number, "counts": [count, metadata.count]},
-            )
-            raise UnsettledList
-        yield records, metadata
-        if metadata.next is None:
-            return
-        number += 1
+    """The pages of the list at `url`, in order, starting with `first_page`
+    when it was already requested. The pages after the first are requested up
+    to MAX_CONCURRENT_REQUESTS at a time, and no more than that many are held.
+    Raises UnsettledList when a page counts a different number of records than
+    the first."""
+    if first_page is None:
+        first_page = await _request_page(log, http, url, request_params, model)
+    count = first_page[1].count
+    yield first_page
+    if first_page[1].next is None:
+        return
+
+    # Every page before the last holds PAGE_SIZE records.
+    numbers = iter(range(2, math.ceil(count / PAGE_SIZE) + 1))
+    requested: deque[asyncio.Task[tuple[list[T], PageMetadata]]] = deque()
+    try:
+        while True:
+            while len(requested) < MAX_CONCURRENT_REQUESTS:
+                number = next(numbers, None)
+                if number is None:
+                    break
+                requested.append(
+                    asyncio.create_task(
+                        _request_page(log, http, url, request_params | {"page": number}, model)
+                    )
+                )
+            if not requested:
+                return
+            records, metadata = await requested.popleft()
+            if metadata.count != count:
+                log.info(
+                    "list changed while it was read",
+                    {"url": url, "counts": [count, metadata.count]},
+                )
+                raise UnsettledList
+            yield records, metadata
+    finally:
+        for task in requested:
+            _ = task.cancel()
+        _ = await asyncio.gather(*requested, return_exceptions=True)
 
 
 async def _invoices_without_change_timestamp(
