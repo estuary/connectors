@@ -3,7 +3,7 @@
 import asyncio
 from collections import deque
 from logging import Logger
-from typing import AsyncGenerator, Any
+from typing import AsyncGenerator, assert_never
 
 from ..models import FacebookInsightsResource
 from ..fields import OPT_IN_REQUIRED_BREAKDOWNS
@@ -13,13 +13,14 @@ from .errors import CannotSplitFurtherError
 from .types import (
     InsightRecord,
     InsightsJob,
-    JobOutcome,
+    JobFailed,
+    JobFinished,
     JobScope,
     JobSplit,
     JobSuccess,
     TimeRange,
 )
-from .job_client import InsightsJobClient
+from .job_client import INSIGHTS_PAGE_SIZE, InsightsJobClient
 from .metrics import JobMetrics
 from .runner import JobRunner
 
@@ -36,6 +37,11 @@ MAX_PENDING_PER_FETCH: int = 100
 # page it downloads until the part finishes. The limit covers the whole capture
 # because the memory limit is per process, not per account.
 MAX_CONCURRENT_DOWNLOADS: int = 60
+
+# One page, so a job can put a whole page on an empty queue without waiting. A
+# smaller queue would save memory, but the generator would run out of rows
+# sooner when downloads are slow.
+RESULT_QUEUE_MAX_SIZE: int = INSIGHTS_PAGE_SIZE
 
 
 class InsightsScheduler:
@@ -64,15 +70,14 @@ class InsightsScheduler:
             self._semaphores[account_id] = asyncio.Semaphore(self._max_concurrent_jobs)
         return self._semaphores[account_id]
 
-    async def _cancel_pending(
-        self, pending: dict[asyncio.Task[Any], InsightsJob]
-    ) -> None:
+    async def _cancel_pending(self, tasks: set[asyncio.Task[None]]) -> None:
         """Cancel all pending tasks and wait for them to complete."""
-        for task in pending.keys():
+        pending = list(tasks)
+        for task in pending:
             task.cancel()
 
         if pending:
-            await asyncio.gather(*pending.keys(), return_exceptions=True)
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def fetch_insights(
         self,
@@ -84,22 +89,47 @@ class InsightsScheduler:
         """
         Fetch insights with automatic job splitting on failure.
 
-        Manages a job queue and executes jobs concurrently. Results are
-        yielded as soon as each job completes, not batched.
+        Manages a job queue and executes jobs concurrently. Rows are yielded
+        as jobs download them, not when a job finishes.
         """
         queue: deque[InsightsJob] = deque([InsightsJob(scope=JobScope.ACCOUNT, depth=0)])
-        pending: dict[asyncio.Task[JobOutcome], InsightsJob] = {}
-        result_queue: asyncio.Queue[InsightRecord] = asyncio.Queue()
+        # Jobs put their rows here and then a message saying how they ended, so
+        # the loop below only has to wait on this queue.
+        results: asyncio.Queue[InsightRecord | JobFinished | JobFailed] = asyncio.Queue(
+            maxsize=RESULT_QUEUE_MAX_SIZE
+        )
+        tasks: set[asyncio.Task[None]] = set()
+        # Jobs whose JobFinished or JobFailed hasn't been taken off `results`
+        # yet. A task is done once it puts that message, but its rows and the
+        # message may still be waiting in `results`, so the loop can't stop just
+        # because `tasks` is empty.
+        running = 0
         metrics = JobMetrics()
         last_progress_log = 0
         semaphore = self._account_semaphore(account_id)
 
-        async def execute_with_semaphore(job: InsightsJob) -> JobOutcome:
-            """Wrapper to acquire semaphore before execution."""
-            async with semaphore:
-                return await self._runner.run(
-                    log, job, model, account_id, time_range, result_queue, metrics
-                )
+        async def run_job(job: InsightsJob) -> None:
+            try:
+                async with semaphore:
+                    outcome = await self._runner.run(
+                        log, job, model, account_id, time_range, results.put, metrics
+                    )
+            except Exception as e:
+                await results.put(JobFailed(job, e))
+            except asyncio.CancelledError as e:
+                # fetch_insights only cancels this task after it stops reading
+                # `results`, so a cancelled task sends nothing. Any other
+                # CancelledError came from inside the job, and the loop is still
+                # waiting for this job's message. A RuntimeError fails the
+                # capture, where a CancelledError would quietly stop the binding.
+                task = asyncio.current_task()
+                if task is None or task.cancelling():
+                    raise
+                error = RuntimeError(f"{job.describe()} was cancelled unexpectedly")
+                error.__cause__ = e
+                await results.put(JobFailed(job, error))
+            else:
+                await results.put(JobFinished(job, outcome))
 
         try:
             log.info(
@@ -107,39 +137,33 @@ class InsightsScheduler:
                 f"(account={account_id})"
             )
 
-            while queue or pending:
-                while queue and len(pending) < MAX_PENDING_PER_FETCH:
+            while queue or running:
+                while queue and running < MAX_PENDING_PER_FETCH:
                     job = queue.popleft()
-                    task = asyncio.create_task(execute_with_semaphore(job))
-                    pending[task] = job
+                    task = asyncio.create_task(run_job(job))
+                    tasks.add(task)
+                    task.add_done_callback(tasks.discard)
+                    running += 1
                     metrics.track_submit(job)
                     log.info(
                         f"Launched {job.describe()}, "
-                        f"queue={len(queue)}, pending={len(pending)}"
+                        f"queue={len(queue)}, pending={running}"
                     )
 
-                # Drain result_queue while waiting for tasks
-                while not result_queue.empty():
-                    record = result_queue.get_nowait()
-                    metrics.records += 1
-                    yield record
+                item = await results.get()
+                match item:
+                    case JobFailed(job=job, error=error):
+                        running -= 1
+                        metrics.failed += 1
+                        if isinstance(error, CannotSplitFurtherError):
+                            log.error(f"Unrecoverable job failure: {error}")
+                        else:
+                            log.error(f"Unexpected error in {job.describe()}: {error}")
+                        raise error
 
-                if not pending:
-                    break
-
-                # Wait with short timeout to periodically drain the queue
-                done, _ = await asyncio.wait(
-                    pending.keys(),
-                    return_when=asyncio.FIRST_COMPLETED,
-                    timeout=0.1,
-                )
-
-                for task in done:
-                    job = pending.pop(task)
-                    job_desc = job.describe()
-
-                    try:
-                        outcome = task.result()
+                    case JobFinished(job=job, outcome=outcome):
+                        running -= 1
+                        job_desc = job.describe()
 
                         match outcome:
                             case JobSuccess(records_count=count):
@@ -157,38 +181,31 @@ class InsightsScheduler:
                                 # Empty children = no data for this scope
                                 metrics.track_complete(job)
                                 log.debug(f"{job_desc} split found no entities")
+                            case _ as unreachable:
+                                assert_never(unreachable)
 
-                    except CannotSplitFurtherError as e:
-                        metrics.failed += 1
-                        log.error(f"Unrecoverable job failure: {e}")
-                        raise
+                        # Log tree progress periodically (every 10 completed/split jobs)
+                        total_processed = metrics.completed + metrics.split
+                        if total_processed >= last_progress_log + 10:
+                            last_progress_log = total_processed
+                            log.info(
+                                f"Tree progress: {metrics.tree_progress_summary()}, "
+                                f"queue={len(queue)}, pending={running}, "
+                                f"records={metrics.records}"
+                            )
 
-                    except Exception as e:
-                        metrics.failed += 1
-                        log.error(f"Unexpected error in {job_desc}: {e}")
-                        raise
+                    case dict():
+                        metrics.records += 1
+                        yield item
 
-                # Log tree progress periodically (every 10 completed/split jobs)
-                total_processed = metrics.completed + metrics.split
-                if total_processed >= last_progress_log + 10:
-                    last_progress_log = total_processed
-                    log.info(
-                        f"Tree progress: {metrics.tree_progress_summary()}, "
-                        f"queue={len(queue)}, pending={len(pending)}, "
-                        f"records={metrics.records}"
-                    )
-
-            # Final drain of any remaining records
-            while not result_queue.empty():
-                record = result_queue.get_nowait()
-                metrics.records += 1
-                yield record
+                    case _ as unreachable:
+                        assert_never(unreachable)
 
         finally:
             # This runs however the generator stops, including when its caller
             # closes it early or is cancelled, so no job keeps running and
             # holding its slots for a caller that's gone.
-            await self._cancel_pending(pending)
+            await self._cancel_pending(tasks)
 
             log.info(
                 f"Job processing complete for {time_range['since']} to {time_range['until']}: "

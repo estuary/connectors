@@ -4,6 +4,7 @@ by entity any further, so this splits its fields instead.
 """
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from logging import Logger
 
 from estuary_cdk.http import HTTPError
@@ -52,7 +53,7 @@ class FieldSplitter:
         account_id: str,
         time_range: TimeRange,
         job_desc: str,
-        result_queue: asyncio.Queue[InsightRecord],
+        put_row: Callable[[InsightRecord], Awaitable[None]],
         metrics: JobMetrics,
         error: Exception | None = None,
     ) -> JobOutcome:
@@ -97,7 +98,7 @@ class FieldSplitter:
 
         records = merge_by_primary_key(parts, join_key(model))
         for record in records:
-            await result_queue.put(record)
+            await put_row(record)
 
         if unfetched:
             metrics.track_degraded(unfetched)

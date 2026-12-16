@@ -196,15 +196,18 @@ account:
    all of its insights bindings share. A capture with 6 accounts can run 600
    jobs at once. While a job task downloads results, it also holds one of the
    capture's download slots (`MAX_CONCURRENT_DOWNLOADS`, 60).
-3. A job task puts each row it downloads into the call's results queue, which is
-   an unbounded `asyncio.Queue`.
-4. The generator wakes when a job task finishes or after 0.1 s, passes
-   everything in the queue to its caller, and queues the jobs that a failed job
-   split into.
-5. When a job task fails with `CannotSplitFurtherError` or an unexpected error,
-   the generator raises, which fails the capture. The generator's `finally`
-   block cancels the call's remaining job tasks, so they stop however the
-   generator stops, including when its caller closes it early.
+3. A job task puts each row it downloads into the call's results queue, which
+   holds up to `RESULT_QUEUE_MAX_SIZE` (100) items. When the queue is full, the
+   job task waits and keeps its download slot, so downloads go no faster than
+   rows are emitted. After its last row, the job task puts a `JobFinished`
+   message, or a `JobFailed` message if the job raised.
+4. The generator takes items off the queue in order. It passes rows to its
+   caller, and for each `JobFinished` it queues the jobs that the finished job
+   split into, if any.
+5. When a `JobFailed` message arrives, the generator raises the job's error,
+   which fails the capture. The generator's `finally` block cancels the call's
+   remaining job tasks, so they stop however the generator stops, including when
+   its caller closes it early.
 
 ### When a job fails
 
@@ -289,9 +292,13 @@ flowchart TD
     `InsightsJobClient._fetch_rows` drops each page before it requests the next
     one, so a job never holds two. Downloads and entity lookups both page
     through that loop.
-  - Rows wait in each `fetch_insights` call's unbounded queue until its
-    generator drains it, which can take a while when the CPU is busy.
+  - Up to one page of rows waits in each `fetch_insights` call's results
+    queue. A job task gives up its download slot once its last row is in the
+    queue, so the download limit doesn't cover these rows.
   - A field split holds every finished part's rows until the split finishes.
+  - Apart from field splits, downloaded rows that haven't been emitted come to
+    about 60 pages plus one page per running call, or about 100 MiB plus
+    1.7 MiB per call.
 - A parsed insights row takes about four times its JSON size. In a local
   benchmark with synthetic rows of about 3.8 KiB of JSON, a parsed row took
   about 17 KiB, so a page of 100 rows took about 1.7 MiB. With 6 accounts and
@@ -318,7 +325,13 @@ flowchart TD
 - Clients log with the logger their caller passes in, so every line names the
   binding it's for.
 - A `fetch_insights` call cancels its jobs however it stops. A job left running
-  for a caller that's gone would keep its account slot.
+  for a caller that's gone would wait forever for room in the call's results
+  queue, holding its account slot and a download slot.
+- Every job task puts exactly one `JobFinished` or `JobFailed` message after its
+  last row, unless `fetch_insights` cancelled it. `fetch_insights` counts those
+  messages to know when it's done, so a job task that ended without one would
+  leave it waiting forever. A job that raises `CancelledError` without being
+  cancelled puts a `JobFailed`.
 - A job holds a download slot only while it downloads, never while it submits
   or polls, because polling can take minutes.
 - No job waits for a download slot while it holds one. If enough jobs did that
@@ -331,9 +344,7 @@ flowchart TD
 - `tests/integration/test_scheduler.py` drives
   `InsightsScheduler.fetch_insights` against `MockHTTPSession` from
   `tests/factories/http.py`. The mock answers without giving control back to the
-  event loop, so jobs in these tests never overlap. A test of concurrency has to
-  give the mock a handler that waits on something, such as an `asyncio.Event`.
-- When several jobs finish at once, `fetch_insights` handles them in the order a
-  set of job tasks iterates, which follows their memory addresses. So a test
-  can't rely on the order jobs launch in.
+  event loop, so jobs in these tests only overlap when one waits for room in the
+  results queue. A test of concurrency has to give the mock a handler that waits
+  on something, such as an `asyncio.Event`.
 - `tests/e2e` compares the spec and discover output with snapshots.

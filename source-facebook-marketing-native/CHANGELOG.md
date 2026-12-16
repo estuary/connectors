@@ -5,6 +5,8 @@
 ### Changed
 - Log messages from streams other than insights, such as rate-limit waits,
   now show which binding they came from.
+- Insights streams use less memory by limiting how many jobs download results
+  at once across the capture, and how many downloaded rows wait to be emitted.
 
 ## 2026-12-14
 
