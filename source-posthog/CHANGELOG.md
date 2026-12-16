@@ -5,6 +5,7 @@
 ### Added
 
 - New `Insights` binding captures the insights that are saved or on a dashboard from every project, with the latest results PostHog has for each.
+- New `EventPropertyDefinitions`, `PersonPropertyDefinitions` and `SessionPropertyDefinitions` bindings capture the properties PostHog has seen in every project.
 
 ### Changed
 

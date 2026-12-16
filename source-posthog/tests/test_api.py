@@ -11,7 +11,15 @@ import estuary_cdk.emitted_changes_cache as cache
 import pytest
 
 from source_posthog import api
-from source_posthog.models import Event, FeatureFlag, Insight, Person
+from source_posthog.models import (
+    Event,
+    EventPropertyDefinition,
+    FeatureFlag,
+    Insight,
+    Person,
+    PersonPropertyDefinition,
+    SessionPropertyDefinition,
+)
 
 LOG = logging.getLogger("test")
 BASE_URL = "https://posthog.test/"
@@ -629,4 +637,45 @@ def test_insights_list_saved_insights_with_their_project():
     assert [params for url, params in fake.requests if url != projects_url] == [
         {"order": "id", "saved": "true"},
         {"order": "id", "saved": "true"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "model, path, params",
+    [
+        (
+            EventPropertyDefinition,
+            "property_definitions/",
+            {"type": "event", "limit": "1000"},
+        ),
+        (
+            PersonPropertyDefinition,
+            "property_definitions/",
+            {"type": "person", "limit": "1000"},
+        ),
+        (SessionPropertyDefinition, "sessions/property_definitions/", {}),
+    ],
+)
+def test_property_definitions_are_read_per_kind_and_project(
+    model: Any, path: str, params: dict[str, str]
+):
+    org = "org-1"
+    projects_url = f"{BASE_URL}api/organizations/{org}/projects/"
+    fake: Any = FakeRestEndpoints(
+        {
+            projects_url: [{"id": 1}, {"id": 2}],
+            f"{BASE_URL}api/projects/1/{path}": [{"id": "a", "name": "$browser"}],
+            f"{BASE_URL}api/projects/2/{path}": [{"id": "b", "name": "plan"}],
+        }
+    )
+    config: Any = SimpleNamespace(
+        organization_id=org, advanced=SimpleNamespace(base_url=BASE_URL)
+    )
+
+    definitions = _run(api.fetch_project_entity(model, fake, config, LOG))
+
+    assert [(d.id, d.meta_.project_id) for d in definitions] == [("a", 1), ("b", 2)]
+    assert [request for request in fake.requests if request[0] != projects_url] == [
+        (f"{BASE_URL}api/projects/1/{path}", params),
+        (f"{BASE_URL}api/projects/2/{path}", params),
     ]

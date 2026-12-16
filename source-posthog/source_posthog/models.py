@@ -52,11 +52,13 @@ __all__ = [
     "ConnectorState",
     "EndpointConfig",
     "Event",
+    "EventPropertyDefinition",
     "FeatureFlag",
     "HogQLEntity",
     "Insight",
     "Organization",
     "Person",
+    "PersonPropertyDefinition",
     "PersonalApiKeyInfo",
     "PostHogEntity",
     "Project",
@@ -67,6 +69,7 @@ __all__ = [
     "ResourceState",
     "RestResponseMeta",
     "Session",
+    "SessionPropertyDefinition",
     "default_start_date",
 ]
 
@@ -341,6 +344,40 @@ class Insight(ProjectScopedMixin, ProjectEntity[int]):
     # `saved=true` also returns insights with `saved: false` that are on a
     # dashboard PostHog lists, like the ones it creates from templates.
     list_params: ClassVar[dict[str, str]] = {"order": "id", "saved": "true"}
+
+
+class PropertyDefinition(ProjectScopedMixin, ProjectEntity[str]):
+    """A property PostHog has seen, with its data type and any description.
+
+    PostHog lists event, person and session properties separately, and its
+    built-in virtual properties carry no `type`, so each kind has its own
+    binding rather than one binding with a type column.
+    """
+
+
+class EventPropertyDefinition(PropertyDefinition):
+    resource_name: ClassVar[str] = "EventPropertyDefinitions"
+    api_path: ClassVar[str] = "property_definitions"
+    # `limit` is the page size.
+    list_params: ClassVar[dict[str, str]] = {"type": "event", "limit": "1000"}
+
+
+class PersonPropertyDefinition(PropertyDefinition):
+    resource_name: ClassVar[str] = "PersonPropertyDefinitions"
+    api_path: ClassVar[str] = "property_definitions"
+    # `limit` is the page size.
+    list_params: ClassVar[dict[str, str]] = {"type": "person", "limit": "1000"}
+
+
+class SessionPropertyDefinition(PropertyDefinition):
+    """Session properties come from their own endpoint, in one unpaged list.
+
+    `property_definitions/?type=session` returns none of them.
+    """
+
+    resource_name: ClassVar[str] = "SessionPropertyDefinitions"
+    api_path: ClassVar[str] = "sessions/property_definitions"
+    list_params: ClassVar[dict[str, str]] = {}
 
 
 # =============================================================================
