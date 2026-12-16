@@ -22,6 +22,7 @@ from .api import (
     SESSIONS_LOOKBACK_LAG,
     SESSIONS_REALTIME_LAG,
     backfill_feature_flags,
+    backfill_person_distinct_ids,
     backfill_persons,
     backfill_project_events,
     backfill_sessions,
@@ -46,9 +47,10 @@ from .models import (
     Insight,
     Organization,
     Person,
+    PersonDistinctId,
     PersonPropertyDefinition,
     Project,
-    ResourceConfig,
+    ResourceConfigWithSchedule,
     ResourceState,
     Session,
     SessionPropertyDefinition,
@@ -60,6 +62,10 @@ TOMBSTONE = BaseDocument(_meta=BaseDocument.Meta(op="d"))
 REALTIME = "realtime"
 LOOKBACK = "lookback"
 
+# Sundays at 00:00 UTC. PersonDistinctIds re-reads every project's whole table
+# on this schedule.
+PERSON_DISTINCT_IDS_SCHEDULE = "0 0 * * 0"
+
 RESOURCE_REQUIRED_SCOPES: dict[str, str] = {
     "Cohorts": "cohort:read",
     "FeatureFlags": "feature_flag:read",
@@ -70,15 +76,18 @@ RESOURCE_REQUIRED_SCOPES: dict[str, str] = {
     "SessionPropertyDefinitions": "query:read",
     "Events": "query:read",
     "Persons": "query:read",
+    "PersonDistinctIds": "query:read",
     "Sessions": "query:read",
 }
 
 PostHogResource = Resource[
-    BasePostHogEntity[str] | BasePostHogEntity[int], ResourceConfig, ResourceState
+    BasePostHogEntity[str] | BasePostHogEntity[int],
+    ResourceConfigWithSchedule,
+    ResourceState,
 ]
 
 PostHogSnapshotResource = SnapshotResource[
-    BasePostHogEntity[str] | BasePostHogEntity[int], ResourceConfig
+    BasePostHogEntity[str] | BasePostHogEntity[int], ResourceConfigWithSchedule
 ]
 
 
@@ -190,7 +199,7 @@ def snapshot_resources(
 
     def open(
         resource_type: str,
-        binding: CaptureBinding[ResourceConfig],
+        binding: CaptureBinding[ResourceConfigWithSchedule],
         binding_index: int,
         state: ResourceState,
         task: Task,
@@ -209,7 +218,7 @@ def snapshot_resources(
         PostHogSnapshotResource(
             name=model.resource_name,
             open=functools.partial(open, model.resource_name),
-            initial_config=ResourceConfig(
+            initial_config=ResourceConfigWithSchedule(
                 name=model.resource_name,
                 interval=timedelta(minutes=5),
             ),
@@ -294,7 +303,7 @@ def _generate_delayed_stream_resource_state(
 
 
 async def _patch_missing_project_states(
-    binding: CaptureBinding[ResourceConfig],
+    binding: CaptureBinding[ResourceConfigWithSchedule],
     state: ResourceState,
     task: Task,
     project_ids: list[int],
@@ -380,7 +389,7 @@ async def events(
     }
 
     async def open(
-        binding: CaptureBinding[ResourceConfig],
+        binding: CaptureBinding[ResourceConfigWithSchedule],
         binding_index: int,
         state: ResourceState,
         task: Task,
@@ -430,7 +439,7 @@ async def events(
         initial_state=_generate_delayed_stream_resource_state(
             project_ids, cutoff, lookback_cutoff
         ),
-        initial_config=ResourceConfig(
+        initial_config=ResourceConfigWithSchedule(
             name=Event.resource_name,
             interval=timedelta(minutes=5),
         ),
@@ -462,7 +471,7 @@ async def feature_flags(
     }
 
     async def open(
-        binding: CaptureBinding[ResourceConfig],
+        binding: CaptureBinding[ResourceConfigWithSchedule],
         binding_index: int,
         state: ResourceState,
         task: Task,
@@ -485,7 +494,7 @@ async def feature_flags(
         model=FeatureFlag,
         open=open,
         initial_state=_generate_resource_state(project_ids, cutoff),
-        initial_config=ResourceConfig(
+        initial_config=ResourceConfigWithSchedule(
             name=FeatureFlag.resource_name,
             interval=timedelta(minutes=5),
         ),
@@ -510,7 +519,7 @@ async def persons(
     }
 
     async def open(
-        binding: CaptureBinding[ResourceConfig],
+        binding: CaptureBinding[ResourceConfigWithSchedule],
         binding_index: int,
         state: ResourceState,
         task: Task,
@@ -533,9 +542,54 @@ async def persons(
         model=Person,
         open=open,
         initial_state=_generate_resource_state(project_ids, cutoff),
-        initial_config=ResourceConfig(
+        initial_config=ResourceConfigWithSchedule(
             name=Person.resource_name,
             interval=timedelta(minutes=5),
+        ),
+        schema_inference=True,
+    )
+
+
+async def person_distinct_ids(
+    log: Logger, http: HTTPMixin, config: EndpointConfig
+) -> PostHogResource:
+    project_ids = await fetch_project_ids(http, config, log)
+    base_url = config.advanced.base_url
+    cutoff = datetime.now(tz=UTC)
+
+    backfill_fetchers = {
+        f"{project_id}": functools.partial(
+            backfill_person_distinct_ids, http, base_url, project_id
+        )
+        for project_id in project_ids
+    }
+
+    def open(
+        binding: CaptureBinding[ResourceConfigWithSchedule],
+        binding_index: int,
+        state: ResourceState,
+        task: Task,
+        all_bindings,
+    ):
+        open_binding(binding, binding_index, state, task, fetch_page=backfill_fetchers)
+
+    return PostHogResource(
+        name=PersonDistinctId.resource_name,
+        key=["/_meta/project_id", "/distinct_id"],
+        model=PersonDistinctId,
+        open=open,
+        # One backfill per project. A project created after this one starts
+        # is read by the next scheduled backfill.
+        initial_state=ResourceState(
+            backfill={
+                f"{project_id}": ResourceState.Backfill(cutoff=cutoff, next_page=None)
+                for project_id in project_ids
+            }
+        ),
+        initial_config=ResourceConfigWithSchedule(
+            name=PersonDistinctId.resource_name,
+            interval=timedelta(minutes=5),
+            schedule=PERSON_DISTINCT_IDS_SCHEDULE,
         ),
         schema_inference=True,
     )
@@ -592,7 +646,7 @@ async def sessions(
     }
 
     async def open(
-        binding: CaptureBinding[ResourceConfig],
+        binding: CaptureBinding[ResourceConfigWithSchedule],
         binding_index: int,
         state: ResourceState,
         task: Task,
@@ -629,7 +683,7 @@ async def sessions(
         initial_state=_generate_delayed_stream_resource_state(
             project_ids, cutoff, lookback_cutoff, SESSIONS_CURSOR_TICK
         ),
-        initial_config=ResourceConfig(
+        initial_config=ResourceConfigWithSchedule(
             name=Session.resource_name,
             interval=timedelta(minutes=5),
         ),
@@ -656,6 +710,7 @@ async def all_resources(
         await events(log, http, config),
         await feature_flags(log, http, config),
         await persons(log, http, config),
+        await person_distinct_ids(log, http, config),
         await sessions(log, http, config),
     ]
 

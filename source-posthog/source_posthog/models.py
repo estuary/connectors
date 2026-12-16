@@ -12,7 +12,7 @@ from urllib.parse import urljoin
 
 from estuary_cdk.capture.common import (
     BaseDocument,
-    ResourceConfig,
+    ResourceConfigWithSchedule,
     ResourceState,
 )
 from estuary_cdk.capture.common import (
@@ -58,6 +58,7 @@ __all__ = [
     "Insight",
     "Organization",
     "Person",
+    "PersonDistinctId",
     "PersonPropertyDefinition",
     "PersonalApiKeyInfo",
     "PostHogEntity",
@@ -65,7 +66,7 @@ __all__ = [
     "ProjectScopedMixin",
     "ProjectEntity",
     "ProjectIdValidationContext",
-    "ResourceConfig",
+    "ResourceConfigWithSchedule",
     "ResourceState",
     "RestResponseMeta",
     "Session",
@@ -482,6 +483,26 @@ class Session(HogQLEntity[str]):
         if self.max_inserted_at is not None:
             latest = max(latest, self.max_inserted_at)
         return latest.replace(microsecond=0)
+
+
+class PersonDistinctId(ProjectScopedMixin, BasePostHogEntity[str]):
+    """Which person a distinct id belongs to.
+
+    `person_distinct_ids` holds one row per distinct id, and none for the ids
+    of deleted persons.
+    """
+
+    resource_name: ClassVar[str] = "PersonDistinctIds"
+    table_name: ClassVar[str] = "person_distinct_ids"
+
+    id: str = Field(alias="distinct_id")
+    person_id: str
+
+    @classmethod
+    def get_api_endpoint_url(cls, base_url: str, project_id: int) -> str:
+        return functools.reduce(
+            urljoin, [base_url, "api/", "projects/", f"{project_id}/", "query"]
+        )
 
 
 # =============================================================================

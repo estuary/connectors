@@ -28,6 +28,10 @@ The connector captures the following PostHog resources:
 - Persons
 - Sessions
 
+**Scheduled backfill resources** (full refresh on a schedule):
+
+- Person Distinct Ids
+
 :::info
 The connector automatically discovers and captures data from all projects within the specified organization. You do not need to configure individual projects.
 :::
@@ -36,6 +40,7 @@ The connector automatically discovers and captures data from all projects within
 
 - **Projects** documents include each project's full settings. The two credentials PostHog returns with them, `heatmaps_screenshot_secret` and `live_events_token`, are left out.
 - **Insights** covers the insights that are saved or on a dashboard listed in PostHog. An insight on a dashboard can have `saved: false`, for example when PostHog created it from a template. An unsaved insight taken off its last dashboard is removed from the collection on the next run, as a deleted insight is.
+- **PersonDistinctIds** maps each distinct id to the person it belongs to. PostHog keeps no timestamp for these mappings, so the connector re-reads every project's full list on the binding's schedule, by default every Sunday at 00:00 UTC. A distinct id whose person was deleted stays in the collection.
 
 ## Prerequisites
 
@@ -50,7 +55,7 @@ The connector automatically discovers and captures data from all projects within
   | `annotation:read`   | Annotations     |
   | `insight:read`      | Insights        |
   | `property_definition:read` | Event Property Definitions, Person Property Definitions |
-  | `query:read`        | Events, Persons, Sessions, Session Property Definitions |
+  | `query:read`        | Events, Persons, Person Distinct Ids, Sessions, Session Property Definitions |
 
   A wildcard scope grants access to all resources.
 
@@ -83,6 +88,7 @@ See [connectors](../../../concepts/connectors.md#using-connectors) to learn more
 | ----------- | -------- | ----------------------------- | ------ | ---------------- |
 | **`/name`** | Name     | Name of the PostHog resource. | string | Required         |
 | `/interval` | Interval | Interval between data syncs.  | string | PT5M             |
+| `/schedule` | Schedule | Schedule to automatically rebackfill this binding. Accepts a cron expression. | string | |
 
 ### Sample
 

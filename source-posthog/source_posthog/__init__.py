@@ -24,29 +24,31 @@ from estuary_cdk.capture import (
 )
 from estuary_cdk.flow import ConnectorSpec
 
-from .models import ConnectorState, EndpointConfig, ResourceConfig
+from .models import ConnectorState, EndpointConfig, ResourceConfigWithSchedule
 from .resources import all_resources, validate_credentials
 
 
-class Connector(BaseCaptureConnector[EndpointConfig, ResourceConfig, ConnectorState]):
+class Connector(
+    BaseCaptureConnector[EndpointConfig, ResourceConfigWithSchedule, ConnectorState]
+):
     """PostHog source connector."""
 
     retain_projections = False
 
     def request_class(self):
-        return Request[EndpointConfig, ResourceConfig, ConnectorState]
+        return Request[EndpointConfig, ResourceConfigWithSchedule, ConnectorState]
 
     async def spec(self, _: Logger, __: request.Spec) -> ConnectorSpec:
         return ConnectorSpec(
             configSchema=EndpointConfig.model_json_schema(),
             documentationUrl="https://go.estuary.dev/source-posthog",
-            resourceConfigSchema=ResourceConfig.model_json_schema(),
-            resourcePathPointers=ResourceConfig.PATH_POINTERS,
+            resourceConfigSchema=ResourceConfigWithSchedule.model_json_schema(),
+            resourcePathPointers=ResourceConfigWithSchedule.PATH_POINTERS,
         )
 
     async def discover(
         self, log: Logger, discover: request.Discover[EndpointConfig]
-    ) -> response.Discovered[ResourceConfig]:
+    ) -> response.Discovered[ResourceConfigWithSchedule]:
         config = discover.config
 
         resources = await all_resources(log, self, config)
@@ -55,7 +57,7 @@ class Connector(BaseCaptureConnector[EndpointConfig, ResourceConfig, ConnectorSt
     async def validate(
         self,
         log: Logger,
-        validate: request.Validate[EndpointConfig, ResourceConfig],
+        validate: request.Validate[EndpointConfig, ResourceConfigWithSchedule],
     ) -> response.Validated:
         config = validate.config
 
@@ -69,7 +71,7 @@ class Connector(BaseCaptureConnector[EndpointConfig, ResourceConfig, ConnectorSt
     async def open(
         self,
         log: Logger,
-        open: request.Open[EndpointConfig, ResourceConfig, ConnectorState],
+        open: request.Open[EndpointConfig, ResourceConfigWithSchedule, ConnectorState],
     ) -> tuple[response.Opened, Callable[[Task], Awaitable[None]]]:
         config = open.capture.config
 

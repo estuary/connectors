@@ -29,6 +29,11 @@ collections:
     schema: Organizations.schema.yaml
     key:
     - /_meta/row_id
+  acmeCo/PersonDistinctIds:
+    schema: PersonDistinctIds.schema.yaml
+    key:
+    - /_meta/project_id
+    - /distinct_id
   acmeCo/PersonPropertyDefinitions:
     schema: PersonPropertyDefinitions.schema.yaml
     key:

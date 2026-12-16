@@ -384,6 +384,17 @@
     }
   ],
   [
+    "acmeCo/PersonDistinctIds",
+    {
+      "_meta": {
+        "project_id": 304748,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "distinct_id": "estuary-bruno-late-identify",
+      "person_id": "bd42594f-2b96-5cc5-861d-12a8f35a3a4b"
+    }
+  ],
+  [
     "acmeCo/PersonPropertyDefinitions",
     {
       "_meta": {
