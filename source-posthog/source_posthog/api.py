@@ -115,12 +115,14 @@ async def _fetch_from_url[
     model: type[T],
     http: HTTPSession,
     log: Logger,
+    request_params: dict[str, str] | None = None,
     validation_context: object | None = None,
 ) -> AsyncGenerator[T, None]:
     current_url: str | None = url
+    params = request_params
 
     while current_url is not None:
-        _, body = await http.request_stream(log, current_url)
+        _, body = await http.request_stream(log, current_url, params=params)
         processor: IncrementalJsonProcessor[T, RestResponseMeta] = (
             IncrementalJsonProcessor(
                 body(),
@@ -136,6 +138,8 @@ async def _fetch_from_url[
 
         remainder = processor.get_remainder()
         current_url = remainder.next if remainder else None
+        # `next` already holds the first page's query parameters.
+        params = None
 
 
 async def fetch_entity[T: PostHogEntity[str] | PostHogEntity[int]](
@@ -166,7 +170,9 @@ async def fetch_project_entity[T: ProjectEntity[str] | ProjectEntity[int]](
         url = model.get_api_endpoint_url(config.advanced.base_url, project.id)
         count = 0
 
-        async for item in _fetch_from_url(url, model, http, log):
+        async for item in _fetch_from_url(
+            url, model, http, log, request_params=model.list_params
+        ):
             yield item
             count += 1
 
@@ -369,7 +375,12 @@ async def backfill_feature_flags(
     doc_count = 0
 
     async for item in _fetch_from_url(
-        url, FeatureFlag, http, log, validation_context=ctx
+        url,
+        FeatureFlag,
+        http,
+        log,
+        request_params=FeatureFlag.list_params,
+        validation_context=ctx,
     ):
         item_cursor = item.get_cursor()
 
@@ -403,7 +414,12 @@ async def fetch_feature_flags(
     doc_count = 0
 
     async for item in _fetch_from_url(
-        url, FeatureFlag, http, log, validation_context=ctx
+        url,
+        FeatureFlag,
+        http,
+        log,
+        request_params=FeatureFlag.list_params,
+        validation_context=ctx,
     ):
         item_cursor = item.get_cursor()
 
