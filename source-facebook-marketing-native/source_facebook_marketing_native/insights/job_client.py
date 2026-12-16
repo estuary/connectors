@@ -294,8 +294,15 @@ class InsightsJobClient:
         entity_ids: set[str] = set()
 
         async for item in self._fetch_rows(log, url, params, f"{level.value} lookup"):
-            if id_field in item:
-                entity_ids.add(item[id_field])
+            # The job is only split into the entities found here, so we fail
+            # instead of silently skipping a row without an ID.
+            entity_id = item.get(id_field)
+            if not entity_id:
+                raise RuntimeError(
+                    f"{level.value} lookup returned a row without {id_field} "
+                    f"(account_id={account_id})"
+                )
+            entity_ids.add(entity_id)
 
         log.info(
             f"Discovered {len(entity_ids)} {level.value}s via insights lookback",

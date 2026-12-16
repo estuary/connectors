@@ -260,8 +260,9 @@ A split narrows the job by entity first:
   `FieldSplitter`, which splits its fields instead.
 
 When a lookup finds only one entity, the split makes one job. When it finds
-none, the split makes no jobs, because there's no data to request. The lookups
-run in the same job task as the failed job, so they hold its account slot.
+none, the split makes no jobs, because there's no data to request. A lookup row
+whose ID is missing, null, or empty fails the capture. The lookups run in the
+same job task as the failed job, so they hold its account slot.
 
 A field split (`FieldSplitter.run`) halves the list of fields until each part
 succeeds, and every part keeps the key fields. A field that fails

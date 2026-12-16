@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-16
+
+### Changed
+- Insights streams fail instead of skipping data if Facebook lists a campaign,
+  ad set, or ad without its ID.
+
 ## 2026-12-15
 
 ### Changed

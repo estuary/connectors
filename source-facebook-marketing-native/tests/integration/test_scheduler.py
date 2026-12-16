@@ -483,6 +483,50 @@ class TestAtomicFailure:
 
         assert len(results) == 0
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "bad_row",
+        [{}, {"campaign_id": None}, {"campaign_id": ""}],
+        ids=["missing", "null", "empty"],
+    )
+    async def test_lookup_row_without_an_id_fails(
+        self,
+        bad_row: dict[str, str | None],
+        scheduler,
+        mock_http,
+        mock_log,
+        mock_model,
+        time_range,
+        mock_sleep,
+    ):
+        """A lookup row without the entity's ID fails the fetch before any of the lookup's entities get a job."""
+        child_filters: list[str] = []
+
+        def handle_submit(request):
+            params = request.get("params") or {}
+            if "filtering" in params:
+                child_filters.append(params["filtering"])
+            return create_job_submission_response("job_1")
+
+        def handle_status(request):
+            return create_job_status_response("job_1", "Job Failed")
+
+        def handle_discovery(request):
+            row = {"date_start": "2024-01-01", "date_stop": "2024-01-01"}
+            return {"data": [{**row, "campaign_id": "c1"}, {**row, **bad_row}]}
+
+        mock_http.add_handler(r"/act_[^/]+/insights$", handle_submit, method="POST")
+        mock_http.add_handler(r"/act_[^/]+/insights$", handle_discovery, method="GET")
+        mock_http.add_handler(r"/job_", handle_status, method="GET")
+
+        with pytest.raises(RuntimeError, match="campaign_id"):
+            async for _ in scheduler.fetch_insights(
+                mock_log, mock_model, "act_123", time_range
+            ):
+                pass
+
+        assert child_filters == []
+
 
 # =============================================================================
 # TestFieldSplitting - Recovering Atomic Jobs By Splitting Their Field Set
