@@ -583,6 +583,32 @@ class TestFieldSplitting:
         assert record["account_id"] == "act_123"
 
     @pytest.mark.asyncio
+    async def test_runs_with_one_download_slot(
+        self, mock_http, mock_log, mock_model, time_range, mock_sleep
+    ):
+        """A field split never waits for a download slot while it holds one."""
+        scheduler = InsightsScheduler(
+            graph_api=GraphAPIClient(mock_http, base_url="https://graph.facebook.com/v21.0"),
+            max_concurrent_downloads=1,
+        )
+        submits = {"count": 0}
+        self._wire(mock_http, failing_fields={"impressions"}, submits=submits)
+
+        async def consume() -> list[dict[str, Any]]:
+            return [
+                record
+                async for record in scheduler.fetch_insights(
+                    mock_log, mock_model, "act_123", time_range
+                )
+            ]
+
+        # The timeout fails the test instead of letting it hang if the split
+        # waits for the only slot while holding it.
+        results = await asyncio.wait_for(consume(), timeout=5)
+
+        assert len(results) == 1
+
+    @pytest.mark.asyncio
     async def test_rate_limited_submissions_do_not_cost_a_field(
         self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
@@ -1070,6 +1096,59 @@ class TestConcurrency:
 
         assert jobs["max_running"] == test_max_concurrent
         assert len(results) == len(many_campaigns)
+
+    @pytest.mark.asyncio
+    async def test_limits_downloads_across_accounts(
+        self, mock_http, mock_log, mock_model, time_range, mock_sleep
+    ):
+        """Jobs for different accounts share the capture's download limit."""
+        max_downloads = 2
+        accounts = ["1", "2", "3", "4"]
+        scheduler = InsightsScheduler(
+            graph_api=GraphAPIClient(mock_http, base_url="https://graph.facebook.com/v21.0"),
+            max_concurrent_downloads=max_downloads,
+        )
+        polled = {"count": 0}
+        downloads = {"running": 0, "max_running": 0}
+        # A job polls before it asks for a download slot. So once every job has
+        # polled, each one is either downloading or waiting for a slot, and
+        # downloads overlap as much as the limit allows. Without the limit,
+        # every job would download at once.
+        all_polled = asyncio.Event()
+
+        def handle_submit(request):
+            account = request["url"].split("/")[-2]
+            return create_job_submission_response(f"job_{account}")
+
+        def handle_status(request):
+            polled["count"] += 1
+            if polled["count"] == len(accounts):
+                all_polled.set()
+            return create_job_status_response(request["url"].split("/")[-1], "Job Completed")
+
+        async def handle_results(request):
+            downloads["running"] += 1
+            downloads["max_running"] = max(downloads["max_running"], downloads["running"])
+            await asyncio.wait_for(all_polled.wait(), timeout=5)
+            downloads["running"] -= 1
+            return create_insights_response([{"impressions": 1}])
+
+        mock_http.add_handler(r"/act_[^/]+/insights$", handle_submit, method="POST")
+        mock_http.add_handler(r"/job_act_\d+/insights$", handle_results, method="GET")
+        mock_http.add_handler(r"/job_act_\d+$", handle_status, method="GET")
+
+        async def consume(account_id: str) -> list[dict[str, Any]]:
+            return [
+                record
+                async for record in scheduler.fetch_insights(
+                    mock_log, mock_model, account_id, time_range
+                )
+            ]
+
+        results = await asyncio.gather(*(consume(a) for a in accounts))
+
+        assert downloads["max_running"] == max_downloads
+        assert [len(r) for r in results] == [1] * len(accounts)
 
     @pytest.mark.asyncio
     async def test_multiple_accounts_independent_execution(

@@ -41,9 +41,10 @@ class JobRunner:
     can't split that way, so it falls back to splitting its fields.
     """
 
-    def __init__(self, job_client: InsightsJobClient):
+    def __init__(self, job_client: InsightsJobClient, download_slots: asyncio.Semaphore):
         self._job_client = job_client
-        self._field_splitter = FieldSplitter(job_client)
+        self._download_slots = download_slots
+        self._field_splitter = FieldSplitter(job_client, download_slots)
 
     async def run(
         self,
@@ -85,10 +86,15 @@ class JobRunner:
 
                 await self._job_client.wait_for_completion(log, job_id, job_desc)
 
+                # A job takes a download slot only to download, because polling
+                # can take minutes. The except clauses run after the slot is
+                # released, so splitting a job never waits for a slot while
+                # holding one.
                 records_count = 0
-                async for record in self._job_client.fetch_results(log, job_id, account_id, model.level):
-                    await result_queue.put(record)
-                    records_count += 1
+                async with self._download_slots:
+                    async for record in self._job_client.fetch_results(log, job_id, account_id, model.level):
+                        await result_queue.put(record)
+                        records_count += 1
 
                 log.info(f"Completed {job_desc}: {records_count} records")
                 return JobSuccess(records_count=records_count)

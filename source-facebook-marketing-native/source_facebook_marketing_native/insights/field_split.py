@@ -40,8 +40,9 @@ class FieldSplitter:
     merges the parts back into whole rows.
     """
 
-    def __init__(self, job_client: InsightsJobClient):
+    def __init__(self, job_client: InsightsJobClient, download_slots: asyncio.Semaphore):
         self._job_client = job_client
+        self._download_slots = download_slots
 
     async def run(
         self,
@@ -225,12 +226,13 @@ class FieldSplitter:
 
         await self._job_client.wait_for_completion(log, job_id, job_desc)
 
-        records = [
-            record
-            async for record in self._job_client.fetch_results(
-                log, job_id, account_id, model.level
-            )
-        ]
+        async with self._download_slots:
+            records = [
+                record
+                async for record in self._job_client.fetch_results(
+                    log, job_id, account_id, model.level
+                )
+            ]
 
         # Checked per chunk rather than on the merged output: this fails before
         # the remaining chunks are run, and before a bad key can collapse rows
