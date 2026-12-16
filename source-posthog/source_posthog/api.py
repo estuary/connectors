@@ -182,6 +182,31 @@ async def fetch_project_entity[T: ProjectEntity[str] | ProjectEntity[int]](
     log.info(f"Fetched {total_count} total {model.resource_name}")
 
 
+async def snapshot_projects(
+    http: HTTPSession,
+    base_url: str,
+    organization_id: str,
+    log: Logger,
+) -> AsyncGenerator[Project, None]:
+    """Each project in the organization, with its full settings.
+
+    The list endpoint returns only a basic subset of each project's fields, so
+    each listed project is read again from its own endpoint.
+    """
+    list_url = Project.get_project_list_url(base_url, organization_id)
+
+    count = 0
+    async for project in _fetch_from_url(list_url, Project, http, log):
+        item_url = Project.get_item_url(base_url, organization_id, project.id)
+        response = await http.request(log, item_url)
+
+        yield Project.model_validate_json(response)
+
+        count += 1
+
+    log.info(f"Fetched {count} {Project.resource_name} with full settings")
+
+
 async def _get_hogql_columns(
     model: type[HogQLEntity[str] | HogQLEntity[int]],
     base_url: str,
