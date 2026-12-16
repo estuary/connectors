@@ -150,13 +150,11 @@ class InsightsScheduler:
                     except CannotSplitFurtherError as e:
                         metrics.failed += 1
                         log.error(f"Unrecoverable job failure: {e}")
-                        await self._cancel_pending(pending)
                         raise
 
                     except Exception as e:
                         metrics.failed += 1
                         log.error(f"Unexpected error in {job_desc}: {e}")
-                        await self._cancel_pending(pending)
                         raise
 
                 # Log tree progress periodically (every 10 completed/split jobs)
@@ -176,6 +174,11 @@ class InsightsScheduler:
                 yield record
 
         finally:
+            # This runs however the generator stops, including when its caller
+            # closes it early or is cancelled, so no job keeps running and
+            # holding its slots for a caller that's gone.
+            await self._cancel_pending(pending)
+
             log.info(
                 f"Job processing complete for {time_range['since']} to {time_range['until']}: "
                 f"submitted={metrics.submitted}, completed={metrics.completed}, "
