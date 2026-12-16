@@ -168,6 +168,11 @@ expression: "serde_json::to_string_pretty(&got).unwrap()"
   "resourceConfigSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "avro_record_name": {
+        "description": "Full name of the Avro record for this topic's messages, such as com.acme.orders.Order. Leave empty for the default name, and see the connector documentation for what that is. Changing this on a live binding means the topic will hold messages under both the old and new names.",
+        "title": "Avro Record Name",
+        "type": "string"
+      },
       "topic": {
         "description": "Name of the Kafka topic to materialize to.",
         "title": "Topic",
