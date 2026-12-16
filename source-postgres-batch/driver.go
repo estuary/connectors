@@ -1008,7 +1008,7 @@ func (c *capture) pollIncremental(ctx context.Context, binding *bindingInfo) err
 	// If we're at the start of an incremental table update, set up new ScanTID/NextXID
 	// values. If we're resuming an interrupted scan operation this does nothing.
 	if state.ScanTID == "" {
-		state.ScanTID = "(0,0)"
+		state.ScanTID = sweepStartTID
 	}
 	if state.NextXID == 0 {
 		var xid, err = queryCurrentXID(ctx, c.DB)
@@ -1019,13 +1019,12 @@ func (c *capture) pollIncremental(ctx context.Context, binding *bindingInfo) err
 	}
 
 	// Figure out a maximum page ID and pages-per-chunk for the chunk-by-chunk polling
-	// The pages-per-chunk value is just a heuristic, aiming for ~20k-200k rows on typical data
 	var stats, err = queryTableStatistics(ctx, c.DB, res.SchemaName, res.TableName)
 	if err != nil {
 		return err
 	}
 	var maximumPageID = stats.MaxPageID
-	var pagesPerChunk = uint32(200000/(100*stats.PartitionCount)) + 1
+	var pagesPerChunk = stats.PagesPerChunk()
 
 	// Parse the ScanTID string into a struct we can use
 	var afterCTID pgtype.TID
@@ -1040,7 +1039,7 @@ func (c *capture) pollIncremental(ctx context.Context, binding *bindingInfo) err
 	var sweepResultCount int64
 	for int64(afterCTID.BlockNumber) < maximumPageID {
 		var untilCTID = pgtype.TID{BlockNumber: afterCTID.BlockNumber + pagesPerChunk, Valid: true}
-		var resultCount, err = c.pollIncrementalChunk(ctx, &incrementalChunkDescription{
+		var resultCount, err = c.pollIncrementalChunk(ctx, c.DB, &incrementalChunkDescription{
 			ResourceName:  res.Name,
 			SchemaName:    res.SchemaName,
 			TableName:     res.TableName,
@@ -1086,6 +1085,15 @@ func (c *capture) pollIncremental(ctx context.Context, binding *bindingInfo) err
 	return c.streamStateCheckpoint(stateKey, state)
 }
 
+// sweepStartTID is the ScanTID of a sweep which hasn't read any chunk yet.
+const sweepStartTID = "(0,0)"
+
+// queryer is the part of *sql.DB and *sql.Tx which runs queries.
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 // incrementalChunkDescription contains all the information required to issue and
 // process a single incremental chunk polling query.
 type incrementalChunkDescription struct {
@@ -1104,7 +1112,7 @@ type incrementalChunkDescription struct {
 	BindingIndex  int   // Output binding index
 }
 
-func (c *capture) pollIncrementalChunk(ctx context.Context, chunk *incrementalChunkDescription) (int64, error) {
+func (c *capture) pollIncrementalChunk(ctx context.Context, conn queryer, chunk *incrementalChunkDescription) (int64, error) {
 	// Build the query. The base CTID for scanning is $1 and the minimum/maximum XIDs for filtering are $2 and $3.
 	// The XID filtering clauses here include both the upper/lower bound XIDs on the assumption that we can apply
 	// more precise filtering when processing query results if desired.
@@ -1141,7 +1149,7 @@ func (c *capture) pollIncrementalChunk(ctx context.Context, chunk *incrementalCh
 	defer watchdog.Stop()
 
 	// Issue the query
-	rows, err := c.DB.QueryContext(ctx, query, args...)
+	rows, err := conn.QueryContext(ctx, query, args...)
 	if err != nil {
 		return 0, fmt.Errorf("error executing query: %w", err)
 	}
@@ -1300,6 +1308,12 @@ type postgresTableStatistics struct {
 	PartitionCount int     // Number of partitions for the table, including the parent table itself
 }
 
+// PagesPerChunk is how many pages of each partition one chunk query reads. It's
+// just a heuristic, aiming for ~20k-200k rows on typical data.
+func (s *postgresTableStatistics) PagesPerChunk() uint32 {
+	return uint32(200000/(100*s.PartitionCount)) + 1
+}
+
 const tableStatisticsQuery = `
 WITH RECURSIVE partitions(oid) AS (
   -- Every table which inherits from the table, including the partitions of its
@@ -1328,7 +1342,7 @@ FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = $1 AND c.relname = $2;`
 
-func queryTableStatistics(ctx context.Context, conn *sql.DB, schema, table string) (*postgresTableStatistics, error) {
+func queryTableStatistics(ctx context.Context, conn queryer, schema, table string) (*postgresTableStatistics, error) {
 	var tableID = schema + "." + table
 	var stats = &postgresTableStatistics{}
 	if err := conn.QueryRowContext(ctx, tableStatisticsQuery, schema, table).Scan(&stats.RelPages, &stats.RelTuples, &stats.MaxPageID, &stats.PartitionCount); err != nil {
