@@ -332,12 +332,19 @@ class InsightsJobClient:
 
             log.debug(f"Got {len(response.data)} results from {desc}")
 
-            for item in response.data:
-                yield item
+            # Drop this page before requesting the next one, so a job holds at
+            # most one page of parsed rows.
+            rows = response.data
+            next_url = response.paging.next if response.paging else None
+            del response
 
-            if not response.paging or not response.paging.next:
+            for item in rows:
+                yield item
+            del rows
+
+            if not next_url:
                 log.debug(f"No more pages for {desc}")
                 break
 
-            url = response.paging.next
+            url = next_url
             params = {}
