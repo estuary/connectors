@@ -26,44 +26,58 @@ Snapshots run as one task per binding.
 
 ## Modules
 
-| File | What it does |
-|---|---|
-| `__init__.py` | The `Connector` class. Discover, validate, and open build the resource list with `resources.all_resources`. |
-| `resources.py` | Builds one CDK resource per stream, binds each fetch function to its account with `functools.partial`, creates one insights job manager per account, and adds state for accounts added to the config. |
-| `api.py` | The fetch functions the CDK calls. They turn a cursor into request parameters, call the client or the job manager, check records against the cursor, and yield documents and new cursors. |
-| `client.py` | `FacebookAPIClient`, which reads edges. It builds the URL, pages through results with `after` cursors, parses them into the stream's model, and handles retries and permission errors. It also holds the shared response and error models. |
-| `insights/manager.py` | `FacebookInsightsJobManager`, which runs insights jobs. It splits failed jobs, submits and polls jobs, downloads their results, limits how many run at once, and hands rows to the fetch functions. |
-| `insights/types.py`, `insights/errors.py`, `insights/metrics.py` | The job manager's job and response types, its error classification, and its progress counters. |
-| `rate_limit.py` | `request_with_rate_limit_retry`, which every Graph API request goes through except the credential checks in `utils.py`. |
-| `permissions.py` | `PermissionManager`, which drops `ad_account` fields that the user's role on an account can't read. |
-| `models.py` | The endpoint config, the document model for every stream, and `build_custom_ads_insights_model` for custom insights. |
-| `fields.py`, `enums.py` | Valid insights fields, breakdowns, and action breakdowns, and the enums for levels, stream names, and cursor fields. |
-| `constants.py` | The API version, the base URL, and the sourced schemas for `ad_account` and `ad_creatives`. |
-| `utils.py` | Credential and account-access checks. Only discover runs them. |
+| File | What it does | Depends on |
+|---|---|---|
+| `__init__.py` | The `Connector` class. Discover, validate, and open build the resource list with `resources.all_resources`. | `resources` |
+| `resources.py` | Builds one CDK resource per stream, binds each fetch function to its account with `functools.partial`, and adds state for accounts added to the config. It creates one `GraphAPIClient`, one `EdgeClient`, and one `InsightsScheduler`, which every binding shares. | `api`, `edge_client`, `graph_api_client`, `insights/scheduler`, `utils` |
+| `api.py` | The fetch functions the CDK calls. They turn a cursor into request parameters, call the edge client or the insights scheduler, check records against the cursor, and yield documents and new cursors. | `edge_client`, `insights/scheduler` |
+| `edge_client.py` | `EdgeClient`, which reads edges and the ad account itself. It builds the URL, pages through results with `after` cursors, parses them into the stream's model, and handles server errors and permission errors. | `graph_api_client`, `permissions` |
+| `permissions.py` | `PermissionManager`, which drops `ad_account` fields that the user's role on an account can't read. | `graph_api_client` |
+| `graph_api_client.py` | `GraphAPIClient`, which sends Graph API requests and waits out Facebook's rate limit. Every Graph API request goes through it except the credential checks in `utils.py`. It also holds `parse_facebook_error`, which reads Facebook's error out of an `HTTPError`. | CDK `HTTPSession` |
+| `insights/scheduler.py` | `InsightsScheduler`, which decides when each insights job runs. It limits how many run at once, runs each `fetch_insights` call's jobs, and hands their rows to the fetch functions. | `insights/runner`, `insights/job_client` |
+| `insights/runner.py` | `JobRunner`, which runs one job. It retries the job when Facebook fails it, and splits it by entity when it keeps failing. | `insights/field_split`, `insights/job_client` |
+| `insights/field_split.py` | `FieldSplitter`, which splits a single-ad job's fields when the job keeps failing, then merges the parts back into whole rows. | `insights/job_client` |
+| `insights/job_client.py` | `InsightsJobClient`, which makes the Graph API calls for Facebook's async insights jobs. It submits jobs, polls them, downloads their rows, and looks up the entity IDs a job splits into. | `graph_api_client` |
+| `insights/types.py`, `insights/errors.py`, `insights/metrics.py` | Jobs and their outcomes, the data-limit error check, and progress counters. | `graph_api_client` (`errors.py` only) |
+| `models.py` | Every Pydantic model: the endpoint config, the document model for every stream, the Graph API's response and error models, and `build_custom_ads_insights_model` for custom insights. | |
+| `fields.py`, `enums.py` | Valid insights fields, breakdowns, and action breakdowns, and the enums for levels, stream names, and cursor fields. | |
+| `constants.py` | The API version, the base URL, and the sourced schemas for `ad_account` and `ad_creatives`. | |
+| `utils.py` | Credential and account-access checks. Only discover runs them, and they send their requests with the CDK's `HTTPSession` directly. | CDK `HTTPSession` |
 
-The fetch functions reach the Graph API through two separate paths. Snapshots
-and listing streams go through the client, and insights go through the job
-manager. Both paths send their requests through `rate_limit.py`.
+The "Depends on" column leaves out `models.py`, `fields.py`, `enums.py`, and
+`constants.py`, which most modules use. Dependencies run one way, from the
+fetch functions toward `GraphAPIClient`, as the diagram below shows. Snapshots
+and listing streams go through `EdgeClient`, and insights go through
+`InsightsScheduler`. Nothing in `runner.py`, `field_split.py`, or
+`job_client.py` imports the scheduler, so none of them knows how jobs are
+scheduled.
 
 ```mermaid
 flowchart TD
     cdk["CDK tasks"]
     api["Fetch functions<br/>(api.py)"]
-    client["FacebookAPIClient<br/>(client.py)"]
+    edge["EdgeClient<br/>(edge_client.py)"]
     perms["PermissionManager<br/>(permissions.py)"]
-    manager["FacebookInsightsJobManager<br/>(insights/manager.py, one per account)"]
-    rl["request_with_rate_limit_retry<br/>(rate_limit.py)"]
+    scheduler["InsightsScheduler<br/>(insights/scheduler.py, one per capture)"]
+    runner["JobRunner<br/>(insights/runner.py)"]
+    fieldsplit["FieldSplitter<br/>(insights/field_split.py)"]
+    jobclient["InsightsJobClient<br/>(insights/job_client.py)"]
+    graphapi["GraphAPIClient<br/>(graph_api_client.py)"]
     http["CDK HTTPSession"]
     fb["Graph API"]
 
     cdk --> api
-    api -->|"snapshots and listing streams"| client
-    api -->|"insights"| manager
-    client --> perms
-    client --> rl
-    perms --> rl
-    manager --> rl
-    rl --> http
+    api -->|"snapshots and listing streams"| edge
+    api -->|"insights"| scheduler
+    edge --> perms
+    edge --> graphapi
+    perms --> graphapi
+    scheduler --> runner
+    runner --> fieldsplit
+    runner --> jobclient
+    fieldsplit --> jobclient
+    jobclient --> graphapi
+    graphapi --> http
     http --> fb
 ```
 
@@ -72,26 +86,33 @@ flowchart TD
 Every request goes through the CDK's `HTTPSession`, which adds the OAuth token
 and retries failed requests. The connector adds two layers on top:
 
-- `rate_limit.py` handles Facebook's rate-limit error (code 613), which can come
-  back as an HTTP error or inside a 200 response. It waits a random time between
-  half of a cap and the cap, then sends the request again. The cap starts at
-  10 s and doubles after each rate-limited attempt, up to 300 s. After an hour
-  of waiting in total, it raises `RateLimitWaitExceededError`, which fails the
-  capture. That error is deliberately not an `HTTPError` or a
-  `FacebookAPIError`, so the insights job manager can't mistake a rate limit for
+- `GraphAPIClient.request` handles Facebook's rate-limit error (code 613), which
+  can come back as an HTTP error or inside a 200 response. It waits a random
+  time between half of a cap and the cap, then sends the request again. The cap
+  starts at 10 s and doubles after each rate-limited attempt, up to 300 s. After
+  an hour of waiting in total, it raises `RateLimitWaitExceededError`, which
+  fails the capture. That error is deliberately not an `HTTPError` or a
+  `FacebookAPIError`, so the insights job runner can't mistake a rate limit for
   a job Facebook refuses to run.
-- `client.py` gives the CDK a `should_retry` callback for server errors on edge
+- `EdgeClient` gives the CDK a `should_retry` callback for server errors on edge
   requests. It allows up to 15 retries, and it halves the request's `limit`
-  (down to 1) when Facebook's message suggests the page was too large.
+  (down to 1) when Facebook's message suggests the page was too large. The
+  callback reads the error's body itself instead of using
+  `parse_facebook_error`.
 
 Each task sends one edge request at a time, and nothing else limits how many
 edge requests run at once.
+
+Every method that sends a request takes the caller's logger, from the fetch
+functions down to `GraphAPIClient.request`. The fetch functions pass the logger
+the CDK gives each binding, so a line about a retry or a wait names the binding
+that sent the request.
 
 `PermissionManager` looks up the user's roles on each account and leaves
 `ad_account` fields that need `MANAGE` or `business_management` out of the
 request. If the lookup fails, it treats the user as having no roles. If an edge
 request still fails with a permission error that names `owner` or
-`funding_source_details`, the client drops that field and sends the request
+`funding_source_details`, `EdgeClient` drops that field and sends the request
 once more.
 
 ## Snapshots
@@ -139,7 +160,9 @@ Facebook computes an insights report as an async job. The connector submits the
 request (`POST /act_{account}/insights`), polls the job's status every 30 s
 until Facebook finishes it, and then downloads the results in pages of 100 rows.
 Every request asks for one row per day (`time_increment=1`). A job that hasn't
-finished after an hour counts as failed.
+finished after an hour counts as failed. The poll interval, the timeout, the
+page sizes, the lookup window, and the retries of a failed status check are set
+in `insights/job_client.py`.
 
 ### Date ranges
 
@@ -156,19 +179,22 @@ finished after an hour counts as failed.
 Custom insights use the top-level `start_date` and `insights_lookback_window`.
 The fields with those names in each custom insight's config have no effect.
 
-### The job manager
+### The scheduler
 
-`resources.py` creates one `FacebookInsightsJobManager` per account, and every
-insights binding for that account shares it, including custom insights. Each
-call to `fetch_insights` handles one binding's date range for one account:
+`resources.py` creates one `InsightsScheduler` for the whole capture, and every
+insights binding shares it, including custom insights. The scheduler creates
+an account's semaphore when the first `fetch_insights` call for that account
+starts. Each call to `fetch_insights` handles one binding's date range for one
+account:
 
 1. `fetch_insights` is an async generator. It starts with one job for the whole
    account.
 2. It runs each job in its own asyncio task, which this doc calls a job task, up
-   to `MAX_PENDING_PER_FETCH` (100) per call. A job task holds an account slot
-   while it submits, polls, and downloads. Each account has
-   `MAX_CONCURRENT_JOBS` (100) account slots, which all of its insights bindings
-   share. A capture with 6 accounts can run 600 jobs at once.
+   to `MAX_PENDING_PER_FETCH` (100) per call. A job task runs one job with
+   `JobRunner.run`, and holds an account slot while it submits, polls, and
+   downloads. Each account has `MAX_CONCURRENT_JOBS` (100) account slots, which
+   all of its insights bindings share. A capture with 6 accounts can run 600
+   jobs at once.
 3. A job task puts each row it downloads into the call's results queue, which is
    an unbounded `asyncio.Queue`.
 4. The generator wakes when a job task finishes or after 0.1 s, passes
@@ -181,11 +207,11 @@ call to `fetch_insights` handles one binding's date range for one account:
 
 ### When a job fails
 
-| Failure | What the job manager does |
+| Failure | What the job runner does |
 |---|---|
-| Rate limited (code 613) | Nothing. `rate_limit.py` waits it out before the job manager sees it. |
+| Rate limited (code 613) | Nothing. `GraphAPIClient` waits it out before the runner sees it. |
 | Data-limit error (code 100, subcode 1487534) | Splits the job right away. |
-| Another Facebook error, a failed or skipped job, or a timeout | Submits the job again, up to 3 attempts in all, then splits it. |
+| Another Facebook error, a failed or skipped job, or a timeout | Submits the job again, up to `MAX_RETRIES` (3) attempts in all, then splits it. |
 | An `HTTPError` without a Facebook error in it | Raises, which fails the capture, so a network problem is never mistaken for Facebook refusing a request. |
 
 A split narrows the job by entity first:
@@ -195,24 +221,24 @@ A split narrows the job by entity first:
 - A job for several campaigns, ad sets, or ads splits its list in half.
 - A job for one campaign looks up its ad sets, and a job for one ad set looks up
   its ads. Either one splits what it found into two jobs with half each.
-- A job for one ad can't be narrowed by entity, so the job manager splits its
-  fields instead.
+- A job for one ad can't be narrowed by entity, so the runner hands it to
+  `FieldSplitter`, which splits its fields instead.
 
 When a lookup finds only one entity, the split makes one job. When it finds
 none, the split makes no jobs, because there's no data to request. The lookups
 run in the same job task as the failed job, so they hold its account slot.
 
-A field split (`_execute_field_split`) halves the list of fields until each part
-succeeds, and every part keeps the key fields. A field that fails twice on its
-own is dropped and logged, and the date range's documents go out without it. A
-part's fields also count as dropped when it returns no rows while another part
-returns rows. Nothing in the documents marks a dropped field, so the "Incomplete
-data" warning is the only record of it. If every field fails, or Facebook
-returns a row without one of the key columns, the job manager raises
-`CannotSplitFurtherError` instead of letting the cursor move past data it didn't
-get. The parts run one after another inside the job's account slot, and their
-rows stay in memory until every part has finished and the parts are merged on
-the model's full primary key.
+A field split (`FieldSplitter.run`) halves the list of fields until each part
+succeeds, and every part keeps the key fields. A field that fails
+`MAX_FIELD_LEAF_RETRIES` (2) times on its own is dropped and logged, and the
+date range's documents go out without it. A part's fields also count as dropped
+when it returns no rows while another part returns rows. Nothing in the
+documents marks a dropped field, so the "Incomplete data" warning is the only
+record of it. If every field fails, or Facebook returns a row without one of the
+key columns, the field split raises `CannotSplitFurtherError` instead of letting
+the cursor move past data it didn't get. The parts run one after another inside
+the job's account slot, and their rows stay in memory until every part has
+finished and the parts are merged on the model's full primary key.
 
 Here's an example of one account job splitting. Every failure in it is the
 data-limit error, so each failed job splits right away. Every box is a separate
@@ -258,8 +284,9 @@ flowchart TD
 
 - Insights rows that have been downloaded and parsed but not yet emitted:
   - A job that's downloading holds its current page. While it requests the next
-    page, it still holds the previous one, because `_fetch_job_results` only
-    replaces `response` once the next page has arrived.
+    page, it still holds the previous one, because
+    `InsightsJobClient._fetch_rows` only replaces `response` once the next page
+    has arrived. Downloads and entity lookups both page through that loop.
   - Rows wait in each `fetch_insights` call's unbounded queue until its
     generator drains it, which can take a while when the CPU is busy.
   - A field split holds every finished part's rows until the split finishes.
@@ -268,8 +295,8 @@ flowchart TD
   about 17 KiB, so a page of 100 rows took about 1.7 MiB. With 6 accounts and
   100 jobs per account downloading at once, memory reached the 1 GiB connector
   limit.
-- `FacebookAPIClient.fetch_all` also holds its previous page while it requests
-  the next one, but each task has only one edge request in flight.
+- `EdgeClient.fetch_all` also holds its previous page while it requests the
+  next one, but each task has only one edge request in flight.
 - Documents don't pile up in memory between checkpoints, because the CDK writes
   them to a temporary file once they pass 1 MB.
 
@@ -277,8 +304,7 @@ flowchart TD
 
 - An insights cursor must never move past data the connector didn't get.
   Unrecoverable insights failures raise instead of returning fewer rows, and the
-  job manager checks every row for its key columns before merging field-split
-  parts.
+  field split checks every row for its key columns before merging its parts.
 - A rate-limited request is never a failed request. Treating one as a failure
   would split jobs and send even more requests while Facebook is limiting them.
 - Only Facebook's own error responses count as Facebook refusing a request.
@@ -287,14 +313,19 @@ flowchart TD
   breakdown columns that Facebook returns without being asked for them. Joining
   on fewer columns would merge different breakdown rows into one document.
 - Snapshots list accounts one at a time.
+- Clients log with the logger their caller passes in, so every line names the
+  binding it's for.
 
 ## Tests
 
-- `tests/unit` covers the client, permission filtering, the rate-limit helper,
-  and parts of the job manager.
-- `tests/integration/test_job_manager.py` drives the job manager against
-  `MockHTTPSession` from `tests/factories/http.py`. The mock answers without
-  giving control back to the event loop, so jobs in these tests never overlap. A
-  test of concurrency has to make requests wait on something, such as an
-  `asyncio.Event`.
+- `tests/unit` has one file per module it tests, named after the module, such
+  as `test_runner.py` for `insights/runner.py`.
+- `tests/integration/test_scheduler.py` drives
+  `InsightsScheduler.fetch_insights` against `MockHTTPSession` from
+  `tests/factories/http.py`. The mock answers without giving control back to the
+  event loop, so jobs in these tests never overlap. A test of concurrency has to
+  give the mock a handler that waits on something, such as an `asyncio.Event`.
+- When several jobs finish at once, `fetch_insights` handles them in the order a
+  set of job tasks iterates, which follows their memory addresses. So a test
+  can't rely on the order jobs launch in.
 - `tests/e2e` compares the spec and discover output with snapshots.
