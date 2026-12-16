@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-16
+
+### Changed
+
+- `Projects` now captures each project's full settings, such as `app_urls` and `session_recording_opt_in`, instead of the basic project fields.
+
 ## 2026-11-25
 
 ### Fixed

@@ -546,3 +546,64 @@ def test_a_lookback_poll_shorter_than_the_interval_reads_nothing():
     # No cursor, so the CDK sleeps a full interval before the next poll.
     assert items == []
     assert fake.queries == []
+
+
+class FakeRestEndpoints:
+    """Serves REST lists and single items keyed by URL, recording each request."""
+
+    def __init__(
+        self,
+        lists: dict[str, list[dict[str, Any]]],
+        items: dict[str, dict[str, Any]] | None = None,
+    ):
+        self.lists = lists
+        self.items = items or {}
+        self.requests: list[tuple[str, dict[str, str] | None]] = []
+
+    async def request(self, _log: Any, url: str, **_: Any) -> bytes:
+        self.requests.append((url, None))
+        return _dumps(self.items[url])
+
+    async def request_stream(
+        self, _log: Any, url: str, params: dict[str, str] | None = None, **_: Any
+    ):
+        self.requests.append((url, params))
+        body = _dumps({"next": None, "results": self.lists[url]})
+
+        async def gen() -> AsyncGenerator[bytes, None]:
+            yield body
+
+        return None, gen
+
+
+def test_projects_snapshot_reads_full_settings_without_credentials():
+    org = "org-1"
+    list_url = f"{BASE_URL}api/organizations/{org}/projects/"
+    fake: Any = FakeRestEndpoints(
+        lists={list_url: [{"id": 7, "name": "Web"}, {"id": 8, "name": "App"}]},
+        items={
+            f"{list_url}{project_id}/": {
+                "id": project_id,
+                "name": name,
+                "app_urls": [f"https://{name.lower()}.test"],
+                "test_account_filters": [],
+                "heatmaps_screenshot_secret": "secret",
+                "live_events_token": "token",
+            }
+            for project_id, name in [(7, "Web"), (8, "App")]
+        },
+    )
+
+    projects = _run(api.snapshot_projects(fake, BASE_URL, org, LOG))
+
+    assert [url for url, _ in fake.requests] == [
+        list_url,
+        f"{list_url}7/",
+        f"{list_url}8/",
+    ]
+    assert [p.id for p in projects] == [7, 8]
+    for project in projects:
+        doc = project.model_dump(by_alias=True)
+        assert "app_urls" in doc and "test_account_filters" in doc
+        assert "heatmaps_screenshot_secret" not in doc
+        assert "live_events_token" not in doc

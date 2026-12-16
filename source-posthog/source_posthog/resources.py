@@ -33,6 +33,7 @@ from .api import (
     fetch_project_ids,
     fetch_sessions,
     fetch_token_scopes,
+    snapshot_projects,
 )
 from .models import (
     Annotation,
@@ -153,7 +154,12 @@ def snapshot_resources(
 
     snapshot_fetchers = {
         "Organizations": functools.partial(fetch_entity, Organization, http, config),
-        "Projects": functools.partial(fetch_entity, Project, http, config),
+        "Projects": functools.partial(
+            snapshot_projects,
+            http,
+            config.advanced.base_url,
+            config.organization_id,
+        ),
         "Cohorts": functools.partial(fetch_project_entity, Cohort, http, config),
         "Annotations": functools.partial(
             fetch_project_entity, Annotation, http, config

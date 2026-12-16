@@ -254,16 +254,45 @@ class Project(PostHogEntity[int]):
     @override
     def get_list_url(cls, config: EndpointConfig) -> str:
         """Build API endpoint URL for this entity type."""
+        return cls.get_project_list_url(
+            config.advanced.base_url, config.organization_id
+        )
+
+    @classmethod
+    def get_project_list_url(cls, base_url: str, organization_id: str) -> str:
+        """URL of the organization's project list."""
         return functools.reduce(
             urljoin,
             [
-                config.advanced.base_url,
+                base_url,
                 "api/",
                 "organizations/",
-                f"{config.organization_id}/",
+                f"{organization_id}/",
                 f"{cls.api_path}/",
             ],
         )
+
+    @classmethod
+    def get_item_url(cls, base_url: str, organization_id: str, project_id: int) -> str:
+        """URL of one project, which returns its full settings."""
+        return urljoin(
+            cls.get_project_list_url(base_url, organization_id), f"{project_id}/"
+        )
+
+    # The project settings endpoint returns these credentials alongside the
+    # settings. They are not settings, so they never reach the collection.
+    credential_fields: ClassVar[tuple[str, ...]] = (
+        "heatmaps_screenshot_secret",
+        "live_events_token",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_credential_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            for field in cls.credential_fields:
+                data.pop(field, None)
+        return data
 
 
 # =============================================================================

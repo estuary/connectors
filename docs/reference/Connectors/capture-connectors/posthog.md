@@ -28,6 +28,10 @@ The connector captures the following PostHog resources:
 The connector automatically discovers and captures data from all projects within the specified organization. You do not need to configure individual projects.
 :::
 
+### Notes on specific resources
+
+- **Projects** documents include each project's full settings. The two credentials PostHog returns with them, `heatmaps_screenshot_secret` and `live_events_token`, are left out.
+
 ## Prerequisites
 
 - A PostHog account on [US Cloud](https://app.posthog.com), [EU Cloud](https://eu.posthog.com), or a self-hosted instance.
