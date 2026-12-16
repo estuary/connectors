@@ -201,9 +201,9 @@ account:
    everything in the queue to its caller, and queues the jobs that a failed job
    split into.
 5. When a job task fails with `CannotSplitFurtherError` or an unexpected error,
-   the generator cancels the call's other job tasks and raises, which fails the
-   capture. The generator's `finally` block only logs, so if the generator is
-   closed any other way, its job tasks keep running.
+   the generator raises, which fails the capture. The generator's `finally`
+   block cancels the call's remaining job tasks, so they stop however the
+   generator stops, including when its caller closes it early.
 
 ### When a job fails
 
@@ -315,6 +315,8 @@ flowchart TD
 - Snapshots list accounts one at a time.
 - Clients log with the logger their caller passes in, so every line names the
   binding it's for.
+- A `fetch_insights` call cancels its jobs however it stops. A job left running
+  for a caller that's gone would keep its account slot.
 
 ## Tests
 

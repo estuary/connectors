@@ -1118,3 +1118,44 @@ class TestConcurrency:
         assert r1[0]["account_id"] == "act_111"
         assert r2[0]["impressions"] == 2000
         assert r2[0]["account_id"] == "act_222"
+
+
+class TestStopping:
+    """Jobs stop when their fetch_insights call stops."""
+
+    @pytest.mark.asyncio
+    async def test_closing_early_cancels_running_jobs(
+        self, scheduler, mock_http, mock_log, mock_model, time_range
+    ):
+        """A job still running when the caller closes the generator is cancelled."""
+        never_set = asyncio.Event()
+
+        def handle_submit(request: dict[str, Any]):
+            params = request.get("params") or {}
+            if "filtering" not in params:
+                return create_data_limit_http_error()
+            campaign = json.loads(params["filtering"])[0]["value"][0]
+            return create_job_submission_response(f"job_{campaign}")
+
+        async def handle_status(request: dict[str, Any]):
+            job_id = request["url"].split("/")[-1]
+            if job_id == "job_c2":
+                await never_set.wait()
+            return create_job_status_response(job_id, "Job Completed")
+
+        def handle_discovery(request: dict[str, Any]):
+            return create_discovery_response(["c1", "c2"], "campaign_id")
+
+        def handle_results(request: dict[str, Any]):
+            return create_insights_response([{"impressions": 1}])
+
+        mock_http.add_handler(r"/act_[^/]+/insights$", handle_submit, method="POST")
+        mock_http.add_handler(r"/act_[^/]+/insights$", handle_discovery, method="GET")
+        mock_http.add_handler(r"/job_c\d+/insights$", handle_results, method="GET")
+        mock_http.add_handler(r"/job_c\d+$", handle_status, method="GET")
+
+        insights = scheduler.fetch_insights(mock_log, mock_model, "act_123", time_range)
+        await anext(insights)
+        await insights.aclose()
+
+        assert asyncio.all_tasks() - {asyncio.current_task()} == set()
