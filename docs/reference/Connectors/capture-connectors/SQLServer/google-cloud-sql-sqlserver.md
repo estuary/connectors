@@ -94,6 +94,10 @@ Granting that permission to the capture user is a hard requirement for using thi
 
 Note also that you still need to have enough free storage space to hold the full 3 days of CDC event retention in the worst case. Otherwise, in the event of downtime exceeding what you can store, you have only changed the failure mode to running out of disk space. This option is best used in situations where it is _possible_ to use that much storage but it is still undesirable for other reasons to use that much in normal operation, such as when using flexible storage volumes on a cloud host.
 
+### Large Column Values
+
+The connector truncates any string or binary column value larger than 8 MiB to its first 8 MiB, without an error or warning. To find the largest value in a column, run `SELECT MAX(DATALENGTH(<column>)) FROM <table>` on the source database.
+
 ## Configuration
 
 You configure connectors either in the Estuary web app, or by directly editing the catalog specification file.

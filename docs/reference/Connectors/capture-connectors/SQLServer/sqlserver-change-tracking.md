@@ -143,6 +143,10 @@ To adjust the retention period:
 ALTER DATABASE <database> SET CHANGE_TRACKING (CHANGE_RETENTION = 3 DAYS);
 ```
 
+## Large Column Values
+
+The connector truncates any string or binary column value larger than 8 MiB to its first 8 MiB, without an error or warning. To find the largest value in a column, run `SELECT MAX(DATALENGTH(<column>)) FROM <table>` on the source database.
+
 ## Configuration
 
 You configure connectors either in the Estuary web app, or by directly editing the catalog specification file.
