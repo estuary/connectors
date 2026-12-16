@@ -25,12 +25,9 @@ The connector captures the following PostHog resources:
 
 - Events
 - Feature Flags
+- Person Distinct Ids
 - Persons
 - Sessions
-
-**Scheduled backfill resources** (full refresh on a schedule):
-
-- Person Distinct Ids
 
 :::info
 The connector automatically discovers and captures data from all projects within the specified organization. You do not need to configure individual projects.
@@ -40,7 +37,7 @@ The connector automatically discovers and captures data from all projects within
 
 - **Projects** documents include each project's full settings. The two credentials PostHog returns with them, `heatmaps_screenshot_secret` and `live_events_token`, are left out.
 - **Insights** covers the insights that are saved or on a dashboard listed in PostHog. An insight on a dashboard can have `saved: false`, for example when PostHog created it from a template. An unsaved insight taken off its last dashboard is removed from the collection on the next run, as a deleted insight is.
-- **PersonDistinctIds** maps each distinct id to the person it belongs to. PostHog keeps no timestamp for these mappings, so the connector re-reads every project's full list on the binding's schedule, by default every Sunday at 00:00 UTC. A distinct id whose person was deleted stays in the collection.
+- **PersonDistinctIds** maps each distinct id to the person it belongs to. PostHog keeps no timestamp for these mappings, so each poll reads the events PostHog received since the last one and re-reads the ids they show may have changed: the ids of persons created in that time, and every id of a person named on a merge event (`$identify`, `$create_alias` or `$merge_dangerously`). Changes that no event records, such as splitting a person, and events that PostHog receives more than about an hour after their timestamp, are picked up when the connector re-reads every project's full list on the binding's schedule, by default every Sunday at 00:00 UTC. Deleting a person is never picked up: its distinct ids stay in the collection with their last `person_id`, because PostHog stops returning them and the connector captures no deletions.
 
 ## Prerequisites
 

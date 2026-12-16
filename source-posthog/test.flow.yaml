@@ -56,7 +56,9 @@ captures:
       target: acmeCo/Persons
     - resource:
         name: PersonDistinctIds
-        interval: PT5M
+        # Short enough that a poll clears the interval guard within the
+        # capture test's 90s run, so the test sends the incremental query.
+        interval: PT30S
         schedule: 0 0 * * 0
       target: acmeCo/PersonDistinctIds
     - resource:

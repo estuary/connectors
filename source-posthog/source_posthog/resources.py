@@ -18,6 +18,7 @@ from estuary_cdk.http import HTTPError, HTTPMixin, TokenSource
 
 from .api import (
     EVENTS_EVENTUAL_CONSISTENCY_HORIZON,
+    PERSON_DISTINCT_IDS_LAG,
     SESSIONS_CURSOR_TICK,
     SESSIONS_LOOKBACK_LAG,
     SESSIONS_REALTIME_LAG,
@@ -28,6 +29,7 @@ from .api import (
     backfill_sessions,
     fetch_entity,
     fetch_feature_flags,
+    fetch_person_distinct_ids,
     fetch_persons,
     fetch_project_entity,
     fetch_project_events,
@@ -555,7 +557,17 @@ async def person_distinct_ids(
 ) -> PostHogResource:
     project_ids = await fetch_project_ids(http, config, log)
     base_url = config.advanced.base_url
-    cutoff = datetime.now(tz=UTC)
+    # Whole seconds, like the incremental windows.
+    cutoff = datetime.now(tz=UTC).replace(microsecond=0)
+
+    # Built in `open`, which has the binding's interval.
+    def incremental_fetchers(interval: timedelta):
+        return {
+            f"{project_id}": functools.partial(
+                fetch_person_distinct_ids, http, base_url, project_id, interval
+            )
+            for project_id in project_ids
+        }
 
     backfill_fetchers = {
         f"{project_id}": functools.partial(
@@ -564,27 +576,42 @@ async def person_distinct_ids(
         for project_id in project_ids
     }
 
-    def open(
+    async def open(
         binding: CaptureBinding[ResourceConfigWithSchedule],
         binding_index: int,
         state: ResourceState,
         task: Task,
         all_bindings,
     ):
-        open_binding(binding, binding_index, state, task, fetch_page=backfill_fetchers)
+        await _patch_missing_project_states(
+            binding,
+            state,
+            task,
+            project_ids,
+            cutoff,
+            inc_offset=PERSON_DISTINCT_IDS_LAG,
+        )
+
+        open_binding(
+            binding,
+            binding_index,
+            state,
+            task,
+            fetch_changes=incremental_fetchers(binding.resourceConfig.interval),
+            fetch_page=backfill_fetchers,
+        )
 
     return PostHogResource(
         name=PersonDistinctId.resource_name,
         key=["/_meta/project_id", "/distinct_id"],
         model=PersonDistinctId,
         open=open,
-        # One backfill per project. A project created after this one starts
-        # is read by the next scheduled backfill.
-        initial_state=ResourceState(
-            backfill={
-                f"{project_id}": ResourceState.Backfill(cutoff=cutoff, next_page=None)
-                for project_id in project_ids
-            }
+        # The backfill reads each project's table as it is at `cutoff`. Each
+        # incremental subtask starts its first window one lag earlier, so the
+        # events that arrive after `cutoff` but are stamped before it are
+        # still read.
+        initial_state=_generate_resource_state(
+            project_ids, cutoff, PERSON_DISTINCT_IDS_LAG
         ),
         initial_config=ResourceConfigWithSchedule(
             name=PersonDistinctId.resource_name,

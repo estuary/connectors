@@ -20,6 +20,7 @@ from .models import (
     Event,
     FeatureFlag,
     HogQLEntity,
+    HogQLNewestTimestamp,
     HogQLResponseMeta,
     HogQLRow,
     Person,
@@ -69,6 +70,9 @@ SESSIONS_CURSOR_TICK = timedelta(seconds=1)
 SESSIONS_REALTIME_LAG = timedelta(minutes=5)
 SESSIONS_LOOKBACK_LAG = timedelta(hours=1)
 
+# How far each PersonDistinctIds poll trails the present.
+PERSON_DISTINCT_IDS_LAG = timedelta(hours=1)
+
 
 # Cache for project IDs per organization (avoids re-fetching on retry).
 _project_ids_cache = None
@@ -76,13 +80,14 @@ _project_ids_cache = None
 # Columns of each HogQL table, by (table, project), for the life of the
 # process. The Events backfill sends one query for each day of history, and a
 # lookup before each one would double its requests against PostHog's hourly
-# limit. A column that PostHog adds is picked up at the next restart.
+# limit. A column that PostHog adds is picked up at the next restart. The key
+# holds the project because each project's settings can change a table's
+# columns.
 _hogql_columns_cache: dict[tuple[str, int], list[str]] = {}
 
-# Columns of each HogQL table, by table alone, for the streams that probe once
-# and share the answer across projects: PostHog defines its HogQL tables in
-# code, not per project.
-_hogql_shared_columns_cache: dict[str, list[str]] = {}
+# Columns of `person_distinct_ids`. No project setting changes them, so one
+# probe serves every project.
+_person_distinct_ids_columns: list[str] | None = None
 
 
 async def fetch_project_ids(
@@ -295,14 +300,12 @@ async def _query_hogql[T: HogQLEntity[str] | HogQLEntity[int]](
     else:
         lower_bound = f"{cursor} > {_hogql_datetime(start)}"
 
-    upper_bound = (
-        f"AND {cursor} <= {_hogql_datetime(end)} " if end is not None else ""
-    )
+    upper_bound = f"AND {cursor} <= {_hogql_datetime(end)} " if end is not None else ""
 
     payload = {
         "query": {
             "kind": "HogQLQuery",
-            "query": f"SELECT {", ".join(column_names)} "
+            "query": f"SELECT {', '.join(column_names)} "
             + f"FROM {model.table_name} "
             + f"WHERE {lower_bound} "
             + upper_bound
@@ -345,9 +348,7 @@ async def _fetch_hogql_between[T: HogQLEntity[str] | HogQLEntity[int]](
     cache_key = (model.table_name, project_id)
     column_names = _hogql_columns_cache.get(cache_key)
     if column_names is None:
-        column_names = await _get_hogql_columns(
-            model, base_url, project_id, http, log
-        )
+        column_names = await _get_hogql_columns(model, base_url, project_id, http, log)
         _hogql_columns_cache[cache_key] = column_names
 
     reached = start
@@ -472,6 +473,54 @@ async def fetch_feature_flags(
         yield new_cursor
 
 
+async def _query_person_distinct_ids(
+    filter_clause: str | None,
+    after_id: str | None,
+    base_url: str,
+    project_id: int,
+    http: HTTPSession,
+    log: Logger,
+) -> AsyncGenerator[PersonDistinctId, None]:
+    """Yield one page of the project's distinct ids, in `distinct_id` order.
+
+    `filter_clause` narrows the rows. Without `after_id`, the page opens at the
+    first id, including an empty one. With it, the page opens after that id.
+    """
+    global _person_distinct_ids_columns
+    columns = _person_distinct_ids_columns
+    if columns is None:
+        columns = await _get_hogql_columns(
+            PersonDistinctId, base_url, project_id, http, log
+        )
+        _person_distinct_ids_columns = columns
+
+    conditions = [filter_clause] if filter_clause is not None else []
+    if after_id is not None:
+        conditions.append(f"distinct_id > {_hogql_string(after_id)}")
+    where = f"WHERE {' AND '.join(conditions)} " if conditions else ""
+
+    url = PersonDistinctId.get_api_endpoint_url(base_url, project_id)
+    payload = {
+        "query": {
+            "kind": "HogQLQuery",
+            "query": f"SELECT {', '.join(columns)} "
+            + f"FROM {PersonDistinctId.table_name} "
+            + where
+            + "ORDER BY distinct_id ASC "
+            + f"LIMIT {HOGQL_PAGE_SIZE}",
+        },
+    }
+
+    _, body = await http.request_stream(log, url, method="POST", json=payload)
+    processor = IncrementalJsonProcessor(body(), "results.item", HogQLRow)
+    ctx = ProjectIdValidationContext(project_id)
+
+    async for row in processor:
+        yield PersonDistinctId.model_validate(
+            dict(zip(columns, row.root, strict=True)), context=ctx
+        )
+
+
 async def backfill_person_distinct_ids(
     http: HTTPSession,
     base_url: str,
@@ -486,39 +535,11 @@ async def backfill_person_distinct_ids(
     Pages run in `distinct_id` order and resume after the last id read."""
     assert isinstance(page, str | None)
 
-    columns = _hogql_shared_columns_cache.get(PersonDistinctId.table_name)
-    if columns is None:
-        columns = await _get_hogql_columns(
-            PersonDistinctId, base_url, project_id, http, log
-        )
-        _hogql_shared_columns_cache[PersonDistinctId.table_name] = columns
-
-    url = PersonDistinctId.get_api_endpoint_url(base_url, project_id)
-    # The first page has no lower bound, so an empty distinct id is read too.
-    lower_bound = (
-        f"WHERE distinct_id > {_hogql_string(page)} " if page is not None else ""
-    )
-    payload = {
-        "query": {
-            "kind": "HogQLQuery",
-            "query": f"SELECT {', '.join(columns)} "
-            + f"FROM {PersonDistinctId.table_name} "
-            + lower_bound
-            + "ORDER BY distinct_id ASC "
-            + f"LIMIT {HOGQL_PAGE_SIZE}",
-        },
-    }
-
-    _, body = await http.request_stream(log, url, method="POST", json=payload)
-    processor = IncrementalJsonProcessor(body(), "results.item", HogQLRow)
-    ctx = ProjectIdValidationContext(project_id)
-
     count = 0
     last_id: str | None = None
-    async for row in processor:
-        item = PersonDistinctId.model_validate(
-            dict(zip(columns, row.root, strict=True)), context=ctx
-        )
+    async for item in _query_person_distinct_ids(
+        None, page, base_url, project_id, http, log
+    ):
         last_id = item.id
         count += 1
         yield item
@@ -528,6 +549,122 @@ async def backfill_person_distinct_ids(
     if count == HOGQL_PAGE_SIZE:
         assert last_id is not None
         yield last_id
+
+
+async def fetch_person_distinct_ids(
+    http: HTTPSession,
+    base_url: str,
+    project_id: int,
+    interval: timedelta,
+    log: Logger,
+    cursor: LogCursor,
+) -> AsyncGenerator[PersonDistinctId | LogCursor, None]:
+    """Re-read the distinct ids that events in the window show may have changed.
+
+                   cursor         end    end + 1s    horizon
+    ──────────────────┼────────────┼─────────┼──────────┼──▶ time (1s ticks)
+                      │            │         │          │
+    max(timestamp) ───[════════════╪═════════╪══════════)
+    timestamp ────────[════════════╪═════════)          │
+    poe.created_at ───[════════════╪═════════)          │
+    read ─────────────[════════════]         │          │
+                      │            │         │          └─ newer events may
+                      │            │         │             not be queryable yet
+                      │            └─ the newest event's second;
+                      │               the next cursor
+                      └─ the previous poll's `end`, read again for
+                         events that reached PostHog after that poll
+
+    `end` is the second of the newest event stamped in [cursor, horizon).
+    Bounds are whole seconds, because `poe.created_at` is.
+
+    An event in the window marks ids to re-read in two ways:
+    - its person was created in the window: the event's distinct id;
+    - it is a merge event: every id of the person its distinct id now belongs
+      to, since a merge moves all of the other person's ids.
+
+    Changes no event records, such as a split or deleted person, and events
+    that arrive after the window has passed, wait for the scheduled backfill.
+    """
+    assert isinstance(cursor, datetime)
+
+    horizon = datetime.now(tz=UTC).replace(microsecond=0) - PERSON_DISTINCT_IDS_LAG
+    if horizon - cursor < interval:
+        return
+
+    # Measured first, so an event that reaches PostHog between the two queries
+    # can't move the cursor past ids that weren't read.
+    end = await _query_newest_event_second(
+        cursor, horizon, base_url, project_id, http, log
+    )
+    if end <= cursor:
+        return
+
+    start, stop = _hogql_datetime(cursor), _hogql_datetime(end + timedelta(seconds=1))
+    window = f"timestamp >= {start} AND timestamp < {stop}"
+    new_persons = (
+        f"SELECT distinct_id FROM events WHERE {window} "
+        + f"AND poe.created_at >= {start} AND poe.created_at < {stop}"
+    )
+    merge_names = ", ".join(_hogql_string(e) for e in PersonDistinctId.merge_events)
+    merges = (
+        f"SELECT distinct_id FROM events WHERE {window} AND event IN ({merge_names})"
+    )
+    filter_clause = (
+        f"(distinct_id IN ({new_persons}) "
+        + "OR person_id IN (SELECT person_id FROM person_distinct_ids "
+        + f"WHERE distinct_id IN ({merges})))"
+    )
+
+    count = 0
+    after_id: str | None = None
+    while True:
+        page_count = 0
+        async for item in _query_person_distinct_ids(
+            filter_clause, after_id, base_url, project_id, http, log
+        ):
+            after_id = item.id
+            page_count += 1
+            yield item
+
+        count += page_count
+        if page_count < HOGQL_PAGE_SIZE:
+            break
+
+    log.info(f"Fetched {count} person distinct ids changed in project {project_id}")
+
+    # The documents carry no timestamp, so the newest event's second is the
+    # cursor.
+    yield end
+
+
+async def _query_newest_event_second(
+    start: datetime,
+    end: datetime,
+    base_url: str,
+    project_id: int,
+    http: HTTPSession,
+    log: Logger,
+) -> datetime:
+    """The second of the newest event stamped in [start, end).
+
+    For a window with no events, PostHog answers ClickHouse's zero timestamp,
+    1970-01-01.
+    """
+    window = (
+        f"timestamp >= {_hogql_datetime(start)} AND timestamp < {_hogql_datetime(end)}"
+    )
+    payload = {
+        "query": {
+            "kind": "HogQLQuery",
+            "query": f"SELECT max(timestamp) FROM {Event.table_name} WHERE {window}",
+        },
+    }
+    url = Event.get_api_endpoint_url(base_url, project_id)
+    response = await http.request(log, url, method="POST", json=payload)
+    ((newest,),) = HogQLNewestTimestamp.model_validate_json(response).results
+
+    return newest.replace(microsecond=0)
 
 
 def backfill_timeout(timeout_period: timedelta):
