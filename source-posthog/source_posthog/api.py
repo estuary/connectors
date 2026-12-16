@@ -171,7 +171,12 @@ async def fetch_project_entity[T: ProjectEntity[str] | ProjectEntity[int]](
         count = 0
 
         async for item in _fetch_from_url(
-            url, model, http, log, request_params=model.list_params
+            url,
+            model,
+            http,
+            log,
+            request_params=model.list_params,
+            validation_context=ProjectIdValidationContext(project_id=project.id),
         ):
             yield item
             count += 1

@@ -184,6 +184,99 @@
     }
   ],
   [
+    "acmeCo/Insights",
+    {
+      "_meta": {
+        "op": "c",
+        "project_id": 304748,
+        "row_id": 0,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "action_names": null,
+      "alerts": [],
+      "cache_target_age": "redacted",
+      "columns": "redacted",
+      "created_at": "redacted",
+      "created_by": null,
+      "dashboard_tiles": [
+        {
+          "dashboard_id": 1199499,
+          "deleted": null,
+          "id": 5817749
+        }
+      ],
+      "dashboards": [
+        1199499
+      ],
+      "deleted": false,
+      "derived_name": null,
+      "description": "Shows the number of unique users that use your app every day.",
+      "favorited": false,
+      "filter_override_context": null,
+      "filters_hash": "redacted",
+      "hasMore": "redacted",
+      "hogql": "redacted",
+      "id": 6630733,
+      "is_cached": "redacted",
+      "is_sample": true,
+      "last_modified_at": "2026-02-03T11:44:48.309221Z",
+      "last_modified_by": null,
+      "last_refresh": "redacted",
+      "last_viewed_at": "redacted",
+      "name": "Daily active users (DAUs)",
+      "next_allowed_client_refresh": "redacted",
+      "order": null,
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "breakdownFilter": {
+            "breakdown_type": "event"
+          },
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false
+          },
+          "filterTestAccounts": false,
+          "interval": "day",
+          "kind": "TrendsQuery",
+          "properties": [],
+          "series": [
+            {
+              "event": "$pageview",
+              "kind": "EventsNode",
+              "math": "dau",
+              "name": "$pageview"
+            }
+          ],
+          "trendsFilter": {
+            "aggregationAxisFormat": "numeric",
+            "display": "ActionsLineGraph",
+            "showAlertThresholdLines": false,
+            "showLegend": false,
+            "showPercentStackView": false,
+            "showValuesOnSeries": false,
+            "smoothingIntervals": 1,
+            "yAxisScaleType": "linear"
+          },
+          "version": "redacted"
+        }
+      },
+      "query_scan": null,
+      "query_status": "redacted",
+      "resolved_compare_date_range": null,
+      "resolved_date_range": "redacted",
+      "result": "redacted",
+      "saved": false,
+      "short_id": "xYB8Mklj",
+      "tags": [],
+      "timezone": "redacted",
+      "types": "redacted",
+      "updated_at": "redacted",
+      "user_access_level": "manager",
+      "warnings": null
+    }
+  ],
+  [
     "acmeCo/Organizations",
     {
       "_meta": {

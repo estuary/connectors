@@ -1,5 +1,5 @@
 ---
-description: Use the PostHog connector to capture organizations, projects, persons, cohorts, annotations, events, and feature flags, using API key authentication.
+description: Use the PostHog connector to capture organizations, projects, persons, cohorts, annotations, insights, events, and feature flags, using API key authentication.
 ---
 
 # PostHog
@@ -14,6 +14,7 @@ The connector captures the following PostHog resources:
 
 - Annotations
 - Cohorts
+- Insights
 - Organizations
 - Projects
 
@@ -31,6 +32,7 @@ The connector automatically discovers and captures data from all projects within
 ### Notes on specific resources
 
 - **Projects** documents include each project's full settings. The two credentials PostHog returns with them, `heatmaps_screenshot_secret` and `live_events_token`, are left out.
+- **Insights** covers the insights that are saved or on a dashboard listed in PostHog. An insight on a dashboard can have `saved: false`, for example when PostHog created it from a template. An unsaved insight taken off its last dashboard is removed from the collection on the next run, as a deleted insight is.
 
 ## Prerequisites
 
@@ -43,6 +45,7 @@ The connector automatically discovers and captures data from all projects within
   | `cohort:read`       | Cohorts         |
   | `feature_flag:read` | Feature Flags   |
   | `annotation:read`   | Annotations     |
+  | `insight:read`      | Insights        |
   | `query:read`        | Events, Persons, Sessions |
 
   A wildcard scope grants access to all resources.

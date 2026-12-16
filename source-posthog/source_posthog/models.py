@@ -54,6 +54,7 @@ __all__ = [
     "Event",
     "FeatureFlag",
     "HogQLEntity",
+    "Insight",
     "Organization",
     "Person",
     "PersonalApiKeyInfo",
@@ -324,6 +325,22 @@ class Annotation(ProjectEntity[int]):
 
     resource_name: ClassVar[str] = "Annotations"
     api_path: ClassVar[str] = "annotations"
+
+
+class Insight(ProjectScopedMixin, ProjectEntity[int]):
+    """PostHog insight that is saved or on a dashboard, with its cached results.
+
+    Listing never starts a calculation: the list's `refresh` defaults to
+    `force_cache`, so `result` is whatever PostHog last computed, or null.
+    """
+
+    resource_name: ClassVar[str] = "Insights"
+    api_path: ClassVar[str] = "insights"
+    # The insights list rejects `-updated_at` with a 400. `id` never changes,
+    # so editing an insight mid-read does not move it to another page.
+    # `saved=true` also returns insights with `saved: false` that are on a
+    # dashboard PostHog lists, like the ones it creates from templates.
+    list_params: ClassVar[dict[str, str]] = {"order": "id", "saved": "true"}
 
 
 # =============================================================================
