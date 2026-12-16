@@ -31,20 +31,31 @@ MAX_CONCURRENT_JOBS: int = 100
 # Maximum jobs queued per fetch_insights invocation (may be waiting on semaphore)
 MAX_PENDING_PER_FETCH: int = 100
 
+# A downloading job holds a page of parsed rows, about 1.7 MiB in a local
+# benchmark, so 60 downloads hold about 100 MiB. A field-split part holds every
+# page it downloads until the part finishes. The limit covers the whole capture
+# because the memory limit is per process, not per account.
+MAX_CONCURRENT_DOWNLOADS: int = 60
+
 
 class InsightsScheduler:
     """
     One per capture. It limits how many insights jobs run at once for each ad
-    account, runs each `fetch_insights` call's jobs, and delivers their rows.
+    account and how many jobs download results at once across the capture,
+    runs each `fetch_insights` call's jobs, and delivers their rows.
     """
 
     def __init__(
         self,
         graph_api: GraphAPIClient,
-        # Tests set max_concurrent_jobs to run with a smaller limit.
+        # Tests set max_concurrent_jobs and max_concurrent_downloads to run with
+        # smaller limits.
         max_concurrent_jobs: int = MAX_CONCURRENT_JOBS,
+        max_concurrent_downloads: int = MAX_CONCURRENT_DOWNLOADS,
     ):
-        self._runner = JobRunner(InsightsJobClient(graph_api))
+        self._runner = JobRunner(
+            InsightsJobClient(graph_api), asyncio.Semaphore(max_concurrent_downloads)
+        )
         self._max_concurrent_jobs = max_concurrent_jobs
         self._semaphores: dict[str, asyncio.Semaphore] = {}
 

@@ -194,7 +194,8 @@ account:
    `JobRunner.run`, and holds an account slot while it submits, polls, and
    downloads. Each account has `MAX_CONCURRENT_JOBS` (100) account slots, which
    all of its insights bindings share. A capture with 6 accounts can run 600
-   jobs at once.
+   jobs at once. While a job task downloads results, it also holds one of the
+   capture's download slots (`MAX_CONCURRENT_DOWNLOADS`, 60).
 3. A job task puts each row it downloads into the call's results queue, which is
    an unbounded `asyncio.Queue`.
 4. The generator wakes when a job task finishes or after 0.1 s, passes
@@ -237,8 +238,9 @@ documents marks a dropped field, so the "Incomplete data" warning is the only
 record of it. If every field fails, or Facebook returns a row without one of the
 key columns, the field split raises `CannotSplitFurtherError` instead of letting
 the cursor move past data it didn't get. The parts run one after another inside
-the job's account slot, and their rows stay in memory until every part has
-finished and the parts are merged on the model's full primary key.
+the job's account slot, and each part holds a download slot only while it
+downloads. Their rows stay in memory until every part has finished and the parts
+are merged on the model's full primary key.
 
 Here's an example of one account job splitting. Every failure in it is the
 data-limit error, so each failed job splits right away. Every box is a separate
@@ -294,7 +296,7 @@ flowchart TD
   benchmark with synthetic rows of about 3.8 KiB of JSON, a parsed row took
   about 17 KiB, so a page of 100 rows took about 1.7 MiB. With 6 accounts and
   100 jobs per account downloading at once, memory reached the 1 GiB connector
-  limit.
+  limit, which is why downloads are limited across the capture.
 - `EdgeClient.fetch_all` holds its previous page while it requests the
   next one, but each task has only one edge request in flight.
 - Documents don't pile up in memory between checkpoints, because the CDK writes
@@ -317,6 +319,10 @@ flowchart TD
   binding it's for.
 - A `fetch_insights` call cancels its jobs however it stops. A job left running
   for a caller that's gone would keep its account slot.
+- A job holds a download slot only while it downloads, never while it submits
+  or polls, because polling can take minutes.
+- No job waits for a download slot while it holds one. If enough jobs did that
+  at once to fill every slot, each would wait forever for a slot another holds.
 
 ## Tests
 
