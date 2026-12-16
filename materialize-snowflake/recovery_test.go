@@ -103,6 +103,7 @@ func TestRecoveryAwaitsAnEarlierAttempt(t *testing.T) {
 				db:                  db,
 				be:                  m.NewBindingEvents(),
 				rangeKey:            fullRangeKey,
+				primary:             true,
 				bindings:            []*binding{{target: target}},
 			}
 			d.profiler = newQueryProfiler(db, d.bindings)
