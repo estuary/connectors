@@ -794,7 +794,7 @@ func (c *Capture) streamToFence(ctx context.Context, fenceAfter time.Duration, r
 					continue
 				}
 				log.Warn("replication streaming has been ongoing for an unexpectedly long amount of time, running replication diagnostics")
-				dumpGoroutineStacks()
+				DumpGoroutineStacks("goroutine stack dump for long-running replication streaming")
 				if err := c.Database.ReplicationDiagnostics(ctx); err != nil {
 					log.WithField("err", err).Error("replication diagnostics error")
 				}
@@ -845,9 +845,9 @@ func (c *Capture) streamToFence(ctx context.Context, fenceAfter time.Duration, r
 	return nil
 }
 
-// dumpGoroutineStacks emits a full goroutine stack dump when a replication
-// streaming cycle has been running longer than expected.
-func dumpGoroutineStacks() {
+// DumpGoroutineStacks logs the stack of every goroutine as a single warning with
+// the given message, to help investigate a capture which appears to be stalled.
+func DumpGoroutineStacks(msg string) {
 	var buf bytes.Buffer
 	if err := pprof.Lookup("goroutine").WriteTo(&buf, 2); err != nil {
 		log.WithField("err", err).Warn("failed to capture goroutine stack dump")
@@ -856,7 +856,7 @@ func dumpGoroutineStacks() {
 	log.WithFields(log.Fields{
 		"goroutines": runtime.NumGoroutine(),
 		"stacks":     buf.String(),
-	}).Warn("goroutine stack dump for long-running replication streaming")
+	}).Warn(msg)
 }
 
 func (c *Capture) handleReplicationEvent(event DatabaseEvent) (int, error) {
