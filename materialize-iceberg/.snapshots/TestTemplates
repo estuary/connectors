@@ -24,6 +24,12 @@ DELETE FROM `estuary`.`foo`.`bar`
 WHERE `flow_published_at` < '2026-09-29T12:00:00.000000Z'
 --- End inferred deletes query ---
 
+--- Begin soft inferred deletes query ---
+UPDATE `estuary`.`foo`.`bar`
+SET `_meta/op` = 'd'
+WHERE `flow_published_at` < '2026-09-29T12:00:00.000000Z' AND `_meta/op` IS DISTINCT FROM 'd'
+--- End soft inferred deletes query ---
+
 --- Begin migrate query ---
 UPDATE `estuary`.`some`.`table`
 SET
