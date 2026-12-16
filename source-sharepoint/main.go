@@ -712,8 +712,8 @@ func configSchema(parserSchema json.RawMessage) json.RawMessage {
 	}`)
 }
 
-func main() {
-	src := filesource.Source{
+func sharePointSource() filesource.Source {
+	return filesource.Source{
 		NewConfig: func(raw json.RawMessage) (filesource.Config, error) {
 			var cfg config
 			if err := pf.UnmarshalStrict(raw, &cfg); err != nil {
@@ -727,10 +727,13 @@ func main() {
 		ConfigSchema:     configSchema,
 		DocumentationURL: "https://go.estuary.dev/source-sharepoint",
 		Oauth2:           oauth2Spec(),
-		// Set the delta to 30 seconds in the past, to guard against new files appearing with a
-		// timestamp that's equal to the `MinBound` in the state.
-		TimeHorizonDelta: time.Second * -30,
+		// Moving a file into the folder can preserve its old Modified time.
+		TrackFileVersions: true,
+		TimeHorizonDelta:  time.Second * -30,
 	}
+}
 
+func main() {
+	src := sharePointSource()
 	src.Main()
 }

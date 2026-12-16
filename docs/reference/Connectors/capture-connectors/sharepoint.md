@@ -27,6 +27,16 @@ The following compression methods are supported:
 By default, Estuary automatically detects the file type and compression method.
 If necessary, you can specify the correct file type, compression, and other properties (CSV only) using the optional [parser configuration](#advanced-parsing-sharepoint-files).
 
+## Moving files into a captured folder
+
+SharePoint can preserve a file's **Modified** time when you move it.
+By default, the connector tracks each file by path, modification time, size, and content hash when available.
+If a move spans two syncs, the next sync picks up the remaining files even if their timestamps are older than those of files already captured.
+Leave **Ascending Keys** off if files can arrive out of order.
+
+When an existing capture upgrades, the first full sync uses its previous timestamp cutoff to avoid rereading the entire folder.
+To recover files missed before that sync, edit and save the affected files or backfill the binding.
+
 ## Prerequisites
 
 To use this connector, you need:

@@ -70,6 +70,9 @@ type Source struct {
 	// examine in a given sweep of the Store. Given a sampled wall-time T, we presume (hope) that no
 	// files will appear in the store after T having a modification time of T - horizonDelta.
 	TimeHorizonDelta time.Duration
+	// TrackFileVersions opts into per-path checkpoints for stores where new
+	// arrivals can retain an old modification time. Requires full listings.
+	TrackFileVersions bool
 }
 
 // Store is a minimal interface of an binary large object storage service.
@@ -291,6 +294,12 @@ func (src *Source) Pull(open *pc.Request_Open, stream *boilerplate.PullOutput) e
 		var state = captureState.States[sk]
 
 		state.startSweep(horizon)
+		if src.TrackFileVersions && !cfg.FilesAreMonotonic() {
+			state.startIndex()
+		} else if state.FileIndex != nil {
+			// Switching to ascending keys invalidates the full listing.
+			state.FileIndex = &fileIndex{}
+		}
 
 		var r = &reader{
 			connector: &conn,
@@ -423,6 +432,9 @@ func (r *reader) shouldSkip(obj ObjectInfo) (_ bool, reason string) {
 		return true, "parquet file exceeds size limit"
 	}
 
+	if index := r.state.FileIndex; index.active() {
+		return index.shouldSkip(obj, r.state.MinBound)
+	}
 	return false, ""
 }
 
@@ -503,6 +515,9 @@ func (r *reader) processObject(ctx context.Context, obj ObjectInfo) error {
 		return fmt.Errorf("failed to parse object %q: %w", obj.Path, err)
 	}
 	r.state.finishPath()
+	if index := r.state.FileIndex; index.active() {
+		index.record(obj)
+	}
 
 	// Write a final checkpoint to mark the completion of the file.
 	if err := r.emit(nil); err != nil {
@@ -534,6 +549,10 @@ func (r *reader) emit(lines []json.RawMessage) error {
 		return err
 	}
 
+	// Checkpoints are merge patches. Never resend the inventory for each batch.
+	if index := r.state.FileIndex; index != nil {
+		clear(index.Versions)
+	}
 	return nil
 }
 

@@ -1,5 +1,10 @@
 # source-sharepoint
 
+## 2026-12-16
+
+### Fixed
+- SharePoint captures now pick up files moved into a folder even when they retain an older Modified time.
+
 ## 2026-11-19
 
 ### Fixed

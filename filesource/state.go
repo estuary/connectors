@@ -43,6 +43,9 @@ type State struct {
 	// Whether the file at |Path| is complete.
 	Complete bool `json:"complete"`
 
+	// FileIndex tracks versions for stores with out-of-order arrivals.
+	FileIndex *fileIndex `json:"fileIndex,omitempty"`
+
 	// skip is used for crash recovery. It's the number of records of the current
 	// Path which we'll skip, to seek to the point of prior maximum progres.
 	skip int `json:"-"`
@@ -114,7 +117,12 @@ func (p *State) finishSweep(monotonic bool) {
 			minBound = *p.MaxMod
 		}
 
+		if p.FileIndex.active() {
+			p.FileIndex.finish()
+		}
 		*p = State{
+			FileIndex: p.FileIndex,
+
 			MinBound: minBound,
 			MaxBound: nil,
 			MaxMod:   nil,
@@ -124,6 +132,8 @@ func (p *State) finishSweep(monotonic bool) {
 		}
 	} else {
 		*p = State{
+			FileIndex: p.FileIndex,
+
 			MinBound: p.MinBound, // Never increment MinBound.
 			MaxBound: nil,
 			MaxMod:   p.MaxMod, // Continue accumulating the MaxMod.
@@ -142,8 +152,8 @@ func (p *State) shouldSkip(path string, modTime time.Time) (_ bool, reason strin
 	if p.Path == path && p.Complete {
 		return true, "state.Path == obj.Path && Complete"
 	}
-	// Is the path modified before our window (exclusive) ?
-	if !modTime.After(p.MinBound) {
+	// An active index checks individual versions after the other filters.
+	if !p.FileIndex.active() && !modTime.After(p.MinBound) {
 		return true, fmt.Sprintf("!modTime.After(MinBound): modTime %s vs. MinBound %s", modTime.UTC().String(), p.MinBound.UTC().String())
 	}
 	// Is the path modified after our window (exclusive) ?
@@ -168,7 +178,8 @@ func (p *State) startPath(path string, modTime time.Time) bool {
 		p.skip = 0
 	}
 
-	if p.MaxMod == nil || modTime.After(*p.MaxMod) {
+	// A newly arrived file may be older than the previous high water mark.
+	if modTime.After(p.MinBound) && (p.MaxMod == nil || modTime.After(*p.MaxMod)) {
 		p.MaxMod = cloneTime(modTime)
 	}
 
