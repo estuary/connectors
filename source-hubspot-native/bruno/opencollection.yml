@@ -191,6 +191,10 @@ docs:
     - `Contacts / search lastmodifieddate replacement` — moving realtime contacts to
       search inherits the Search API limits.
     - `Contacts / v1 recently updated bare` — announced retired; still answers today.
+    - `Conversations / threads by latest message` — archiving a thread isn't captured
+      incrementally; paging and bound inclusivity under this sort are unverified.
+    - `Conversations / thread messages` — no time filter; a busy thread is re-read in
+      full on each new message.
     - `Custom Objects / bare` — the connector uses an undocumented path alias.
     - `Deal Pipelines / v1 bare` — Pipelines API V1 is sunset on December 4, 2026; the
       connector reads `Deal Pipelines / 2026-09 bare`.

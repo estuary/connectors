@@ -21,7 +21,15 @@ from .api import (
     FetchDelayedFn,
     FetchRecentFn,
     FormIdCache,
+    backfill_conversation_messages,
+    backfill_conversation_threads,
     check_campaigns_access,
+    check_conversations_access,
+    fetch_conversation_messages,
+    fetch_conversation_threads,
+    snapshot_conversation_channel_accounts,
+    snapshot_conversation_channels,
+    snapshot_conversation_inboxes,
     fetch_campaigns,
     fetch_campaigns_page,
     fetch_contact_list_memberships,
@@ -91,6 +99,11 @@ from .models import (
     CRMObject,
     ContactList,
     ContactListMembership,
+    ConversationChannel,
+    ConversationChannelAccount,
+    ConversationInbox,
+    ConversationMessage,
+    ConversationThread,
     CustomObject,
     Deal,
     DealPipeline,
@@ -246,6 +259,16 @@ async def _remove_permission_blocked_resources(
             Names.line_items,
             check_line_items_access(http, log),
         ),
+        *(
+            (name, check_conversations_access(http, log))
+            for name in (
+                Names.conversation_threads,
+                Names.conversation_messages,
+                Names.conversation_inboxes,
+                Names.conversation_channels,
+                Names.conversation_channel_accounts,
+            )
+        ),
     ]
 
     for resource, gen in PERMISSION_BLOCKED_RESOURCES:
@@ -358,6 +381,11 @@ async def all_resources(
         contact_list_memberships(http),
         workflows(http),
         campaigns(http),
+        conversation_threads(http),
+        conversation_messages(http),
+        conversation_inboxes(http),
+        conversation_channels(http),
+        conversation_channel_accounts(http),
     ]
 
     if should_check_permissions:
@@ -952,4 +980,161 @@ def campaigns(http: HTTPSession) -> Resource:
         ),
         initial_config=ResourceConfig(name=Names.campaigns),
         schema_inference=True,
+    )
+
+
+def conversation_threads(http: HTTPSession) -> Resource:
+    def open(
+        binding: CaptureBinding[ResourceConfig],
+        binding_index: int,
+        state: ResourceState,
+        task: Task,
+        all_bindings,
+    ):
+        open_binding(
+            binding,
+            binding_index,
+            state,
+            task,
+            fetch_changes=functools.partial(fetch_conversation_threads, http),
+            fetch_page=functools.partial(backfill_conversation_threads, http),
+        )
+
+    started_at = datetime.now(tz=UTC)
+
+    return Resource(
+        name=Names.conversation_threads,
+        key=["/id"],
+        model=ConversationThread,
+        open=open,
+        initial_state=ResourceState(
+            inc=ResourceState.Incremental(cursor=started_at),
+            backfill=ResourceState.Backfill(next_page=None, cutoff=started_at),
+        ),
+        initial_config=ResourceConfig(
+            name=Names.conversation_threads, interval=timedelta(minutes=5)
+        ),
+        schema_inference=True,
+    )
+
+
+def conversation_messages(http: HTTPSession) -> Resource:
+    def open(
+        binding: CaptureBinding[ResourceConfig],
+        binding_index: int,
+        state: ResourceState,
+        task: Task,
+        all_bindings,
+    ):
+        open_binding(
+            binding,
+            binding_index,
+            state,
+            task,
+            fetch_changes=functools.partial(fetch_conversation_messages, http),
+            fetch_page=functools.partial(backfill_conversation_messages, http),
+        )
+
+    started_at = datetime.now(tz=UTC)
+
+    return Resource(
+        name=Names.conversation_messages,
+        key=["/threadId", "/id"],
+        model=ConversationMessage,
+        open=open,
+        initial_state=ResourceState(
+            inc=ResourceState.Incremental(cursor=started_at),
+            backfill=ResourceState.Backfill(next_page=None, cutoff=started_at),
+        ),
+        initial_config=ResourceConfig(
+            name=Names.conversation_messages, interval=timedelta(minutes=5)
+        ),
+        schema_inference=True,
+    )
+
+
+def conversation_inboxes(http: HTTPSession) -> Resource:
+    def open(
+        binding: CaptureBinding[ResourceConfig],
+        binding_index: int,
+        state: ResourceState,
+        task: Task,
+        all_bindings,
+    ):
+        open_binding(
+            binding,
+            binding_index,
+            state,
+            task,
+            fetch_snapshot=functools.partial(snapshot_conversation_inboxes, http),
+            tombstone=ConversationInbox(_meta=ConversationInbox.Meta(op="d"), id=""),
+        )
+
+    return SnapshotResource(
+        name=Names.conversation_inboxes,
+        model=ConversationInbox,
+        open=open,
+        initial_config=ResourceConfig(
+            name=Names.conversation_inboxes, interval=timedelta(minutes=5)
+        ),
+    )
+
+
+def conversation_channels(http: HTTPSession) -> Resource:
+    def open(
+        binding: CaptureBinding[ResourceConfig],
+        binding_index: int,
+        state: ResourceState,
+        task: Task,
+        all_bindings,
+    ):
+        open_binding(
+            binding,
+            binding_index,
+            state,
+            task,
+            fetch_snapshot=functools.partial(snapshot_conversation_channels, http),
+            tombstone=ConversationChannel(
+                _meta=ConversationChannel.Meta(op="d"), id=""
+            ),
+        )
+
+    return SnapshotResource(
+        name=Names.conversation_channels,
+        model=ConversationChannel,
+        open=open,
+        initial_config=ResourceConfig(
+            name=Names.conversation_channels, interval=timedelta(minutes=5)
+        ),
+    )
+
+
+def conversation_channel_accounts(http: HTTPSession) -> Resource:
+    def open(
+        binding: CaptureBinding[ResourceConfig],
+        binding_index: int,
+        state: ResourceState,
+        task: Task,
+        all_bindings,
+    ):
+        open_binding(
+            binding,
+            binding_index,
+            state,
+            task,
+            fetch_snapshot=functools.partial(
+                snapshot_conversation_channel_accounts, http
+            ),
+            tombstone=ConversationChannelAccount(
+                _meta=ConversationChannelAccount.Meta(op="d"), id=""
+            ),
+        )
+
+    return SnapshotResource(
+        name=Names.conversation_channel_accounts,
+        model=ConversationChannelAccount,
+        open=open,
+        initial_config=ResourceConfig(
+            name=Names.conversation_channel_accounts, interval=timedelta(minutes=5)
+        ),
     )

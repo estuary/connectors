@@ -17,6 +17,11 @@ The connector automatically discovers bindings for the following HubSpot resourc
 | [Contact List Memberships](https://developers.hubspot.com/docs/api-reference/crm-lists-v3/guide#manage-list-membership) | Incremental |
 | [Contact Lists](https://developers.hubspot.com/docs/api-reference/crm-lists-v3/guide) | Incremental |
 | [Contacts](https://developers.hubspot.com/docs/api/crm/contacts) | Incremental |
+| [Conversation Channel Accounts](https://developers.hubspot.com/docs/api-reference/latest/conversations/conversations/guide) | Snapshot |
+| [Conversation Channels](https://developers.hubspot.com/docs/api-reference/latest/conversations/conversations/guide) | Snapshot |
+| [Conversation Inboxes](https://developers.hubspot.com/docs/api-reference/latest/conversations/conversations/guide) | Snapshot |
+| [Conversation Messages](https://developers.hubspot.com/docs/api-reference/latest/conversations/conversations/guide) | Incremental |
+| [Conversation Threads](https://developers.hubspot.com/docs/api-reference/latest/conversations/conversations/guide) | Incremental |
 | [Custom Objects](https://developers.hubspot.com/docs/api/crm/crm-custom-objects) | Incremental |
 | [Deal Pipelines](https://developers.hubspot.com/docs/api-reference/latest/crm/pipelines/guide) | Snapshot |
 | [Deals](https://developers.hubspot.com/docs/api/crm/deals) | Incremental |
@@ -95,6 +100,26 @@ captures:
           schedule: "55 23 * * *"
         target: ${PREFIX}/${COLLECTION_NAME}
 ```
+
+## Conversations
+
+The `conversation_threads`, `conversation_messages`, `conversation_inboxes`, `conversation_channels` and `conversation_channel_accounts` bindings capture HubSpot's [Conversations Inbox](https://knowledge.hubspot.com/inbox/use-the-conversations-inbox), including chat, email, Facebook Messenger and WhatsApp conversations. They're discovered only when the connector is granted the `conversations.read` scope. Captures authenticated before this scope was requested must re-authenticate to discover them.
+
+`conversation_messages` holds one document per message, keyed by `threadId` and `id`:
+
+- `type` tells customer-facing messages (`MESSAGE`, `WELCOME_MESSAGE`) apart from internal comments (`COMMENT`) and thread events (`ASSIGNMENT`, `THREAD_STATUS_CHANGE`, `THREAD_INBOX_CHANGE`).
+- `direction` is `INCOMING` or `OUTGOING`, and `channelId` and `channelAccountId` resolve through `conversation_channels` and `conversation_channel_accounts`.
+- The prefix of each `senders[].actorId` identifies the kind of sender: `A-` is a HubSpot user (join its number to `owners.userId`), `V-` a visitor (join its number to a contact `id`), `E-` an email address, `I-` an integration, `L-` a HubSpot AI agent, and `S-` HubSpot itself. `client.clientType` tells messages sent through HubSpot apart from those sent by integrations or the system.
+
+Threads carry `associatedContactId`, `inboxId`, `assignedTo` (an `A-` actor ID) and, for threads linked to a ticket, `threadAssociations.associatedTicketId`.
+
+Known limitations:
+
+- Threads and messages are picked up when a message is added to a thread. A change to a thread's status or assignee shows up in `conversation_messages` as an `ASSIGNMENT` or `THREAD_STATUS_CHANGE` message. The thread document itself may not update until the thread's next message. A change to an existing message, such as its delivery status, is also captured only with the thread's next message.
+- Archived (trashed) threads are captured by the backfill. Archiving a thread later isn't captured, and messages of archived threads aren't captured.
+- Messages are read per thread, so inboxes with many active threads use more of HubSpot's API rate limit.
+- HubSpot only holds WhatsApp messages sent or received after the WhatsApp Business account was connected to HubSpot, so earlier history can't be captured.
+- Messages and sender details can contain personal data.
 
 ## Calculated Properties
 

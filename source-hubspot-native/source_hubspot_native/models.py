@@ -47,6 +47,7 @@ scopes = [
 optional_scopes = [
     "automation",
     "content",
+    "conversations.read",
     "crm.objects.custom.read",
     "crm.objects.feedback_submissions.read",
     "crm.objects.goals.read",
@@ -194,6 +195,11 @@ class Names(StrEnum):
     leads = auto()
     workflows = auto()
     campaigns = auto()
+    conversation_threads = auto()
+    conversation_messages = auto()
+    conversation_inboxes = auto()
+    conversation_channels = auto()
+    conversation_channel_accounts = auto()
 
 
 class PropertyTypes(StrEnum):
@@ -931,3 +937,70 @@ class MarketingEvent(BaseDocument, extra="allow"):
 
 class MarketingEventParticipant(BaseDocument, extra="allow"):
     pass
+
+
+# Common shape of a Conversations API paged listing. Unlike PageResult, the
+# cursor carries no `link`, and the last page of a listing may still carry
+# `paging` (with only `prev`).
+class ConversationsPage[ItemT](BaseModel, extra="allow"):
+    class Cursor(BaseModel, extra="allow"):
+        after: str
+
+    class Paging(BaseModel, extra="allow"):
+        next: ConversationsPage.Cursor | None = None
+
+    results: list[ItemT]
+    paging: Paging | None = None
+
+    def get_next_cursor(self) -> str | None:
+        if self.paging is None or self.paging.next is None:
+            return None
+
+        return self.paging.next.after
+
+
+class ConversationThread(BaseDocument, extra="allow"):
+    id: str
+    archived: bool
+    # Absent on threads without any message.
+    latestMessageTimestamp: AwareDatetime | None = None
+
+
+class ConversationMessage(BaseDocument, extra="allow"):
+    # Every item a thread's message listing returns: customer-facing messages,
+    # internal comments, and assignment, status and inbox changes. `type` tells
+    # them apart.
+    #
+    # The id of the thread the message belongs to. Only some message types
+    # carry it (as `conversationsThreadId`), so it's added from the request.
+    threadId: str
+    id: str
+    createdAt: AwareDatetime
+    updatedAt: AwareDatetime | None = None
+
+
+class ConversationMessagesPage(ConversationsPage[ConversationMessage]):
+    @model_validator(mode="before")
+    @classmethod
+    def _set_message_thread_ids(cls, values: dict[str, Any], info: ValidationInfo):
+        if not isinstance(info.context, str):
+            raise RuntimeError(
+                f"Validation context is not a conversation thread id: {info.context}"
+            )
+
+        for message in values["results"]:
+            message["threadId"] = info.context
+
+        return values
+
+
+class ConversationInbox(BaseDocument, extra="allow"):
+    id: str
+
+
+class ConversationChannel(BaseDocument, extra="allow"):
+    id: str
+
+
+class ConversationChannelAccount(BaseDocument, extra="allow"):
+    id: str

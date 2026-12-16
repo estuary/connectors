@@ -1,0 +1,36 @@
+info:
+  name: threads by latest message
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/conversations/conversations/2026-09/threads?limit=500&sort=latestMessageTimestamp&latestMessageTimestampAfter=2026-12-01T00:00:00.000000Z"
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** [Conversations API guide](https://developers.hubspot.com/docs/api-reference/latest/conversations/conversations/guide)
+
+  **WHY:** the call `fetch_conversation_threads` and `fetch_conversation_messages`
+  (`api/conversations.py`) make every 5 minutes, with the cursor minus `DELAYED_LAG`.
+
+  **DOCUMENTED (2026-12-16):** `limit` is at most 500. `sort=latestMessageTimestamp`
+  requires `latestMessageTimestampAfter`; results are always ascending.
+
+  **PENDING:** whether `after` pages under this sort (the guide ties `after` to sorting
+  by id), whether the bound is inclusive (the connector filters client-side), and
+  whether a status or assignment change moves `latestMessageTimestamp`.
+
+  **LIMITATION:** archived threads aren't listed here, so archiving a thread isn't
+  captured incrementally.
+
+  **UNOBSERVABLE (2026-12-16):** the test account's OAuth app lacks `conversations.read`,
+  and the account has no inbox, so nothing here has a live response yet. Discovery
+  against it omits every conversation binding, which shows that HubSpot's refusal
+  matches `MISSING_SCOPE_REGEX`.

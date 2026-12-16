@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-16
+
+### Added
+- New `conversation_threads`, `conversation_messages`, `conversation_inboxes`,
+  `conversation_channels` and `conversation_channel_accounts` bindings capture HubSpot's
+  Conversations Inbox, including WhatsApp. They require the `conversations.read` scope:
+  existing captures must re-authenticate to discover them.
+
 ## 2026-12-11
 
 ### Fixed
