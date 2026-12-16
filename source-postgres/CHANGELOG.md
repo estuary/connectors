@@ -11,6 +11,10 @@
 ### Changed
 - Network tunnels now require `knownHosts` unless `skipHostKeyVerification` is set.
 
+### Fixed
+- If PostgreSQL doesn't answer `START_REPLICATION` within two minutes, the
+  capture now fails and restarts instead of waiting indefinitely.
+
 ## 2026-12-09
 
 ### Added
