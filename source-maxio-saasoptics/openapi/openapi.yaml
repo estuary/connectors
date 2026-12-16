@@ -3,7 +3,7 @@
 openapi: 3.1.0
 info:
   title: Maxio Core REST API, as observed
-  version: v1.0 (observed 2026-12-10)
+  version: v1.0 (observed 2026-12-16)
   description: |
     An inferred description of the parts of the Maxio Core (SaaSOptics) REST API that
     `source-maxio-saasoptics` reads. Maxio publishes its OpenAPI document only inside the app, to an
@@ -21,9 +21,12 @@ info:
     without naming it and stay PENDING or UNOBSERVABLE until a probe confirms them.
 
     **Runs.** A VERIFIED marker names the date and the numbered run ("probe 1" to "probe 9") that saw
-    the fact, or the connector's first full capture of the account, whose logs held counts and timings
-    only. The other dated checks were DNS lookups and requests sent without a token or with a
-    rejected one.
+    the fact, or one of the connector's two full captures of the account ("first full capture",
+    2026-12-15, and "second full capture", 2026-12-16), whose logs and checks held counts, formats and
+    timings only. The other dated checks were DNS lookups and requests sent without a token or with a
+    rejected one. The captures saw deletions on one list only, revenue entries, after the second
+    was resumed; every other `deleted/` list stayed empty, so what those return is known from the
+    probes alone.
 
     **Product.** Maxio Core (formerly SaaSOptics) is a separate application from Maxio Advanced
     Billing (formerly Chargify), with its own hosts, API and credentials (DOCUMENTED 2026-11-03: https://docs.maxio.com/hc/en-us/articles/40570437890957-Key-Terms-Across-Maxio-Core-and-Advanced-Billing).
@@ -49,25 +52,32 @@ info:
     required so test fixtures can stay small. Objects allow other properties: the API adds custom
     fields per account (names starting `c_`), and the connector must not reject fields this file lacks.
     Single records (`{resource}/{id}/`) return the same fields as the list (VERIFIED 2026-12-08, probe 1).
+    Across every record the connector captured from its eight streams, each field listed here
+    appeared, the only fields this file lacks were custom ones, and every id that points at another
+    stream was found in that stream (VERIFIED 2026-12-16, second full capture; revenue entries were
+    read in part).
 
     **Timestamps** have no zone and are New York local time, daylight saving included (VERIFIED 2026-12-08, probe 2 on
     the cursor fields of several streams, and 2026-12-10, probe 8 on the cursors of registers, sales orders and report
     runs; assumed for the other timestamp fields, which `x-timezone` marks). Filter values may be sent as a date, naive with or without microseconds, or
     with a `Z` or `±HH:MM` offset, which the server honors (VERIFIED 2026-12-08, probe 1). A timestamp whose
-    microseconds are zero is likely printed without a fraction (inferred from how Django formats
-    datetimes), so the patterns allow both. In the November fall-back hour two instants print the same
-    local time (inferred from the zone); Maxio's own close-date-changes endpoint warns that its
+    microseconds are zero is printed without a fraction (VERIFIED 2026-12-16, second full capture: a
+    few change timestamps among millions), so the patterns allow both. In the November fall-back hour
+    two instants print the same local time (inferred from the zone); records stamped in that hour
+    exist, and none is stamped in the March hour that the zone skips (VERIFIED 2026-12-16, second full
+    capture). Maxio's own close-date-changes endpoint warns that its
     server-time timestamps can go backwards then (DOCUMENTED 2026-12-08: that endpoint's OPTIONS
     description). The connector plans its windows in server time and reads that hour's range twice.
 
     **Shared change timestamps.** Many records can carry the same change timestamp, to the
-    microsecond (VERIFIED 2026-12-15, first full capture): groups of more than a page were seen on
+    microsecond (VERIFIED 2026-12-15, first full capture; 2026-12-16, second full capture): groups of more than a page were seen on
     customers, contracts, transactions, invoices and payments, the largest in the tens of thousands,
     and none on items or revenue entries. The probes found none because they sampled recent changes
     only; where a stream's evidence says no two records shared a timestamp, that holds for the stretch
     it names. No filter splits such a group, so it can only be read page by page, and the connector
     takes a read as complete when `count` held still and as many distinct ids were seen. Every such
-    read in that capture, of up to hundreds of pages, was complete at the first pass.
+    read in both captures, of up to hundreds of pages, was complete at the first pass, and so was
+    every read of a range holding several pages: `count` never moved during one.
 
     **Change visibility.** No record appeared with a timestamp that a window had already passed, and
     no edit left a cursor where it was. Probes 3 and 4 re-read closed windows after 30 minutes (VERIFIED
@@ -75,11 +85,16 @@ info:
     watched two bulk updates in 60-second slices for 30 minutes: no slice gained records after its first
     count (VERIFIED 2026-12-10, probe 7). A third-party integration re-imports invoices weekly, citing response delays,
     and a public open-source client warns when it sees a value older than its bookmark; neither was
-    reproduced. The evidence covers one account, so the connector reads a few minutes behind the present.
+    reproduced. During the second full capture every poll recounted the newest five-minute stretches
+    it or an earlier poll had read: no stretch gained a record, a bulk change of a few hundred
+    records included (VERIFIED 2026-12-16, second full capture, overnight in New York only).
+    The evidence covers one account, so the connector reads a few minutes behind the present.
 
     **Rate limits** are unknown. No response carried a rate-limit header, and several thousand requests sent one
     after another drew no 429 and no 5xx (VERIFIED 2026-12-08 to 2026-12-10,
-    probes 1 to 8). Maxio's
+    probes 1 to 8). Neither did the full captures, which kept up to five requests in flight for hours
+    (VERIFIED 2026-12-15, first full capture; 2026-12-16, second full capture). One request in the
+    second got no response for five minutes and succeeded when sent again. Maxio's
     Reports API page advises retrying with exponential backoff and gives no numbers (DOCUMENTED (2026-11-03):
     https://docs.maxio.com/insights/data-export/export-report-data-via-maxio-api). PENDING: ask Maxio for the limits.
 servers:
