@@ -209,6 +209,37 @@ account:
    remaining job tasks, so they stop however the generator stops, including when
    its caller closes it early.
 
+Here's one job's life in a `fetch_insights` call. The shaded areas show when
+the job holds each kind of slot.
+
+```mermaid
+sequenceDiagram
+    participant gen as fetch_insights generator
+    participant queue as Results queue<br/>(up to 100 items)
+    participant task as Job task
+    participant fb as Facebook
+
+    gen->>task: start the job
+    rect rgb(232, 240, 254)
+        Note over queue,fb: Holds an account slot (100 per account)
+        task->>fb: submit the job
+        loop until Facebook finishes the job
+            task->>fb: check its status
+        end
+        rect rgb(254, 243, 224)
+            Note over queue,fb: Also holds a download slot (60 per capture)
+            loop each page of results
+                task->>fb: request the page
+                fb-->>task: up to 100 rows
+                task->>queue: add each row, waiting while the queue is full
+                queue-->>gen: next row, passed on to the caller
+            end
+        end
+    end
+    task->>queue: JobFinished, or JobFailed if the job raised
+    queue-->>gen: JobFinished or JobFailed
+```
+
 ### When a job fails
 
 | Failure | What the job runner does |
