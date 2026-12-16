@@ -4,6 +4,7 @@ use rdkafka::{
     client::{ClientContext, DefaultClientContext},
     error::KafkaError,
     producer::{DeliveryResult, ProducerContext, ThreadedProducer},
+    types::RDKafkaErrorCode,
     ClientConfig,
 };
 use schemars::{schema::RootSchema, JsonSchema};
@@ -13,8 +14,8 @@ use std::sync::{
     Condvar, Mutex,
 };
 
-/// The largest document Estuary allows, 64 MiB.
-const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+/// The largest `message.max.bytes` librdkafka accepts.
+const MAX_MESSAGE_BYTES: usize = 1_000_000_000;
 
 #[derive(Serialize, Deserialize)]
 pub struct EndpointConfig {
@@ -295,8 +296,11 @@ impl EndpointConfig {
         config.set("enable.idempotence", "true"); // Ensure message ordering and minimize duplication
         // librdkafka checks this limit against a message's uncompressed size
         // when it is enqueued, while the broker applies the topic's
-        // max.message.bytes to the compressed batch. Setting it to the largest
-        // document allowed leaves the topic's limit as the one that decides.
+        // max.message.bytes to the compressed batch. A message can exceed the
+        // document it was built from, since it may carry the document as an
+        // escaped JSON string alongside its projected fields, so the limit is
+        // set as high as librdkafka allows and the topic's limit decides.
+        // Batches stay bounded by batch.size.
         config.set("message.max.bytes", MAX_MESSAGE_BYTES.to_string());
         Ok(config.create_with_context(AckTrackingContext::new())?)
     }
@@ -455,12 +459,22 @@ impl AckTrackingContext {
         loop {
             // Check for failure (fail-fast)
             if let Some((ref error, binding_index)) = *guard {
-                return Err(anyhow::anyhow!(
+                let topic = &bindings[binding_index].topic;
+                let err = anyhow::anyhow!(
                     "Message delivery failed for topic '{}' (binding {}): {:?}",
-                    bindings[binding_index].topic,
+                    topic,
                     binding_index,
                     error
-                ));
+                );
+                if matches!(
+                    error,
+                    KafkaError::MessageProduction(RDKafkaErrorCode::MessageSizeTooLarge)
+                ) {
+                    return Err(err.context(format!(
+                        "a message is larger than topic '{topic}' accepts; raise the topic's max.message.bytes setting to allow larger messages"
+                    )));
+                }
+                return Err(err);
             }
 
             // Check if all pending messages have been successfully delivered
@@ -520,12 +534,12 @@ pub fn schema_for<T: JsonSchema>() -> RootSchema {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rdkafka::{producer::BaseRecord, types::RDKafkaErrorCode};
+    use rdkafka::producer::BaseRecord;
 
     // The producer checks a message's size when it is enqueued, so these sends
-    // succeed or fail without reaching a broker.
+    // succeed without reaching a broker.
     #[test]
-    fn producer_accepts_messages_up_to_max_message_bytes() {
+    fn producer_accepts_large_messages() {
         let config: EndpointConfig = serde_json::from_value(serde_json::json!({
             "bootstrap_servers": "localhost:0",
             "message_format": "JSON",
@@ -541,14 +555,10 @@ mod tests {
             .map_err(|(err, _)| err)
             .expect("a message over librdkafka's default limit is accepted");
 
-        let payload = vec![b'x'; MAX_MESSAGE_BYTES];
-        let err = producer
+        let payload = vec![b'x'; 65 * 1024 * 1024];
+        producer
             .send(BaseRecord::with_opaque_to("topic", 0).key("k").payload(&payload))
-            .err()
-            .expect("a message over MAX_MESSAGE_BYTES is rejected");
-        assert!(matches!(
-            err.0,
-            KafkaError::MessageProduction(RDKafkaErrorCode::MessageSizeTooLarge)
-        ));
+            .map_err(|(err, _)| err)
+            .expect("a message over the largest document size is accepted");
     }
 }
