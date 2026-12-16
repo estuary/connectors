@@ -9,12 +9,14 @@ materializations:
         protobuf: true
         config: config.local.yaml
     bindings:
-    - resource:
+    - &simple_standard
+      resource:
         table: simple_standard
       source: tests/simple
       fields:
         recommended: true
-    - resource:
+    - &simple_delta
+      resource:
         table: simple_delta
         delta_updates: true
       source: tests/simple
@@ -25,12 +27,14 @@ materializations:
       source: tests/not-simple
       fields:
         recommended: true
-    - resource:
+    - &data_types
+      resource:
         table: data_types
       source: tests/data-types
       fields:
         recommended: 1
-    - resource:
+    - &merge_renamed
+      resource:
         table: merge_renamed
       source: tests/merge-renamed
       fields:
@@ -39,3 +43,25 @@ materializations:
         include:
           renamed_string: {}
           renamed_total: {}
+
+  acmeCo/tests/materialize-oracle-21c:
+    endpoint:
+      local:
+        command: ["go", "run", "./cmd/connector"]
+        protobuf: true
+        config: config.21c.yaml
+    bindings:
+    - *simple_standard
+    - *simple_delta
+    - resource:
+        table: not_simple
+      source: tests/not-simple
+      fields:
+        recommended: true
+        # Before 23ai, a primary key of two 1000 character string keys and a
+        # binary key is longer than an index entry holds.
+        include:
+          " ,;{}().- problematicKey � 𐀀 嶲 ": { DDL: "VARCHAR2(500 CHAR)" }
+          _id: { DDL: "VARCHAR2(500 CHAR)" }
+    - *data_types
+    - *merge_renamed

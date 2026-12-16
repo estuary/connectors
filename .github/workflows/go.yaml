@@ -114,7 +114,7 @@ jobs:
           cache: false
 
       - id: cache
-        uses: actions/cache/restore@v4.3.0
+        uses: actions/cache/restore@v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -137,7 +137,7 @@ jobs:
           du -sh ~/go/pkg/mod ~/.cache/go-build
 
       - if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4.3.0
+        uses: actions/cache/save@v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -198,7 +198,7 @@ jobs:
       # condition as the helper package test step.
       - name: Restore Go module and build cache
         if: hashFiles(format('{0}/*.go', matrix.connector.name)) != ''
-        uses: actions/cache/restore@v4.3.0
+        uses: actions/cache/restore@v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -218,7 +218,7 @@ jobs:
         uses: $/.github/actions/restore-flow-binaries
 
       - name: Authenticate with GCloud
-        uses: google-github-actions/auth@v2.1.13
+        uses: google-github-actions/auth@v3.0.0
         with:
           project_id: estuary-theatre
           workload_identity_provider: projects/417581116910/locations/global/workloadIdentityPools/github/providers/connectors
@@ -227,7 +227,7 @@ jobs:
       # tests/source-gcs's setup and cleanup run gcloud.
       - name: Set up Cloud SDK
         if: matrix.connector.name == 'source-gcs'
-        uses: google-github-actions/setup-gcloud@v2.2.1
+        uses: google-github-actions/setup-gcloud@v3.0.1
         with:
           project_id: estuary-theatre
 
@@ -463,7 +463,7 @@ jobs:
             "source-s3",
             "source-sftp"
             ]'), matrix.connector.name)
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: capture-output-${{ matrix.connector.name }}
           path: |
@@ -513,7 +513,7 @@ jobs:
       # destination schemas and fixture rows, never endpoint configuration.
       - name: Upload ${{ matrix.connector.name }} snapshot mismatches
         if: failure() && startsWith(matrix.connector.name, 'materialize-')
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: snapshot-mismatch-${{ matrix.connector.name }}
           path: ${{ matrix.connector.name }}/.snapshots/*.actual

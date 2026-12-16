@@ -42,6 +42,27 @@ func TestTemporalKeyEncoding(t *testing.T) {
 	}
 }
 
+// TestEmptyBinaryEncoding checks that an empty binary value is captured as "" and not null.
+// During a backfill the client library returns an empty value as a nil []byte until that
+// column has held a non-empty value earlier in the same query, so both forms must encode
+// the same way.
+func TestEmptyBinaryEncoding(t *testing.T) {
+	for _, columnType := range []string{"tinyblob", "blob", "mediumblob", "longblob", "varbinary"} {
+		for _, isBackfill := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/backfill=%v", columnType, isBackfill), func(t *testing.T) {
+				var db mysqlDatabase
+				var transcoder, err = db.constructJSONTranscoder(isBackfill, columnType)
+				require.NoError(t, err)
+				for _, val := range [][]byte{nil, {}} {
+					var bs, err = transcoder.TranscodeJSON(nil, val)
+					require.NoError(t, err)
+					require.Equal(t, `""`, string(bs), "value %#v", val)
+				}
+			})
+		}
+	}
+}
+
 func TestSetKeyEncoding(t *testing.T) {
 	var members = []string{"c", "a", "b"}
 	for len(members) < 64 {

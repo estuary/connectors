@@ -32,7 +32,7 @@ func TestStateSplitsExistingAndNewRows(t *testing.T) {
 		var b = &binding{target: sql.Table{StateKey: "a_table", Identifier: "a_table"}}
 		b.store.mergeStage, b.store.copyStage = merge, copy
 		b.store.mergeBounds = sql.NewMergeBoundsBuilder(nil, nil)
-		return &transactor{bindings: []*binding{b}, rangeKey: fullRangeKey, templates: testTemplates}
+		return &transactor{bindings: []*binding{b}, rangeKey: fullRangeKey, primary: true, templates: testTemplates}
 	}
 
 	t.Run("existing and new rows", func(t *testing.T) {
@@ -74,6 +74,7 @@ func TestStateSplitsExistingAndNewRows(t *testing.T) {
 
 func TestAcknowledgeSubsetLeavesOtherKeysPending(t *testing.T) {
 	d := &transactor{
+		primary: true,
 		state: connectorState{StagedFile: shardedEntries[stateStagedFile]{
 			"a_table.v1": {fullRangeKey: {Table: "a_table", Query: "MERGE INTO a", StagedDir: "dir"}},
 		}},
@@ -97,6 +98,7 @@ func TestAcknowledgeSubsetLeavesOtherKeysPending(t *testing.T) {
 // nothing would burn an iteration of the runtime's bounded Apply loop.
 func TestAcknowledgeKeepsStreamV2Item(t *testing.T) {
 	d := &transactor{
+		primary: true,
 		state: connectorState{Streaming: streamingSection{
 			"a_table.v1": {fullRangeKey: {fullKeyRange: {ChannelName: "chan", Routed: 42}}},
 		}},
@@ -174,6 +176,7 @@ func TestAcknowledgeDrainsFlatLayoutStreamV1BesideStreamV2(t *testing.T) {
 		be:       m.NewBindingEvents(),
 		_range:   &pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32},
 		rangeKey: fullRangeKey,
+		primary:  true,
 		snowpipeStreaming: &streamManager{
 			c: &streamClient{
 				r:        resty.New().SetBaseURL(ts.URL + "/v1/streaming").SetDisableWarn(true),
@@ -210,6 +213,7 @@ func TestAcknowledgeWithoutWorkLeavesTheFlatLayout(t *testing.T) {
 		bindings: []*binding{{target: sql.Table{StateKey: "v2.v1"}}},
 		_range:   &pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32},
 		rangeKey: fullRangeKey,
+		primary:  true,
 	}
 	require.NoError(t, d.UnmarshalState([]byte(`{"v2.v1": {"Table": "V2",
 		"StreamV2": {"00000000-ffffffff": {"ChannelName": "chan", "Routed": 7}}}}`)))
@@ -231,6 +235,7 @@ func TestAcknowledgeMigratesUnselectedFlatLayoutItems(t *testing.T) {
 		},
 		_range:   &pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32},
 		rangeKey: fullRangeKey,
+		primary:  true,
 	}
 	require.NoError(t, d.UnmarshalState([]byte(`{
 		"selected.v1": {"00000000-ffffffff": {"stagedFile@v1": {"Table": "SELECTED"}}},

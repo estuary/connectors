@@ -25,6 +25,7 @@ This connector supports the following features:
 | [Sync schedules](/reference/materialization-sync-schedule) | ✅ | Configurable intervals for data materialization |
 | [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Support for AWS PrivateLink, Azure Private Link, and GCP Private Service Connect |
 | [Terraform configuration](/guides/terraform) | ✅ | Manage Snowflake connector tasks with Terraform |
+| [Shard scaling](/guides/scaling) | ✅ | Scale task workers for higher throughput |
 | [dbt Cloud integration](/guides/dbt-integration) | ✅ | Trigger dbt jobs on data load |
 | [Hard deletes](/reference/deletions/#hard-deletes) | ✅ |  |
 
@@ -372,8 +373,6 @@ To use it, all of the following must be true:
 * `snowpipe_streaming_v2` is set in the endpoint configuration's `advanced.feature_flags`. This write path builds on
   Snowpipe Streaming, so setting `no_snowpipe_streaming` turns it off as well.
 
-Contact [Estuary support](mailto:support@estuary.dev) before enabling this write path.
-
 A binding can move onto this write path at any time, and needs no backfill: the existing table is adopted, and the
 rows already in it are left alone. Work that the previous write path staged and did not finish — rows it had written
 but not yet registered with Snowflake — is finished by the task's first transaction on the new path, so nothing is
@@ -386,9 +385,7 @@ A binding can also leave this write path at any time — by removing the feature
 delta updates. When the task starts on the new path, it drops the binding's streaming channels, which requires
 key-pair authentication, so keep the endpoint on key-pair authentication while the binding leaves. If a transaction
 was interrupted before it committed, the rows Snowflake had already received from it are materialized again by the
-new path, and because the binding uses delta updates, those duplicates remain in the table. The task must stay on the
-new runtime until that first transaction completes: removing the `enable-runtime-v2` shard flag at the same time is
-rejected.
+new path, and because the binding uses delta updates, those duplicates remain in the table.
 
 Two tasks cannot stream into the same table. A task that tries fails when it first writes to the table, with an
 error naming the channels of the task already streaming into it. If that other task was deleted or renamed, backfill the binding with the
@@ -448,6 +445,16 @@ Streaming requires a destination that Snowflake can stream into — a table, not
 incompatible destination asynchronously, so the connector surfaces it as a failure to commit the transaction
 (`ERR_PIPE_IN_INVALID_STATE`) a few seconds after the rows are sent, rather than as an error on a specific document.
 :::
+
+### Running on more than one shard
+
+A task can run on more than one shard when each of its bindings uses standard updates, or uses delta updates with
+[high-performance Snowpipe Streaming](#high-performance-snowpipe-streaming). For standard-updates bindings, each shard
+stages its own files, and the shard whose key range begins at zero loads every shard's files. It combines the shards'
+`MERGE INTO` statements into one per table.
+
+A delta-updates binding that writes through Classic Snowpipe Streaming or Snowpipe supports only one shard. A task with such a
+binding fails at startup if it runs on more than one shard.
 
 ## Timestamp Data Type Mapping
 

@@ -16,6 +16,7 @@ from source_facebook_marketing_native.models import (
     AdsInsights,
     AdsInsightsAgeAndGender,
 )
+from source_facebook_marketing_native.rate_limit import RateLimitWaitExceededError
 from source_facebook_marketing_native.insights.manager import (
     MAX_FIELD_LEAF_RETRIES,
     MAX_RETRIES,
@@ -28,7 +29,34 @@ from tests.factories import (
     create_insights_response,
     create_discovery_response,
     create_data_limit_http_error,
+    create_facebook_api_http_error,
 )
+
+
+def throttle_requests(mock_http, throttled_method: str, times: int = 5) -> dict[str, int]:
+    """Answer each distinct request with a 613 `times` times before the real response.
+
+    The default is more than any retry budget in the job manager, so a 613 that
+    counted as a failed attempt would exhaust it. Returns a counter of the 613s
+    sent so a test can check the throttling happened.
+    """
+    real_request = mock_http.request
+    sent: dict[str, int] = {}
+    throttled = {"count": 0}
+
+    async def request(log, url, method="GET", params=None, **kwargs):
+        key = f"{method} {url} {json.dumps(params, sort_keys=True)}"
+        if method == throttled_method and sent.get(key, 0) < times:
+            sent[key] = sent.get(key, 0) + 1
+            throttled["count"] += 1
+            raise create_facebook_api_http_error(
+                code=613,
+                message="(#613) Calls to this api have exceeded the rate limit.",
+            )
+        return await real_request(log, url, method=method, params=params, **kwargs)
+
+    mock_http.request = request
+    return throttled
 
 
 # =============================================================================
@@ -553,6 +581,31 @@ class TestFieldSplitting:
         assert record["account_id"] == "act_123"
 
     @pytest.mark.asyncio
+    async def test_rate_limited_submissions_do_not_cost_a_field(
+        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+    ):
+        """A rate limit is waited out, so it never counts as a failed field set.
+
+        Every submission gets several 613s before it succeeds. If a 613 counted
+        as a failure, the retries would run out and the fetchable fields would
+        be dropped along with `impressions`.
+        """
+        submits = {"count": 0}
+        self._wire(mock_http, failing_fields={"impressions"}, submits=submits)
+        throttled = throttle_requests(mock_http, "POST")
+
+        results = []
+        async for record in job_manager.fetch_insights(
+            mock_log, mock_model, "act_123", time_range
+        ):
+            results.append(record)
+
+        assert throttled["count"] > 0
+        assert len(results) == 1
+        assert results[0]["clicks"] == "clicks_value_0"
+        assert "impressions" not in results[0], "a real field failure is still dropped"
+
+    @pytest.mark.asyncio
     async def test_leaf_retries_before_declaring_a_field_unfetchable(
         self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
@@ -862,6 +915,89 @@ class TestFieldSplitting:
         assert len(results) == 1
         assert results[0]["impressions"] == "impressions_value"
         assert results[0]["clicks"] == "clicks_value"
+
+
+# =============================================================================
+# TestRateLimitedRequests - Wait and retry on error 613
+# =============================================================================
+
+
+class TestRateLimitedRequests:
+    """A request Facebook rate limits is sent again instead of failing the job."""
+
+    @pytest.mark.asyncio
+    async def test_throttled_job_does_not_use_up_its_attempts(
+        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+    ):
+        """Waiting out a 613 leaves the retry budget alone, so the job is not split."""
+        mock_http.add_response(create_job_submission_response("job_123"))
+        mock_http.add_response(create_job_status_response("job_123", "Job Completed"))
+        mock_http.add_response(create_insights_response([{"impressions": 100}]))
+        throttled = throttle_requests(mock_http, "POST")
+
+        results = []
+        async for record in job_manager.fetch_insights(
+            mock_log, mock_model, "act_123", time_range
+        ):
+            results.append(record)
+
+        assert throttled["count"] == 5
+        assert len(results) == 1
+        assert not any(
+            (r["params"] or {}).get("filtering") for r in mock_http.requests
+        ), "a throttled job must not be split"
+
+    @pytest.mark.asyncio
+    async def test_giving_up_fails_the_task_instead_of_splitting_the_job(
+        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+    ):
+        """A request throttled for too long ends the task, not the field set."""
+        throttle_requests(mock_http, "POST", times=10**6)
+
+        with pytest.raises(RateLimitWaitExceededError):
+            async for _ in job_manager.fetch_insights(
+                mock_log, mock_model, "act_123", time_range
+            ):
+                pass
+
+    @pytest.mark.asyncio
+    async def test_throttled_entity_discovery_is_retried(
+        self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep
+    ):
+        """Splitting a job lists its entities, and a 613 there must not end the task."""
+
+        def handle_submit(request):
+            params = request.get("params", {})
+            kind = "child" if params and "filtering" in params else "account"
+            return create_job_submission_response(f"{kind}_job")
+
+        def handle_status(request):
+            if request["url"].endswith("account_job"):
+                return create_job_status_response("account_job", "Job Failed", percent=0)
+            return create_job_status_response("child_job", "Job Completed")
+
+        mock_http.add_handler(r"/act_[^/]+/insights$", handle_submit, method="POST")
+        mock_http.add_handler(
+            r"/act_[^/]+/insights$",
+            lambda request: create_discovery_response(["c1"], "campaign_id"),
+            method="GET",
+        )
+        mock_http.add_handler(
+            r"/child_job/insights",
+            lambda request: create_insights_response([{"impressions": 100}]),
+            method="GET",
+        )
+        mock_http.add_handler(r"/(account|child)_job$", handle_status, method="GET")
+        throttled = throttle_requests(mock_http, "GET")
+
+        results = []
+        async for record in job_manager.fetch_insights(
+            mock_log, mock_model, "act_123", time_range
+        ):
+            results.append(record)
+
+        assert throttled["count"] > 0
+        assert len(results) == 1
 
 
 # =============================================================================

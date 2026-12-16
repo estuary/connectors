@@ -137,6 +137,18 @@ docs:
       `400 VALIDATION_ERROR`; nothing is clamped. The legacy v1 `count`/`limit`
       params, marketing emails, forms and lists search accepted one-past values; on an
       account with this little data, clamp vs truncation can't be observed there.
+    - **URL length (VERIFIED 2026-12-11):** a GET whose path and query string are
+      longer than 10,525 bytes gets `431 Request Header Fields Too Large`, as an HTML
+      "Bad Message 431" page. This was measured with `GET /crm/v3/objects/companies`
+      plus a padding parameter, sent from the bru CLI. The cutoff was the same to
+      within a byte for every padding character tried, and over repeated requests.
+      Other headers count toward the limit too, but less than byte for byte. A
+      12,000-byte extra header passed with a short URL, while 500 extra header bytes
+      pushed a URL at the limit over. We think HubSpot lowered the limit on
+      2026-12-11, because the connector's first `companies` backfill request
+      (10,713 bytes) passed in CI at 08:18 UTC that day and got the 431 from
+      17:58 UTC on. No company property was created or changed that day, so the
+      request hadn't grown.
     - **Missing-scope refusals (VERIFIED 2026-10-20)** come in two wordings: a
       `MISSING_SCOPES` JSON body, and "EXTERNAL auth request is missing required
       '…' scope" with no `category`. Both match the connector's `MISSING_SCOPE_REGEX`.

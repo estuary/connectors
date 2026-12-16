@@ -1,5 +1,24 @@
 # materialize-snowflake
 
+## 2026-12-15
+
+### Added
+- Tasks on the v2 materialization runtime can run on more than one shard
+  with standard-updates bindings. The shard whose key range begins at zero
+  applies every shard's staged files, and combines the shards' MERGE INTO
+  statements into one per table.
+
+### Fixed
+- Tasks on the v2 materialization runtime that run on more than one shard now
+  fail at startup only if a delta-updates binding writes through
+  `snowpipe_streaming` or Snowpipe.
+
+## 2026-12-14
+
+### Fixed
+- After a Snowpipe binding is backfilled, its old pipe is dropped once instead of on every transaction.
+- Tasks no longer fail when the database or schema holding an old Snowpipe pipe is removed or becomes inaccessible.
+
 ## 2026-12-10
 
 ### Changed

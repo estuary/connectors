@@ -9,6 +9,20 @@ This connector materializes Estuary collections into tables in an Amazon Redshif
 The connector uses your AWS account to materialize to Redshift tables by way of files in an S3
 bucket. The files in the bucket as as a temporary staging area for data storage and retrieval.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Standard and [delta](#delta-updates) updates | ✅ | Choose between merge or delta updates on a per-binding basis |
+| [Sync schedules](/reference/materialization-sync-schedule) | ✅ | Configurable intervals for data materialization |
+| [SSH tunneling](/guides/connect-network) | ✅ | [Private and BYOC](/private-byoc) deployments can also support [reverse SSH](/guides/connect-network/#expose-ports-on-a-reverse-ssh-tunnel-bastion) |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Supports AWS PrivateLink |
+| [Shard scaling](/guides/scaling) | ✅ | Scale task workers for higher throughput |
+| [dbt Cloud integration](/guides/dbt-integration) | ✅ | Trigger dbt jobs on data load |
+| [Hard deletes](/reference/deletions/#hard-deletes) | ✅ |  |
+
 ## Prerequisites
 
 To use this connector, you'll need:

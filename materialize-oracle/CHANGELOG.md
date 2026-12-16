@@ -1,5 +1,10 @@
 # materialize-oracle
 
+## 2026-12-11
+
+### Added
+- Support for Oracle Database 19c and 21c.
+
 ## 2026-12-07
 
 ### Added

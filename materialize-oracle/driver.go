@@ -288,6 +288,11 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				return nil, cerrors.NewUserError(err, "unable to connect to database: "+connectError(err, cfg).Error())
 			}
 
+			_, compatibleMajor, err := queryCompatibleVersion(ctx, db)
+			if err != nil {
+				return nil, err
+			}
+
 			var schema = cfg.Schema
 			if schema == "" {
 				if err := db.QueryRowContext(ctx, "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM SYS.DUAL").Scan(&schema); err != nil {
@@ -302,16 +307,16 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				metaBase = append(metaBase, cfg.Schema)
 			}
 
-			var dialect = newOracleDialect(schema, maxStringBytes)
-			var templates = renderTemplates(dialect, defaultTempTablePrefix)
+			var dialect = newOracleDialect(schema, maxStringBytes, compatibleMajor)
+			var templates = renderTemplates(dialect, defaultTempTablePrefix, compatibleMajor)
 
 			return &sql.Endpoint[config]{
 				Config:              cfg,
 				Dialect:             dialect,
 				MetaCheckpoints:     sql.FlowCheckpointsTable(metaBase),
-				NewClient:           newClient,
+				NewClient:           prepareNewClient(compatibleMajor),
 				CreateTableTemplate: templates.createTargetTable,
-				NewTransactor:       newTransactor,
+				NewTransactor:       prepareNewTransactor(compatibleMajor),
 				ConcurrentApply:     false,
 				MultiShard:          false,
 			}, nil
@@ -383,57 +388,61 @@ type transactor struct {
 
 var _ m.Transactor = (*transactor)(nil)
 
-func newTransactor(
-	ctx context.Context,
-	materializationName string,
-	featureFlags map[string]bool,
-	ep *sql.Endpoint[config],
-	fence sql.Fence,
-	bindings []sql.Table,
-	open pm.Request_Open,
-	is *boilerplate.InfoSchema,
-	be *m.BindingEvents,
-) (m.Transactor, error) {
-	var t = &transactor{
-		cfg:                    ep.Config,
-		dialect:                ep.Dialect,
-		be:                     be,
-		inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
-	}
-	t.store.fence = fence
-
-	var err error
-	t.db = ep.Config.openDB()
-	if t.load.conn, err = t.db.Conn(ctx); err != nil {
-		return nil, fmt.Errorf("load db.Conn: %w", err)
-	}
-	if t.store.conn, err = t.db.Conn(ctx); err != nil {
-		return nil, fmt.Errorf("store db.Conn: %w", err)
-	}
-	if err := t.store.conn.QueryRowContext(ctx, maxStringBytesQuery).Scan(&t.maxStringBytes); err != nil {
-		return nil, fmt.Errorf("querying the most bytes a VARCHAR2 holds: %w", err)
-	}
-	// A user without SELECT on SYS.V_$PARAMETER can't read the prefix
-	// (ORA-00942), and it is taken to be the default.
-	t.tempTablePrefix = defaultTempTablePrefix
-	if err := t.load.conn.QueryRowContext(ctx, tempTablePrefixQuery).Scan(&t.tempTablePrefix); err != nil && oracleErrorCode(err) != 942 {
-		return nil, fmt.Errorf("querying PRIVATE_TEMP_TABLE_PREFIX: %w", err)
-	}
-
-	var templates = renderTemplates(ep.Dialect, t.tempTablePrefix)
-	var fenceUpdate strings.Builder
-	if err := templates.updateFence.Execute(&fenceUpdate, fence); err != nil {
-		return nil, fmt.Errorf("evaluating fence template: %w", err)
-	}
-	t.fenceSQL = fenceUpdate.String()
-
-	for _, target := range bindings {
-		if err := t.addBinding(ctx, target, templates, is); err != nil {
-			return nil, fmt.Errorf("addBinding of %s: %w", target.Path, err)
+func prepareNewTransactor(
+	compatibleMajor int,
+) func(context.Context, string, map[string]bool, *sql.Endpoint[config], sql.Fence, []sql.Table, pm.Request_Open, *boilerplate.InfoSchema, *m.BindingEvents) (m.Transactor, error) {
+	return func(
+		ctx context.Context,
+		materializationName string,
+		featureFlags map[string]bool,
+		ep *sql.Endpoint[config],
+		fence sql.Fence,
+		bindings []sql.Table,
+		open pm.Request_Open,
+		is *boilerplate.InfoSchema,
+		be *m.BindingEvents,
+	) (m.Transactor, error) {
+		var t = &transactor{
+			cfg:                    ep.Config,
+			dialect:                ep.Dialect,
+			be:                     be,
+			inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
 		}
-	}
+		t.store.fence = fence
 
-	return t, nil
+		var err error
+		t.db = ep.Config.openDB()
+		if t.load.conn, err = t.db.Conn(ctx); err != nil {
+			return nil, fmt.Errorf("load db.Conn: %w", err)
+		}
+		if t.store.conn, err = t.db.Conn(ctx); err != nil {
+			return nil, fmt.Errorf("store db.Conn: %w", err)
+		}
+		if err := t.store.conn.QueryRowContext(ctx, maxStringBytesQuery).Scan(&t.maxStringBytes); err != nil {
+			return nil, fmt.Errorf("querying the most bytes a VARCHAR2 holds: %w", err)
+		}
+		// A user without SELECT on SYS.V_$PARAMETER can't read the prefix
+		// (ORA-00942), and it is taken to be the default.
+		t.tempTablePrefix = defaultTempTablePrefix
+		if err := t.load.conn.QueryRowContext(ctx, tempTablePrefixQuery).Scan(&t.tempTablePrefix); err != nil && oracleErrorCode(err) != 942 {
+			return nil, fmt.Errorf("querying PRIVATE_TEMP_TABLE_PREFIX: %w", err)
+		}
+
+		var templates = renderTemplates(ep.Dialect, t.tempTablePrefix, compatibleMajor)
+		var fenceUpdate strings.Builder
+		if err := templates.updateFence.Execute(&fenceUpdate, fence); err != nil {
+			return nil, fmt.Errorf("evaluating fence template: %w", err)
+		}
+		t.fenceSQL = fenceUpdate.String()
+
+		for _, target := range bindings {
+			if err := t.addBinding(ctx, target, templates, is); err != nil {
+				return nil, fmt.Errorf("addBinding of %s: %w", target.Path, err)
+			}
+		}
+
+		return t, nil
+	}
 }
 
 func (t *transactor) addBinding(ctx context.Context, target sql.Table, templates templates, is *boilerplate.InfoSchema) error {

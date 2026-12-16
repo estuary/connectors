@@ -8,3 +8,8 @@
 {"commit": true}
 {"backfillComplete": "tests/inferred-deletes"}
 {"commit": true}
+{"backfillBegin": "tests/inferred-deletes"}
+["tests/inferred-deletes",{"id":1,"_meta":{}}]
+{"commit": true}
+{"backfillComplete": "tests/inferred-deletes"}
+{"commit": true}

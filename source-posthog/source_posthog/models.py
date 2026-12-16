@@ -12,7 +12,7 @@ from urllib.parse import urljoin
 
 from estuary_cdk.capture.common import (
     BaseDocument,
-    ResourceConfig,
+    ResourceConfigWithSchedule,
     ResourceState,
 )
 from estuary_cdk.capture.common import (
@@ -52,20 +52,25 @@ __all__ = [
     "ConnectorState",
     "EndpointConfig",
     "Event",
+    "EventPropertyDefinition",
     "FeatureFlag",
     "HogQLEntity",
+    "Insight",
     "Organization",
     "Person",
+    "PersonDistinctId",
+    "PersonPropertyDefinition",
     "PersonalApiKeyInfo",
     "PostHogEntity",
     "Project",
     "ProjectScopedMixin",
     "ProjectEntity",
     "ProjectIdValidationContext",
-    "ResourceConfig",
+    "ResourceConfigWithSchedule",
     "ResourceState",
     "RestResponseMeta",
     "Session",
+    "SessionPropertyDefinition",
     "default_start_date",
 ]
 
@@ -140,13 +145,16 @@ class PostHogEntity[T: PostHogPrimaryKey](BasePostHogEntity[T], metaclass=ABCMet
 
     @classmethod
     @abstractmethod
-    def get_api_endpoint_url(cls, config: EndpointConfig) -> str: ...
+    def get_list_url(cls, config: EndpointConfig) -> str: ...
 
 
 class ProjectEntity[T: PostHogPrimaryKey](BasePostHogEntity[T], metaclass=ABCMeta):
     """Entity fetched from project-scoped REST API endpoint."""
 
     api_path: ClassVar[str]
+    # Query parameters of the list request's first page. PostHog's `next` link
+    # carries them to the pages after it.
+    list_params: ClassVar[dict[str, str]] = {"order": "-updated_at"}
 
     @classmethod
     def get_api_endpoint_url(cls, base_url: str, project_id: int) -> str:
@@ -158,7 +166,6 @@ class ProjectEntity[T: PostHogPrimaryKey](BasePostHogEntity[T], metaclass=ABCMet
                 "projects/",
                 f"{project_id}/",
                 f"{cls.api_path}/",
-                "?order=-updated_at",
             ],
         )
 
@@ -232,7 +239,7 @@ class Organization(PostHogEntity[str]):
 
     @classmethod
     @override
-    def get_api_endpoint_url(cls, config: EndpointConfig) -> str:
+    def get_list_url(cls, config: EndpointConfig) -> str:
         return functools.reduce(
             urljoin, [config.advanced.base_url, "api/", cls.api_path + "/"]
         )
@@ -250,18 +257,47 @@ class Project(PostHogEntity[int]):
 
     @classmethod
     @override
-    def get_api_endpoint_url(cls, config: EndpointConfig) -> str:
+    def get_list_url(cls, config: EndpointConfig) -> str:
         """Build API endpoint URL for this entity type."""
+        return cls.get_project_list_url(
+            config.advanced.base_url, config.organization_id
+        )
+
+    @classmethod
+    def get_project_list_url(cls, base_url: str, organization_id: str) -> str:
+        """URL of the organization's project list."""
         return functools.reduce(
             urljoin,
             [
-                config.advanced.base_url,
+                base_url,
                 "api/",
                 "organizations/",
-                f"{config.organization_id}/",
+                f"{organization_id}/",
                 f"{cls.api_path}/",
             ],
         )
+
+    @classmethod
+    def get_item_url(cls, base_url: str, organization_id: str, project_id: int) -> str:
+        """URL of one project, which returns its full settings."""
+        return urljoin(
+            cls.get_project_list_url(base_url, organization_id), f"{project_id}/"
+        )
+
+    # The project settings endpoint returns these credentials alongside the
+    # settings. They are not settings, so they never reach the collection.
+    credential_fields: ClassVar[tuple[str, ...]] = (
+        "heatmaps_screenshot_secret",
+        "live_events_token",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_credential_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            for field in cls.credential_fields:
+                data.pop(field, None)
+        return data
 
 
 # =============================================================================
@@ -293,6 +329,56 @@ class Annotation(ProjectEntity[int]):
 
     resource_name: ClassVar[str] = "Annotations"
     api_path: ClassVar[str] = "annotations"
+
+
+class Insight(ProjectScopedMixin, ProjectEntity[int]):
+    """PostHog insight that is saved or on a dashboard, with its cached results.
+
+    Listing never starts a calculation: the list's `refresh` defaults to
+    `force_cache`, so `result` is whatever PostHog last computed, or null.
+    """
+
+    resource_name: ClassVar[str] = "Insights"
+    api_path: ClassVar[str] = "insights"
+    # The insights list rejects `-updated_at` with a 400. `id` never changes,
+    # so editing an insight mid-read does not move it to another page.
+    # `saved=true` also returns insights with `saved: false` that are on a
+    # dashboard PostHog lists, like the ones it creates from templates.
+    list_params: ClassVar[dict[str, str]] = {"order": "id", "saved": "true"}
+
+
+class PropertyDefinition(ProjectScopedMixin, ProjectEntity[str]):
+    """A property PostHog has seen, with its data type and any description.
+
+    PostHog lists event, person and session properties separately, and its
+    built-in virtual properties carry no `type`, so each kind has its own
+    binding rather than one binding with a type column.
+    """
+
+
+class EventPropertyDefinition(PropertyDefinition):
+    resource_name: ClassVar[str] = "EventPropertyDefinitions"
+    api_path: ClassVar[str] = "property_definitions"
+    # `limit` is the page size.
+    list_params: ClassVar[dict[str, str]] = {"type": "event", "limit": "1000"}
+
+
+class PersonPropertyDefinition(PropertyDefinition):
+    resource_name: ClassVar[str] = "PersonPropertyDefinitions"
+    api_path: ClassVar[str] = "property_definitions"
+    # `limit` is the page size.
+    list_params: ClassVar[dict[str, str]] = {"type": "person", "limit": "1000"}
+
+
+class SessionPropertyDefinition(PropertyDefinition):
+    """Session properties come from their own endpoint, in one unpaged list.
+
+    `property_definitions/?type=session` returns none of them.
+    """
+
+    resource_name: ClassVar[str] = "SessionPropertyDefinitions"
+    api_path: ClassVar[str] = "sessions/property_definitions"
+    list_params: ClassVar[dict[str, str]] = {}
 
 
 # =============================================================================
@@ -399,6 +485,33 @@ class Session(HogQLEntity[str]):
         return latest.replace(microsecond=0)
 
 
+class PersonDistinctId(ProjectScopedMixin, BasePostHogEntity[str]):
+    """Which person a distinct id belongs to.
+
+    `person_distinct_ids` holds one row per distinct id, and none for the ids
+    of deleted persons.
+    """
+
+    resource_name: ClassVar[str] = "PersonDistinctIds"
+    table_name: ClassVar[str] = "person_distinct_ids"
+    # The events through which PostHog merges distinct ids into one person
+    # (https://posthog.com/docs/product-analytics/identify).
+    merge_events: ClassVar[tuple[str, ...]] = (
+        "$identify",
+        "$create_alias",
+        "$merge_dangerously",
+    )
+
+    id: str = Field(alias="distinct_id")
+    person_id: str
+
+    @classmethod
+    def get_api_endpoint_url(cls, base_url: str, project_id: int) -> str:
+        return functools.reduce(
+            urljoin, [base_url, "api/", "projects/", f"{project_id}/", "query"]
+        )
+
+
 # =============================================================================
 # API Response Metadata
 # =============================================================================
@@ -414,6 +527,12 @@ class RestResponseMeta(BaseModel):
 
 class HogQLResponseMeta(BaseModel):
     columns: list[str]
+
+
+class HogQLNewestTimestamp(BaseModel):
+    """The single row of a `SELECT max(timestamp)` HogQL query."""
+
+    results: tuple[tuple[AwareDatetime]]
 
 
 # ijson yields Decimal for every JSON float, which `JsonValue` rejects. Keeping

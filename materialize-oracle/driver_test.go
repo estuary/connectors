@@ -21,6 +21,8 @@ import (
 	sql "github.com/estuary/connectors/materialize-sql"
 	go_ora "github.com/sijms/go-ora/v2"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 func testConfig() config {
@@ -30,6 +32,22 @@ func testConfig() config {
 		Credentials: credentialsConfig{AuthType: UserPassword, userPasswordConfig: userPasswordConfig{Password: "flowpassword"}},
 		Database:    "FREEPDB1",
 		SSLMode:     sslDisable,
+	}
+}
+
+// testConfig21c is the 21c database of docker-compose.yaml, which is without
+// the BOOLEAN type and CREATE TABLE IF NOT EXISTS.
+func testConfig21c() config {
+	var cfg = testConfig()
+	cfg.Address, cfg.Database = "localhost:1523", "XEPDB1"
+	return cfg
+}
+
+// forEachDatabase is a test of fn against each database of docker-compose.yaml.
+func forEachDatabase(fn func(t *testing.T, cfg config)) func(*testing.T) {
+	return func(t *testing.T) {
+		t.Run("23ai", func(t *testing.T) { fn(t, testConfig()) })
+		t.Run("21c", func(t *testing.T) { fn(t, testConfig21c()) })
 	}
 }
 
@@ -180,11 +198,93 @@ func TestIntegration(t *testing.T) {
 		})
 	})
 
+	// A table created before the database had the BOOLEAN type keeps its
+	// NUMBER(1,0) booleans, which 23ai stores, loads by and migrates to text.
+	t.Run("boolean-number", func(t *testing.T) {
+		if testutil.RuntimeV1() {
+			t.Skip("fixtures require runtime-next")
+		}
+		testutil.RunTestAllTasks(t, "testdata/bool-number.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
+			var ctx = context.Background()
+			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn, sql.RuntimeConfig{})
+			var db = cfg.openDB()
+			defer db.Close()
+			var table = task.Resource(t, "bool_number")
+
+			_, err := db.ExecContext(ctx, "CREATE TABLE "+table+" (id NUMBER(38,0) NOT NULL, flag_key "+boolNumberDDL+" NOT NULL, as_text "+boolNumberDDL+", flag "+boolNumberDDL+
+				", flow_published_at "+timestampDDL+" NOT NULL, flow_document CLOB, PRIMARY KEY (id, flag_key))")
+			require.NoError(t, err)
+
+			var preview = func(source string, fixture string) {
+				var path = filepath.Join(t.TempDir(), "fixture.json")
+				require.NoError(t, os.WriteFile(path, []byte(fixture), 0o644))
+				testutil.RunFlowctl(t, "raw", "preview-next",
+					"--name", task.Name,
+					"--source", source,
+					"--fixture", path,
+					"--shards", "1",
+					"--timeout", "5m",
+					"--network", "flow-test",
+				)
+			}
+			var rows = func(expr string) (got []string) {
+				rows, err := db.QueryContext(ctx, "SELECT "+expr+" FROM "+table+" ORDER BY id")
+				require.NoError(t, err)
+				defer rows.Close()
+				for rows.Next() {
+					var row string
+					require.NoError(t, rows.Scan(&row))
+					got = append(got, row)
+				}
+				require.NoError(t, rows.Err())
+				return got
+			}
+			var columnType = func(column string) (typ string) {
+				require.NoError(t, db.QueryRowContext(ctx, "SELECT data_type FROM user_tab_columns WHERE table_name = UPPER(:1) AND column_name = :2", table, column).Scan(&typ))
+				return typ
+			}
+
+			// The second transaction updates the rows of the first, which the
+			// load finds by their boolean key.
+			preview(task.SourcePath, `{"commit": true}
+["tests/bool-number",{"id":1,"flag_key":true,"flag":true,"as_text":false}]
+["tests/bool-number",{"id":2,"flag_key":false,"flag":false,"as_text":true}]
+{"commit": true}
+["tests/bool-number",{"id":1,"flag_key":true,"flag":false,"as_text":false}]
+["tests/bool-number",{"id":2,"flag_key":false,"flag":true,"as_text":true}]
+{"commit": true}
+`)
+			require.Equal(t, []string{"1 1 0 0", "2 0 1 1"}, rows("id || ' ' || flag_key || ' ' || flag || ' ' || as_text"))
+			for _, column := range []string{"FLAG_KEY", "FLAG", "AS_TEXT"} {
+				require.Equal(t, "NUMBER", columnType(column), column)
+			}
+
+			var asText = "collections.tests/bool-number.schema.properties.as_text.type"
+			spec, err := os.ReadFile(task.SourcePath)
+			require.NoError(t, err)
+			require.Equal(t, "boolean", gjson.GetBytes(spec, asText).String())
+			spec, err = sjson.SetBytes(spec, asText, "string")
+			require.NoError(t, err)
+			var migrated = filepath.Join(t.TempDir(), "migrated.flow.yaml")
+			require.NoError(t, os.WriteFile(migrated, spec, 0o600))
+
+			// A new preview starts over, from no checkpoint.
+			require.NoError(t, sql.DeleteCheckpointsEntry(ctx, db, "flow_checkpoints_v1", task.Name))
+			preview(migrated, `{"commit": true}
+["tests/bool-number",{"id":3,"flag_key":true,"flag":true,"as_text":"text"}]
+{"commit": true}
+`)
+			require.Equal(t, []string{"1 false", "2 true", "3 text"}, rows("id || ' ' || as_text"))
+			require.Equal(t, "VARCHAR2", columnType("AS_TEXT"))
+			require.Equal(t, "NUMBER", columnType("FLAG"))
+		})
+	})
+
 	// Rows mixing LONG binds and others, NULLs and empty strings keep each
 	// value in its own column (see writeRows).
-	t.Run("lob-binds", func(t *testing.T) {
+	t.Run("lob-binds", forEachDatabase(func(t *testing.T, cfg config) {
 		var ctx = context.Background()
-		var db = testConfig().openDB()
+		var db = cfg.openDB()
 		defer db.Close()
 
 		var small, mid, long = "x", strings.Repeat("m", 5000), strings.Repeat("l", 3<<20)
@@ -252,24 +352,32 @@ func TestIntegration(t *testing.T) {
 			require.NoError(t, rows.Err())
 			require.NoError(t, rows.Close())
 		}
-	})
+	}))
 
 	// Loads find the rows of keys of every type, and look up each key in the
 	// primary key without scanning the table in full.
-	t.Run("load-plan", func(t *testing.T) {
+	t.Run("load-plan", forEachDatabase(func(t *testing.T, cfg config) {
 		var ctx = context.Background()
-		var db = testConfig().openDB()
+		var db = cfg.openDB()
 		defer db.Close()
 		// The load table and the plan are private to a session.
 		conn, err := db.Conn(ctx)
 		require.NoError(t, err)
 		defer conn.Close()
 
+		// Before 23ai, a boolean is a NUMBER(1,0) of 1 or 0.
+		_, major, err := queryCompatibleVersion(ctx, db)
+		require.NoError(t, err)
+		var flagDDL, flagValue = "BOOLEAN", "TO_BOOLEAN(MOD(level, 2))"
+		if major < nativeMajorVersion {
+			flagDDL, flagValue = boolNumberDDL, "MOD(level, 2)"
+		}
+
 		var name = fmt.Sprintf("load_plan_%d", time.Now().UnixNano())
-		_, err = conn.ExecContext(ctx, "CREATE TABLE "+name+" (id NUMBER(38,0) NOT NULL, flag BOOLEAN NOT NULL, bin RAW(2000) NOT NULL, name VARCHAR2(1000 CHAR) NOT NULL, flow_document CLOB, PRIMARY KEY (id, flag, bin, name))")
+		_, err = conn.ExecContext(ctx, "CREATE TABLE "+name+" (id NUMBER(38,0) NOT NULL, flag "+flagDDL+" NOT NULL, bin RAW(2000) NOT NULL, name VARCHAR2(1000 CHAR) NOT NULL, flow_document CLOB, PRIMARY KEY (id, flag, bin, name))")
 		require.NoError(t, err)
 		defer conn.ExecContext(ctx, "DROP TABLE "+name+" PURGE")
-		_, err = conn.ExecContext(ctx, "INSERT INTO "+name+` SELECT level, TO_BOOLEAN(MOD(level, 2)), HEXTORAW(TO_CHAR(level, 'FM0000000X')), 'name-' || level, '{"id":' || level || '}' FROM dual CONNECT BY level <= 100000`)
+		_, err = conn.ExecContext(ctx, "INSERT INTO "+name+` SELECT level, `+flagValue+`, HEXTORAW(TO_CHAR(level, 'FM0000000X')), 'name-' || level, '{"id":' || level || '}' FROM dual CONNECT BY level <= 100000`)
 		require.NoError(t, err)
 		_, err = conn.ExecContext(ctx, "BEGIN DBMS_STATS.GATHER_TABLE_STATS(USER, :1); END;", strings.ToUpper(name))
 		require.NoError(t, err)
@@ -278,7 +386,7 @@ func TestIntegration(t *testing.T) {
 			Identifier: name,
 			Keys: []sql.Column{
 				{Identifier: "id", MappedType: sql.MappedType{BareDDL: "NUMBER(38,0)"}},
-				{Identifier: "flag", MappedType: sql.MappedType{BareDDL: "BOOLEAN"}},
+				{Identifier: "flag", MappedType: sql.MappedType{BareDDL: flagDDL}},
 				{Identifier: "bin", MappedType: sql.MappedType{BareDDL: "RAW(2000)"}},
 				{Identifier: "name", MappedType: sql.MappedType{BareDDL: "VARCHAR2(1000 CHAR)"}},
 			},
@@ -331,12 +439,12 @@ func TestIntegration(t *testing.T) {
 		require.Contains(t, plan, "NESTED LOOPS", plan)
 		require.Contains(t, plan, "INDEX UNIQUE SCAN", plan)
 		require.NotContains(t, plan, "TABLE ACCESS FULL "+strings.ToUpper(name), plan)
-	})
+	}))
 
 	// The boundary keeps its fraction.
-	t.Run("inferred-deletes-boundary", func(t *testing.T) {
+	t.Run("inferred-deletes-boundary", forEachDatabase(func(t *testing.T, cfg config) {
 		var ctx = context.Background()
-		var db = testConfig().openDB()
+		var db = cfg.openDB()
 		defer db.Close()
 
 		var boundary = time.Date(2026, 11, 13, 10, 0, 0, 123_456_789, time.UTC)
@@ -366,7 +474,27 @@ func TestIntegration(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Equal(t, []int{2, 3, 4}, kept)
-	})
+	}))
+
+	// CreateTable of an existing table succeeds without IF NOT EXISTS.
+	t.Run("create-existing", forEachDatabase(func(t *testing.T, cfg config) {
+		var ctx = context.Background()
+		var c = &client{db: cfg.openDB()}
+		defer c.Close()
+
+		var name = fmt.Sprintf("CREATE_EXISTING_%d", time.Now().UnixNano())
+		var schema string
+		require.NoError(t, c.db.QueryRowContext(ctx, "SELECT USER FROM SYS.DUAL").Scan(&schema))
+		var create = func(table string) error {
+			return c.CreateTable(ctx, sql.TableCreate{
+				Table:          sql.Table{InfoLocation: sql.InfoTableLocation{TableSchema: schema, TableName: table}},
+				TableCreateSql: "CREATE TABLE " + table + " (id NUMBER(38,0) PRIMARY KEY)",
+			})
+		}
+		defer c.db.ExecContext(ctx, "DROP TABLE "+name+" PURGE")
+		require.NoError(t, create(name))
+		require.NoError(t, create(name))
+	}))
 
 	t.Run("apply", func(t *testing.T) {
 		sql.RunApplyTest(t, NewDriver(), "testdata/apply.flow.yaml", makeResourceFn)

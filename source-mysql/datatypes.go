@@ -122,6 +122,9 @@ func transcodeVarbinaryValue(buf []byte, val any) ([]byte, error) {
 
 func transcodeBlobValue(buf []byte, val any) ([]byte, error) {
 	if bs, ok := val.([]byte); ok {
+		if len(bs) == 0 {
+			return json.Append(buf, []byte{}, 0)
+		}
 		if len(bs) > truncateColumnThreshold {
 			return json.Append(buf, bs[:truncateColumnThreshold], 0)
 		}

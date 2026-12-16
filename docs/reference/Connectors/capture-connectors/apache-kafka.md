@@ -77,6 +77,7 @@ Each captured document is constructed from the Kafka message's key, value, and m
 - If the key is a **scalar type** (not an object/record), it is captured under a synthetic `_key` field.
 - If a key is present but has **no schema**, it is captured as a base64-encoded string under `_key`.
 - A **null message payload** (absent value) is interpreted as a deletion tombstone (`_meta.op` is set to `"d"`).
+- A **JSON message** nested 128 or more levels deep is captured with any object or array below the 125th level replaced by `{"flow_truncated": true}`.
 - **Metadata** is captured under the `_meta` object, including:
   - `topic` — the Kafka topic name
   - `partition` — the partition number

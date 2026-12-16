@@ -564,6 +564,12 @@
         "type": "object",
         "title": "Additional Table Properties",
         "description": "Additional Iceberg table properties to set when the table is created. These are set only at creation time and cannot be changed afterwards. Example: {'write.parquet.compression-codec': 'zstd'}"
+      },
+      "partition_by": {
+        "type": "string",
+        "title": "Partition By",
+        "description": "Partition spec for the table, as a comma-separated list of Flow field names and transforms in Spark's PARTITIONED BY syntax. For example: days(created_at), bucket(16, id). The transforms are years, months, days, hours, bucket(N, field) and truncate(W, field). Quote a field name in backticks if it contains a comma, a parenthesis or whitespace. Changing it makes a new partition spec the table's default. Data already written keeps its old partitioning until it is rewritten, for instance by backfilling the binding.",
+        "advanced": true
       }
     },
     "type": "object",
