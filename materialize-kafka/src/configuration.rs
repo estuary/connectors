@@ -13,6 +13,9 @@ use std::sync::{
     Condvar, Mutex,
 };
 
+/// The largest document Estuary allows, 64 MiB.
+const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
 #[derive(Serialize, Deserialize)]
 pub struct EndpointConfig {
     pub bootstrap_servers: String,
@@ -290,6 +293,11 @@ impl EndpointConfig {
         let mut config = self.common_config()?;
         config.set("compression.type", self.compression.to_string());
         config.set("enable.idempotence", "true"); // Ensure message ordering and minimize duplication
+        // librdkafka checks this limit against a message's uncompressed size
+        // when it is enqueued, while the broker applies the topic's
+        // max.message.bytes to the compressed batch. Setting it to the largest
+        // document allowed leaves the topic's limit as the one that decides.
+        config.set("message.max.bytes", MAX_MESSAGE_BYTES.to_string());
         Ok(config.create_with_context(AckTrackingContext::new())?)
     }
 
@@ -507,4 +515,40 @@ pub fn schema_for<T: JsonSchema>() -> RootSchema {
     schemars::gen::SchemaSettings::draft2019_09()
         .into_generator()
         .into_root_schema_for::<T>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rdkafka::{producer::BaseRecord, types::RDKafkaErrorCode};
+
+    // The producer checks a message's size when it is enqueued, so these sends
+    // succeed or fail without reaching a broker.
+    #[test]
+    fn producer_accepts_messages_up_to_max_message_bytes() {
+        let config: EndpointConfig = serde_json::from_value(serde_json::json!({
+            "bootstrap_servers": "localhost:0",
+            "message_format": "JSON",
+            "topic_partitions": 1,
+            "topic_replication_factor": 1,
+        }))
+        .unwrap();
+        let producer = config.to_producer().unwrap();
+
+        let payload = vec![b'x'; 2_000_000];
+        producer
+            .send(BaseRecord::with_opaque_to("topic", 0).key("k").payload(&payload))
+            .map_err(|(err, _)| err)
+            .expect("a message over librdkafka's default limit is accepted");
+
+        let payload = vec![b'x'; MAX_MESSAGE_BYTES];
+        let err = producer
+            .send(BaseRecord::with_opaque_to("topic", 0).key("k").payload(&payload))
+            .err()
+            .expect("a message over MAX_MESSAGE_BYTES is rejected");
+        assert!(matches!(
+            err.0,
+            KafkaError::MessageProduction(RDKafkaErrorCode::MessageSizeTooLarge)
+        ));
+    }
 }

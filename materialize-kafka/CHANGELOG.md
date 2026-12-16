@@ -13,6 +13,9 @@
   `dev.estuary.acmeco.prod.orders` for `acmeCo/prod/orders`. Older
   materializations keep the name `root`, and any binding can set
   `avro_record_name` to `root` to keep it too.
+### Changed
+- Messages larger than 1 MB are no longer rejected unless they exceed the
+  topic's own `max.message.bytes` limit.
 
 ## 2026-12-15
 
