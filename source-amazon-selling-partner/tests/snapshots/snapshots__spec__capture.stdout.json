@@ -154,8 +154,8 @@
           "type": "string"
         },
         "interval": {
-          "default": "PT0S",
-          "description": "Interval between updates for this resource",
+          "default": "PT15M",
+          "description": "How often you want to poll this resource.",
           "format": "duration",
           "nonsensitive": true,
           "title": "Interval",

@@ -229,6 +229,15 @@ ConnectorState = GenericConnectorState[ResourceState]
 class OrdersResourceConfig(ResourceConfigWithSchedule):
     PATH_POINTERS: ClassVar[list[str]] = ["/name"]
 
+    # Discovery sets a longer interval on the report bindings.
+    interval: timedelta = Field(
+        default=timedelta(minutes=15),
+        gt=timedelta(0),
+        title="Interval",
+        description="How often you want to poll this resource.",
+        json_schema_extra={"nonsensitive": True},
+    )
+
 
 def sortable_utc(value: datetime) -> str:
     """

@@ -433,7 +433,7 @@ async def test_nonpositive_interval_fails_clearly(interval: timedelta):
 
 
 # Guards that validation needs a catalog_items interval of at least CATALOG_MIN_INTERVAL.
-@pytest.mark.parametrize("interval", [None, timedelta(), timedelta(hours=2, minutes=59)])
+@pytest.mark.parametrize("interval", [None, timedelta(seconds=1), timedelta(hours=2, minutes=59)])
 def test_validation_rejects_short_catalog_interval(interval: timedelta | None):
     from types import SimpleNamespace
     from estuary_cdk.capture.common import Resource

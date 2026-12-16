@@ -171,7 +171,7 @@ The allowed duration ranges include both endpoints.
 | Property    | Title    | Description                                                                                                                         | Type   | Required/Default |
 | ----------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------ | ---------------- |
 | **`/name`** | Name     | Name of the resource to capture.                                                                                                    | string | Required         |
-| `/interval` | Interval | Interval between syncs. Defaults: `PT15M` for orders and financial transactions. `PT1H` for settlement reports. `P1D` for all-orders, Sales and Traffic, and catalog items. | string | Varies           |
+| `/interval` | Interval | Interval between syncs. Discovery sets `PT15M` for orders and financial transactions, `PT1H` for settlement reports, and `P1D` for all-orders, Sales and Traffic, and catalog items. An omitted value is `PT15M`, which is too short for `all_orders` and `catalog_items`. | string | Varies           |
 
 ### Sample
 

@@ -5,8 +5,10 @@ from datetime import timedelta
 
 import pytest
 from estuary_cdk.capture.common import Resource
+from pydantic import ValidationError
 
 from source_amazon_selling_partner import api, reports, resources
+from source_amazon_selling_partner.models import OrdersResourceConfig
 
 from .fake_amazon import (
     FakeAmazon,
@@ -96,3 +98,10 @@ async def test_every_resource_opens_and_its_fetch_functions_run(monkeypatch: pyt
                 await collect(fetch(LOG, state.inc[name].cursor))
         else:
             await collect(fetch_changes(LOG, state.inc.cursor))
+
+
+# Guards that a hand-written binding without an interval does not poll nonstop.
+def test_interval_defaults_to_15_minutes_and_must_be_positive():
+    assert OrdersResourceConfig(name="orders").interval == timedelta(minutes=15)
+    with pytest.raises(ValidationError):
+        OrdersResourceConfig(name="orders", interval=timedelta(0))
