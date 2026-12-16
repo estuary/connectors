@@ -140,7 +140,7 @@ class PostHogEntity[T: PostHogPrimaryKey](BasePostHogEntity[T], metaclass=ABCMet
 
     @classmethod
     @abstractmethod
-    def get_api_endpoint_url(cls, config: EndpointConfig) -> str: ...
+    def get_list_url(cls, config: EndpointConfig) -> str: ...
 
 
 class ProjectEntity[T: PostHogPrimaryKey](BasePostHogEntity[T], metaclass=ABCMeta):
@@ -234,7 +234,7 @@ class Organization(PostHogEntity[str]):
 
     @classmethod
     @override
-    def get_api_endpoint_url(cls, config: EndpointConfig) -> str:
+    def get_list_url(cls, config: EndpointConfig) -> str:
         return functools.reduce(
             urljoin, [config.advanced.base_url, "api/", cls.api_path + "/"]
         )
@@ -252,7 +252,7 @@ class Project(PostHogEntity[int]):
 
     @classmethod
     @override
-    def get_api_endpoint_url(cls, config: EndpointConfig) -> str:
+    def get_list_url(cls, config: EndpointConfig) -> str:
         """Build API endpoint URL for this entity type."""
         return functools.reduce(
             urljoin,

@@ -148,7 +148,7 @@ async def fetch_entity[T: PostHogEntity[str] | PostHogEntity[int]](
     config: EndpointConfig,
     log: Logger,
 ) -> AsyncGenerator[T, None]:
-    url = model.get_api_endpoint_url(config)
+    url = model.get_list_url(config)
     count = 0
 
     async for item in _fetch_from_url(url, model, http, log):
