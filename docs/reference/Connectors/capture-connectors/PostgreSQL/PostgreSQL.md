@@ -219,7 +219,7 @@ and reduce a backfill's impact.
 
 On a per-connector basis, you can:
 
-* [Use `XID`s](/reference/backfilling-data/#postgresql-capture) to specify a minimum (and/or max) `XID` for your backfill
+* [Use `XID`s](/reference/backfilling-data/#postgresql-capture) to specify a minimum `XID` for your backfill
 * Provide a list of table names to skip during backfills
 * Set the backfill chunk size to tune backfill efficiency
 
