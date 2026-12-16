@@ -279,8 +279,7 @@ type materialization struct {
 	// fields are materialized as Iceberg format v3 variant columns rather
 	// than JSON strings.
 	variantColumns bool
-	// inferredDeletesEnabled permits deleting rows published before a
-	// completed backfill.
+	// inferredDeletesEnabled permits inferred deletes.
 	inferredDeletesEnabled bool
 }
 
@@ -1030,9 +1029,7 @@ func (d *materialization) NewTransactor(
 			Idx:    idx,
 			Mapped: &mapped,
 		}
-		if col, err := publishedAtColumn(&mapped); err == nil {
-			b.publishedAtColumn = col
-		}
+		b.publishedAtColumn, b.metaOpColumn, b.inferredDeletesReason = setupInferredDeletes(&mapped, d.cfg.HardDelete)
 
 		for _, p := range mapped.SelectedProjections() {
 			pyField := python.NestedField{

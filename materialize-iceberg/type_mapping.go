@@ -310,3 +310,44 @@ func publishedAtColumn(mb *boilerplate.MappedBinding[config, resource, mapped]) 
 	}
 	return nil, reason
 }
+
+// metaOpColumn returns the Values projection that holds each document's
+// operation type, which is /_meta/op projected as a string. The error is a
+// clause stating why no column qualifies, suited for an operator to act on.
+func metaOpColumn(mb *boilerplate.MappedBinding[config, resource, mapped]) (*boilerplate.MappedProjection[mapped], error) {
+	var reason error
+	for i := range mb.Values {
+		var p = &mb.Values[i]
+		if p.Ptr != "/_meta/op" {
+			continue
+		}
+		if err := boilerplate.MetaOpMismatch(&p.Projection.Projection); err != nil {
+			reason = err
+			continue
+		}
+		return p, nil
+	}
+	if reason == nil {
+		reason = boilerplate.ErrMetaOpExcluded
+	}
+	return nil, reason
+}
+
+// setupInferredDeletes returns the columns that inferred deletes of mb need:
+// the publication time, and with soft deletes the /_meta/op column, which is
+// nil with hard deletes. The error is a clause stating why the binding can't
+// apply inferred deletes, suited for an operator to act on.
+func setupInferredDeletes(mb *boilerplate.MappedBinding[config, resource, mapped], hardDelete bool) (published, op *boilerplate.MappedProjection[mapped], err error) {
+	published, err = publishedAtColumn(mb)
+	if err != nil {
+		return nil, nil, err
+	}
+	if hardDelete {
+		return published, nil, nil
+	}
+	op, err = metaOpColumn(mb)
+	if err != nil {
+		return nil, nil, err
+	}
+	return published, op, nil
+}

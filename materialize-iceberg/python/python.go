@@ -28,9 +28,8 @@ type MergeBinding struct {
 	Columns          []NestedField `json:"columns"`
 	Files            []string      `json:"files"`
 	IdempotencyToken string        `json:"idempotency_token"`
-	// InferredDeletesQuery deletes rows published before a completed
-	// backfill's boundary. Empty if the binding has no inferred deletes
-	// pending.
+	// InferredDeletesQuery applies the binding's pending inferred deletes.
+	// Empty if it has none.
 	InferredDeletesQuery string `json:"truncate_query,omitempty"`
 }
 
