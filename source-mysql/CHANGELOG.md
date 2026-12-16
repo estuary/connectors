@@ -5,6 +5,11 @@
 ### Fixed
 - Backfills now capture an empty `BLOB`, `TINYBLOB`, `MEDIUMBLOB` or `LONGBLOB` value as `""`. Before, some of them came out as `null`. Backfill the affected bindings to correct documents that were captured before this fix.
 
+## 2026-12-10
+
+### Fixed
+- An update that changes a row's collection key is captured as a delete of the old row and an insert of the new one on `Without Primary Key` bindings.
+
 ## 2026-12-09
 
 ### Fixed

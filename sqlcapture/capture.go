@@ -355,7 +355,7 @@ func (c *Capture) Run(ctx context.Context) (err error) {
 	for _, binding := range c.BindingsCurrentlyActive() {
 		var state = c.State.Streams[binding.StateKey]
 		var streamID = binding.StreamID
-		if err := c.replStream.ActivateTable(ctx, streamID, state.KeyColumns, c.lastDiscovery[streamID], state.Metadata); err != nil {
+		if err := c.replStream.ActivateTable(ctx, streamID, c.replicationKeyColumns(binding, state), c.lastDiscovery[streamID], state.Metadata); err != nil {
 			return fmt.Errorf("error activating table %q: %w", streamID, err)
 		}
 	}
@@ -572,6 +572,17 @@ func (c *Capture) reconcileStateWithBindings(_ context.Context) error {
 	return c.emitState()
 }
 
+// replicationKeyColumns returns the key columns a binding's table is activated with for
+// replication. A `Without Primary Key` binding's state holds no key because its backfill
+// doesn't use one, but replication still needs the collection key to notice an update
+// that changes it.
+func (c *Capture) replicationKeyColumns(binding *Binding, state *TableState) []string {
+	if binding.Resource.Mode == BackfillModeWithoutKey {
+		return binding.keyColumns(c.Database.FallbackCollectionKey())
+	}
+	return state.KeyColumns
+}
+
 // activatePendingStreams transitions streams from a "Pending" state to being captured once they're eligible.
 func (c *Capture) activatePendingStreams(ctx context.Context) error {
 	// See if any missing tables have since reappeared, and if so mark them as pending again.
@@ -687,7 +698,7 @@ func (c *Capture) activatePendingStreams(ctx context.Context) error {
 			}
 		}
 
-		if err := c.replStream.ActivateTable(ctx, streamID, state.KeyColumns, discoveryInfo, state.Metadata); err != nil {
+		if err := c.replStream.ActivateTable(ctx, streamID, c.replicationKeyColumns(binding, &state), discoveryInfo, state.Metadata); err != nil {
 			return fmt.Errorf("error activating replication for table %q: %w", streamID, err)
 		}
 		c.setStreamState(stateKey, &state)
