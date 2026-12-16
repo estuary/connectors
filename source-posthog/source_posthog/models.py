@@ -494,6 +494,13 @@ class PersonDistinctId(ProjectScopedMixin, BasePostHogEntity[str]):
 
     resource_name: ClassVar[str] = "PersonDistinctIds"
     table_name: ClassVar[str] = "person_distinct_ids"
+    # The events through which PostHog merges distinct ids into one person
+    # (https://posthog.com/docs/product-analytics/identify).
+    merge_events: ClassVar[tuple[str, ...]] = (
+        "$identify",
+        "$create_alias",
+        "$merge_dangerously",
+    )
 
     id: str = Field(alias="distinct_id")
     person_id: str
@@ -520,6 +527,12 @@ class RestResponseMeta(BaseModel):
 
 class HogQLResponseMeta(BaseModel):
     columns: list[str]
+
+
+class HogQLNewestTimestamp(BaseModel):
+    """The single row of a `SELECT max(timestamp)` HogQL query."""
+
+    results: tuple[tuple[AwareDatetime]]
 
 
 # ijson yields Decimal for every JSON float, which `JsonValue` rejects. Keeping

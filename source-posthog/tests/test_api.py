@@ -151,11 +151,10 @@ def small_pages(monkeypatch):
     monkeypatch.setattr(api, "HOGQL_PAGE_SIZE", 3)
     cache.emitted_cache.clear()
     api._hogql_columns_cache.clear()
-    api._hogql_shared_columns_cache.clear()
+    monkeypatch.setattr(api, "_person_distinct_ids_columns", None)
     yield
     cache.emitted_cache.clear()
     api._hogql_columns_cache.clear()
-    api._hogql_shared_columns_cache.clear()
 
 
 # Paging
@@ -696,13 +695,17 @@ class FakePersonDistinctIds:
     # What PostHog returns for `SELECT *`, which leaves out `team_id`.
     columns = ["distinct_id", "person_id"]
 
-    def __init__(self, rows: list[dict[str, Any]]):
+    def __init__(self, rows: list[dict[str, Any]], newest_event: str = ""):
         self.rows = rows
+        # What `SELECT max(timestamp)` over the poll's window answers.
+        self.newest_event = newest_event
         self.queries: list[str] = []
 
     async def request(self, *_: Any, json: dict[str, Any], **__: Any) -> bytes:
         query = json["query"]["query"]
         self.queries.append(query)
+        if query.startswith("SELECT max(timestamp) FROM events WHERE "):
+            return _dumps({"results": [[self.newest_event]]})
         assert query == "SELECT * FROM person_distinct_ids LIMIT 0"
         return _dumps({"columns": self.columns, "results": []})
 
@@ -712,7 +715,7 @@ class FakePersonDistinctIds:
         assert query.startswith(f"SELECT {', '.join(self.columns)} FROM ")
 
         after: str | None = None
-        if m := re.search(r"WHERE distinct_id > '((?:[^'\\]|\\.)*)' ", query):
+        if m := re.search(r"distinct_id > '((?:[^'\\]|\\.)*)' ORDER BY", query):
             after = re.sub(r"\\(.)", r"\1", m.group(1))
         limit_match = re.search(r"LIMIT (\d+)$", query)
         assert limit_match
@@ -777,3 +780,76 @@ def test_person_distinct_ids_probe_their_columns_once_for_every_project():
 
     probes = [q for q in fake.queries if q.endswith("LIMIT 0")]
     assert len(probes) == 1
+
+
+def _hogql_literal(when: datetime) -> str:
+    return f"toDateTime64('{when.replace(tzinfo=None).isoformat()}', 6, 'UTC')"
+
+
+def _poll_person_distinct_ids(fake: Any, cursor: datetime) -> list[Any]:
+    return _run(
+        api.fetch_person_distinct_ids(fake, BASE_URL, PROJECT_ID, INTERVAL, LOG, cursor)
+    )
+
+
+def test_person_distinct_ids_poll_waits_for_a_full_interval():
+    fake = FakePersonDistinctIds([{"distinct_id": "a", "person_id": "p1"}])
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    cursor = now - api.PERSON_DISTINCT_IDS_LAG - INTERVAL + timedelta(seconds=30)
+
+    assert _poll_person_distinct_ids(fake, cursor) == []
+    assert fake.queries == []
+
+
+def test_person_distinct_ids_poll_reads_up_to_the_newest_event_second():
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    cursor = now - api.PERSON_DISTINCT_IDS_LAG - timedelta(minutes=10)
+    newest = cursor + timedelta(minutes=4, seconds=7, microseconds=250_000)
+    fake = FakePersonDistinctIds(
+        [{"distinct_id": d, "person_id": "p1"} for d in ["a", "b", "c", "d"]],
+        newest_event=newest.isoformat(),
+    )
+
+    items = _poll_person_distinct_ids(fake, cursor)
+
+    # Four rows span two pages of three, both read in this one poll.
+    assert [i.id for i in items[:-1]] == ["a", "b", "c", "d"]
+    assert all(i.meta_.project_id == PROJECT_ID for i in items[:-1])
+    end = cursor + timedelta(minutes=4, seconds=7)
+    assert items[-1] == end
+
+    # The newest event is measured before any id is read.
+    measure, _probe, first_page, second_page = fake.queries
+    assert measure.startswith(
+        f"SELECT max(timestamp) FROM events WHERE timestamp >= {_hogql_literal(cursor)} "
+    )
+    start, stop = _hogql_literal(cursor), _hogql_literal(end + timedelta(seconds=1))
+    for query in (first_page, second_page):
+        assert f"timestamp >= {start} AND timestamp < {stop}" in query
+        assert f"poe.created_at >= {start} AND poe.created_at < {stop}" in query
+        assert "event IN ('$identify', '$create_alias', '$merge_dangerously')" in query
+    assert "distinct_id > 'c' ORDER BY" in second_page
+
+
+def test_person_distinct_ids_poll_keeps_the_cursor_on_an_empty_window():
+    # PostHog's answer for a window with no events.
+    fake = FakePersonDistinctIds(
+        [{"distinct_id": "a", "person_id": "p1"}], newest_event="1970-01-01T00:00:00Z"
+    )
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    cursor = now - api.PERSON_DISTINCT_IDS_LAG - timedelta(minutes=10)
+
+    assert _poll_person_distinct_ids(fake, cursor) == []
+    assert len(fake.queries) == 1
+
+
+def test_person_distinct_ids_poll_keeps_the_cursor_while_no_event_passes_its_second():
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    cursor = now - api.PERSON_DISTINCT_IDS_LAG - timedelta(minutes=10)
+    fake = FakePersonDistinctIds(
+        [{"distinct_id": "a", "person_id": "p1"}],
+        newest_event=(cursor + timedelta(microseconds=500_000)).isoformat(),
+    )
+
+    assert _poll_person_distinct_ids(fake, cursor) == []
+    assert len(fake.queries) == 1

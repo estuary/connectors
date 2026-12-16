@@ -6,7 +6,7 @@
 
 - New `Insights` binding captures the insights that are saved or on a dashboard from every project, with the latest results PostHog has for each.
 - New `EventPropertyDefinitions`, `PersonPropertyDefinitions` and `SessionPropertyDefinitions` bindings capture the properties PostHog has seen in every project.
-- New `PersonDistinctIds` binding captures which person each distinct id belongs to, re-reading every project's full list weekly.
+- New `PersonDistinctIds` binding captures which person each distinct id belongs to. Each poll re-reads the ids of new persons and of persons named on merge events, and the binding re-reads every project's full list weekly.
 
 ### Changed
 
