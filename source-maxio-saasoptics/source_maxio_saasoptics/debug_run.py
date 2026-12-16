@@ -26,7 +26,7 @@ from .server_time import SERVER_TIME_FORMAT, format_server_time, to_server_time
 
 TAG = "maxio-debug"
 
-# The audits below send requests the connector doesn't need: three counts per
+# The audit below sends requests the connector doesn't need: five counts per
 # incremental poll. The tests turn them off.
 EXTRA_REQUESTS = True
 
@@ -259,9 +259,11 @@ def _page_checks(records: list[Any], model: Any, bounds: dict[str, str]) -> dict
     return checks
 
 
-# The last window each incremental subtask read: its bounds, and how many
-# records it held then.
-_previous_windows: dict[str, tuple[str, str, int]] = {}
+# The late-arrival audit counts fixed stretches of the server's clock, so that
+# counts of one stretch by different polls, and different processes, can be
+# compared in the log: nothing has to be remembered between polls.
+AUDIT_BUCKET = timedelta(minutes=5)
+AUDIT_BUCKETS = 4
 
 
 async def audit_poll(
@@ -270,50 +272,54 @@ async def audit_poll(
     model: Any,
     count: CountFn,
     horizon: datetime,
-    now: datetime,
 ) -> None:
-    """Before a poll reads: did the last window gain records since it was read
-    (a change that became readable later than VISIBILITY_LAG), are any records
-    already readable ahead of the horizon, and is any stamped after the
-    connector's idea of the server's present (a server on another clock)?"""
+    """Before a poll reads: how many records each of the newest stretches at
+    or before the horizon holds, and how many are already readable ahead of it.
+
+    A stretch is first counted just before the poll that finishes reading it,
+    and again by the polls after. A count of one stretch (same `list` and
+    `bucket_end`) that goes UP from one event to a later one is a change that
+    became readable after the connector had passed it: a missed record. A
+    count that goes down is records changed again since.
+
+    Blind spot: the part of a stretch that the poll before read is first
+    counted one poll late, so a change arriving in that gap isn't seen.
+    """
     if not EXTRA_REQUESTS:
         return
     field = model.CHANGED_AT
     name = list_name(url)
 
-    previous = _previous_windows.get(url)
-    if previous is not None:
-        gte, lte, held = previous
-        recount = await count({f"{field}__gte": gte, f"{field}__lte": lte, "page_size": 1})
+    reading = to_server_time(horizon)
+    minutes = AUDIT_BUCKET.seconds // 60
+    newest_end = reading.replace(
+        minute=reading.minute - reading.minute % minutes, second=0, microsecond=0
+    )
+    for age in range(AUDIT_BUCKETS):
+        end = newest_end - age * AUDIT_BUCKET
+        start = end - AUDIT_BUCKET + timedelta(microseconds=1)
+        held = await count(
+            {
+                f"{field}__gte": format_server_time(start),
+                f"{field}__lte": format_server_time(end),
+                "page_size": 1,
+            }
+        )
         emit(
             log,
-            "last window recounted",
+            "bucket counted",
             list=name,
-            held_when_read=held,
-            holds_now=recount,
-            # More than zero means changes became readable after they were
-            # passed over. Less means records were changed again since.
-            gained=recount - held,
+            bucket_end=format_server_time(end),
+            records=held,
+            # 0: counted for the first time, before it is read.
+            buckets_behind_horizon=age,
         )
 
-    server_horizon = format_server_time(to_server_time(horizon) + timedelta(microseconds=1))
-    server_now = format_server_time(to_server_time(now) + timedelta(microseconds=1))
-    ahead = await count({f"{field}__gte": server_horizon, "page_size": 1})
-    future = await count({f"{field}__gte": server_now, "page_size": 1})
-    emit(
-        log,
-        "records ahead of the horizon",
-        list=name,
-        # Readable already, inside the lag: the next poll's records.
-        readable_inside_the_lag=ahead - future,
-        # Expected 0. More means the server's clock is ahead of ours.
-        stamped_after_our_present=future,
+    ahead = await count(
+        {
+            f"{field}__gte": format_server_time(reading + timedelta(microseconds=1)),
+            "page_size": 1,
+        }
     )
-
-
-def remember_window(url: str, lower: datetime, upper: datetime, held: int) -> None:
-    _previous_windows[url] = (
-        format_server_time(lower + timedelta(microseconds=1)),
-        format_server_time(upper),
-        held,
-    )
+    # Readable already, inside the lag: the next poll's records.
+    emit(log, "records ahead of the horizon", list=name, readable_inside_the_lag=ahead)

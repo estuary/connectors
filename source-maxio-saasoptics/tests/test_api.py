@@ -10,9 +10,13 @@ real API does:
   - `count` counts every match, and `next` is null on the last page;
   - pages hold at most 100 records, and some lists ignore a smaller
     `page_size`.
+
+The first full capture of that account added what the probes hadn't reached:
+thousands of records can share one change timestamp.
 """
 
 import asyncio
+import gc
 import json
 import logging
 import random
@@ -71,6 +75,8 @@ class FakeMaxio:
         # Ids counted but never returned in a page.
         self.unreadable = unreadable
         self.requests: list[dict[str, Any]] = []
+        # Records sent in response bodies, wanted or not.
+        self.records_sent = 0
 
     async def request_stream(
         self,
@@ -104,6 +110,7 @@ class FakeMaxio:
         results = [
             r for r in matches[(page - 1) * size : page * size] if r["id"] not in self.unreadable
         ]
+        self.records_sent += len(results)
         more = page * size < len(matches)
         body = json.dumps(
             {
@@ -192,18 +199,41 @@ def frozen_now(monkeypatch: pytest.MonkeyPatch) -> Callable[[datetime], None]:
     return freeze
 
 
+@pytest.fixture
+def small_ranges(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ranges of a page or two, so a few hundred records take several."""
+    monkeypatch.setattr(api, "MAX_RANGE_RECORDS", 2 * PAGE_SIZE)
+    monkeypatch.setattr(api, "TARGET_RANGE_RECORDS", PAGE_SIZE)
+
+
 @pytest.mark.asyncio
-async def test_window_holding_several_pages_is_read_one_page_per_request(frozen_now: Callable[[datetime], None]):
+async def test_window_holding_several_pages_is_read_page_by_page(frozen_now: Callable[[datetime], None]):
     cursor = NOW - timedelta(hours=1)
     records = [contract(i, cursor + timedelta(seconds=10 * i)) for i in range(1, 251)]
     http = FakeMaxio(records)
 
     items = await collect(fetch_changes(session(http), URL, Contract, FIVE_MINUTES, LOG, cursor))
 
+    assert [i.id for i in items[:-1]] == list(range(1, 251))
+    assert [r.get("page", 1) for r in http.requests] == [1, 2, 3]
+    assert http.records_sent == 250
+    assert items[-1] == NOW - VISIBILITY_LAG
+
+
+@pytest.mark.asyncio
+async def test_window_holding_too_many_records_is_read_in_ranges(
+    frozen_now: Callable[[datetime], None], small_ranges: None
+):
+    cursor = NOW - timedelta(hours=1)
+    records = [contract(i, cursor + timedelta(seconds=3 * i)) for i in range(1, 1001)]
+    http = FakeMaxio(records)
+
+    items = await collect(fetch_changes(session(http), URL, Contract, FIVE_MINUTES, LOG, cursor))
+
     documents = [i for i in items if isinstance(i, Contract)]
-    assert sorted(d.id for d in documents) == list(range(1, 251))
-    assert all("page" not in r for r in http.requests)
+    assert [d.id for d in documents] == list(range(1, 1001))
     checkpoints = [i for i in items if isinstance(i, datetime)]
+    assert len(checkpoints) > 4
     assert checkpoints == sorted(set(checkpoints))
     assert checkpoints[-1] == NOW - VISIBILITY_LAG
     assert isinstance(items[-1], datetime)
@@ -330,7 +360,9 @@ async def test_changes_saved_after_clocks_fall_back_are_read(frozen_now: Callabl
 
 
 @pytest.mark.asyncio
-async def test_no_checkpoint_lands_on_a_repeated_reading(frozen_now: Callable[[datetime], None]):
+async def test_no_checkpoint_lands_on_a_repeated_reading(
+    frozen_now: Callable[[datetime], None], small_ranges: None
+):
     fall_back = datetime(2026, 11, 1, 6, 0, tzinfo=UTC)
     cursor = fall_back - timedelta(minutes=50)
     frozen_now(fall_back + timedelta(minutes=50) + VISIBILITY_LAG)
@@ -393,6 +425,143 @@ async def test_more_than_a_page_sharing_one_timestamp_is_paged():
     items = await backfill(http, Contract, at - timedelta(days=1), at + TICK)
 
     assert sorted(i.id for i in items if isinstance(i, Contract)) == list(range(1, 251))
+
+
+@pytest.mark.asyncio
+async def test_a_large_group_sharing_one_timestamp_is_read_without_holding_it():
+    at = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    group = 20_000
+    records = [contract(i, at) for i in range(1, group + 1)]
+    http = FakeMaxio(records, honors_page_size=False)
+
+    ids: set[int] = set()
+    emitted = 0
+    most_held = 0
+    start, cutoff = at - timedelta(days=400), at + timedelta(days=30)
+    async for item in backfill_records(session(http), URL, Contract, start, LOG, None, cutoff):
+        if not isinstance(item, Contract):
+            continue
+        ids.add(item.id)
+        emitted += 1
+        if emitted % 2_500 == 0:
+            del item
+            held = sum(1 for o in gc.get_objects() if isinstance(o, Contract))
+            most_held = max(most_held, held)
+
+    assert emitted == group and ids == set(range(1, group + 1))
+    # The group's first page and the page being parsed: never the group.
+    assert 0 < most_held <= 2 * PAGE_SIZE
+    assert api.MAX_RANGE_RECORDS < group
+
+
+@pytest.mark.asyncio
+async def test_a_group_sharing_one_timestamp_that_keeps_changing_fails(small_ranges: None):
+    at = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+
+    def add_one(fake: FakeMaxio) -> None:
+        fake.records.append(contract(len(fake.records) + 1, at))
+
+    http = FakeMaxio([contract(i, at) for i in range(1, 301)], before_request=add_one)
+
+    with pytest.raises(RuntimeError, match="couldn't be read whole"):
+        await backfill(http, Contract, at - timedelta(days=1), at + TICK)
+
+
+def history(start: datetime) -> list[dict[str, Any]]:
+    """Five years as bulk loads and bulk updates leave them: a steady trickle,
+    a quiet year, two bursts, and two groups that share one timestamp, one of
+    them too large to read as part of a wider range."""
+    stamps = [start + timedelta(hours=6 * i) for i in range(1, 1461)]
+    stamps += [start + timedelta(days=730, hours=i) for i in range(1, 8761)]
+    burst = start + timedelta(days=1200)
+    stamps += [burst + timedelta(milliseconds=40 * i) for i in range(9000)]
+    stamps += [start + timedelta(days=1500)] * 6000
+    stamps += [start + timedelta(days=1600)] * 700
+    burst = start + timedelta(days=1700)
+    stamps += [burst + timedelta(seconds=i) for i in range(3000)]
+    return [contract(i, at) for i, at in enumerate(stamps, start=1)]
+
+
+async def restarting_backfill(
+    http: FakeMaxio, start: datetime, cutoff: datetime
+) -> tuple[list[int], list[int]]:
+    """A backfill restarted after every checkpoint, so that each call after
+    the first has only a PageCursor to go by. Returns the ids emitted and, for
+    each call that emitted any, how many requests it sent up to the first."""
+    page = None
+    ids: list[int] = []
+    waits: list[int] = []
+    while True:
+        sent = len(http.requests)
+        emitted = 0
+        checkpoint = None
+        async for item in backfill_records(session(http), URL, Contract, start, LOG, page, cutoff):
+            if isinstance(item, str):
+                checkpoint = item
+                break
+            if emitted == 0:
+                waits.append(len(http.requests) - sent)
+            emitted += 1
+            ids.append(item.id)
+        if checkpoint is None:
+            return ids, waits
+        page = checkpoint
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_backfill_reaches_its_first_records_in_two_requests():
+    # Six years: each busier than the last, then a quiet one, then a busy one.
+    start = datetime(2020, 1, 1, tzinfo=UTC)
+    stamps: list[datetime] = []
+    for year, hours in enumerate([12, 8, 4, 2, None, 1]):
+        if hours:
+            first = start + timedelta(days=365 * year)
+            stamps += [first + timedelta(hours=h) for h in range(1, 365 * 24, hours)]
+    records = [contract(i, at) for i, at in enumerate(stamps, start=1)]
+    http = FakeMaxio(records, honors_page_size=False)
+
+    ids, waits = await restarting_backfill(http, start, start + timedelta(days=6 * 365))
+
+    assert sorted(ids) == list(range(1, len(records) + 1))
+    assert len(waits) > 10
+    assert max(waits) <= 2
+    assert waits.count(1) >= len(waits) - 1
+
+
+@pytest.mark.asyncio
+async def test_restarts_cost_a_backfill_few_requests():
+    start = datetime(2021, 1, 1, tzinfo=UTC)
+    cutoff = start + timedelta(days=1826)
+    records = history(start)
+    uninterrupted = FakeMaxio(records, honors_page_size=False)
+    restarted = FakeMaxio(records, honors_page_size=False)
+
+    _ = await backfill(uninterrupted, Contract, start, cutoff)
+    ids, _ = await restarting_backfill(restarted, start, cutoff)
+
+    assert sorted(ids) == list(range(1, len(records) + 1))
+    # A restart forgets which stretches were found crowded, and finds out again.
+    assert len(restarted.requests) < 1.2 * len(uninterrupted.requests)
+
+
+@pytest.mark.asyncio
+async def test_most_of_what_a_backfill_downloads_is_emitted():
+    start = datetime(2021, 1, 1, tzinfo=UTC)
+    cutoff = start + timedelta(days=1826)
+    records = history(start)
+    http = FakeMaxio(records, honors_page_size=False)
+
+    items = await backfill(http, Contract, start, cutoff)
+
+    assert sorted(i.id for i in items) == list(range(1, len(records) + 1))
+    share = len(records) / http.records_sent
+    emitting = -(-len(records) // PAGE_SIZE)
+    print(
+        f"emitted {share:.1%} of {http.records_sent} records downloaded, "
+        f"in {len(http.requests)} requests ({emitting} at 100 a page)"
+    )
+    assert share > 0.85
+    assert len(http.requests) < 1.3 * emitting
 
 
 @pytest.mark.asyncio
@@ -605,7 +774,7 @@ async def test_backfill_over_several_calls_warns_once(caplog: pytest.LogCaptureF
 
 @pytest.mark.asyncio
 async def test_a_backfill_call_past_its_limit_returns_at_its_next_checkpoint(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, small_ranges: None
 ):
     monkeypatch.setattr(api, "BACKFILL_CALL_LIMIT", timedelta(0))
     start = datetime(2026, 1, 1, tzinfo=UTC)
@@ -666,7 +835,8 @@ async def test_a_count_that_never_holds_still_does_not_hold_the_backfill_open(
             items = await backfill(http, Contract, start, cutoff)
 
         assert [i.id for i in items] == [1]
-        assert len(http.requests) == 1 + 3 * api.MAX_COUNT_ATTEMPTS
+        counts = [r for r in http.requests if r["page_size"] == 1]
+        assert len(counts) == 3 * api.MAX_COUNT_ATTEMPTS
         assert caplog.text == ""
 
 

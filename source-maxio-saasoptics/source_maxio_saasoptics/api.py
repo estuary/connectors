@@ -16,7 +16,6 @@ from .models import (
     ChangeTrackedRecord,
     Deletion,
     Invoice,
-    MaxioRecord,
     PageMetadata,
 )
 from .server_time import (
@@ -50,10 +49,30 @@ MAX_CONCURRENT_REQUESTS = 5
 # records that have one.
 EARLIEST_CHANGE = "1970-01-01T00:00:00.000000"
 
+# The most records a range of change timestamps can hold and still be read
+# page by page in one go. Nothing in a range is checkpointed until all of it
+# is read, and a record leaving it meanwhile starts the read over, so this
+# caps what one such restart costs. A guess: about fifty requests.
+MAX_RANGE_RECORDS = 5_000
+
+# How many records the next range is sized to hold, going by the last one.
+# Well under MAX_RANGE_RECORDS, so a burst of changes in the next range still
+# fits it more often than not.
+TARGET_RANGE_RECORDS = 1_000
+
+# How many times wider than the last range the next one can be, so a quiet
+# stretch is crossed in a few requests without overshooting what follows by
+# much. A guess.
+MAX_RANGE_GROWTH = 8
+
+# The first range a backfill reads. What it holds sizes the ranges after it.
+FIRST_BACKFILL_RANGE = timedelta(days=1)
+
 # How many times a list is read page by page before the connector gives up on
-# getting one read during which nothing was added or removed. The order of
-# some lists isn't stable between requests, so a complete read can take a few.
-# Ten is a guess: no read of a production list has needed a second pass yet.
+# seeing all of it. A read starts over when a record joins or leaves the list,
+# and the order of some lists isn't stable between requests, so a complete
+# read can take a few. Ten is a guess: none of the reads watched, of up to
+# hundreds of pages, needed a second.
 MAX_LIST_READS = 10
 
 # How many counts of a list can fail before the connector gives up on one that
@@ -79,12 +98,27 @@ def api_base_url(account_url: str) -> str:
 
 
 @dataclass(frozen=True)
-class WindowRead[T: BaseModel]:
-    """The records whose change timestamp lies in a server-clock range, ending
-    at `end` (inclusive) and starting where the previous read ended."""
+class RangeRead:
+    """Marks that every record whose change timestamp lies at or before `end`,
+    a server-clock time, has been yielded. `next_end` is where the range after
+    it is planned to end."""
 
-    records: list[T]
     end: datetime
+    next_end: datetime
+
+
+@dataclass
+class _Crowded:
+    """A stretch from the reader's position through `end` that is too much for
+    one read. It held about `records` unread records when last counted."""
+
+    end: datetime
+    records: int
+
+
+class UnsettledList(Exception):
+    """A list wasn't seen whole: a record joined or left it while it was read
+    page by page, or its pages never showed every record it counted."""
 
 
 async def check_access(log: Logger, http: HTTPSession, base_url: str) -> None:
@@ -123,8 +157,7 @@ async def fetch_changes[T: ChangeTrackedRecord | Deletion](
     """
     assert isinstance(cursor, datetime)
 
-    now = _now()
-    horizon = now - VISIBILITY_LAG
+    horizon = _now() - VISIBILITY_LAG
     # The cursor trails the present by VISIBILITY_LAG, and the CDK counts that
     # against `interval`: it calls again early, or as soon as a poll ends.
     # Wait for an interval's worth of changes instead.
@@ -142,24 +175,25 @@ async def fetch_changes[T: ChangeTrackedRecord | Deletion](
         _, metadata = await _request_page(log, http, url, params, model)
         return metadata.count
 
-    await debug_run.audit_poll(log, url, model, count, horizon, now)
+    await debug_run.audit_poll(log, url, model, count, horizon)
     poll_started = time.monotonic()
     requests_before = debug_run.requests_sent(url)
-    emitted = windows = checkpoints = skipped_checkpoints = 0
+    emitted = ranges = checkpoints = skipped_checkpoints = 0
 
     lower, upper = server_window(cursor, horizon)
     last_checkpoint = cursor
-    async for read in _read_window(log, http, url, model, lower, upper):
-        windows += 1
-        emitted += len(read.records)
-        for document in read.records:
-            yield document
+    async for item in _read_ranges(log, http, url, model, lower, upper, upper):
+        if not isinstance(item, RangeRead):
+            emitted += 1
+            yield item
+            continue
 
-        if read.end == upper:
+        ranges += 1
+        if item.end == upper:
             break
 
         # A checkpoint can only sit on a reading that names one instant.
-        checkpoint = from_server_time(read.end)
+        checkpoint = from_server_time(item.end)
         if checkpoint is not None and checkpoint > last_checkpoint:
             yield checkpoint
             last_checkpoint = checkpoint
@@ -167,7 +201,6 @@ async def fetch_changes[T: ChangeTrackedRecord | Deletion](
         else:
             skipped_checkpoints += 1
 
-    debug_run.remember_window(url, lower, upper, emitted)
     debug_run.emit(
         log,
         "poll read",
@@ -177,7 +210,7 @@ async def fetch_changes[T: ChangeTrackedRecord | Deletion](
         window_s=debug_run.seconds(horizon - cursor),
         server_window_s=debug_run.seconds(upper - lower),
         records=emitted,
-        windows=windows,
+        ranges=ranges,
         requests=debug_run.requests_sent(url) - requests_before,
         checkpoints=checkpoints,
         checkpoints_not_taken=skipped_checkpoints,
@@ -200,8 +233,12 @@ async def backfill_records(
 ) -> AsyncGenerator[ChangeTrackedRecord | str, None]:
     """Every record of the list at `url` whose change timestamp falls after
     `start_date` and before `cutoff`, over several calls: each returns at its
-    first checkpoint after BACKFILL_CALL_LIMIT. The PageCursor is the
-    server-clock end of the last range read, in SERVER_TIME_FORMAT.
+    first checkpoint after BACKFILL_CALL_LIMIT. A record that leaves a range
+    while it is read can be emitted twice.
+
+    The PageCursor is the next range to read, `<start>/<end>`: two server-clock
+    times in SERVER_TIME_FORMAT. Every record at or before `start` has been
+    emitted. `end` only sizes the next call's first request.
 
     ```
              start_date          cutoff - 1µs  cutoff
@@ -226,9 +263,10 @@ async def backfill_records(
     assert isinstance(cutoff, datetime)
 
     lower, upper = server_window(start_date, cutoff - TICK)
+    first_end = lower + FIRST_BACKFILL_RANGE
     if page is not None:
         assert isinstance(page, str)
-        lower = parse_server_time(page)
+        lower, first_end = (parse_server_time(time) for time in page.split("/"))
 
     name = debug_run.list_name(url)
     whole_lower, _ = server_window(start_date, cutoff - TICK)
@@ -236,8 +274,9 @@ async def backfill_records(
     if lower < upper:
         started = time.monotonic()
         requests_before = debug_run.requests_sent(url)
-        emitted = windows = 0
-        first_window_requests: int | None = None
+        emitted = ranges = 0
+        first_yield_requests: int | None = None
+        first_record_requests: int | None = None
         reason = "reached the cutoff"
         reached = lower
         debug_run.emit(
@@ -246,17 +285,22 @@ async def backfill_records(
             list=name,
             resumed=page is not None,
             range_days=round((upper - lower).total_seconds() / 86400, 2),
+            first_range_s=debug_run.seconds(first_end - lower),
         )
-        async for read in _read_window(log, http, url, model, lower, upper):
-            windows += 1
-            emitted += len(read.records)
-            reached = read.end
-            if first_window_requests is None:
-                # What restarting the halving costs each call.
-                first_window_requests = debug_run.requests_sent(url) - requests_before
-            for record in read.records:
-                yield record
-            yield format_server_time(read.end)
+        async for item in _read_ranges(log, http, url, model, lower, upper, first_end):
+            if first_yield_requests is None:
+                # What a call spends before it makes any progress.
+                first_yield_requests = debug_run.requests_sent(url) - requests_before
+            if not isinstance(item, RangeRead):
+                if first_record_requests is None:
+                    first_record_requests = debug_run.requests_sent(url) - requests_before
+                emitted += 1
+                yield item
+                continue
+
+            ranges += 1
+            reached = item.end
+            yield f"{format_server_time(item.end)}/{format_server_time(item.next_end)}"
             if time.monotonic() - started >= BACKFILL_CALL_LIMIT.total_seconds():
                 reason = "call limit"
                 break
@@ -267,9 +311,10 @@ async def backfill_records(
             list=name,
             reason=reason,
             records=emitted,
-            windows=windows,
+            ranges=ranges,
             requests=debug_run.requests_sent(url) - requests_before,
-            requests_before_first_window=first_window_requests,
+            requests_before_first_yield=first_yield_requests,
+            requests_before_first_record=first_record_requests,
             took_s=round(took, 1),
             records_per_s=round(emitted / took, 1) if took else None,
             # Share of the whole range's time span behind the checkpoint. Not
@@ -309,7 +354,28 @@ async def snapshot_accounts(
 ) -> AsyncGenerator[Account, None]:
     """Every account, once each, in `id` order."""
     started = time.monotonic()
-    accounts = await _read_whole_list(log, http, url, {"page_size": PAGE_SIZE}, Account)
+    request_params: dict[str, str | int] = {"page_size": PAGE_SIZE}
+    accounts: dict[int, Account] = {}
+    counted: int | None = None
+    for _ in range(MAX_LIST_READS):
+        read: dict[int, Account] = {}
+        count = 0
+        try:
+            async for page, metadata in _read_pages(log, http, url, request_params, Account):
+                read.update((account.id, account) for account in page)
+                count = metadata.count
+        except UnsettledList:
+            counted = None
+            continue
+
+        # After an account is added or removed, some read before may be gone.
+        accounts = accounts | read if count == counted else read
+        counted = count
+        if len(accounts) == count:
+            break
+    else:
+        raise RuntimeError(f"{url} couldn't be read whole in {MAX_LIST_READS} attempts")
+
     debug_run.emit(
         log,
         "snapshot read",
@@ -317,118 +383,215 @@ async def snapshot_accounts(
         records=debug_run.bucket(len(accounts)),
         took_s=round(time.monotonic() - started, 1),
     )
-    for account in sorted(accounts, key=lambda a: a.id):
+    for account in sorted(accounts.values(), key=lambda a: a.id):
         yield account
 
 
-async def _read_window[T: ChangeTrackedRecord | Deletion](
+async def _read_ranges[T: ChangeTrackedRecord | Deletion](
     log: Logger,
     http: HTTPSession,
     url: str,
     model: type[T],
     lower: datetime,
     upper: datetime,
-) -> AsyncGenerator[WindowRead[T], None]:
+    first_end: datetime,
+) -> AsyncGenerator[T | RangeRead, None]:
     """Every record whose change timestamp lies in the server-clock range
-    `(lower, upper]`, as consecutive reads in ascending order. Each read is a
-    single request, so no record can shift between pages while it's read."""
-    pending = [(lower, upper)]
-    requests_since_read = 0
-    while pending:
-        start, end = pending.pop()
-        requests_since_read += 1
+    `(lower, upper]`, as consecutive ranges in ascending order, each followed
+    by a RangeRead. The first range ends at `first_end`, when it holds few
+    enough records.
+
+    A range is read whole or not marked read: one that a record joins or
+    leaves while it is read is read again, in smaller ranges, so a record can
+    be yielded twice. Only ids are held, never a range's records.
+    """
+    position = lower
+    width = max(first_end - lower, TICK)
+    # Innermost last, each inside the one before it.
+    crowded: list[_Crowded] = []
+    unsettled_reads = 0
+
+    def next_end() -> datetime:
+        # The widest crowded stretch whose unread records should fit one read.
+        for stretch in crowded:
+            if stretch.records <= MAX_RANGE_RECORDS:
+                return stretch.end
+        if crowded:
+            return position + max((crowded[-1].end - position) // 2, TICK)
+        return min(position + width, upper)
+
+    end = next_end()
+    while position < upper:
         params: dict[str, str | int] = {
-            f"{model.CHANGED_AT}__gte": format_server_time(start + TICK),
+            f"{model.CHANGED_AT}__gte": format_server_time(position + TICK),
             f"{model.CHANGED_AT}__lte": format_server_time(end),
             "page_size": PAGE_SIZE,
         }
-        records, metadata = await _request_page(log, http, url, params, model)
+        first_page = await _request_page(log, http, url, params, model)
+        count = first_page[1].count
+        # Records that share one timestamp can't be split, however many.
+        splittable = end - position > TICK
 
-        if metadata.next is None:
+        if count > MAX_RANGE_RECORDS and splittable:
             debug_run.emit(
                 log,
-                "window read",
+                "range too crowded",
                 list=debug_run.list_name(url),
-                width_s=debug_run.seconds(end - start),
-                records=len(records),
-                # 1 means the range fit a page at the first try.
-                requests_for_this_window=requests_since_read,
-                ranges_still_pending=len(pending),
+                width_s=debug_run.seconds(end - position),
+                count=debug_run.bucket(count),
+                inside_crowded=len(crowded),
             )
-            requests_since_read = 0
-            yield WindowRead(records=records, end=end)
-        elif end - start > TICK:
-            middle = start + (end - start) // 2
-            pending.append((middle, end))
-            pending.append((start, middle))
-        else:
-            # More records than a page share one microsecond. None ever has.
-            log.warning(
-                "more records than a page share one change timestamp",
-                {"url": url, "changed_at": format_server_time(end), "records": metadata.count},
+            if not crowded:
+                width = max(width * TARGET_RANGE_RECORDS // count, TICK)
+            crowded.append(_Crowded(end, count))
+            end = next_end()
+            continue
+
+        if not splittable and count > PAGE_SIZE:
+            log.info(
+                "reading the records that share one change timestamp",
+                {"url": url, "changed_at": format_server_time(end), "records": count},
             )
-            records = await _read_whole_list(log, http, url, params, model)
+
+        read = 0
+        requests_before = debug_run.requests_sent(url)
+        try:
+            async for record in _read_whole_list(log, http, url, params, model, first_page):
+                read += 1
+                yield record
+        except UnsettledList:
             debug_run.emit(
                 log,
-                "one-microsecond range paged",
+                "range unsettled",
                 list=debug_run.list_name(url),
-                records=debug_run.bucket(len(records)),
+                width_s=debug_run.seconds(end - position),
+                count=debug_run.bucket(count),
+                yielded_before=debug_run.bucket(read),
+                one_timestamp=not splittable,
             )
-            requests_since_read = 0
-            yield WindowRead(records=records, end=end)
+            unsettled_reads += 1
+            if unsettled_reads == MAX_LIST_READS:
+                raise RuntimeError(
+                    f"{url} couldn't be read whole in {MAX_LIST_READS} attempts: {params}"
+                )
+            if splittable:
+                # Treated as too many, whatever its count: each half is read
+                # sooner, so less can change during it.
+                if not crowded or crowded[-1].end != end:
+                    crowded.append(_Crowded(end, count))
+                for stretch in crowded:
+                    stretch.records = max(stretch.records, MAX_RANGE_RECORDS + 1)
+                end = next_end()
+            continue
+        unsettled_reads = 0
+
+        debug_run.emit(
+            log,
+            "range read",
+            list=debug_run.list_name(url),
+            width_s=debug_run.seconds(end - position),
+            records=debug_run.bucket(read),
+            requests=debug_run.requests_sent(url) - requests_before + 1,
+            one_timestamp=not splittable,
+            inside_crowded=len(crowded),
+        )
+        if not crowded:
+            width = max(
+                min(
+                    width * MAX_RANGE_GROWTH,
+                    width * TARGET_RANGE_RECORDS // max(read, 1),
+                    upper - lower,
+                ),
+                TICK,
+            )
+        position = end
+        for stretch in crowded:
+            stretch.records -= read
+        while crowded and crowded[-1].end <= position:
+            _ = crowded.pop()
+        end = next_end()
+        yield RangeRead(position, end)
 
 
-async def _read_whole_list[T: MaxioRecord | Deletion](
+async def _read_whole_list[T: ChangeTrackedRecord | Deletion](
     log: Logger,
     http: HTTPSession,
     url: str,
     request_params: dict[str, str | int],
     model: type[T],
-) -> list[T]:
-    """Every record of the list at `url`, once each, as of a read during which
-    none was added or removed."""
-    records: dict[int, T] = {}
-    counts: set[int] = set()
+    first_page: tuple[list[T], PageMetadata],
+) -> AsyncGenerator[T, None]:
+    """Every record of the list at `url`, once each, ending when as many have
+    been yielded as the list counts. `first_page` is its first page, already
+    requested. Holds the ids yielded, never the records.
+
+    Raises UnsettledList, after yielding some of the records, when the list
+    changes or MAX_LIST_READS reads of it don't show them all."""
+    count = first_page[1].count
+    seen: set[int] = set()
+    first: tuple[list[T], PageMetadata] | None = first_page
     for attempt in range(1, MAX_LIST_READS + 1):
-        page = 1
-        while True:
-            page_records, metadata = await _request_page(
-                log, http, url, request_params | {"page": page}, model
+        pages = 0
+        async for page, metadata in _read_pages(log, http, url, request_params, model, first):
+            if metadata.count != count:
+                raise UnsettledList
+            pages += 1
+            for record in page:
+                if record.id not in seen:
+                    seen.add(record.id)
+                    yield record
+        first = None
+
+        if pages > 1:
+            debug_run.emit(
+                log,
+                "whole-list read attempt",
+                list=debug_run.list_name(url),
+                attempt=attempt,
+                pages=pages,
+                distinct_records=debug_run.bucket(len(seen)),
+                # Positive: paging by number hid records, which another pass
+                # may show. Zero: a complete read.
+                count_minus_records=count - len(seen),
             )
-            counts.add(metadata.count)
-            for record in page_records:
-                records[record.id] = record
-            if metadata.next is None:
-                break
-            page += 1
+        if len(seen) == count:
+            return
 
-        debug_run.emit(
-            log,
-            "whole-list read attempt",
-            list=debug_run.list_name(url),
-            attempt=attempt,
-            pages=page,
-            distinct_records=debug_run.bucket(len(records)),
-            distinct_counts_seen=len(counts),
-            # Positive: paging by number hid records, which another pass may
-            # show. Zero with one count: a complete read.
-            count_minus_records=max(counts) - len(records),
-        )
-        if len(counts) == 1 and len(records) in counts:
-            return list(records.values())
+    raise UnsettledList
 
-        if len(counts) > 1:
-            # A record was added or removed. Some read before may be gone.
+
+async def _read_pages[T: BaseModel](
+    log: Logger,
+    http: HTTPSession,
+    url: str,
+    request_params: dict[str, str | int],
+    model: type[T],
+    first_page: tuple[list[T], PageMetadata] | None = None,
+) -> AsyncGenerator[tuple[list[T], PageMetadata], None]:
+    """The pages of the list at `url`, in turn, starting with `first_page` when
+    it was already requested. Raises UnsettledList when a page counts a
+    different number of records than the first."""
+    number = 1
+    count: int | None = None
+    while True:
+        if number == 1 and first_page is not None:
+            records, metadata = first_page
+        else:
+            records, metadata = await _request_page(
+                log, http, url, request_params | {"page": number}, model
+            )
+        if count is None:
+            count = metadata.count
+        elif metadata.count != count:
             log.info(
                 "list changed while it was read",
-                {"url": url, "attempt": attempt, "counts": sorted(counts)},
+                {"url": url, "page": number, "counts": [count, metadata.count]},
             )
-            records = {}
-            counts = set()
-
-    raise RuntimeError(
-        f"{url} couldn't be read whole in {MAX_LIST_READS} attempts: {request_params}"
-    )
+            raise UnsettledList
+        yield records, metadata
+        if metadata.next is None:
+            return
+        number += 1
 
 
 async def _invoices_without_change_timestamp(

@@ -21,7 +21,8 @@ info:
     without naming it and stay PENDING or UNOBSERVABLE until a probe confirms them.
 
     **Runs.** A VERIFIED marker names the date and the numbered run ("probe 1" to "probe 9") that saw
-    the fact. The other dated checks were DNS lookups and requests sent without a token or with a
+    the fact, or the connector's first full capture of the account, whose logs held counts and timings
+    only. The other dated checks were DNS lookups and requests sent without a token or with a
     rejected one.
 
     **Product.** Maxio Core (formerly SaaSOptics) is a separate application from Maxio Advanced
@@ -58,6 +59,15 @@ info:
     local time (inferred from the zone); Maxio's own close-date-changes endpoint warns that its
     server-time timestamps can go backwards then (DOCUMENTED 2026-12-08: that endpoint's OPTIONS
     description). The connector plans its windows in server time and reads that hour's range twice.
+
+    **Shared change timestamps.** Many records can carry the same change timestamp, to the
+    microsecond (VERIFIED 2026-12-15, first full capture): groups of more than a page were seen on
+    customers, contracts, transactions, invoices and payments, the largest in the tens of thousands,
+    and none on items or revenue entries. The probes found none because they sampled recent changes
+    only; where a stream's evidence says no two records shared a timestamp, that holds for the stretch
+    it names. No filter splits such a group, so it can only be read page by page, and the connector
+    takes a read as complete when `count` held still and as many distinct ids were seen. Every such
+    read in that capture, of up to hundreds of pages, was complete at the first pass.
 
     **Change visibility.** No record appeared with a timestamp that a window had already passed, and
     no edit left a cursor where it was. Probes 3 and 4 re-read closed windows after 30 minutes (VERIFIED
@@ -4125,7 +4135,7 @@ components:
         `auditentry.modified` only on a few records set over a year ago.'
       - 'LIMITATION (VERIFIED 2026-12-08, probe 1; 2026-12-09, probe 6): the cursor can''t be sorted on (`start_date`,
         `end_date` and `modified` can), so a window that holds more than one page can shift as records leave it
-        while it is paged. Split windows until `count` is 100 or fewer.'
+        while it is paged. Page a window only while its `count` holds still, and split one whose `count` moves.'
       - 'VERIFIED (2026-12-08, probe 3): on the busiest recent day, halving a window reached one page with every
         record on its own timestamp. Only the busier half was followed at each step, so a tie elsewhere is not ruled
         out.'
