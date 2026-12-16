@@ -399,8 +399,10 @@ async def test_deletions_are_emitted_as_deletes(frozen_now: Callable[[datetime],
 
     deletion = items[0]
     assert isinstance(deletion, Deletion)
-    assert deletion.meta_.op == "d"
-    assert deletion.model_dump(by_alias=True)["deleted_by"] == "a@b.c"
+    # As the CDK writes it: without unset fields.
+    written = json.loads(deletion.model_dump_json(by_alias=True, exclude_unset=True))
+    assert written["_meta"]["op"] == "d"
+    assert written["deleted_by"] == "a@b.c"
     assert "deleted__gte" in http.requests[0]
 
 

@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from typing import ClassVar, Literal
+from typing import ClassVar, Literal, Self
 
 from estuary_cdk.capture.common import (
     BaseDocument,
@@ -9,7 +9,7 @@ from estuary_cdk.capture.common import (
     ConnectorState as GenericConnectorState,
 )
 from estuary_cdk.flow import AccessToken
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -110,12 +110,14 @@ class Deletion(BaseDocument, extra="allow"):
 
     CHANGED_AT: ClassVar[str] = "deleted"
 
-    meta_: BaseDocument.Meta = Field(
-        default_factory=lambda: BaseDocument.Meta(op="d"),
-        alias="_meta",
-        description="Document metadata",
-    )
     id: int
+
+    @model_validator(mode="after")
+    def _mark_as_delete(self) -> Self:
+        # Assigned, not a field default: documents are serialized without
+        # their unset fields, which would drop a defaulted `_meta`.
+        self.meta_ = BaseDocument.Meta(op="d")
+        return self
 
 
 class Customer(ChangeTrackedRecord):
