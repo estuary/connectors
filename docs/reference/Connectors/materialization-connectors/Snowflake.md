@@ -25,6 +25,7 @@ This connector supports the following features:
 | [Sync schedules](/reference/materialization-sync-schedule) | ✅ | Configurable intervals for data materialization |
 | [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Support for AWS PrivateLink, Azure Private Link, and GCP Private Service Connect |
 | [Terraform configuration](/guides/terraform) | ✅ | Manage Snowflake connector tasks with Terraform |
+| [Shard scaling](/guides/scaling) | ✅ | Scale task workers for higher throughput |
 | [dbt Cloud integration](/guides/dbt-integration) | ✅ | Trigger dbt jobs on data load |
 | [Hard deletes](/reference/deletions/#hard-deletes) | ✅ |  |
 
