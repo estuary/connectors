@@ -283,10 +283,10 @@ flowchart TD
 ## Memory
 
 - Insights rows that have been downloaded and parsed but not yet emitted:
-  - A job that's downloading holds its current page. While it requests the next
-    page, it still holds the previous one, because
-    `InsightsJobClient._fetch_rows` only replaces `response` once the next page
-    has arrived. Downloads and entity lookups both page through that loop.
+  - A job that's downloading holds the page it's handing over.
+    `InsightsJobClient._fetch_rows` drops each page before it requests the next
+    one, so a job never holds two. Downloads and entity lookups both page
+    through that loop.
   - Rows wait in each `fetch_insights` call's unbounded queue until its
     generator drains it, which can take a while when the CPU is busy.
   - A field split holds every finished part's rows until the split finishes.
@@ -295,7 +295,7 @@ flowchart TD
   about 17 KiB, so a page of 100 rows took about 1.7 MiB. With 6 accounts and
   100 jobs per account downloading at once, memory reached the 1 GiB connector
   limit.
-- `EdgeClient.fetch_all` also holds its previous page while it requests the
+- `EdgeClient.fetch_all` holds its previous page while it requests the
   next one, but each task has only one edge request in flight.
 - Documents don't pile up in memory between checkpoints, because the CDK writes
   them to a temporary file once they pass 1 MB.
