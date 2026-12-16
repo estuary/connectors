@@ -2,6 +2,10 @@
 
 ## 2026-12-16
 
+### Added
+
+- New `Insights` binding captures the insights that are saved or on a dashboard from every project, with the latest results PostHog has for each.
+
 ### Changed
 
 - `Projects` now captures each project's full settings, such as `app_urls` and `session_recording_opt_in`, instead of the basic project fields.

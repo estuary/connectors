@@ -11,7 +11,7 @@ import estuary_cdk.emitted_changes_cache as cache
 import pytest
 
 from source_posthog import api
-from source_posthog.models import Event, FeatureFlag, Person
+from source_posthog.models import Event, FeatureFlag, Insight, Person
 
 LOG = logging.getLogger("test")
 BASE_URL = "https://posthog.test/"
@@ -607,3 +607,26 @@ def test_projects_snapshot_reads_full_settings_without_credentials():
         assert "app_urls" in doc and "test_account_filters" in doc
         assert "heatmaps_screenshot_secret" not in doc
         assert "live_events_token" not in doc
+
+
+def test_insights_list_saved_insights_with_their_project():
+    org = "org-1"
+    projects_url = f"{BASE_URL}api/organizations/{org}/projects/"
+    fake: Any = FakeRestEndpoints(
+        {
+            projects_url: [{"id": 1}, {"id": 2}],
+            f"{BASE_URL}api/projects/1/insights/": [{"id": 10, "result": [1, 2]}],
+            f"{BASE_URL}api/projects/2/insights/": [{"id": 20, "result": None}],
+        }
+    )
+    config: Any = SimpleNamespace(
+        organization_id=org, advanced=SimpleNamespace(base_url=BASE_URL)
+    )
+
+    insights = _run(api.fetch_project_entity(Insight, fake, config, LOG))
+
+    assert [(i.id, i.meta_.project_id) for i in insights] == [(10, 1), (20, 2)]
+    assert [params for url, params in fake.requests if url != projects_url] == [
+        {"order": "id", "saved": "true"},
+        {"order": "id", "saved": "true"},
+    ]

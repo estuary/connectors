@@ -24,6 +24,28 @@ FIELDS_TO_REDACT = [
     "version",
 ]
 
+# An insight's cached results, the fields PostHog derives from them, and their
+# cache times. They change whenever someone opens the insight in PostHog or its
+# cache expires, with no change to the insight itself. Other collections keep
+# fields with these names unredacted.
+INSIGHT_FIELDS_TO_REDACT = [
+    "cache_target_age",
+    "columns",
+    # The key of the cached results. PostHog changes it without an edit.
+    "filters_hash",
+    "hasMore",
+    "hogql",
+    "is_cached",
+    "last_refresh",
+    "last_viewed_at",
+    "next_allowed_client_refresh",
+    "query_status",
+    "resolved_date_range",
+    "result",
+    "timezone",
+    "types",
+]
+
 # Fields whose values are ClickHouse array aggregates. The aggregate has no
 # defined element order, so these come back shuffled between captures. Sorting
 # them keeps the snapshot comparable without giving up coverage of the contents,
@@ -50,7 +72,9 @@ def credential_like_fields(record: dict) -> list[str]:
     ]
 
 
-def redact_nested_fields(value: list | dict) -> None:
+def redact_nested_fields(
+    value: list | dict, fields_to_redact: list[str] = FIELDS_TO_REDACT
+) -> None:
     """
     Recursively normalize volatile fields wherever they appear so snapshots stay
     stable across captures: redact the ones whose value churns, sort the ones
@@ -63,12 +87,12 @@ def redact_nested_fields(value: list | dict) -> None:
             redact_nested_fields(element)
     elif isinstance(value, dict):
         for key, nested in value.items():
-            if key in FIELDS_TO_REDACT:
+            if key in fields_to_redact:
                 value[key] = "redacted"
             elif key in UNORDERED_LIST_FIELDS and isinstance(nested, list):
                 value[key] = sorted(nested, key=str)
             else:
-                redact_nested_fields(nested)
+                redact_nested_fields(nested, fields_to_redact)
 
 
 def test_capture(request, snapshot):
@@ -112,9 +136,11 @@ def test_capture(request, snapshot):
             seen.add(stream)
 
     for l in unique_stream_lines:
-        _collection, record = l[0], l[1]
+        collection, record = l[0], l[1]
 
         redact_nested_fields(record)
+        if collection.endswith("/Insights"):
+            redact_nested_fields(record, INSIGHT_FIELDS_TO_REDACT)
 
     # Sort lines to keep a consistent ordering of captured bindings, which the
     # positional comparison below depends on.

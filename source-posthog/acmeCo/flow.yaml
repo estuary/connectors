@@ -17,6 +17,10 @@ collections:
     key:
     - /_meta/project_id
     - /id
+  acmeCo/Insights:
+    schema: Insights.schema.yaml
+    key:
+    - /_meta/row_id
   acmeCo/Organizations:
     schema: Organizations.schema.yaml
     key:
