@@ -11,7 +11,7 @@ import estuary_cdk.emitted_changes_cache as cache
 import pytest
 
 from source_posthog import api
-from source_posthog.models import Event, Person
+from source_posthog.models import Event, FeatureFlag, Person
 
 LOG = logging.getLogger("test")
 BASE_URL = "https://posthog.test/"
@@ -149,6 +149,55 @@ def small_pages(monkeypatch):
 
 
 # Paging
+
+
+class FakeRestPostHog:
+    """Serves a REST list as pages linked by `next`, recording each request."""
+
+    def __init__(self, pages: list[list[dict[str, Any]]]):
+        self.pages = pages
+        self.requests: list[tuple[str, dict[str, str] | None]] = []
+
+    async def request_stream(
+        self, _log: Any, url: str, params: dict[str, str] | None = None, **_: Any
+    ):
+        self.requests.append((url, params))
+        page = len(self.requests) - 1
+        has_next = page + 1 < len(self.pages)
+        body = _dumps(
+            {
+                "results": self.pages[page],
+                "next": f"{url.split('?')[0]}?page={page + 1}" if has_next else None,
+            }
+        )
+
+        async def gen() -> AsyncGenerator[bytes, None]:
+            yield body
+
+        return None, gen
+
+
+def test_project_lists_send_list_params_on_the_first_page_only():
+    http: Any = FakeRestPostHog(
+        [
+            [{"id": 2, "updated_at": (T0 - timedelta(hours=1)).isoformat()}],
+            [{"id": 1, "updated_at": (T0 - timedelta(hours=2)).isoformat()}],
+        ]
+    )
+
+    items = _run(
+        api.fetch_feature_flags(
+            http, _config(T0), PROJECT_ID, LOG, T0 - timedelta(days=1)
+        )
+    )
+
+    assert [item.id for item in items if isinstance(item, FeatureFlag)] == [2, 1]
+    url = f"{BASE_URL}api/projects/{PROJECT_ID}/feature_flags/"
+    assert http.requests == [
+        (url, {"order": "-updated_at"}),
+        (f"{url}?page=1", None),
+    ]
+
 
 
 def test_events_page_through_rows_that_share_a_timestamp():

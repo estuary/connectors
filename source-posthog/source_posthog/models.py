@@ -147,6 +147,9 @@ class ProjectEntity[T: PostHogPrimaryKey](BasePostHogEntity[T], metaclass=ABCMet
     """Entity fetched from project-scoped REST API endpoint."""
 
     api_path: ClassVar[str]
+    # Query parameters of the list request's first page. PostHog's `next` link
+    # carries them to the pages after it.
+    list_params: ClassVar[dict[str, str]] = {"order": "-updated_at"}
 
     @classmethod
     def get_api_endpoint_url(cls, base_url: str, project_id: int) -> str:
@@ -158,7 +161,6 @@ class ProjectEntity[T: PostHogPrimaryKey](BasePostHogEntity[T], metaclass=ABCMet
                 "projects/",
                 f"{project_id}/",
                 f"{cls.api_path}/",
-                "?order=-updated_at",
             ],
         )
 
