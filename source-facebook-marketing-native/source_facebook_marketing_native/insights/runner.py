@@ -1,6 +1,7 @@
 """Runs one insights job until it succeeds or splits into smaller jobs."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from logging import Logger
 
 from estuary_cdk.http import HTTPError
@@ -53,13 +54,13 @@ class JobRunner:
         model: type[FacebookInsightsResource],
         account_id: str,
         time_range: TimeRange,
-        result_queue: asyncio.Queue[InsightRecord],
+        put_row: Callable[[InsightRecord], Awaitable[None]],
         metrics: JobMetrics,
     ) -> JobOutcome:
         """
         Execute a single insights job with retry logic.
 
-        Returns JobSuccess if records were streamed to the queue, or JobSplit
+        Returns JobSuccess if records were passed to `put_row`, or JobSplit
         if the job was split into child jobs. A job that cannot be split by
         entity falls back to splitting its field set.
         """
@@ -87,13 +88,15 @@ class JobRunner:
                 await self._job_client.wait_for_completion(log, job_id, job_desc)
 
                 # A job takes a download slot only to download, because polling
-                # can take minutes. The except clauses run after the slot is
-                # released, so splitting a job never waits for a slot while
-                # holding one.
+                # can take minutes. The puts happen inside the slot, so a job
+                # waiting for room in the results queue keeps its slot, and
+                # downloads go no faster than rows are emitted. The except
+                # clauses run after the slot is released, so splitting a job
+                # never waits for a slot while holding one.
                 records_count = 0
                 async with self._download_slots:
                     async for record in self._job_client.fetch_results(log, job_id, account_id, model.level):
-                        await result_queue.put(record)
+                        await put_row(record)
                         records_count += 1
 
                 log.info(f"Completed {job_desc}: {records_count} records")
@@ -107,7 +110,7 @@ class JobRunner:
                     log.info(f"{job_desc} hit data limits, splitting immediately")
                     return await self._split_or_degrade(
                         log, job, model, account_id, time_range, job_desc,
-                        result_queue, metrics, converted,
+                        put_row, metrics, converted,
                     )
                 last_error = converted
                 log.warning(f"{job_desc} failed (attempt {attempt}/{MAX_RETRIES}): {converted}")
@@ -116,7 +119,7 @@ class JobRunner:
                 log.info(f"{job_desc} hit data limits, splitting immediately")
                 return await self._split_or_degrade(
                     log, job, model, account_id, time_range, job_desc,
-                    result_queue, metrics, e,
+                    put_row, metrics, e,
                 )
 
             except FacebookAPIError as e:
@@ -127,7 +130,7 @@ class JobRunner:
         log.warning(f"{job_desc} failed after {MAX_RETRIES} attempts: {last_error}")
         return await self._split_or_degrade(
             log, job, model, account_id, time_range, job_desc,
-            result_queue, metrics, last_error,
+            put_row, metrics, last_error,
         )
 
     async def _split_or_degrade(
@@ -138,7 +141,7 @@ class JobRunner:
         account_id: str,
         time_range: TimeRange,
         job_desc: str,
-        result_queue: asyncio.Queue[InsightRecord],
+        put_row: Callable[[InsightRecord], Awaitable[None]],
         metrics: JobMetrics,
         error: Exception | None = None,
     ) -> JobOutcome:
@@ -154,7 +157,7 @@ class JobRunner:
         if not job.can_split():
             return await self._field_splitter.run(
                 log, job, model, account_id, time_range, job_desc,
-                result_queue, metrics, error,
+                put_row, metrics, error,
             )
         children = await self._split_job(log, job, account_id, time_range)
         return JobSplit(children=children)

@@ -23,7 +23,9 @@ from source_facebook_marketing_native.graph_api_client import (
     RateLimitWaitExceededError,
 )
 from source_facebook_marketing_native.insights.field_split import MAX_FIELD_LEAF_RETRIES
+from source_facebook_marketing_native.insights.job_client import INSIGHTS_PAGE_SIZE
 from source_facebook_marketing_native.insights.runner import MAX_RETRIES
+from source_facebook_marketing_native.insights.scheduler import RESULT_QUEUE_MAX_SIZE
 
 from tests.factories import (
     create_job_submission_response,
@@ -1151,6 +1153,53 @@ class TestConcurrency:
         assert [len(r) for r in results] == [1] * len(accounts)
 
     @pytest.mark.asyncio
+    async def test_limits_rows_waiting_to_be_emitted(
+        self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep
+    ):
+        """A job downloads its next page only once the caller has taken enough rows."""
+        pages = 10
+        served = {"rows": 0}
+
+        def handle_results(request: dict[str, Any]):
+            url = request["url"]
+            page = int(url.split("page=")[1]) if "page=" in url else 0
+            served["rows"] += INSIGHTS_PAGE_SIZE
+            next_page = None
+            if page + 1 < pages:
+                next_page = f"https://graph.facebook.com/v21.0/job_456/insights?page={page + 1}"
+            return create_insights_response(
+                [{"impressions": 1}] * INSIGHTS_PAGE_SIZE, next_page=next_page
+            )
+
+        mock_http.add_handler(
+            r"/act_[^/]+/insights$",
+            lambda _: create_job_submission_response("job_456"),
+            method="POST",
+        )
+        mock_http.add_handler(r"/job_456/insights", handle_results, method="GET")
+        mock_http.add_handler(
+            r"/job_456$",
+            lambda _: create_job_status_response("job_456", "Job Completed"),
+            method="GET",
+        )
+
+        async def consume() -> int:
+            received = 0
+            async for _ in scheduler.fetch_insights(
+                mock_log, mock_model, "act_123", time_range
+            ):
+                received += 1
+                waiting = served["rows"] - received
+                assert waiting <= RESULT_QUEUE_MAX_SIZE + INSIGHTS_PAGE_SIZE
+            return received
+
+        # The timeout fails the test instead of letting it hang if a job waiting
+        # for room in the queue keeps the generator from waking.
+        received = await asyncio.wait_for(consume(), timeout=5)
+
+        assert received == pages * INSIGHTS_PAGE_SIZE
+
+    @pytest.mark.asyncio
     async def test_multiple_accounts_independent_execution(
         self, mock_http, mock_log, mock_model, time_range, mock_sleep
     ):
@@ -1236,5 +1285,76 @@ class TestStopping:
         insights = scheduler.fetch_insights(mock_log, mock_model, "act_123", time_range)
         await anext(insights)
         await insights.aclose()
+
+        assert asyncio.all_tasks() - {asyncio.current_task()} == set()
+
+    @pytest.mark.asyncio
+    async def test_closing_early_frees_a_waiting_jobs_download_slot(
+        self, mock_http, mock_log, mock_model, time_range, mock_sleep
+    ):
+        """A job waiting for room in the results queue gives up its download slot when the caller closes the generator."""
+        scheduler = InsightsScheduler(
+            graph_api=GraphAPIClient(mock_http, base_url="https://graph.facebook.com/v21.0"),
+            max_concurrent_downloads=1,
+        )
+
+        def handle_submit(request: dict[str, Any]):
+            account = request["url"].split("/")[-2]
+            return create_job_submission_response(f"job_{account}")
+
+        def handle_status(request: dict[str, Any]):
+            return create_job_status_response(request["url"].split("/")[-1], "Job Completed")
+
+        def handle_results(request: dict[str, Any]):
+            job_id = request["url"].split("/")[-2]
+            # Account 1's job always has another page, so it fills the queue
+            # and waits for room while holding the only download slot.
+            next_page = None
+            if job_id == "job_act_1":
+                next_page = f"https://graph.facebook.com/v21.0/{job_id}/insights?page=next"
+            return create_insights_response(
+                [{"impressions": 1}] * INSIGHTS_PAGE_SIZE, next_page=next_page
+            )
+
+        mock_http.add_handler(r"/act_\d+/insights$", handle_submit, method="POST")
+        mock_http.add_handler(r"/job_act_\d+/insights", handle_results, method="GET")
+        mock_http.add_handler(r"/job_act_\d+$", handle_status, method="GET")
+
+        first = scheduler.fetch_insights(mock_log, mock_model, "1", time_range)
+        await anext(first)
+        await first.aclose()
+
+        async def consume() -> int:
+            return len([
+                record async for record in scheduler.fetch_insights(
+                    mock_log, mock_model, "2", time_range
+                )
+            ])
+
+        # The timeout fails the test instead of letting it hang if account 1's
+        # job still holds the download slot.
+        assert await asyncio.wait_for(consume(), timeout=5) == INSIGHTS_PAGE_SIZE
+
+    @pytest.mark.asyncio
+    async def test_cancelled_error_from_inside_a_job_fails_the_fetch(
+        self, scheduler, mock_http, mock_log, mock_model, time_range
+    ):
+        """A CancelledError from inside a job fails the fetch instead of leaving it waiting for the job's message."""
+
+        async def handle_submit(request: dict[str, Any]):
+            # Awaiting a future that was cancelled elsewhere raises
+            # CancelledError in a task that nothing cancelled.
+            future = asyncio.get_running_loop().create_future()
+            future.cancel()
+            return await future
+
+        mock_http.add_handler(r"/act_[^/]+/insights$", handle_submit, method="POST")
+
+        insights = scheduler.fetch_insights(mock_log, mock_model, "act_123", time_range)
+
+        # The timeout fails the test instead of letting it hang if the fetch
+        # waits for the job's message.
+        with pytest.raises(RuntimeError, match="cancelled unexpectedly"):
+            await asyncio.wait_for(anext(insights), timeout=5)
 
         assert asyncio.all_tasks() - {asyncio.current_task()} == set()

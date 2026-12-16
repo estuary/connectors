@@ -191,21 +191,35 @@ class FieldSplitPart:
 
 
 @dataclass
-class JobOutcome:
-    """Base class for job execution outcomes."""
-
-    pass
-
-
-@dataclass
-class JobSuccess(JobOutcome):
+class JobSuccess:
     """Job completed successfully. Records were streamed to queue."""
 
     records_count: int = 0
 
 
 @dataclass
-class JobSplit(JobOutcome):
+class JobSplit:
     """Job was split into child jobs."""
 
     children: list[InsightsJob]
+
+
+# A union instead of a base class, so pyright can check that a match on an
+# outcome covers every kind.
+JobOutcome: TypeAlias = JobSuccess | JobSplit
+
+
+@dataclass
+class JobFinished:
+    """Put on a `fetch_insights` call's results queue after the job's last row."""
+
+    job: InsightsJob
+    outcome: JobOutcome
+
+
+@dataclass
+class JobFailed:
+    """Put on a `fetch_insights` call's results queue when the job raises."""
+
+    job: InsightsJob
+    error: Exception
