@@ -226,6 +226,7 @@ async def fetch_records(
     http: HTTPSession,
     base_url: str,
     object_name: str,
+    interval: timedelta,
     log: Logger,
     log_cursor: LogCursor,
 ) -> AsyncGenerator[TwentyRecord | LogCursor, None]:
@@ -248,7 +249,11 @@ async def fetch_records(
     """
     assert isinstance(log_cursor, datetime)
     horizon = capture_horizon()
-    if horizon <= log_cursor:
+    # Once the cursor trails by a full interval, the CDK polls again without
+    # waiting, so skip windows shorter than both LAG and the interval.
+    # Requiring a full interval would nearly double the gap between polls when
+    # the interval is much longer than LAG.
+    if horizon - log_cursor < min(interval, LAG):
         return
 
     page: str | None = None

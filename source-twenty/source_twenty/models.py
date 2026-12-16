@@ -1,19 +1,29 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, ClassVar, Literal, Self
 
 from estuary_cdk.capture.common import (
     BaseDocument,
+    ResourceConfigWithSchedule,
     ResourceState,
 )
 from estuary_cdk.capture.common import (
     ConnectorState as GenericConnectorState,
 )
-from estuary_cdk.capture.common import (
-    ResourceConfigWithSchedule as ResourceConfig,
-)
 from estuary_cdk.flow import AccessToken
 from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
+
+DEFAULT_INTERVAL = timedelta(minutes=5)
+
+
+class ResourceConfig(ResourceConfigWithSchedule):
+    interval: timedelta = Field(
+        default=DEFAULT_INTERVAL,
+        gt=timedelta(0),
+        title="Interval",
+        description="How often you want to poll this object.",
+        json_schema_extra={"nonsensitive": True},
+    )
 
 
 class ApiKey(AccessToken):

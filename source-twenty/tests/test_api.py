@@ -42,6 +42,7 @@ BASE_URL = "https://twenty.example.com/"
 NOW = datetime(2026, 11, 3, 17, 36, 21, 122987, tzinfo=UTC)
 HORIZON = datetime(2026, 11, 3, 17, 35, 21, 122000, tzinfo=UTC)
 CURSOR = datetime(2026, 11, 3, 17, 34, 0, 31000, tzinfo=UTC)
+INTERVAL = timedelta(minutes=5)
 TICK = timedelta(milliseconds=1)
 
 
@@ -97,7 +98,7 @@ def patched_connector(monkeypatch, http):
 def records_generator(http, backfill):
     if backfill:
         return api.backfill_records(http, BASE_URL, "people", LOG, None, HORIZON)
-    return api.fetch_records(http, BASE_URL, "people", LOG, CURSOR)
+    return api.fetch_records(http, BASE_URL, "people", INTERVAL, LOG, CURSOR)
 
 
 def collect(generator):
@@ -736,7 +737,8 @@ def test_resource_wiring_uses_the_same_millisecond_cutoff(monkeypatch):
         fetchers.update(kwargs)
 
     monkeypatch.setattr(resources.common, "open_binding", open_binding)
-    resource.open(None, 0, resource.initial_state, None, [])
+    binding = SimpleNamespace(resourceConfig=resource.initial_config)
+    resource.open(binding, 0, resource.initial_state, None, [])
     state = resource.initial_state
     backfill = collect(fetchers["fetch_page"](LOG, None, state.backfill.cutoff))
     monkeypatch.setattr(api, "utc_now", lambda: NOW + timedelta(minutes=5))
@@ -1114,7 +1116,7 @@ def test_incremental_window_pagination_and_strictly_increasing_checkpoints():
         ]
     )
 
-    items = collect(api.fetch_records(http, BASE_URL, "people", LOG, CURSOR))
+    items = collect(api.fetch_records(http, BASE_URL, "people", INTERVAL, LOG, CURSOR))
 
     docs = [item for item in items if isinstance(item, TwentyRecord)]
     checkpoints = [item for item in items if isinstance(item, datetime)]
@@ -1152,7 +1154,7 @@ def test_incremental_restart_replays_checkpoint_timestamp_without_losing_ties():
     http = FakeHTTP([records_response(rows[:1], "uncommitted-next-page")])
 
     async def stop_at_checkpoint():
-        generator = api.fetch_records(http, BASE_URL, "people", LOG, CURSOR)
+        generator = api.fetch_records(http, BASE_URL, "people", INTERVAL, LOG, CURSOR)
         first = await anext(generator)
         checkpoint = await anext(generator)
         await generator.aclose()
@@ -1164,7 +1166,7 @@ def test_incremental_restart_replays_checkpoint_timestamp_without_losing_ties():
 
     resumed_http = FakeHTTP([records_response(rows)])
     resumed = collect(
-        api.fetch_records(resumed_http, BASE_URL, "people", LOG, checkpoint)
+        api.fetch_records(resumed_http, BASE_URL, "people", INTERVAL, LOG, checkpoint)
     )
 
     assert [doc.id for doc in resumed[:-1]] == [row["id"] for row in rows]
@@ -1180,21 +1182,36 @@ def test_incremental_restart_replays_checkpoint_timestamp_without_losing_ties():
 def test_incremental_returns_early_when_horizon_does_not_advance(cursor):
     """No request is sent when the horizon hasn't passed the cursor."""
     http = FakeHTTP([])
-    assert collect(api.fetch_records(http, BASE_URL, "people", LOG, cursor)) == []
+    assert collect(api.fetch_records(http, BASE_URL, "people", INTERVAL, LOG, cursor)) == []
     assert http.requests == []
+
+
+@pytest.mark.parametrize(
+    "interval_seconds, window_seconds, polls",
+    [(30, 29, 0), (30, 30, 1), (60, 59, 0), (65, 59, 0), (65, 60, 1), (300, 60, 1)],
+)
+def test_short_windows_wait_without_delaying_longer_intervals(
+    interval_seconds, window_seconds, polls
+):
+    """Fast intervals don't poll back to back; slow ones don't wait twice."""
+    http = FakeHTTP([records_response([])] * polls)
+    cursor = HORIZON - timedelta(seconds=window_seconds)
+    interval = timedelta(seconds=interval_seconds)
+    collect(api.fetch_records(http, BASE_URL, "people", interval, LOG, cursor))
+    assert len(http.requests) == polls
 
 
 def test_empty_incremental_window_does_not_advance_cursor():
     """An empty window yields no checkpoint, so the cursor stays where it was."""
     http = FakeHTTP([records_response([])])
-    assert collect(api.fetch_records(http, BASE_URL, "people", LOG, CURSOR)) == []
+    assert collect(api.fetch_records(http, BASE_URL, "people", INTERVAL, LOG, CURSOR)) == []
     assert len(http.requests) == 1
 
 
 def test_incremental_empty_final_page_still_checkpoints_emitted_documents():
     """An empty last page still checkpoints the horizon after rows were emitted."""
     http = FakeHTTP([records_response([record(1)], "next"), records_response([])])
-    items = collect(api.fetch_records(http, BASE_URL, "people", LOG, CURSOR))
+    items = collect(api.fetch_records(http, BASE_URL, "people", INTERVAL, LOG, CURSOR))
     assert isinstance(items[0], TwentyRecord)
     assert items[1:] == [HORIZON]
 
@@ -1208,7 +1225,7 @@ def test_incremental_rejects_a_repeated_cursor():
         ]
     )
     with pytest.raises(RuntimeError, match="did not advance"):
-        collect(api.fetch_records(http, BASE_URL, "people", LOG, CURSOR))
+        collect(api.fetch_records(http, BASE_URL, "people", INTERVAL, LOG, CURSOR))
     assert len(http.requests) == 2
 
 
@@ -1299,7 +1316,7 @@ def test_record_contract_requires_key_cursor_and_deletion_status(field):
     del payload[field]
     http = FakeHTTP([records_response([payload])])
     with pytest.raises(ValidationError):
-        collect(api.fetch_records(http, BASE_URL, "people", LOG, CURSOR))
+        collect(api.fetch_records(http, BASE_URL, "people", INTERVAL, LOG, CURSOR))
 
 
 @pytest.mark.parametrize(
@@ -1730,7 +1747,7 @@ def test_a_capture_error_never_shows_a_key_the_server_echoes(backfill):
         )
     else:
         records = resources._redacted_fetch_records(
-            http, config(), "people", LOG, CURSOR
+            http, config(), "people", INTERVAL, LOG, CURSOR
         )
 
     with pytest.raises(HTTPError) as exc:
@@ -1752,3 +1769,10 @@ def test_opening_a_capture_never_shows_a_key_the_server_echoes():
         )
     shown = "".join(traceback.format_exception(exc.value))
     assert config().credentials.access_token not in shown
+
+
+def test_interval_defaults_to_five_minutes_and_must_be_positive():
+    """Guards that a hand-written binding without an interval does not poll nonstop."""
+    assert ResourceConfig(name="x").interval == timedelta(minutes=5)
+    with pytest.raises(ValidationError):
+        ResourceConfig(name="x", interval=timedelta(0))

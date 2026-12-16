@@ -80,8 +80,8 @@
           "type": "string"
         },
         "interval": {
-          "default": "PT0S",
-          "description": "Interval between updates for this resource",
+          "default": "PT5M",
+          "description": "How often you want to poll this object.",
           "format": "duration",
           "nonsensitive": true,
           "title": "Interval",
@@ -99,7 +99,7 @@
       "required": [
         "name"
       ],
-      "title": "ResourceConfigWithSchedule",
+      "title": "ResourceConfig",
       "type": "object"
     },
     "documentationUrl": "https://go.estuary.dev/source-twenty",

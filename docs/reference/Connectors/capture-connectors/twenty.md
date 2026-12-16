@@ -76,10 +76,10 @@ See [connectors](../../../concepts/connectors.md#using-connectors) to learn more
 | Property | Title | Description | Type | Required/Default |
 |---|---|---|---|---|
 | **`/name`** | Name | Name of this resource | string | Required |
-| `/interval` | Interval | Interval between updates for this resource | string | `PT5M` on discovered bindings |
+| `/interval` | Interval | How often to poll this object | string | `PT5M` |
 | `/schedule` | Schedule | Schedule to automatically rebackfill this binding. Accepts a cron expression. | string | Empty (no automatic backfill) |
 
-Set `name` to the object's plural API name, such as `people` or `companies`. The `interval` uses an ISO 8601 duration, such as `PT5M` for five minutes. Discovery sets it to `PT5M`; the generic resource schema defaults to `PT0S` if you omit it when writing a binding by hand. `PT0S` polls continuously and can use up Twenty Cloud's rate limit, so set `PT5M` or longer.
+Set `name` to the object's plural API name, such as `people` or `companies`. The `interval` uses an ISO 8601 duration, such as `PT5M` for five minutes. It defaults to `PT5M` and must be greater than zero. Short intervals use more of Twenty Cloud's rate limit.
 
 ### Sample
 

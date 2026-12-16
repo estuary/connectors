@@ -29,6 +29,7 @@ from .api import (
     validation_should_retry,
 )
 from .models import (
+    DEFAULT_INTERVAL,
     EndpointConfig,
     ErrorResponse,
     MetadataResponse,
@@ -303,11 +304,13 @@ def _redacted_fetch_records(
     http: HTTPMixin,
     config: EndpointConfig,
     object_name: str,
+    interval: timedelta,
     log: Logger,
     log_cursor: LogCursor,
 ) -> AsyncGenerator[TwentyRecord | LogCursor, None]:
     return _redacted(
-        fetch_records(http, config.base_url, object_name, log, log_cursor), config
+        fetch_records(http, config.base_url, object_name, interval, log, log_cursor),
+        config,
     )
 
 
@@ -343,7 +346,11 @@ def records_resource(
                 _redacted_backfill_records, http, config, object_name
             ),
             fetch_changes=functools.partial(
-                _redacted_fetch_records, http, config, object_name
+                _redacted_fetch_records,
+                http,
+                config,
+                object_name,
+                binding.resourceConfig.interval,
             ),
         )
 
@@ -356,7 +363,7 @@ def records_resource(
             inc=ResourceState.Incremental(cursor=cutoff),
             backfill=ResourceState.Backfill(next_page=None, cutoff=cutoff),
         ),
-        initial_config=ResourceConfig(name=object_name, interval=timedelta(minutes=5)),
+        initial_config=ResourceConfig(name=object_name, interval=DEFAULT_INTERVAL),
         schema_inference=True,
     )
 
