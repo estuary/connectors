@@ -81,9 +81,9 @@ func TestIntegration(t *testing.T) {
 			// The fixture stores ids 1-3, then twice re-stores only id 1
 			// during a backfill. Only the standard-updates collection applies
 			// inferred deletes to the documents published before the
-			// backfill, including the one without a publication time. Hard
+			// backfill, including the ones without a publication time. Hard
 			// deletes remove them, and soft deletes mark them with _meta/op
-			// 'd'.
+			// 'd', except id 98, whose null _meta can't hold an op.
 			for _, tc := range []struct {
 				hardDelete bool
 				want       map[string][]string
@@ -92,14 +92,14 @@ func TestIntegration(t *testing.T) {
 					hardDelete: true,
 					want: map[string][]string{
 						"inferred_deletes_standard": {"1"},
-						"inferred_deletes_delta":    {"1", "1", "1", "2", "3", "99"},
+						"inferred_deletes_delta":    {"1", "1", "1", "2", "3", "98", "99"},
 					},
 				},
 				{
 					hardDelete: false,
 					want: map[string][]string{
-						"inferred_deletes_standard": {"1", "2:d", "3:d", "99:d"},
-						"inferred_deletes_delta":    {"1", "1", "1", "2", "3", "99"},
+						"inferred_deletes_standard": {"1", "2:d", "3:d", "98", "99:d"},
+						"inferred_deletes_delta":    {"1", "1", "1", "2", "3", "98", "99"},
 					},
 				},
 			} {
@@ -107,11 +107,14 @@ func TestIntegration(t *testing.T) {
 					var task = boilerplate.PrepareTestTask(t, NewMaterializer, bundled, taskName, cfg, makeResourceFn,
 						boilerplate.RuntimeConfig{ConfigOverrides: map[string]any{"hardDelete": tc.hardDelete}})
 
-					// Each collection starts with a document stored by a
+					// Each collection starts with documents stored by a
 					// connector version that predates the publication time
-					// field.
+					// field, one of them with a _meta that isn't an object.
 					for name := range tc.want {
-						_, err := db.Collection(task.Resource(t, name)).InsertOne(ctx, bson.D{{Key: "id", Value: int64(99)}, {Key: "_meta", Value: bson.D{}}})
+						_, err := db.Collection(task.Resource(t, name)).InsertMany(ctx, []any{
+							bson.D{{Key: "id", Value: int64(98)}, {Key: "_meta", Value: nil}},
+							bson.D{{Key: "id", Value: int64(99)}, {Key: "_meta", Value: bson.D{}}},
+						})
 						require.NoError(t, err)
 					}
 

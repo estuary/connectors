@@ -275,7 +275,9 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 // returning how many documents it applied them to. With hard deletes it
 // deletes those documents, and with soft deletes it sets their /_meta/op to
 // 'd'. A document already marked 'd' is left alone, so later backfills don't
-// rewrite or count it again.
+// rewrite or count it again. A document whose _meta is present but not an
+// object can't hold /_meta/op, so soft deletes skip it rather than fail the
+// whole update.
 func applyInferredDeletes(ctx context.Context, b *binding, boundary time.Time, hardDelete bool) (int64, error) {
 	// A BSON date holds milliseconds, so the boundary is floored to match the
 	// stored precision.
@@ -296,6 +298,10 @@ func applyInferredDeletes(ctx context.Context, b *binding, boundary time.Time, h
 	res, err := b.collection.UpdateMany(ctx,
 		bson.D{{Key: "$and", Value: bson.A{
 			match,
+			bson.D{{Key: "$or", Value: bson.A{
+				bson.D{{Key: "_meta", Value: bson.D{{Key: "$type", Value: "object"}}}},
+				bson.D{{Key: "_meta", Value: bson.D{{Key: "$exists", Value: false}}}},
+			}}},
 			bson.D{{Key: "_meta.op", Value: bson.D{{Key: "$ne", Value: "d"}}}},
 		}}},
 		bson.D{{Key: "$set", Value: bson.D{{Key: "_meta.op", Value: "d"}}}},
