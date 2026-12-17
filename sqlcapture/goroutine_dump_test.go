@@ -10,7 +10,7 @@ import (
 )
 
 // blockedForStackDumpTest parks a goroutine on a channel receive so that
-// DumpGoroutineStacks has a recognizable, deliberately-blocked goroutine to
+// dumpGoroutineStacks has a recognizable, deliberately-blocked goroutine to
 // capture.
 func blockedForStackDumpTest(release <-chan struct{}) {
 	<-release
@@ -32,10 +32,10 @@ func TestDumpGoroutineStacks(t *testing.T) {
 	<-started
 	defer close(release)
 
-	DumpGoroutineStacks("goroutine stack dump for long-running replication streaming")
+	dumpGoroutineStacks()
 
 	var entry = hook.LastEntry()
-	require.NotNil(t, entry, "expected a log entry from DumpGoroutineStacks")
+	require.NotNil(t, entry, "expected a log entry from dumpGoroutineStacks")
 	require.Equal(t, log.WarnLevel, entry.Level)
 	require.Equal(t, "goroutine stack dump for long-running replication streaming", entry.Message)
 
@@ -43,7 +43,7 @@ func TestDumpGoroutineStacks(t *testing.T) {
 	require.True(t, ok, "expected a 'stacks' string field")
 
 	require.Contains(t, stacks, "goroutine ")
-	require.Contains(t, stacks, "sqlcapture.DumpGoroutineStacks")
+	require.Contains(t, stacks, "sqlcapture.dumpGoroutineStacks")
 	require.Contains(t, stacks, "sqlcapture.blockedForStackDumpTest")
 	require.Contains(t, stacks, "chan receive")
 
