@@ -145,7 +145,7 @@ ALTER DATABASE <database> SET CHANGE_TRACKING (CHANGE_RETENTION = 3 DAYS);
 
 ## Large Column Values
 
-The connector truncates any string or binary column value larger than 8 MiB to its first 8 MiB, without an error or warning. To find the largest value in a column, run `SELECT MAX(DATALENGTH(<column>)) FROM <table>` on the source database.
+The connector truncates large string and binary column values to their first 8 MiB. To find the largest value in a column to check if it would fit within these parameters, run `SELECT MAX(DATALENGTH(<column>)) FROM <table>` on the source database.
 
 ## Configuration
 
