@@ -17,7 +17,7 @@ use reqwest::Client;
 use serde::Deserialize;
 use xxhash_rust::xxh3::xxh3_64;
 
-const CONCURRENT_SCHEMA_REQUESTS: usize = 10;
+pub(crate) const CONCURRENT_SCHEMA_REQUESTS: usize = 10;
 
 pub struct BindingInfo {
     pub topic: String,
