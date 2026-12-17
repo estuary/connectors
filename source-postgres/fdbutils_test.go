@@ -139,6 +139,9 @@ func TestEncodeKeySpecialValues(t *testing.T) {
 		values []string // In Postgres's sort order
 	}{
 		{"numeric", pgtype.NumericOID, []string{"-Infinity", "-1.5", "0", "0.25", "2", "Infinity", "NaN"}},
+		{"timestamp", pgtype.TimestampOID, []string{"-infinity", "1991-08-31 12:34:56", "2026-12-16 00:00:00.5", "infinity"}},
+		{"timestamptz", pgtype.TimestamptzOID, []string{"-infinity", "1991-08-31 12:34:56-07", "2026-12-16 00:00:00.5+00", "infinity"}},
+		{"date", pgtype.DateOID, []string{"-infinity", "1991-08-31", "2026-12-16", "infinity"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var transcoder = db.constructFDBTranscoder(typeMap, &pgconn.FieldDescription{
