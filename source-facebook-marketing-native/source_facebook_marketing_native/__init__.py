@@ -12,6 +12,7 @@ from estuary_cdk.capture import (
 from estuary_cdk.capture.common import ResourceConfig
 from estuary_cdk.flow import ConnectorSpec
 
+from . import diagnostics
 from .models import EndpointConfig, OAUTH2_SPEC, ConnectorState
 from .resources import all_resources
 
@@ -60,4 +61,10 @@ class Connector(
     ) -> tuple[response.Opened, Callable[[Task], Awaitable[None]]]:
         resources = await all_resources(log, self, open.capture.config)
         resolved = common.resolve_bindings(open.capture.bindings, resources)
-        return common.open(open, resolved)
+        opened, capture = common.open(open, resolved)
+
+        async def capture_with_memory_diagnostics(task: Task) -> None:
+            diagnostics.start(task)
+            await capture(task)
+
+        return opened, capture_with_memory_diagnostics

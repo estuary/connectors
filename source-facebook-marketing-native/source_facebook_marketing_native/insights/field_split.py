@@ -9,6 +9,7 @@ from logging import Logger
 
 from estuary_cdk.http import HTTPError
 
+from .. import diagnostics
 from ..graph_api_client import FacebookAPIError
 from ..models import FacebookInsightsResource
 
@@ -45,6 +46,7 @@ class FieldSplitter:
         self._job_client = job_client
         self._download_slots = download_slots
 
+    @diagnostics.tracks_field_split
     async def run(
         self,
         log: Logger,
@@ -239,6 +241,7 @@ class FieldSplitter:
         # the remaining chunks are run, and before a bad key can collapse rows
         # into a record that no longer shows what went wrong.
         verify_join_key(records, join_key(model), fields, job_desc)
+        diagnostics.add_field_split_rows(len(records))
 
         return records
 

@@ -7,6 +7,7 @@ from dateutil.relativedelta import relativedelta
 from logging import Logger
 from typing import AsyncGenerator, Any
 
+from .. import diagnostics
 from ..enums import ActionBreakdown, ApiLevel, AsyncJobStatus, AttributionWindow, Breakdown
 from ..graph_api_client import FacebookAPIError, GraphAPIClient
 from ..models import (
@@ -330,9 +331,10 @@ class InsightsJobClient:
         `desc` names what's being read in debug logs, such as "job 123".
         """
         while True:
-            response = FacebookPaginatedInsightsResponse.model_validate_json(
-                await self._graph_api.request(log, url, params=params)
-            )
+            body = await self._graph_api.request(log, url, params=params)
+            page_bytes = len(body)
+            response = FacebookPaginatedInsightsResponse.model_validate_json(body)
+            del body
 
             if response.error:
                 raise FacebookAPIError(error=response.error)
@@ -345,8 +347,13 @@ class InsightsJobClient:
             next_url = response.paging.next if response.paging else None
             del response
 
-            for item in rows:
-                yield item
+            row_count = len(rows)
+            diagnostics.hold_page(page_bytes, row_count, is_results=desc.startswith("job "))
+            try:
+                for item in rows:
+                    yield item
+            finally:
+                diagnostics.release_page(page_bytes, row_count)
             del rows
 
             if not next_url:

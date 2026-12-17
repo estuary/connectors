@@ -5,6 +5,7 @@ from collections import deque
 from logging import Logger
 from typing import AsyncGenerator, assert_never
 
+from .. import diagnostics
 from ..models import FacebookInsightsResource
 from ..fields import OPT_IN_REQUIRED_BREAKDOWNS
 from ..graph_api_client import GraphAPIClient
@@ -59,11 +60,15 @@ class InsightsScheduler:
         max_concurrent_jobs: int = MAX_CONCURRENT_JOBS,
         max_concurrent_downloads: int = MAX_CONCURRENT_DOWNLOADS,
     ):
-        self._runner = JobRunner(
-            InsightsJobClient(graph_api), asyncio.Semaphore(max_concurrent_downloads)
-        )
+        download_slots = asyncio.Semaphore(max_concurrent_downloads)
+        self._runner = JobRunner(InsightsJobClient(graph_api), download_slots)
         self._max_concurrent_jobs = max_concurrent_jobs
         self._semaphores: dict[str, asyncio.Semaphore] = {}
+
+        diagnostics.INSIGHTS.download_slots = download_slots
+        diagnostics.INSIGHTS.download_slots_limit = max_concurrent_downloads
+        diagnostics.INSIGHTS.account_slots = self._semaphores
+        diagnostics.INSIGHTS.account_slots_limit = max_concurrent_jobs
 
     def _account_semaphore(self, account_id: str) -> asyncio.Semaphore:
         if account_id not in self._semaphores:
@@ -131,7 +136,10 @@ class InsightsScheduler:
             else:
                 await results.put(JobFinished(job, outcome))
 
+        call = diagnostics.CallRecord(queued_jobs=queue, results=results)
+
         try:
+            diagnostics.INSIGHTS.calls.add(call)
             log.info(
                 f"Starting job processing for {time_range['since']} to {time_range['until']} "
                 f"(account={account_id})"
@@ -144,6 +152,7 @@ class InsightsScheduler:
                     tasks.add(task)
                     task.add_done_callback(tasks.discard)
                     running += 1
+                    call.running = running
                     metrics.track_submit(job)
                     log.info(
                         f"Launched {job.describe()}, "
@@ -154,6 +163,7 @@ class InsightsScheduler:
                 match item:
                     case JobFailed(job=job, error=error):
                         running -= 1
+                        call.running = running
                         metrics.failed += 1
                         if isinstance(error, CannotSplitFurtherError):
                             log.error(f"Unrecoverable job failure: {error}")
@@ -163,6 +173,7 @@ class InsightsScheduler:
 
                     case JobFinished(job=job, outcome=outcome):
                         running -= 1
+                        call.running = running
                         job_desc = job.describe()
 
                         match outcome:
@@ -202,6 +213,8 @@ class InsightsScheduler:
                         assert_never(unreachable)
 
         finally:
+            diagnostics.INSIGHTS.calls.discard(call)
+
             # This runs however the generator stops, including when its caller
             # closes it early or is cancelled, so no job keeps running and
             # holding its slots for a caller that's gone.
