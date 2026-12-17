@@ -8,6 +8,9 @@
 ### Changed
 - Network tunnels now require `knownHosts` unless `skipHostKeyVerification` is set.
 
+### Fixed
+- Captures of busy databases no longer sometimes restart without pre-images.
+
 ## 2026-11-23
 
 ### Added
