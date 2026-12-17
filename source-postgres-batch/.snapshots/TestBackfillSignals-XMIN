@@ -1,0 +1,164 @@
+# ================================
+# Collection "acmeCo/test/test/backfillsignals_xmin_462421": 12 Documents
+# ================================
+{
+  "backfillBegin": {}
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 0,
+    "row_id": 0,
+    "source": {
+      "resource": "test_backfillsignals_xmin_462421",
+      "schema": "test",
+      "table": "backfillsignals_xmin_462421"
+    }
+  },
+  "data": "Value for row 0",
+  "id": 0,
+  "txid": 999999
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 1,
+    "row_id": 1,
+    "source": {
+      "resource": "test_backfillsignals_xmin_462421",
+      "schema": "test",
+      "table": "backfillsignals_xmin_462421"
+    }
+  },
+  "data": "Value for row 1",
+  "id": 1,
+  "txid": 999999
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 2,
+    "row_id": 2,
+    "source": {
+      "resource": "test_backfillsignals_xmin_462421",
+      "schema": "test",
+      "table": "backfillsignals_xmin_462421"
+    }
+  },
+  "data": "Value for row 2",
+  "id": 2,
+  "txid": 999999
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 3,
+    "row_id": 3,
+    "source": {
+      "resource": "test_backfillsignals_xmin_462421",
+      "schema": "test",
+      "table": "backfillsignals_xmin_462421"
+    }
+  },
+  "data": "Value for row 3",
+  "id": 3,
+  "txid": 999999
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 4,
+    "row_id": 4,
+    "source": {
+      "resource": "test_backfillsignals_xmin_462421",
+      "schema": "test",
+      "table": "backfillsignals_xmin_462421"
+    }
+  },
+  "data": "Value for row 4",
+  "id": 4,
+  "txid": 999999
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 0,
+    "row_id": 5,
+    "source": {
+      "resource": "test_backfillsignals_xmin_462421",
+      "schema": "test",
+      "table": "backfillsignals_xmin_462421"
+    }
+  },
+  "data": "Value for row 5",
+  "id": 5,
+  "txid": 999999
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 1,
+    "row_id": 6,
+    "source": {
+      "resource": "test_backfillsignals_xmin_462421",
+      "schema": "test",
+      "table": "backfillsignals_xmin_462421"
+    }
+  },
+  "data": "Value for row 6",
+  "id": 6,
+  "txid": 999999
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 2,
+    "row_id": 7,
+    "source": {
+      "resource": "test_backfillsignals_xmin_462421",
+      "schema": "test",
+      "table": "backfillsignals_xmin_462421"
+    }
+  },
+  "data": "Value for row 2 (updated)",
+  "id": 2,
+  "txid": 999999
+}
+{
+  "backfillComplete": {}
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 0,
+    "row_id": 8,
+    "source": {
+      "resource": "test_backfillsignals_xmin_462421",
+      "schema": "test",
+      "table": "backfillsignals_xmin_462421"
+    }
+  },
+  "data": "Value for row 7",
+  "id": 7,
+  "txid": 999999
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 1,
+    "row_id": 9,
+    "source": {
+      "resource": "test_backfillsignals_xmin_462421",
+      "schema": "test",
+      "table": "backfillsignals_xmin_462421"
+    }
+  },
+  "data": "Value for row 8",
+  "id": 8,
+  "txid": 999999
+}
+# ================================
+# Final State Checkpoint
+# ================================
+{"bindingStateV1":{"test_backfillsignals_xmin_462421":{"BaseXID":999999,"CursorNames":["txid"],"DocumentCount":10,"LastPolled":"<TIMESTAMP>","Mode":"Incremental (XMIN)","NextXID":0,"ScanTID":""}}}
+

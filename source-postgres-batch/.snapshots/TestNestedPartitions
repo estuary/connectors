@@ -1,0 +1,216 @@
+# ================================
+# Collection "acmeCo/test/test/nestedpartitions_880649": 9 Documents
+# ================================
+{
+  "type": "object",
+  "required": [
+    "_meta",
+    "data",
+    "id"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "_meta": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://github.com/estuary/connectors/source-postgres-batch/document-metadata",
+      "properties": {
+        "polled": {
+          "type": "string",
+          "format": "date-time",
+          "title": "Polled Timestamp",
+          "description": "The time at which the update query which produced this document as executed."
+        },
+        "index": {
+          "type": "integer",
+          "title": "Result Index",
+          "description": "The index of this document within the query execution which produced it."
+        },
+        "row_id": {
+          "type": "integer",
+          "title": "Row ID",
+          "description": "Row ID of the Document"
+        },
+        "op": {
+          "type": "string",
+          "enum": [
+            "c",
+            "u",
+            "d"
+          ],
+          "title": "Change Operation",
+          "description": "Operation type (c: Create / u: Update / d: Delete)",
+          "default": "u"
+        },
+        "source": {
+          "properties": {
+            "resource": {
+              "type": "string",
+              "description": "Resource name of the binding from which this document was captured."
+            },
+            "schema": {
+              "type": "string",
+              "description": "Database schema from which the document was read."
+            },
+            "table": {
+              "type": "string",
+              "description": "Database table from which the document was read."
+            },
+            "tag": {
+              "type": "string",
+              "description": "Optional 'Source Tag' property as defined in the endpoint configuration."
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "resource"
+          ]
+        }
+      },
+      "type": "object",
+      "required": [
+        "polled",
+        "index",
+        "row_id",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "data": {
+      "description": "(source type: text)",
+      "type": [
+        "string"
+      ]
+    },
+    "id": {
+      "type": "integer",
+      "description": "(source type: non-nullable int4)"
+    }
+  },
+  "x-infer-schema": true
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 0,
+    "row_id": 0,
+    "source": {
+      "resource": "test_nestedpartitions_880649",
+      "schema": "test",
+      "table": "nestedpartitions_880649"
+    }
+  },
+  "data": "Value for row 0",
+  "id": 0,
+  "txid": 999999
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 1,
+    "row_id": 1,
+    "source": {
+      "resource": "test_nestedpartitions_880649",
+      "schema": "test",
+      "table": "nestedpartitions_880649"
+    }
+  },
+  "data": "Value for row 25",
+  "id": 25,
+  "txid": 999999
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 2,
+    "row_id": 2,
+    "source": {
+      "resource": "test_nestedpartitions_880649",
+      "schema": "test",
+      "table": "nestedpartitions_880649"
+    }
+  },
+  "data": "Value for row 50",
+  "id": 50,
+  "txid": 999999
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 3,
+    "row_id": 3,
+    "source": {
+      "resource": "test_nestedpartitions_880649",
+      "schema": "test",
+      "table": "nestedpartitions_880649"
+    }
+  },
+  "data": "Value for row 75",
+  "id": 75,
+  "txid": 999999
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 4,
+    "row_id": 4,
+    "source": {
+      "resource": "test_nestedpartitions_880649",
+      "schema": "test",
+      "table": "nestedpartitions_880649"
+    }
+  },
+  "data": "Value for row 100",
+  "id": 100,
+  "txid": 999999
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 5,
+    "row_id": 5,
+    "source": {
+      "resource": "test_nestedpartitions_880649",
+      "schema": "test",
+      "table": "nestedpartitions_880649"
+    }
+  },
+  "data": "Value for row 125",
+  "id": 125,
+  "txid": 999999
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 6,
+    "row_id": 6,
+    "source": {
+      "resource": "test_nestedpartitions_880649",
+      "schema": "test",
+      "table": "nestedpartitions_880649"
+    }
+  },
+  "data": "Value for row 150",
+  "id": 150,
+  "txid": 999999
+}
+{
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 7,
+    "row_id": 7,
+    "source": {
+      "resource": "test_nestedpartitions_880649",
+      "schema": "test",
+      "table": "nestedpartitions_880649"
+    }
+  },
+  "data": "Value for row 175",
+  "id": 175,
+  "txid": 999999
+}
+# ================================
+# Final State Checkpoint
+# ================================
+{"bindingStateV1":{"test_nestedpartitions_880649":{"BaseXID":999999,"CursorNames":["txid"],"DocumentCount":8,"LastPolled":"<TIMESTAMP>","Mode":"Incremental (XMIN)","NextXID":0,"ScanTID":""}}}
+

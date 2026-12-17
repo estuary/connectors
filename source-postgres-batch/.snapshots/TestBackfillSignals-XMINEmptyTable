@@ -1,0 +1,14 @@
+# ================================
+# Collection "acmeCo/test/test/backfillsignals_xminemptytable_881290": 2 Documents
+# ================================
+{
+  "backfillBegin": {}
+}
+{
+  "backfillComplete": {}
+}
+# ================================
+# Final State Checkpoint
+# ================================
+{"bindingStateV1":{"test_backfillsignals_xminemptytable_881290":{"BaseXID":999999,"CursorNames":["txid"],"DocumentCount":0,"LastPolled":"<TIMESTAMP>","Mode":"Incremental (XMIN)","NextXID":0,"ScanTID":""}}}
+

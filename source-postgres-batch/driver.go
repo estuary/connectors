@@ -13,6 +13,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/estuary/connectors/go/common"
 	"github.com/estuary/connectors/go/encrow"
 	"github.com/estuary/connectors/go/schedule"
 	schemagen "github.com/estuary/connectors/go/schema-gen"
@@ -234,6 +235,15 @@ func (drv *BatchSQLDriver) Validate(ctx context.Context, req *pc.Request_Validat
 		return nil, fmt.Errorf("parsing endpoint config: %w", err)
 	}
 	cfg.SetDefaults()
+	var lastCreatedAt string // A task which hasn't been published yet has no creation date
+	if req.LastCapture != nil {
+		lastCreatedAt = req.LastCapture.CreatedAt
+	}
+	if createdAt, err := common.ParseCreatedAt(lastCreatedAt); err != nil {
+		return nil, fmt.Errorf("resolving feature flags: %w", err)
+	} else {
+		cfg.resolveFeatureFlags(createdAt)
+	}
 
 	var db, err = drv.Connect(ctx, &cfg)
 	if err != nil {
@@ -266,6 +276,11 @@ func (drv *BatchSQLDriver) Pull(open *pc.Request_Open, stream *boilerplate.PullO
 		return fmt.Errorf("parsing endpoint config: %w", err)
 	}
 	cfg.SetDefaults()
+	if createdAt, err := common.ParseCreatedAt(open.Capture.CreatedAt); err != nil {
+		return fmt.Errorf("resolving feature flags: %w", err)
+	} else {
+		cfg.resolveFeatureFlags(createdAt)
+	}
 
 	var db, err = drv.Connect(stream.Context(), &cfg)
 	if err != nil {
@@ -284,6 +299,8 @@ func (drv *BatchSQLDriver) Pull(open *pc.Request_Open, stream *boilerplate.PullO
 			index:         idx,
 			stateKey:      boilerplate.StateKey(binding.StateKey),
 			collectionKey: open.Capture.BindingCollection(binding).Key,
+
+			shouldEmitBackfillSignals: shouldEmitBackfillSignals(&cfg, &res),
 		})
 	}
 
@@ -316,7 +333,7 @@ func (drv *BatchSQLDriver) Pull(open *pc.Request_Open, stream *boilerplate.PullO
 	return capture.Run(stream.Context())
 }
 
-func (drv *BatchSQLDriver) buildQuery(res *Resource, state *streamState) (string, error) {
+func (drv *BatchSQLDriver) buildQuery(res *Resource, state *streamState, cursorNullsFirst []bool) (string, error) {
 	templateString, err := drv.SelectQueryTemplate(res)
 	if err != nil {
 		return "", fmt.Errorf("error selecting query template: %w", err)
@@ -335,10 +352,11 @@ func (drv *BatchSQLDriver) buildQuery(res *Resource, state *streamState) (string
 	}
 
 	var templateArg = map[string]any{
-		"IsFirstQuery": len(cursorValues) == 0,
-		"CursorFields": quotedCursorNames,
-		"SchemaName":   res.SchemaName,
-		"TableName":    res.TableName,
+		"IsFirstQuery":     len(cursorValues) == 0,
+		"CursorFields":     quotedCursorNames,
+		"CursorNullsFirst": cursorNullsFirst,
+		"SchemaName":       res.SchemaName,
+		"TableName":        res.TableName,
 	}
 
 	var queryBuf = new(strings.Builder)
@@ -394,6 +412,14 @@ func updateResourceStates(prevState captureState, bindings []bindingInfo) (captu
 				CursorNames: res.Cursor,
 			}
 		}
+		if state.IsAwaitingBackfillComplete != nil && !binding.shouldEmitBackfillSignals {
+			// This binding no longer sends backfill signals, so the BackfillComplete
+			// it's awaiting must never be sent. The binding's next checkpoint saves
+			// the cleared field.
+			log.WithField("name", res.Name).Warn("binding no longer sends backfill signals, its backfill will not send a BackfillComplete")
+			state.IsAwaitingBackfillComplete = nil
+			state.BackfillFilenodes = nil
+		}
 		newState.Streams[sk] = state
 	}
 	return newState, nil
@@ -420,6 +446,26 @@ type bindingInfo struct {
 	index         int
 	stateKey      boilerplate.StateKey
 	collectionKey []string // The key of the output collection, as an array of JSON pointers.
+
+	// Whether this binding's backfills are bracketed by BackfillBegin and
+	// BackfillComplete. Decided once at startup by shouldEmitBackfillSignals.
+	shouldEmitBackfillSignals bool
+}
+
+// shouldEmitBackfillSignals reports whether backfills of the resource should be
+// bracketed by BackfillBegin and BackfillComplete. That requires emit_backfill_signals.
+// It also requires a backfill that's certain to capture every row of the source,
+// unless ignore_config_for_backfill_signals is set.
+func shouldEmitBackfillSignals(cfg *Config, res *Resource) bool {
+	if !cfg.Advanced.parsedFeatureFlags["emit_backfill_signals"] {
+		return false
+	}
+	if cfg.Advanced.parsedFeatureFlags["ignore_config_for_backfill_signals"] {
+		return true
+	}
+	// The default templates' first query reads the whole table without a filter.
+	// A template override might not.
+	return res.Template == ""
 }
 
 type captureState struct {
@@ -437,6 +483,21 @@ type streamState struct {
 	BaseXID uint64 // The base XID used in CaptureModeIncremental. This is the value we filter on currently. Zero means no filtering.
 	NextXID uint64 // The next XID to be used in CaptureModeIncremental. After the current scan finishes this will become BaseXID.
 	ScanTID string // The CTID of the last row scanned in CaptureModeIncremental, used to resume after interruption.
+
+	// True from when BackfillBegin is sent until BackfillComplete is sent. A
+	// cursor-incremental binding resuming its first query sends BackfillComplete
+	// when the query finishes. An XMIN binding resuming its sweep doesn't send
+	// BackfillBegin again, and once the sweep has finished, its next poll runs
+	// finishIncrementalBackfill. The field is cleared without sending
+	// BackfillComplete when the configuration says backfill signals should no
+	// longer be sent, or when an XMIN backfill can't be finished because the table
+	// was rewritten or its partitions changed during the sweep, or because the
+	// poll which finishes it failed.
+	IsAwaitingBackfillComplete *bool
+
+	// The filenodes of the table when its XMIN backfill began, as listed by
+	// queryTableFilenodes. Set and cleared along with IsAwaitingBackfillComplete.
+	BackfillFilenodes *string
 }
 
 func (s *captureState) Validate() error {
@@ -600,15 +661,24 @@ func (c *capture) worker(ctx context.Context, binding *bindingInfo) error {
 }
 
 func (c *capture) streamStateCheckpoint(sk boilerplate.StateKey, state *streamState) error {
-	var checkpointPatch = captureState{Streams: make(map[boilerplate.StateKey]*streamState)}
-	checkpointPatch.Streams[sk] = state
-
-	if checkpointJSON, err := json.Marshal(checkpointPatch); err != nil {
-		return fmt.Errorf("error serializing state checkpoint: %w", err)
+	if checkpointJSON, err := marshalStreamState(sk, state); err != nil {
+		return err
 	} else if err := c.Output.Checkpoint(checkpointJSON, true); err != nil {
 		return fmt.Errorf("error emitting checkpoint: %w", err)
 	}
 	return nil
+}
+
+// marshalStreamState serializes a merge-patch checkpoint updating one stream's state.
+func marshalStreamState(sk boilerplate.StateKey, state *streamState) (json.RawMessage, error) {
+	var checkpointPatch = captureState{Streams: make(map[boilerplate.StateKey]*streamState)}
+	checkpointPatch.Streams[sk] = state
+
+	var checkpointJSON, err = json.Marshal(checkpointPatch)
+	if err != nil {
+		return nil, fmt.Errorf("error serializing state checkpoint: %w", err)
+	}
+	return checkpointJSON, nil
 }
 
 func (c *capture) poll(ctx context.Context, binding *bindingInfo) error {
@@ -653,7 +723,11 @@ func (c *capture) pollCustomQuery(ctx context.Context, binding *bindingInfo) err
 	var isFullRefresh = len(cursorNames) == 0
 	var isInitialBackfill = len(cursorValues) == 0
 
-	query, err := c.Driver.buildQuery(res, state)
+	nullsFirst, err := cursorNullsFirst(ctx, c.DB, res, state)
+	if err != nil {
+		return fmt.Errorf("error checking which cursor columns can be NULL: %w", err)
+	}
+	query, err := c.Driver.buildQuery(res, state, nullsFirst)
 	if err != nil {
 		return fmt.Errorf("error building query: %w", err)
 	}
@@ -723,6 +797,26 @@ func (c *capture) pollCustomQuery(ctx context.Context, binding *bindingInfo) err
 		}
 	}
 
+	// Begin only when the query starts from the first row. A second BackfillBegin
+	// while resuming a cursor-incremental binding's first query would move the
+	// inferred deletes boundary past the rows already captured, and materializations
+	// would delete them at BackfillComplete.
+	//
+	// Begin is also sent only now that the query is running, so a query which
+	// can't start doesn't mark the collection's documents as stale.
+	//
+	// Other bindings' polls run at the same time as this one, so the signals use
+	// the Flush variants, which checkpoint those polls' documents first.
+	if binding.shouldEmitBackfillSignals && isInitialBackfill {
+		var isAwaiting = true
+		state.IsAwaitingBackfillComplete = &isAwaiting
+		if checkpointJSON, err := marshalStreamState(stateKey, state); err != nil {
+			return err
+		} else if err := c.Output.FlushAndBackfillBegin(binding.index, checkpointJSON, true); err != nil {
+			return fmt.Errorf("error emitting backfill begin: %w", err)
+		}
+	}
+
 	var columnValues = make([]any, len(columnNames))
 	var columnPointers = make([]any, len(columnValues))
 	for i := range columnPointers {
@@ -776,7 +870,12 @@ func (c *capture) pollCustomQuery(ctx context.Context, binding *bindingInfo) err
 			var shouldEmit = false
 			if isFullRefresh {
 				shouldEmit = true
-			} else if prevCursorValues != nil && !cursorValuesEqual(prevCursorValues, currentCursorValues) {
+			} else if prevCursorValues != nil && !cursorValuesEqual(prevCursorValues, currentCursorValues) && !slices.Contains(prevCursorValues, nil) {
+				// The checkpointed cursor must not contain NULL. The resume query compares
+				// with `>` and `=` and neither is ever true for NULL, so it would skip rows
+				// this pass hasn't reached yet. A later boundary without NULLs is
+				// checkpointed instead.
+				//
 				// Update CursorValues and DocumentCount in lockstep
 				state.CursorValues = prevCursorValues
 				state.DocumentCount = nextRowID
@@ -884,6 +983,17 @@ func (c *capture) pollCustomQuery(ctx context.Context, binding *bindingInfo) err
 	if err := c.streamStateCheckpoint(stateKey, state); err != nil {
 		return err
 	}
+
+	// No need to check shouldEmitBackfillSignals here. updateResourceStates clears
+	// IsAwaitingBackfillComplete at startup when shouldEmitBackfillSignals is false.
+	if state.IsAwaitingBackfillComplete != nil {
+		state.IsAwaitingBackfillComplete = nil
+		if checkpointJSON, err := marshalStreamState(stateKey, state); err != nil {
+			return err
+		} else if err := c.Output.FlushAndBackfillComplete(binding.index, checkpointJSON, true); err != nil {
+			return fmt.Errorf("error emitting backfill complete: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -905,10 +1015,76 @@ func (c *capture) pollIncremental(ctx context.Context, binding *bindingInfo) err
 	}
 	var isRowIDKey = len(binding.collectionKey) == 1 && binding.collectionKey[0] == "/_meta/row_id"
 
+	// The backfill's sweep of the table has finished, and this poll takes the place
+	// of the next sweep. A failure gives up on BackfillComplete, because a later
+	// attempt could keep failing in the same way where ordinary sweeps wouldn't.
+	if state.IsAwaitingBackfillComplete != nil && state.BaseXID != 0 {
+		var filenodes, err = queryTableFilenodes(ctx, c.DB, res.SchemaName, res.TableName)
+		if err != nil {
+			return err
+		}
+		if state.BackfillFilenodes != nil && filenodes == *state.BackfillFilenodes {
+			err = c.finishIncrementalBackfill(ctx, binding, state)
+			if err != nil && ctx.Err() == nil {
+				log.WithField("name", res.Name).WithError(err).Warn("unable to finish the backfill in one transaction, it will not send a BackfillComplete")
+				state.IsAwaitingBackfillComplete = nil
+				state.BackfillFilenodes = nil
+				if err := c.streamStateCheckpoint(stateKey, state); err != nil {
+					return err
+				}
+			}
+			return err
+		}
+
+		// VACUUM FULL, CLUSTER and other commands which rewrite the table move its rows
+		// to other pages, and the rows keep their XIDs. A rewrite during the sweep can
+		// move rows it hasn't read yet to pages it has, and finishIncrementalBackfill
+		// doesn't read rows that old. A partition attached during the sweep can add
+		// such rows on pages it has read too. Both change the filenodes, and so does
+		// detaching a partition, so this poll is an ordinary sweep instead.
+		log.WithField("name", res.Name).Warn("table was rewritten or its partitions changed during the backfill, it will not send a BackfillComplete")
+		state.IsAwaitingBackfillComplete = nil
+		state.BackfillFilenodes = nil
+	}
+
+	// A sweep with no base XID reads every row of the table, so it's a backfill.
+	// Begin only when it starts from the first row. A second BackfillBegin while
+	// resuming it would move the inferred deletes boundary past the rows already
+	// captured, and materializations would delete them at BackfillComplete.
+	//
+	// Begin is also sent only once the sweep's first query is running, so a query
+	// which can't start doesn't mark the collection's documents as stale. A poll
+	// which fails before then has set ScanTID to the first row already, and the
+	// retry starts from the first row too. So does a poll which sent BackfillBegin
+	// and then failed partway through its first chunk, but that one must not send
+	// it again. IsAwaitingBackfillComplete tells the two apart, since it's set
+	// when BackfillBegin is sent.
+	var beginBackfill func() error
+	var isSweepStart = state.ScanTID == "" || (state.ScanTID == sweepStartTID && state.IsAwaitingBackfillComplete == nil)
+	if binding.shouldEmitBackfillSignals && state.BaseXID == 0 && isSweepStart {
+		// The filenodes are listed before the first chunk query runs, so that a rewrite
+		// at any time after the sweep starts changes them.
+		var filenodes, err = queryTableFilenodes(ctx, c.DB, res.SchemaName, res.TableName)
+		if err != nil {
+			return err
+		}
+		beginBackfill = func() error {
+			var isAwaiting = true
+			state.IsAwaitingBackfillComplete = &isAwaiting
+			state.BackfillFilenodes = &filenodes
+			if checkpointJSON, err := marshalStreamState(stateKey, state); err != nil {
+				return err
+			} else if err := c.Output.FlushAndBackfillBegin(binding.index, checkpointJSON, true); err != nil {
+				return fmt.Errorf("error emitting backfill begin: %w", err)
+			}
+			return nil
+		}
+	}
+
 	// If we're at the start of an incremental table update, set up new ScanTID/NextXID
 	// values. If we're resuming an interrupted scan operation this does nothing.
 	if state.ScanTID == "" {
-		state.ScanTID = "(0,0)"
+		state.ScanTID = sweepStartTID
 	}
 	if state.NextXID == 0 {
 		var xid, err = queryCurrentXID(ctx, c.DB)
@@ -919,13 +1095,12 @@ func (c *capture) pollIncremental(ctx context.Context, binding *bindingInfo) err
 	}
 
 	// Figure out a maximum page ID and pages-per-chunk for the chunk-by-chunk polling
-	// The pages-per-chunk value is just a heuristic, aiming for ~20k-200k rows on typical data
 	var stats, err = queryTableStatistics(ctx, c.DB, res.SchemaName, res.TableName)
 	if err != nil {
 		return err
 	}
 	var maximumPageID = stats.MaxPageID
-	var pagesPerChunk = uint32(200000/(100*stats.PartitionCount)) + 1
+	var pagesPerChunk = stats.PagesPerChunk()
 
 	// Parse the ScanTID string into a struct we can use
 	var afterCTID pgtype.TID
@@ -940,7 +1115,7 @@ func (c *capture) pollIncremental(ctx context.Context, binding *bindingInfo) err
 	var sweepResultCount int64
 	for int64(afterCTID.BlockNumber) < maximumPageID {
 		var untilCTID = pgtype.TID{BlockNumber: afterCTID.BlockNumber + pagesPerChunk, Valid: true}
-		var resultCount, err = c.pollIncrementalChunk(ctx, &incrementalChunkDescription{
+		var resultCount, err = c.pollIncrementalChunk(ctx, c.DB, &incrementalChunkDescription{
 			ResourceName:  res.Name,
 			SchemaName:    res.SchemaName,
 			TableName:     res.TableName,
@@ -951,10 +1126,12 @@ func (c *capture) pollIncremental(ctx context.Context, binding *bindingInfo) err
 			DocumentCount: state.DocumentCount,
 			IsRowIDKey:    isRowIDKey,
 			BindingIndex:  binding.index,
+			OnQueryStart:  beginBackfill,
 		})
 		if err != nil {
 			return err
 		}
+		beginBackfill = nil
 
 		// Advance chunk CTID and emit a checkpoint
 		afterCTID = untilCTID
@@ -979,11 +1156,136 @@ func (c *capture) pollIncremental(ctx context.Context, binding *bindingInfo) err
 	}
 	summaryEntry.Info("incremental polling complete")
 
+	// A table with no pages has no chunks to query, so nothing has begun its backfill.
+	if beginBackfill != nil {
+		if err := beginBackfill(); err != nil {
+			return err
+		}
+	}
+
 	// Reset scanning state for the next incremental table update
 	state.ScanTID = ""
 	state.BaseXID = state.NextXID
 	state.NextXID = 0
 	return c.streamStateCheckpoint(stateKey, state)
+}
+
+// finishIncrementalBackfill captures the rows which the sweep of a backfill
+// couldn't, and then sends BackfillComplete.
+//
+// Each chunk of a sweep is a query of its own, which sees the table as of a later
+// moment than the chunk before. A row updated while the sweep runs gets a new row
+// version, somewhere else in the table and with an XID the sweep leaves for later.
+// So the sweep captures neither version when the update lands before it reads the
+// old one, and an ordinary sweep after it can miss the row in the same way.
+//
+// The queries here share one snapshot instead, and return every row version in it
+// with an XID at or after the sweep's bound. Every row in the snapshot has then
+// been captured since BackfillBegin: a version older than the bound was in place
+// throughout the sweep, which read it, and every other version is read here.
+func (c *capture) finishIncrementalBackfill(ctx context.Context, binding *bindingInfo, state *streamState) error {
+	var res = binding.resource
+	var stateKey = binding.stateKey
+	var isRowIDKey = len(binding.collectionKey) == 1 && binding.collectionKey[0] == "/_meta/row_id"
+
+	var tx, err = c.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("error beginning transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	// This is the transaction's first query, so it takes the snapshot. No row version
+	// in the snapshot has an XID at or after its xmax. The next sweep starts from its
+	// xmin, and captures the changes which the snapshot is too old for.
+	var snapshotXMIN, snapshotXMAX uint64
+	const querySnapshot = "SELECT txid_snapshot_xmin(s), txid_snapshot_xmax(s) FROM txid_current_snapshot() s"
+	if err := tx.QueryRowContext(ctx, querySnapshot).Scan(&snapshotXMIN, &snapshotXMAX); err != nil {
+		return fmt.Errorf("error querying snapshot XIDs: %w", err)
+	}
+	// The table can't have rows in the snapshot beyond the size it has now.
+	stats, err := queryTableStatistics(ctx, tx, res.SchemaName, res.TableName)
+	if err != nil {
+		return err
+	}
+	var pagesPerChunk = stats.PagesPerChunk()
+
+	var chunkCount int
+	var sweepResultCount int64
+	for afterPage := uint32(0); int64(afterPage) < stats.MaxPageID; afterPage += pagesPerChunk {
+		var resultCount, err = c.pollIncrementalChunk(ctx, tx, &incrementalChunkDescription{
+			ResourceName:  res.Name,
+			SchemaName:    res.SchemaName,
+			TableName:     res.TableName,
+			AfterCTID:     fmt.Sprintf("(%d,0)", afterPage),
+			UntilCTID:     fmt.Sprintf("(%d,0)", afterPage+pagesPerChunk),
+			BaseXID:       state.BaseXID,
+			NextXID:       snapshotXMAX,
+			DocumentCount: state.DocumentCount + sweepResultCount,
+			IsRowIDKey:    isRowIDKey,
+			BindingIndex:  binding.index,
+		})
+		if err != nil {
+			return err
+		}
+		chunkCount++
+		sweepResultCount += resultCount
+	}
+	if err := tx.Rollback(); err != nil {
+		return fmt.Errorf("error ending transaction: %w", err)
+	}
+	log.WithFields(log.Fields{
+		"name":   res.Name,
+		"chunks": chunkCount,
+		"count":  sweepResultCount,
+		"total":  state.DocumentCount + sweepResultCount,
+		"txids":  fmt.Sprintf("%d to %d", state.BaseXID, snapshotXMAX),
+	}).Info("incremental backfill complete")
+
+	state.BaseXID = snapshotXMIN
+	state.DocumentCount += sweepResultCount
+	if err := c.streamStateCheckpoint(stateKey, state); err != nil {
+		return err
+	}
+
+	state.IsAwaitingBackfillComplete = nil
+	state.BackfillFilenodes = nil
+	if checkpointJSON, err := marshalStreamState(stateKey, state); err != nil {
+		return err
+	} else if err := c.Output.FlushAndBackfillComplete(binding.index, checkpointJSON, true); err != nil {
+		return fmt.Errorf("error emitting backfill complete: %w", err)
+	}
+	return nil
+}
+
+// tableFilenodesQuery lists the filenode of the table and of each table which
+// inherits from it, partitions included. A command which rewrites a table gives it
+// a new filenode, and attaching or detaching a partition changes the list.
+const tableFilenodesQuery = `
+WITH RECURSIVE tables(oid) AS (
+  SELECT c.oid FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = $1 AND c.relname = $2
+  UNION
+  SELECT i.inhrelid FROM pg_inherits i JOIN tables t ON i.inhparent = t.oid
+)
+SELECT COALESCE(string_agg(c.oid::text || ':' || c.relfilenode::text, ',' ORDER BY c.oid), '')
+FROM tables t JOIN pg_class c ON c.oid = t.oid;`
+
+func queryTableFilenodes(ctx context.Context, conn queryer, schema, table string) (string, error) {
+	var filenodes string
+	if err := conn.QueryRowContext(ctx, tableFilenodesQuery, schema, table).Scan(&filenodes); err != nil {
+		return "", fmt.Errorf("error querying filenodes of %s.%s: %w", schema, table, err)
+	}
+	return filenodes, nil
+}
+
+// sweepStartTID is the ScanTID of a sweep which hasn't read any chunk yet.
+const sweepStartTID = "(0,0)"
+
+// queryer is the part of *sql.DB and *sql.Tx which runs queries.
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 // incrementalChunkDescription contains all the information required to issue and
@@ -1002,9 +1304,11 @@ type incrementalChunkDescription struct {
 	DocumentCount int64 // Base document count for result row metadata
 	IsRowIDKey    bool  // True when the output collection us keyed on /_meta/row_id
 	BindingIndex  int   // Output binding index
+
+	OnQueryStart func() error // Called once the query is running and before its rows are read, if set
 }
 
-func (c *capture) pollIncrementalChunk(ctx context.Context, chunk *incrementalChunkDescription) (int64, error) {
+func (c *capture) pollIncrementalChunk(ctx context.Context, conn queryer, chunk *incrementalChunkDescription) (int64, error) {
 	// Build the query. The base CTID for scanning is $1 and the minimum/maximum XIDs for filtering are $2 and $3.
 	// The XID filtering clauses here include both the upper/lower bound XIDs on the assumption that we can apply
 	// more precise filtering when processing query results if desired.
@@ -1041,11 +1345,17 @@ func (c *capture) pollIncrementalChunk(ctx context.Context, chunk *incrementalCh
 	defer watchdog.Stop()
 
 	// Issue the query
-	rows, err := c.DB.QueryContext(ctx, query, args...)
+	rows, err := conn.QueryContext(ctx, query, args...)
 	if err != nil {
 		return 0, fmt.Errorf("error executing query: %w", err)
 	}
 	defer rows.Close()
+
+	if chunk.OnQueryStart != nil {
+		if err := chunk.OnQueryStart(); err != nil {
+			return 0, err
+		}
+	}
 
 	// Set up for result value processing
 	var pollTime = time.Now().UTC()
@@ -1200,7 +1510,23 @@ type postgresTableStatistics struct {
 	PartitionCount int     // Number of partitions for the table, including the parent table itself
 }
 
+// PagesPerChunk is how many pages of each partition one chunk query reads. It's
+// just a heuristic, aiming for ~20k-200k rows on typical data.
+func (s *postgresTableStatistics) PagesPerChunk() uint32 {
+	return uint32(200000/(100*s.PartitionCount)) + 1
+}
+
 const tableStatisticsQuery = `
+WITH RECURSIVE partitions(oid) AS (
+  -- Every table which inherits from the table, including the partitions of its
+  -- partitions, since a query of the table reads all of them.
+  SELECT i.inhrelid FROM pg_inherits i
+  JOIN pg_class c ON c.oid = i.inhparent
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = $1 AND c.relname = $2
+  UNION
+  SELECT i.inhrelid FROM pg_inherits i JOIN partitions p ON i.inhparent = p.oid
+)
 SELECT c.relpages, c.reltuples,
   -- Maximum page ID across all partitions and the parent table. Each partition is a
   -- separate table with its own page numbering. We multiply by a 1.05 fudge factor just
@@ -1208,17 +1534,17 @@ SELECT c.relpages, c.reltuples,
   CEIL(1.05*GREATEST(
     (pg_relation_size(c.oid) / current_setting('block_size')::int),
     COALESCE((
-      SELECT MAX(pg_relation_size(inhrelid) / current_setting('block_size')::int)
-      FROM pg_inherits WHERE inhparent = c.oid
+      SELECT MAX(pg_relation_size(oid) / current_setting('block_size')::int)
+      FROM partitions
     ), 0)
   )) AS max_page_id,
   -- Partition count, plus one for the parent table itself
-  (SELECT COUNT(inhrelid)::int + 1 FROM pg_inherits WHERE inhparent = c.oid) AS partition_count
+  (SELECT COUNT(oid)::int + 1 FROM partitions) AS partition_count
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = $1 AND c.relname = $2;`
 
-func queryTableStatistics(ctx context.Context, conn *sql.DB, schema, table string) (*postgresTableStatistics, error) {
+func queryTableStatistics(ctx context.Context, conn queryer, schema, table string) (*postgresTableStatistics, error) {
 	var tableID = schema + "." + table
 	var stats = &postgresTableStatistics{}
 	if err := conn.QueryRowContext(ctx, tableStatisticsQuery, schema, table).Scan(&stats.RelPages, &stats.RelTuples, &stats.MaxPageID, &stats.PartitionCount); err != nil {

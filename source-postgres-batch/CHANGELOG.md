@@ -1,5 +1,17 @@
 # source-postgres-batch
 
+## 2026-12-17
+
+### Added
+- Backfills of bindings without a query template override can be set to delete the destination rows they don't capture again.
+- FEATURE FLAG SWITCH: Starting 2026-12-18 the feature flag emit_backfill_signals will be on by default for new tasks, while existing tasks created at or before 2026-12-17 will keep their existing behaviour. Backfills of bindings without a query template override delete the destination rows they don't capture again.
+
+### Fixed
+- A cursor-incremental binding no longer stops capturing new rows when only some of the rows it captures have a NULL cursor value.
+- A cursor-incremental binding no longer skips rows with a NULL cursor value when it restarts partway through a query.
+- A cursor-incremental binding no longer stops capturing the rest of the table when it restarts partway through a query right after a row with a NULL cursor value.
+- An XMIN binding now captures the rows of a table whose partitions have partitions of their own.
+
 ## 2026-12-15
 
 ### Added
