@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-18
+
+### Added
+- Events carry the attributions Klaviyo credits them with, in a new top-level `attributions` list. Each item is Klaviyo's attribution object, which links the event to the email or SMS event it credits and to that event's campaign or flow. Klaviyo removed `$attribution` from `event_properties` in API revision 2024-02-15; event requests now ask for `include=attributions` instead. Events Klaviyo credits to nothing have no `attributions` field. Klaviyo can add an attribution after the event is first read (in testing, minutes to hours later); the `lookback` subtask reads each event again 7 days later, which picks it up.
+
 ## 2026-11-11
 
 ### Changed

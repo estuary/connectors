@@ -86,3 +86,47 @@ def test_full_refresh_stream_normalizes_space_separated_datetimes():
     )
 
     assert metric.attributes["created"] == "2026-06-23T00:15:23+00:00"
+
+
+def test_events_attach_included_attributions():
+    event = Events.model_validate(
+        {
+            "type": "event",
+            "id": "EVT1",
+            "attributes": {
+                "datetime": "2026-06-23T00:15:23+00:00",
+                "event_properties": {"$value": 120.5},
+            },
+            "relationships": {
+                "attributions": {"data": [{"type": "attribution", "id": "ATT1"}]},
+            },
+        }
+    )
+    attribution = {
+        "type": "attribution",
+        "id": "ATT1",
+        "relationships": {
+            "attributed-event": {"data": {"type": "event", "id": "EVT0"}},
+            "campaign": {"data": {"type": "campaign", "id": "CMP1"}},
+        },
+    }
+    unrelated = {"type": "attribution", "id": "ATT2", "relationships": {}}
+
+    event.attach_included({("attribution", "ATT1"): attribution, ("attribution", "ATT2"): unrelated})
+
+    assert event.model_dump(mode="json")["attributions"] == [attribution]
+
+
+def test_events_without_attributions_get_no_field():
+    event = Events.model_validate(
+        {
+            "type": "event",
+            "id": "EVT2",
+            "attributes": {"datetime": "2026-06-23T00:15:23+00:00", "event_properties": {}},
+            "relationships": {"attributions": {"data": []}},
+        }
+    )
+
+    event.attach_included({})
+
+    assert "attributions" not in event.model_dump(mode="json")

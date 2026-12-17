@@ -103,10 +103,20 @@ async def _paginate_through_resources(
             response_wrapper,
         )
 
-        async for doc in processor:
-            yield doc
+        if not model.reads_included:
+            async for doc in processor:
+                yield doc
 
-        remainder = processor.get_remainder()
+            remainder = processor.get_remainder()
+        else:
+            # Hold the page (at most 200 documents) until `included` has been read.
+            docs = [doc async for doc in processor]
+            remainder = processor.get_remainder()
+            included = {(o["type"], o["id"]): o for o in remainder.included}
+            for doc in docs:
+                doc.attach_included(included)
+                yield doc
+
         next_page_cursor = _extract_page_cursor(remainder.links.next)
 
         if next_page_cursor:

@@ -131,8 +131,15 @@ class BaseStream(BaseDocument, extra="allow"):
     name: ClassVar[str]
     path: ClassVar[str]
     extra_params: ClassVar[dict[str, str | int] | None] = None
+    # True when the stream reads related objects from the response's top-level
+    # `included` array. Those can come after `data` in the response body, so each
+    # page's documents are held until the page has been read in full.
+    reads_included: ClassVar[bool] = False
 
     id: str
+
+    def attach_included(self, included: dict[tuple[str, str], dict[str, Any]]) -> None:
+        """Copy related objects from `included`, keyed by (type, id), onto this document."""
 
     @model_validator(mode="before")
     @classmethod
@@ -312,6 +319,12 @@ class Events(IncrementalStream):
     name: ClassVar[str] = "events"
     path: ClassVar[str] = "events"
     cursor_field: ClassVar[CursorField] = CursorField.DATETIME
+    # Since API revision 2024-02-15, Klaviyo returns an event's attribution only
+    # through `include=attributions`, no longer as `$attribution` in event_properties.
+    extra_params: ClassVar[dict[str, str | int]] = {
+        "include": "attributions",
+    }
+    reads_included: ClassVar[bool] = True
 
     @model_validator(mode="before")
     @classmethod
@@ -334,12 +347,23 @@ class Events(IncrementalStream):
 
         return values
 
+    def attach_included(self, included: dict[tuple[str, str], dict[str, Any]]) -> None:
+        # Each attribution names the campaign or flow, and the message and earlier
+        # event, that Klaviyo credits with this event. They're copied whole into a
+        # top-level `attributions` list, in the order `relationships` lists them.
+        # Events Klaviyo credits to nothing get no `attributions` field.
+        refs = (getattr(self, "relationships", None) or {}).get("attributions", {}).get("data") or []
+        attributions = [included[key] for ref in refs if (key := (ref["type"], ref["id"])) in included]
+        if attributions:
+            self.attributions = attributions
+
 
 class BaseResponse(BaseModel):
     class Links(BaseModel):
         next: str | None = None
 
     links: Links
+    included: list[dict[str, Any]] = []
 
 
 _SnapshotRecord = TypeVar("_SnapshotRecord", bound=BaseStream)
