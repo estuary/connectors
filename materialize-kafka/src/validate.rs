@@ -28,7 +28,8 @@ pub async fn do_validate(req: Validate) -> Result<Vec<Binding>> {
         endpoint,
         username,
         password,
-    }) = config.schema_registry
+        ..
+    }) = &config.schema_registry
     {
         reqwest::Client::new()
             .get(format!("{endpoint}/config"))

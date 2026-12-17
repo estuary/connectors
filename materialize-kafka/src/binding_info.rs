@@ -75,6 +75,7 @@ pub async fn get_binding_info(
                     endpoint,
                     username,
                     password,
+                    ..
                 } = cfg.clone();
 
                 async move {
