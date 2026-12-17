@@ -1,5 +1,16 @@
 # source-sqlserver-ct
 
+## 2026-11-30
+
+### Added
+- Discovery rules can include or exclude tables and map multiple tables
+  to a shared collection. Configure them with `discoveryFilters.rules`.
+
+## 2026-11-23
+
+### Added
+- New `knownHosts` network tunnel option makes the connector verify the SSH server's host key.
+
 ## 2026-11-19
 
 ### Fixed

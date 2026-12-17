@@ -16,18 +16,47 @@ import (
 
 // DiscoverCatalog queries the database and generates discovered bindings
 // describing the available tables and their columns.
-func DiscoverCatalog(ctx context.Context, db Database) ([]*pc.Response_Discovered_Binding, error) {
+func DiscoverCatalog(ctx context.Context, db Database) (*pc.Response_Discovered, error) {
 	tableIDs, err := db.ListTables(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("error listing database tables: %w", err)
 	}
-	tables, err := db.DiscoverTableDetails(ctx, tableIDs)
+	// Exclude Flow's materialization metadata tables before applying discovery
+	// rules. The names "flow_materializations_v2" and "flow_checkpoints_v1"
+	// are expected to remain stable. The tables may appear in any schema,
+	// depending on how the materialization is configured.
+	tableIDs = slices.DeleteFunc(tableIDs, func(t TableID) bool {
+		return t.Table == "flow_materializations_v2" || t.Table == "flow_checkpoints_v1"
+	})
+
+	groups, err := db.DiscoveryRules().groupTables(tableIDs)
+	if err != nil {
+		return nil, err
+	}
+	exemplars := make([]TableID, len(groups))
+	for i, group := range groups {
+		exemplars[i] = group.exemplar
+	}
+
+	catalog := &pc.Response_Discovered{Bindings: []*pc.Response_Discovered_Binding{}}
+	if len(exemplars) == 0 {
+		log.Warn("no tables matched the discovery filters and rules")
+		return catalog, nil
+	}
+	tables, err := db.DiscoverTableDetails(ctx, exemplars)
 	if err != nil {
 		return nil, fmt.Errorf("error discovering database tables: %w", err)
 	}
-
-	var catalog []*pc.Response_Discovered_Binding
-	for streamID, table := range tables {
+	for _, group := range groups {
+		exemplar := group.exemplar
+		streamID := JoinStreamID(exemplar.Schema, exemplar.Table)
+		table := tables[streamID]
+		if table == nil {
+			if len(group.members) > 1 {
+				return nil, fmt.Errorf("exemplar %q for collection %q disappeared during discovery", streamID, group.name)
+			}
+			continue // A single table disappeared between listing and detailed discovery.
+		}
 		var logEntry = log.WithFields(log.Fields{
 			"table":      table.Name,
 			"namespace":  table.Schema,
@@ -80,31 +109,49 @@ func DiscoverCatalog(ctx context.Context, db Database) ([]*pc.Response_Discovere
 			isFallback = true
 			suggestedMode = BackfillModeWithoutKey
 		}
-		var res = Resource{
-			Mode:      suggestedMode,
-			Namespace: table.Schema,
-			Stream:    table.Name,
+		if len(group.members) > 1 {
+			keyPointers = slices.Concat(sourceTableKey, keyPointers)
 		}
-		resourceSpecJSON, err := json.Marshal(res)
-		if err != nil {
-			return nil, fmt.Errorf("error serializing resource spec: %w", err)
-		}
-
-		catalog = append(catalog, &pc.Response_Discovered_Binding{
-			RecommendedName:    recommendedCatalogName(table.Schema, table.Name),
-			ResourceConfigJson: resourceSpecJSON,
+		collection := &pc.Response_Discovered_Collection{
+			RecommendedName:    group.name,
 			DocumentSchemaJson: documentSchema,
 			Key:                keyPointers,
 			IsFallbackKey:      isFallback,
-		})
-
+		}
+		index := uint32(len(catalog.LinkedCollections))
+		catalog.LinkedCollections = append(catalog.LinkedCollections, collection)
+		for _, member := range group.members {
+			resourceJSON, err := json.Marshal(Resource{Mode: suggestedMode, Namespace: member.Schema, Stream: member.Table})
+			if err != nil {
+				return nil, fmt.Errorf("error serializing resource spec: %w", err)
+			}
+			catalog.Bindings = append(catalog.Bindings, &pc.Response_Discovered_Binding{
+				ResourceConfigJson: resourceJSON,
+				CollectionIndex:    index,
+			})
+		}
 	}
 
-	if len(catalog) == 0 {
+	// The connector may ship before linked-collection discovery support has
+	// rolled out to all data planes. Inline collection fields when each
+	// returned binding has its own destination.
+	if len(catalog.Bindings) == len(catalog.LinkedCollections) {
+		for _, binding := range catalog.Bindings {
+			collection := catalog.LinkedCollections[binding.CollectionIndex]
+			binding.RecommendedName = collection.RecommendedName
+			binding.DocumentSchemaJson = collection.DocumentSchemaJson
+			binding.Key = collection.Key
+			binding.IsFallbackKey = collection.IsFallbackKey
+			binding.CollectionIndex = 0
+		}
+		catalog.LinkedCollections = nil
+	}
+
+	if len(catalog.Bindings) == 0 {
 		log.Warn("no tables discovered; note that tables in system schemas will not be discovered and must be added manually if desired")
 	}
 
-	return catalog, err
+	return catalog, nil
 }
 
 // generateCollectionSchema translates the discovery information of a table into a Flow
@@ -309,24 +356,32 @@ func generateCollectionSchema(db Database, table *DiscoveryInfo, fullWriteSchema
 var LowercaseRecommendedNames = true
 
 func recommendedCatalogName(schema, table string) string {
-	if LowercaseRecommendedNames {
-		schema = strings.ToLower(schema)
-		table = strings.ToLower(table)
-	}
-	return sanitizeCatalogNameComponent(schema) + "/" + sanitizeCatalogNameComponent(table)
+	return catalogNameComponent(schema) + "/" + catalogNameComponent(table)
 }
 
 var catalogNameSanitizerRe = regexp.MustCompile(`(?i)[^a-z0-9\-_.]`)
 
-// sanitizeCatalogNameComponent replaces characters which are invalid in collection
-// names with underscores, and rewrites the path elements '.' and '..' so that the
-// resulting slash-joined name is always a clean path.
-func sanitizeCatalogNameComponent(name string) string {
+// catalogNameComponent formats one source identifier for use in a collection path.
+func catalogNameComponent(name string) string {
+	if LowercaseRecommendedNames {
+		name = strings.ToLower(name)
+	}
 	name = catalogNameSanitizerRe.ReplaceAllString(name, "_")
 	if name == "." || name == ".." {
 		return strings.ReplaceAll(name, ".", "_")
 	}
 	return name
+}
+
+// Discovery prepends the source identity to keys shared by several tables.
+var sourceTableKey = []string{"/_meta/source/schema", "/_meta/source/table"}
+
+// tableKeyPointers returns the part of a collection key that varies within a table.
+func tableKeyPointers(key []string) []string {
+	if len(key) >= len(sourceTableKey) && slices.Equal(key[:len(sourceTableKey)], sourceTableKey) {
+		return key[len(sourceTableKey):]
+	}
+	return key
 }
 
 // primaryKeyToCollectionKey converts a database primary key column name into a Flow collection key

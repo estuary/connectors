@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-12-07
+
+### Added
+- Support for materialization specs that list each source collection once and refer to it from each binding.
+
+### Changed
+- Each transaction now commits files to up to five tables at a time instead of
+  one after another, which shortens commits for materializations with many
+  tables.
+
+## 2026-11-25
+
+### Changed
+- Starting a task now loads each bound table from the catalog once instead of twice.
+
+## 2026-11-23
+
+### Changed
+- A Prefix with a `.` or `..` path segment is now rejected.
+
 ## 2026-11-12
 
 ### Added

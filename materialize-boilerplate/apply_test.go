@@ -136,13 +136,61 @@ func TestComputeCommonUpdates(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			is := testInfoSchemaFromSpec(t, tt.originalSpec, simpleTestTransform)
-			got, err := computeCommonUpdates(tt.originalSpec, tt.newSpec, is)
-			require.NoError(t, err)
-			require.Equal(t, tt.want, got)
-		})
+		for _, form := range specForms {
+			t.Run(tt.name+"/"+form.name, func(t *testing.T) {
+				originalSpec, newSpec := form.last(tt.originalSpec), form.next(tt.newSpec)
+				is := testInfoSchemaFromSpec(t, originalSpec, simpleTestTransform)
+				got, err := computeCommonUpdates(originalSpec, newSpec, is)
+				require.NoError(t, err)
+				require.Equal(t, tt.want, got)
+			})
+		}
 	}
+}
+
+// specForms are the combinations of inline and indirect form that a
+// last-applied and a current spec may each arrive in.
+var specForms = []struct {
+	name       string
+	last, next func(*pf.MaterializationSpec) *pf.MaterializationSpec
+}{
+	{"inline", inlineSpec, inlineSpec},
+	{"indirect", indirectSpec, indirectSpec},
+	{"inline last, indirect next", inlineSpec, indirectSpec},
+	{"indirect last, inline next", indirectSpec, inlineSpec},
+}
+
+func inlineSpec(spec *pf.MaterializationSpec) *pf.MaterializationSpec { return spec }
+
+// indirectSpec returns a copy of an inline spec in indirect form, where
+// bindings of the same collection share one LinkedCollections entry.
+func indirectSpec(spec *pf.MaterializationSpec) *pf.MaterializationSpec {
+	if spec == nil {
+		return nil
+	}
+
+	out := *spec
+	indexOf := make(map[pf.Collection]uint32)
+	convert := func(in []*pf.MaterializationSpec_Binding) []*pf.MaterializationSpec_Binding {
+		var bindings []*pf.MaterializationSpec_Binding
+		for _, b := range in {
+			b := *b
+			idx, ok := indexOf[b.Collection.Name]
+			if !ok {
+				idx = uint32(len(out.LinkedCollections))
+				indexOf[b.Collection.Name] = idx
+				out.LinkedCollections = append(out.LinkedCollections, b.Collection)
+			}
+			b.Collection = pf.CollectionSpec{}
+			b.CollectionIndex = idx
+			bindings = append(bindings, &b)
+		}
+		return bindings
+	}
+	out.Bindings = convert(spec.Bindings)
+	out.InactiveBindings = convert(spec.InactiveBindings)
+
+	return &out
 }
 
 // testInfoSchemaFromSpec constructs a mock InfoSchema from a spec that represents an existing table
@@ -167,7 +215,7 @@ func testInfoSchemaFromSpec(t *testing.T, s *pf.MaterializationSpec, transform f
 	for _, b := range append(s.Bindings, s.InactiveBindings...) {
 		res := is.PushResource(transformPath(b.ResourcePath)...)
 		for _, f := range b.FieldSelection.AllFields() {
-			proj := *b.Collection.GetProjection(f)
+			proj := *s.BindingCollection(b).GetProjection(f)
 
 			res.PushField(ExistingField{
 				Name:     transform(f),

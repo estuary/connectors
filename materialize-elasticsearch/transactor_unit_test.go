@@ -159,6 +159,6 @@ func TestStoreBulkAmbiguousFailure(t *testing.T) {
 	})
 }
 
-func TestTruncationTagPrefix(t *testing.T) {
-	require.Equal(t, "estuary-truncate:acmeCo/materialize:idx:", truncationTagPrefix("acmeCo/materialize", "idx"))
+func TestInferredDeletesTagPrefix(t *testing.T) {
+	require.Equal(t, "estuary-truncate:acmeCo/materialize:idx:", inferredDeletesTagPrefix("acmeCo/materialize", "idx"))
 }

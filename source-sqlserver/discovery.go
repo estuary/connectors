@@ -31,21 +31,21 @@ type discoveryOptions struct {
 }
 
 type discoveryFilters struct {
-	IncludeSchemas      []string `json:"include_schemas,omitempty" jsonschema:"title=Include Schemas,description=If specified only tables in the listed schemas will be discovered." jsonschema_extras:"nonsensitive=true"`
-	ExcludeSchemas      []string `json:"exclude_schemas,omitempty" jsonschema:"title=Exclude Schemas,description=Tables in the listed schemas will be excluded from discovery." jsonschema_extras:"nonsensitive=true"`
-	TablePatterns       []string `json:"table_patterns,omitempty"  jsonschema:"title=Table Patterns,description=If specified only tables matching at least one of these glob patterns will be discovered. A pattern containing a '.' matches against the qualified 'schema.table' name. A pattern without a '.' matches the unqualified table name in any schema. Use '*' or '?' as wildcards." jsonschema_extras:"nonsensitive=true"`
-	DiscoverOnlyEnabled bool     `json:"discover_only_enabled,omitempty" jsonschema:"title=Discover Only CDC-Enabled Tables,description=When set the connector will only discover tables which have already had CDC capture instances enabled. Combined as a union with the equivalent setting under Advanced Options." jsonschema_extras:"nonsensitive=true"`
+	IncludeSchemas      []string                  `json:"include_schemas,omitempty" jsonschema:"title=Include Schemas,description=If specified only tables in the listed schemas will be discovered." jsonschema_extras:"nonsensitive=true"`
+	ExcludeSchemas      []string                  `json:"exclude_schemas,omitempty" jsonschema:"title=Exclude Schemas,description=Tables in the listed schemas will be excluded from discovery." jsonschema_extras:"nonsensitive=true"`
+	TablePatterns       []string                  `json:"table_patterns,omitempty"  jsonschema:"title=Table Patterns,description=If specified only tables matching at least one of these glob patterns will be discovered. A pattern containing a '.' matches against the qualified 'schema.table' name. A pattern without a '.' matches the unqualified table name in any schema. Use '*' or '?' as wildcards." jsonschema_extras:"nonsensitive=true"`
+	DiscoverOnlyEnabled bool                      `json:"discover_only_enabled,omitempty" jsonschema:"title=Discover Only CDC-Enabled Tables,description=When set the connector will only discover tables which have already had CDC capture instances enabled. Combined as a union with the equivalent setting under Advanced Options." jsonschema_extras:"nonsensitive=true"`
+	Rules               sqlcapture.DiscoveryRules `json:"rules,omitempty" jsonschema:"title=Discovery Rules,description=Rules run in order on tables that pass the existing discovery filters. Use them to include or exclude tables or to set their destination collections. Tables that share a collection must have the same structure and primary key."`
 }
 
-// Validate checks that the configured discovery filters are well-formed. The
-// only thing that can actually be invalid here is a malformed table pattern.
+// Validate checks the table patterns and ordered discovery rules.
 func (f *discoveryFilters) Validate() error {
 	for _, raw := range f.TablePatterns {
 		if _, err := tableglob.Compile(raw); err != nil {
 			return err
 		}
 	}
-	return nil
+	return f.Rules.Validate()
 }
 
 // apply filters the input table list by the configured exclude-schemas and
@@ -144,6 +144,10 @@ func tableIDsPredicate(schemaCol, tableCol string, tables []sqlcapture.TableID, 
 	return "(" + strings.Join(terms, " OR ") + ")", args
 }
 
+func (db *sqlserverDatabase) DiscoveryRules() sqlcapture.DiscoveryRules {
+	return db.config.DiscoveryFilters.Rules
+}
+
 // ListTables returns identifiers for all tables visible for capture after the
 // connector's configured discovery filters are applied.
 func (db *sqlserverDatabase) ListTables(ctx context.Context) ([]sqlcapture.TableID, error) {
@@ -159,6 +163,10 @@ func (db *sqlserverDatabase) ListTables(ctx context.Context) ([]sqlcapture.Table
 	if err != nil {
 		return nil, fmt.Errorf("error applying discovery filters: %w", err)
 	}
+	watermarks := db.WatermarksTable()
+	tables = slices.DeleteFunc(tables, func(t sqlcapture.TableID) bool {
+		return sqlcapture.JoinStreamID(t.Schema, t.Table) == watermarks
+	})
 	return tables, nil
 }
 
@@ -216,7 +224,6 @@ func (db *sqlserverDatabase) extendTableDetails(ctx context.Context, dst map[sql
 	if err != nil {
 		return fmt.Errorf("unable to list database tables: %w", err)
 	}
-	var watermarks = db.WatermarksTable()
 	for _, table := range tables {
 		var streamID = sqlcapture.JoinStreamID(table.Schema, table.Name)
 
@@ -230,10 +237,6 @@ func (db *sqlserverDatabase) extendTableDetails(ctx context.Context, dst map[sql
 			)
 		}
 
-		if streamID == watermarks {
-			// We want to exclude the watermarks table from the output bindings, but we still discover it
-			table.OmitBinding = true
-		}
 		table.UseSchemaInference = db.featureFlags["use_schema_inference"]
 		table.EmitSourcedSchemas = db.featureFlags["emit_sourced_schemas"]
 		dst[streamID] = table

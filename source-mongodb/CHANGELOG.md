@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-11-23
+
+### Added
+- New `knownHosts` network tunnel option makes the connector verify the SSH server's host key.
+
+### Changed
+- Polling schedules no longer accept negative intervals.
+
 ## 2026-09-25
 
 ### Fixed

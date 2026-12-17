@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/bradleyjkemp/cupaloy"
+	"github.com/estuary/connectors/go/common"
 	st "github.com/estuary/connectors/source-boilerplate/testing"
 	pc "github.com/estuary/flow/go/protocols/capture"
 	pf "github.com/estuary/flow/go/protocols/flow"
@@ -204,6 +205,75 @@ func TestSpec(t *testing.T) {
 	formatted, err := json.MarshalIndent(response, "", "  ")
 	require.NoError(t, err)
 	cupaloy.SnapshotT(t, string(formatted))
+}
+
+func TestValidateTemplateCursorUse(t *testing.T) {
+	const incremental = `{{if .IsFirstQuery}}SELECT * FROM "DB"."T" ORDER BY "UPDATED_AT";{{else}}SELECT * FROM "DB"."T" WHERE "UPDATED_AT" > @flow_cursor_value[0] ORDER BY "UPDATED_AT";{{end}}`
+	for _, tc := range []struct {
+		Name     string
+		Resource Resource
+		WantErr  string
+	}{
+		{Name: "IncrementalNoCursor", Resource: Resource{Name: "t", Template: incremental}, WantErr: "no cursor columns are set"},
+		{Name: "PlaceholderTextInBothBranches", Resource: Resource{Name: "t", Template: `{{if .IsFirstQuery}}SELECT 'cost ?' AS note FROM t{{else}}SELECT 'cost ?' AS note FROM t ORDER BY id{{end}}`}},
+		{Name: "PlaceholderTextOnlyInLaterBranch", Resource: Resource{Name: "t", Template: `{{if .IsFirstQuery}}SELECT 1 FROM t{{else}}SELECT 'cost ?' AS note FROM t{{end}}`}, WantErr: "no cursor columns are set"},
+		{Name: "PlaceholderTextRepeatedInLaterBranch", Resource: Resource{Name: "t", Template: `{{if .IsFirstQuery}}SELECT 'cost ?' AS note FROM t{{else}}SELECT 'cost ?' AS note FROM t WHERE x > ?{{end}}`}, WantErr: "no cursor columns are set"},
+		{Name: "LaterBranchRenderError", Resource: Resource{Name: "t", Template: `{{if .IsFirstQuery}}SELECT 1 FROM t{{else}}SELECT {{index .CursorFields 0}} FROM t{{end}}`}, WantErr: "error generating query"},
+		{Name: "IncrementalWithCursor", Resource: Resource{Name: "t", Template: incremental, Cursor: []string{"updated_at"}}},
+		{Name: "DefaultTemplateNoCursor", Resource: Resource{Name: "t", SchemaName: "db", TableName: "t", Template: tableQueryTemplateCursor}},
+		{Name: "PlainQueryNoCursor", Resource: Resource{Name: "t", Template: `SELECT * FROM "DB"."T";`}},
+		{Name: "NoTemplateNoCursor", Resource: Resource{Name: "t", SchemaName: "db", TableName: "t"}},
+	} {
+		t.Run(tc.Name, func(t *testing.T) {
+			var err = validateTemplateCursorUse(tc.Resource)
+			if tc.WantErr != "" {
+				require.ErrorContains(t, err, tc.WantErr)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+// If Validate stops calling validateTemplateCursorUse, the unit test above still
+// passes, so this test checks the call. It needs a database because Validate
+// connects first.
+func TestValidateRejectsTemplateWithoutCursor(t *testing.T) {
+	var ctx, cs = context.Background(), testCaptureSpec(t)
+	resourceJSON, err := json.Marshal(Resource{Name: "t", Template: `{{if .IsFirstQuery}}SELECT 1 FROM t{{else}}SELECT 1 FROM t WHERE x > @flow_cursor_value[0]{{end}}`})
+	require.NoError(t, err)
+	cs.Bindings = []*pf.CaptureSpec_Binding{{ResourceConfigJson: resourceJSON}}
+	_, err = cs.Validate(ctx, t)
+	require.ErrorContains(t, err, "no cursor columns are set")
+}
+
+func TestShouldEmitBackfillSignals(t *testing.T) {
+	// Creation dates on either side of the emit_backfill_signals cutoff.
+	const beforeCutoff, afterCutoff = "2026-01-01", "2099-01-01"
+	for _, tt := range []struct {
+		name      string
+		createdAt string
+		flags     string
+		template  string
+		want      bool
+	}{
+		{"default template", afterCutoff, "", "", true},
+		{"task created before the cutoff", beforeCutoff, "", "", false},
+		{"task created before the cutoff with emit_backfill_signals", beforeCutoff, "emit_backfill_signals", "", true},
+		{"template override", afterCutoff, "", "SELECT * FROM t WHERE x > 0", false},
+		{"template override with ignore_config_for_backfill_signals", afterCutoff, "ignore_config_for_backfill_signals", "SELECT * FROM t WHERE x > 0", true},
+		{"default template with no_emit_backfill_signals", afterCutoff, "no_emit_backfill_signals", "", false},
+		{"template override with both flags", afterCutoff, "no_emit_backfill_signals,ignore_config_for_backfill_signals", "SELECT * FROM t WHERE x > 0", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var createdAt, err = common.ParseCreatedAt(tt.createdAt)
+			require.NoError(t, err)
+			var cfg = &Config{Advanced: advancedConfig{FeatureFlags: tt.flags}}
+			cfg.resolveFeatureFlags(createdAt)
+			var res = &Resource{Name: "t", SchemaName: "s", TableName: "t", Template: tt.template}
+			require.Equal(t, tt.want, shouldEmitBackfillSignals(cfg, res))
+		})
+	}
 }
 
 // TestIncorrectLogin verifies that the connector returns a useful error message

@@ -279,6 +279,9 @@ func RunMaterializationTest[EC boilerplate.EndpointConfiger, FC boilerplate.Fiel
 	runtime RuntimeConfig,
 ) {
 	requireRuntimeV1Selected(t)
+	if runtime.IndirectSpecs {
+		SkipRuntimeV1(t)
+	}
 
 	ctx := context.Background()
 	var snap strings.Builder
@@ -311,6 +314,9 @@ func RunMaterializationTestParallel[EC boilerplate.EndpointConfiger, FC boilerpl
 	runtime RuntimeConfig,
 ) {
 	requireRuntimeV1Selected(t)
+	if runtime.IndirectSpecs {
+		SkipRuntimeV1(t)
+	}
 
 	ctx := context.Background()
 	tsSuffix := testItemIdentifier + fmt.Sprintf("%d", time.Now().Unix())
@@ -1048,7 +1054,7 @@ func validateReq(spec *pf.MaterializationSpec, lastSpec *pf.MaterializationSpec,
 		ConfigJson:    config,
 		Bindings: []*pm.Request_Validate_Binding{{
 			ResourceConfigJson: resourceConfig,
-			Collection:         spec.Bindings[0].Collection,
+			Collection:         *spec.BindingCollection(spec.Bindings[0]),
 			FieldConfigJsonMap: spec.Bindings[0].FieldSelection.FieldConfigJsonMap,
 			Backfill:           spec.Bindings[0].Backfill,
 		}},
@@ -1071,7 +1077,7 @@ func applyReq(spec *pf.MaterializationSpec, lastSpec *pf.MaterializationSpec, co
 	if lastSpec != nil && len(lastSpec.Bindings) > 0 {
 		live = lastSpec.Bindings[0].FieldSelection
 	}
-	spec.Bindings[0].FieldSelection = selectedFields(validateRes.Bindings[0], spec.Bindings[0].Collection, live, includeOptional)
+	spec.Bindings[0].FieldSelection = selectedFields(validateRes.Bindings[0], *spec.BindingCollection(spec.Bindings[0]), live, includeOptional)
 
 	req := &pm.Request_Apply{
 		Materialization:     spec,

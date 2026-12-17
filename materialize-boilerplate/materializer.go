@@ -11,12 +11,13 @@ import (
 	"github.com/estuary/connectors/go/common"
 	cerrors "github.com/estuary/connectors/go/connector-errors"
 	m "github.com/estuary/connectors/go/materialize"
+	networkTunnel "github.com/estuary/connectors/go/network-tunnel"
+	pb "github.com/estuary/flow/go/gazette/broker/protocol"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	"github.com/estuary/flow/go/protocols/fdb/tuple"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	log "github.com/sirupsen/logrus"
-	pb "go.gazette.dev/core/broker/protocol"
-	"go.gazette.dev/core/consumer/protocol"
 )
 
 // MaterializeCfg represents common configuration options for how a
@@ -48,8 +49,12 @@ type MaterializeCfg struct {
 
 	// MaxFieldLength is used to produce "forbidden" constraints on field names
 	// that are too long. If maxFieldLength is 0, no constraints are enforced.
-	// The length of a field name is in terms of characters, not bytes.
+	// The length of a field name is in terms of characters, not bytes, unless
+	// FieldLengthInBytes is set.
 	MaxFieldLength int
+	// FieldLengthInBytes measures field names against MaxFieldLength in UTF-8
+	// bytes rather than characters.
+	FieldLengthInBytes bool
 
 	// CaseInsensitiveFields indicates if fields that differ only in
 	// capitalization will conflict in the materialized resource. This value
@@ -85,6 +90,11 @@ type MaterializeCfg struct {
 
 	// Serialization policy to use for all bindings of this materialization.
 	SerPolicy *pf.SerPolicy
+
+	// MultiShard indicates that this materialization supports tasks split into
+	// multiple shards. If false (the default), Open refuses a shard that covers
+	// less than the full key range.
+	MultiShard bool
 
 	// MaterializeOptions is a proxy for the options from boilerplate.go.
 	// Eventually this should be consolidated.
@@ -302,7 +312,7 @@ type Materializer[
 
 	// NewTransactor builds a new transactor for handling the
 	// transactions lifecycle of the materialization.
-	NewTransactor(context.Context, pm.Request_Open, InfoSchema, []MappedBinding[EC, RC, MT], *m.BindingEvents) (m.Transactor, error)
+	NewTransactor(context.Context, pm.Request_Open, []MappedBinding[EC, RC, MT], *m.BindingEvents) (m.Transactor, error)
 
 	// ListTestTasks produces a list of identifiers for test task metadata that
 	// might need to be cleaned up after an integration test. For example, the
@@ -404,11 +414,12 @@ func RunValidate[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT
 	}
 
 	validator := NewValidator(&constrainterAdapter[EC, FC, RC, MT]{m: materializer}, is, mCfg.MaxFieldLength, mCfg.CaseInsensitiveFields, parsedFlags)
+	validator.fieldLengthInBytes = mCfg.FieldLengthInBytes
 	var out []*pm.Response_Validated_Binding
 	for idx, b := range req.Bindings {
 		path := paths[idx]
 		delta := deltaUpdates[idx]
-		if constraints, err := validator.ValidateBinding(path, delta, b.Backfill, b.Collection, b.FieldConfigJsonMap, req.LastMaterialization); err != nil {
+		if constraints, err := validator.ValidateBinding(path, delta, b.Backfill, *req.BindingCollection(b), b.FieldConfigJsonMap, req.LastMaterialization); err != nil {
 			return nil, fmt.Errorf("validating binding: %w", err)
 		} else {
 			out = append(out, &pm.Response_Validated_Binding{
@@ -575,6 +586,7 @@ func RunApply[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT Ma
 	}
 
 	validator := NewValidator(&constrainterAdapter[EC, FC, RC, MT]{m: materializer}, is, mCfg.MaxFieldLength, mCfg.CaseInsensitiveFields, parsedFlags)
+	validator.fieldLengthInBytes = mCfg.FieldLengthInBytes
 	for _, bindingIdx := range updates.backfillBindings {
 		mapped, err := buildMappedBinding(endpointCfg, materializer, *req.Materialization, bindingIdx)
 		if err != nil {
@@ -596,13 +608,18 @@ func RunApply[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT Ma
 		// truncated rather than fully dropping and re-creating the table.
 		var doTruncate bool
 		thisBinding := req.Materialization.Bindings[bindingIdx]
+		thisCollection := req.Materialization.BindingCollection(thisBinding)
 		lastBinding := FindLastBinding(thisBinding.ResourcePath, req.LastMaterialization)
+		lastCollection := req.LastMaterialization.BindingCollection(lastBinding)
+		if lastCollection == nil {
+			return nil, fmt.Errorf("resolving last collection of binding %q", thisBinding.ResourcePath)
+		}
 		existing := is.GetResource(thisBinding.ResourcePath)
 		if _, err := validator.ValidateBinding(
 			thisBinding.ResourcePath,
 			thisBinding.DeltaUpdates,
 			lastBinding.Backfill, // validate against the last binding's backfill counter
-			thisBinding.Collection,
+			*thisCollection,
 			thisBinding.FieldSelection.FieldConfigJsonMap,
 			req.LastMaterialization,
 		); err == nil {
@@ -617,7 +634,7 @@ func RunApply[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT Ma
 
 			// A changed collection key requires re-creating the resource,
 			// unless the endpoint doesn't enforce keys.
-			if !mCfg.KeyChangeInPlace && !slices.Equal(lastBinding.Collection.Key, thisBinding.Collection.Key) {
+			if !mCfg.KeyChangeInPlace && !slices.Equal(lastCollection.Key, thisCollection.Key) {
 				doTruncate = false
 			}
 
@@ -648,7 +665,7 @@ func RunApply[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT Ma
 			}
 
 			// A resource may be truncated, but require other updates as well.
-			upd, err := computeBindingUpdate(is, existing, lastBinding, thisBinding)
+			upd, err := computeBindingUpdate(is, existing, lastBinding, thisBinding, thisCollection)
 			if err != nil {
 				return nil, err
 			}
@@ -802,7 +819,7 @@ func RunApply[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT Ma
 		slices.Sort(commitKeys)
 
 		if len(commitKeys) > 0 {
-			if patch, err := drainPendingState(ctx, materializer, req, endpointCfg, is, commitKeys); err != nil {
+			if patch, err := drainPendingState(ctx, materializer, req, endpointCfg, commitKeys); err != nil {
 				return nil, fmt.Errorf("committing pending transaction before applying schema updates: %w", err)
 			} else if patch != nil {
 				return &pm.Response_Applied{
@@ -909,21 +926,15 @@ func RunNewTransactor[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC
 		return nil, nil, nil, err
 	}
 	featureFlags := resolveFlags(epCfg, createdAt)
+	// This runs before the materializer connects to the destination, so a task
+	// whose connection fails still gets `skipHostKeyVerification`. Any later
+	// configUpdate must start from sealedConfig, or it will drop that setting.
+	sealedConfig := networkTunnel.RecordSkipHostKeyVerification(req.Materialization.ConfigJson, req.SealedConfigJson)
 	materializer, err := newMaterializer(ctx, req.Materialization.Name.String(), epCfg, featureFlags)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	mCfg := materializer.Config()
-
-	paths := make([][]string, 0, len(req.Materialization.Bindings))
-	for _, b := range req.Materialization.Bindings {
-		paths = append(paths, b.ResourcePath)
-	}
-
-	is := InitInfoSchema(mCfg)
-	if err := materializer.PopulateInfoSchema(ctx, is, paths); err != nil {
-		return nil, nil, nil, err
-	}
 
 	mapped := make([]MappedBinding[EC, RC, MT], 0, len(req.Materialization.Bindings))
 	for bindingIdx := range req.Materialization.Bindings {
@@ -934,7 +945,13 @@ func RunNewTransactor[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC
 		}
 	}
 
-	transactor, err := materializer.NewTransactor(ctx, req, *is, mapped, be)
+	if !mCfg.MultiShard {
+		if err := RequireSingleShard(req); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+
+	transactor, err := materializer.NewTransactor(ctx, req, mapped, be)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -953,7 +970,7 @@ func RunNewTransactor[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC
 	}
 
 	if openOpts.featureFlagsPath != nil {
-		pinFeatureFlags(epCfg, req.SealedConfigJson, createdAt, openOpts)
+		pinFeatureFlags(epCfg, sealedConfig, createdAt, openOpts)
 	}
 
 	return transactor, &pm.Response_Opened{
@@ -993,6 +1010,12 @@ func buildMappedBinding[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, 
 	idx int,
 ) (*MappedBinding[EC, RC, MT], error) {
 	binding := *spec.Bindings[idx]
+	resolved := spec.BindingCollection(spec.Bindings[idx])
+	if resolved == nil {
+		return nil, fmt.Errorf("resolving collection of binding %d", idx)
+	}
+	binding.Collection = *resolved
+	binding.CollectionIndex = 0
 
 	var resCfg RC
 	if err := UnmarshalStrict(binding.ResourceConfigJson, &resCfg); err != nil {

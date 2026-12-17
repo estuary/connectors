@@ -24,10 +24,10 @@ from source_bing_ads_native.api import (
     snapshot_campaigns,
     token_exchange_scope,
 )
-from source_bing_ads_native.errors import should_retry
-from source_bing_ads_native.models import EndpointConfig
+from source_bing_ads_native.errors import CredentialsRejected, should_retry
+from source_bing_ads_native.models import BingAdsOAuth2Credentials, EndpointConfig
 from source_bing_ads_native.resources import validate_credentials
-from source_bing_ads_native.http import with_developer_token
+from source_bing_ads_native.http import BingAdsHTTPMixin, with_developer_token
 
 LOG = getLogger(__name__)
 
@@ -35,17 +35,26 @@ Handler = Callable[[dict[str, Any], dict[str, str]], Any]
 
 
 def _fault(code: int, error_code: str = "") -> bytes:
+    """A fault body in the shape the sandbox returns. An auth fault (105) is
+    an AdApiFaultDetail with `Errors` (bruno: Customer Management/user query);
+    any other is an ApiFaultDetail with `OperationErrors` (bruno: Campaigns/
+    unreachable account, Ad Groups/missing campaign). Faults 0, 117 and 207
+    were never recorded, so their shape follows the docs."""
+    error = {"Code": code, "ErrorCode": error_code, "Message": "nope"}
+    if code == 105:
+        return json.dumps({"TrackingId": "tracking-1", "Type": "AdApiFaultDetail", "Errors": [error]}).encode()
     return json.dumps(
-        {
-            "TrackingId": "tracking-1",
-            "Type": "AdApiFaultDetail",
-            "Errors": [{"Code": code, "ErrorCode": error_code, "Message": "nope"}],
-        }
+        {"TrackingId": "tracking-1", "Type": "ApiFaultDetail", "BatchErrors": [], "OperationErrors": [error]}
     ).encode()
 
 
+# The status each fault was recorded with; unrecorded ones use 400.
+FAULT_STATUS = {105: 401, 106: 403}
+
+
 def _http_error(code: int) -> HTTPError:
-    return HTTPError("Encountered HTTP error status 400.", 400, _fault(code))
+    status = FAULT_STATUS.get(code, 400)
+    return HTTPError(f"Encountered HTTP error status {status}.", status, _fault(code))
 
 
 class StubSession:
@@ -236,6 +245,126 @@ async def test_other_errors_fail_discovery():
 
 
 @pytest.mark.asyncio
+async def test_rejected_credentials_say_to_reauthenticate_at_run_time():
+    http = _session({"/User/Query": lambda body, headers: _http_error(105)})
+
+    with pytest.raises(CredentialsRejected, match="re-authenticate"):
+        await AccountDirectory(http, False, []).accounts(LOG)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_account_check_cancels_the_others():
+    finished: list[str] = []
+
+    def campaigns(body: dict[str, Any], headers: dict[str, str]) -> Any:
+        if body["AccountId"] == "1":
+            return _http_error(117)
+        finished.append(body["AccountId"])
+        return {"Campaigns": []}
+
+    http = _session(
+        {
+            "/User/Query": _user(),
+            "/Accounts/Search": _accounts(_account("1"), _account("2")),
+            "/Campaigns/QueryByAccountId": campaigns,
+        },
+        # Account 2's check is still waiting when account 1's fails.
+        delays={"/Campaigns/QueryByAccountId:2": 0.05},
+    )
+
+    with pytest.raises(HTTPError):
+        await AccountDirectory(http, False, []).accounts(LOG)
+    await asyncio.sleep(0.1)
+
+    assert finished == []
+
+
+@pytest.mark.asyncio
+async def test_failed_entity_requests_log_the_account_and_parent(caplog: pytest.LogCaptureFixture):
+    http = _session(
+        {
+            "/User/Query": _user(),
+            "/Accounts/Search": _accounts(_account("1")),
+            "/Campaigns/QueryByAccountId": _campaigns({"1": ["10"]}),
+            "/AdGroups/QueryByCampaignId": lambda body, headers: _http_error(117),
+        }
+    )
+
+    with pytest.raises(HTTPError):
+        [g async for g in snapshot_ad_groups(http, AccountDirectory(http, False, []), LOG)]
+
+    [record] = [r for r in caplog.records if r.levelname == "ERROR"]
+    fields: Any = record.args
+    assert fields["request"] == "ad groups"
+    assert fields["account_id"] == "1" and fields["campaign_id"] == "10"
+    assert "117" in fields["detail"] and "TrackingId tracking-1" in fields["detail"]
+
+
+@pytest.mark.asyncio
+async def test_children_of_a_vanished_parent_are_skipped(caplog: pytest.LogCaptureFixture):
+    # Campaign 9 and ad group 101 are deleted after they were listed.
+    def gone(code: int, name: str) -> HTTPError:
+        return HTTPError("Encountered HTTP error status 400.", 400, _fault(code, name))
+
+    http = _session(
+        {
+            "/User/Query": _user(),
+            "/Accounts/Search": _accounts(_account("1")),
+            "/Campaigns/QueryByAccountId": _campaigns({"1": ["10", "9"]}),
+            "/AdGroups/QueryByCampaignId": lambda body, headers: (
+                gone(1100, "CampaignServiceInvalidCampaignId")
+                if body["CampaignId"] == "9"
+                else {"AdGroups": [{"Id": "101"}, {"Id": "102"}]}
+            ),
+            "/Ads/QueryByAdGroupId": lambda body, headers: (
+                gone(1201, "CampaignServiceInvalidAdGroupId")
+                if body["AdGroupId"] == "101"
+                else {"Ads": [{"Id": "5", "Type": "ResponsiveSearch"}]}
+            ),
+        }
+    )
+    directory = AccountDirectory(http, False, [])
+
+    ads = [(a.CampaignId, a.AdGroupId, a.Id) async for a in snapshot_ads(http, directory, LOG)]
+
+    assert ads == [("10", "102", "5")]
+    warnings = [r.args for r in caplog.records if r.levelname == "WARNING"]
+    fields: Any = warnings
+    assert [(w["request"], w.get("campaign_id"), w.get("ad_group_id")) for w in fields] == [
+        ("ad groups", "9", None),
+        ("ads", "10", "101"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_unchanged_data_snapshots_the_same_whatever_order_responses_arrive():
+    # The CDK hashes each snapshot pass and emits nothing when the hash is
+    # unchanged, so two passes over the same data must yield the same rows.
+    def handlers() -> dict[str, Handler]:
+        return {
+            "/User/Query": _user(),
+            "/Accounts/Search": _accounts(_account("2"), _account("1")),
+            "/Campaigns/QueryByAccountId": _campaigns({"1": ["10", "9"], "2": ["7"]}),
+            "/AdGroups/QueryByCampaignId": lambda body, headers: {
+                "AdGroups": [{"Id": f"{body['CampaignId']}{n}"} for n in ("2", "1")]
+            },
+            "/Ads/QueryByAdGroupId": lambda body, headers: {
+                "Ads": [{"Id": f"{body['AdGroupId']}{n}", "Type": "ResponsiveSearch"} for n in ("1", "0")]
+            },
+        }
+
+    async def snapshot(delays: dict[str, float]) -> list[dict[str, Any]]:
+        http = _session(handlers(), delays)
+        directory = AccountDirectory(http, False, [])
+        return [a.model_dump() async for a in snapshot_ads(http, directory, LOG)]
+
+    first = await snapshot({"/AdGroups/QueryByCampaignId:9": 0.05})
+    second = await snapshot({"/Ads/QueryByAdGroupId:101": 0.05, "/Campaigns/QueryByAccountId:2": 0.05})
+
+    assert first == second and len(first) == 12
+
+
+@pytest.mark.asyncio
 async def test_campaigns_emit_in_account_then_campaign_order_despite_concurrency():
     http = _session(
         {
@@ -393,6 +522,72 @@ def test_authenticated_request_needs_developer_token():
     }
 
 
+class _FakeResponse:
+    """Just enough of an aiohttp response for HTTPMixin._request_stream."""
+
+    def __init__(self, status: int, body: bytes):
+        self.status = status
+        self.body = body
+        self.headers: dict[str, str] = {}
+        self.content_type = "application/json"
+        self.request_info = type("RequestInfo", (), {"url": "https://example/"})()
+        self.content = self
+
+    async def read(self) -> bytes:
+        return self.body
+
+    async def release(self) -> None:
+        pass
+
+    def raise_for_status(self) -> None:
+        pass
+
+    async def iter_any(self):
+        yield self.body
+
+
+@pytest.mark.asyncio
+async def test_requests_go_through_the_cdk_with_developer_token_and_fault_retries(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # Runs the real HTTPMixin request path; only the connection is faked.
+    import estuary_cdk.http as cdk_http
+
+    monkeypatch.setattr(cdk_http, "SERVER_ERROR_INITIAL_BACKOFF", 0)
+    responses = [_FakeResponse(500, _fault(117, "CallRateExceeded")), _FakeResponse(200, b"{}")]
+    sent: list[tuple[str, bool, dict[str, Any]]] = []
+
+    async def connect(
+        log: Any,
+        url: str,
+        method: str,
+        params: Any,
+        json: Any,
+        form: Any,
+        with_token: bool,
+        headers: dict[str, Any],
+        timeout: Any,
+    ) -> _FakeResponse:
+        sent.append((url, with_token, headers))
+        return responses.pop(0) if responses else _FakeResponse(200, b"{}")
+
+    http = BingAdsHTTPMixin()
+    http.rate_limiter = cdk_http.RateLimiter()
+    http.developer_token = "token"
+    monkeypatch.setattr(http, "_establish_connection_and_get_response", connect)
+
+    body = await http.request(LOG, "https://api/x", method="POST", json={}, headers={"CustomerId": "1"})
+
+    # The call-rate fault was retried, and both tries carried the developer token.
+    assert body == b"{}"
+    assert [h for _, _, h in sent] == [{"CustomerId": "1", "DeveloperToken": "token"}] * 2
+
+    # A signed download URL goes without the developer token.
+    sent.clear()
+    await http.request_stream(LOG, "https://blob/x", with_token=False)
+    assert sent == [("https://blob/x", False, {})]
+
+
 @pytest.mark.parametrize(
     "is_sandbox, host, scope",
     [
@@ -442,3 +637,62 @@ async def test_validate_exchanges_only_an_expired_access_token(expires_in: timed
     assert config.credentials.access_token == ("fresh" if exchanges else "stored")
     # Saving a rotated refresh token is left to capture startup.
     assert config.credentials.refresh_token == "stored"
+
+
+@pytest.mark.asyncio
+async def test_validate_reports_rejected_credentials():
+    from estuary_cdk.flow import ValidationError
+
+    http = _session({"/User/Query": lambda body, headers: _http_error(105)})
+    config = EndpointConfig.model_validate(
+        {
+            "credentials": {
+                "credentials_title": "OAuth Credentials",
+                "client_id": "id",
+                "client_secret": "secret",
+                "refresh_token": "stored",
+                "developer_token": "token",
+                "access_token": "stored",
+                "access_token_expires_at": (datetime.now(tz=UTC) + timedelta(hours=1)).isoformat(),
+            }
+        }
+    )
+
+    with pytest.raises(ValidationError, match="re-authenticate"):
+        await validate_credentials(LOG, http, config)
+
+
+def test_the_web_app_can_finish_a_sign_in_without_the_developer_token():
+    # The web app counts a sign-in as finished only when every required
+    # credentials field has a value. Flow adds the developer token later, when
+    # the config is encrypted, so it must not be required. A default would be
+    # filled into the form as an empty token.
+    schema = BingAdsOAuth2Credentials.model_json_schema()
+
+    assert "developer_token" not in schema["required"]
+    assert "default" not in schema["properties"]["developer_token"]
+    assert schema["properties"]["developer_token"]["secret"] is True
+
+
+@pytest.mark.asyncio
+async def test_validate_refuses_a_missing_developer_token():
+    from estuary_cdk.flow import ValidationError
+
+    http = _session({})
+    config = EndpointConfig.model_validate(
+        {
+            "credentials": {
+                "credentials_title": "OAuth Credentials",
+                "client_id": "id",
+                "client_secret": "secret",
+                "refresh_token": "stored",
+                "access_token": "stored",
+                "access_token_expires_at": (datetime.now(tz=UTC) + timedelta(hours=1)).isoformat(),
+            }
+        }
+    )
+
+    with pytest.raises(ValidationError, match="developer token is missing"):
+        await validate_credentials(LOG, http, config)
+    # Nothing is sent to Microsoft without the token.
+    assert http.calls == []

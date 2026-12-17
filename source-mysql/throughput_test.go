@@ -16,14 +16,14 @@ import (
 	st "github.com/estuary/connectors/source-boilerplate/testing"
 	"github.com/estuary/connectors/sqlcapture"
 	"github.com/estuary/connectors/sqlcapture/tests"
+	broker_protocol "github.com/estuary/flow/go/gazette/broker/protocol"
+	consumer_protocol "github.com/estuary/flow/go/gazette/consumer/protocol"
 	pc "github.com/estuary/flow/go/protocols/capture"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	protoio "github.com/gogo/protobuf/io"
 	"github.com/gogo/protobuf/proto"
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
-	broker_protocol "go.gazette.dev/core/broker/protocol"
-	consumer_protocol "go.gazette.dev/core/consumer/protocol"
 )
 
 var benchmarkTableShapes = map[string]struct {

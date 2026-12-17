@@ -87,7 +87,7 @@ See [When to send backfill signals](capture/README.md#when-to-send-backfill-sign
 ### Backfill signals
 
 The `Response.BackfillBegin` and `Response.BackfillComplete` messages that a
-capture sends around a backfill to enable end-to-end truncation in the platform.
+capture sends around a backfill to enable inferred deletes in the platform.
 At the BackfillBegin, the runtime stamps the `estuary.dev/truncated-at` label
 on the collection's journals, and readers treat earlier documents as stale.
 At the BackfillComplete, materializations delete or soft-delete the rows that
@@ -388,6 +388,18 @@ storage.
 
 An Airbyte connector wrapped with `estuary-cdk`'s `CaptureShim`, which
 adapts it to the Flow capture protocol. These connectors live in this repository.
+
+### Inferred deletes
+
+The platform capability that treats destination data a backfill didn't capture
+again as deleted.
+A capture sends backfill signals around the backfill.
+When a materialization receives the `BackfillComplete`, it deletes or marks as
+deleted each of the binding's rows that was published before the
+`BackfillBegin`.
+It was formerly called end-to-end truncation. The runtime's
+`estuary.dev/truncated-at` label still uses that name.
+See [Inferred deletes](materialize/README.md#inferred-deletes).
 
 ### Inferred schema
 

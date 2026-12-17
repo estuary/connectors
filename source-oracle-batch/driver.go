@@ -14,6 +14,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/estuary/connectors/go/common"
 	"github.com/estuary/connectors/go/encrow"
 	"github.com/estuary/connectors/go/schedule"
 	schemagen "github.com/estuary/connectors/go/schema-gen"
@@ -82,7 +83,7 @@ type Resource struct {
 	TableName string   `json:"table,omitempty" jsonschema:"title=Table Name,description=The name of the table to be captured. The query template must be overridden if this is unset."  jsonschema_extras:"order=2"`
 	Cursor    []string `json:"cursor,omitempty" jsonschema:"title=Cursor Columns,description=The names of columns which should be persisted between query executions as a cursor." jsonschema_extras:"order=3"`
 
-	PollSchedule string `json:"poll,omitempty" jsonschema:"title=Polling Schedule,description=When and how often to execute the fetch query (overrides the connector default setting). Accepts a Go duration string like '5m' or '6h' for frequency-based polling or a string like 'daily at 12:34Z' to poll at a specific time (specified in UTC) every day." jsonschema_extras:"order=4,pattern=^([-+]?([0-9]+([.][0-9]+)?(h|m|s|ms))+|daily at [0-9][0-9]?:[0-9]{2}Z)$,nonsensitive=true"`
+	PollSchedule string `json:"poll,omitempty" jsonschema:"title=Polling Schedule,description=When and how often to execute the fetch query (overrides the connector default setting). Accepts a Go duration string like '5m' or '6h' for frequency-based polling or a string like 'daily at 12:34Z' to poll at a specific time (specified in UTC) every day." jsonschema_extras:"order=4,pattern=^([+]?([0-9]+([.][0-9]+)?(h|m|s|ms))+|daily at [0-9][0-9]?:[0-9]{2}Z)$,nonsensitive=true"`
 	Template     string `json:"template,omitempty" jsonschema:"title=Query Template Override,description=Optionally overrides the query template which will be rendered and then executed. Consult documentation for examples." jsonschema_extras:"multiline=true,order=5"`
 }
 
@@ -111,6 +112,57 @@ func (r Resource) Validate() error {
 		if err := schedule.Validate(r.PollSchedule); err != nil {
 			return fmt.Errorf("invalid polling schedule %q: %w", r.PollSchedule, err)
 		}
+	}
+	return nil
+}
+
+// validateTemplateCursorUse rejects a template that uses cursor values when the
+// binding has no cursor columns. Without cursor columns `.IsFirstQuery` is always
+// true, so the branch with cursor values never runs and every poll reads the
+// whole table.
+//
+// It is not in Resource.Validate because Pull also calls that, and a running
+// task should not start to fail when it restarts.
+func validateTemplateCursorUse(res Resource) error {
+	if res.Template == "" || len(res.Cursor) > 0 {
+		return nil
+	}
+	queryTemplate, err := template.New("query").Funcs(templateFuncs).Parse(res.Template)
+	if err != nil {
+		return fmt.Errorf("binding %q: error parsing template: %w", res.Name, err)
+	}
+	var placeholders = func(isFirstQuery bool) ([]string, error) {
+		var queryBuf = new(strings.Builder)
+		if err := queryTemplate.Execute(queryBuf, map[string]any{
+			"IsFirstQuery": isFirstQuery,
+			"CursorFields": []string(nil),
+			"Owner":        res.Owner,
+			"TableName":    res.TableName,
+		}); err != nil {
+			return nil, fmt.Errorf("binding %q: error generating query: %w", res.Name, err)
+		}
+		return queryPlaceholderRegexp.FindAllString(queryBuf.String(), -1), nil
+	}
+	firstPlaceholders, err := placeholders(true)
+	if err != nil {
+		return err
+	}
+	laterPlaceholders, err := placeholders(false)
+	if err != nil {
+		return err
+	}
+	// The first query already runs with no cursor values, so placeholder text in
+	// it, such as in a string literal, is not a real placeholder. Counting that
+	// text would reject templates that work.
+	var firstCounts = make(map[string]int)
+	for _, p := range firstPlaceholders {
+		firstCounts[p]++
+	}
+	for _, p := range laterPlaceholders {
+		if firstCounts[p] == 0 {
+			return fmt.Errorf("binding %q: the query template uses cursor values, but no cursor columns are set; set cursor columns, or remove the cursor values from the template", res.Name)
+		}
+		firstCounts[p]--
 	}
 	return nil
 }
@@ -160,6 +212,15 @@ func (drv *BatchSQLDriver) Validate(ctx context.Context, req *pc.Request_Validat
 		return nil, fmt.Errorf("parsing endpoint config: %w", err)
 	}
 	cfg.SetDefaults()
+	var lastCreatedAt string // A task which hasn't been published yet has no creation date
+	if req.LastCapture != nil {
+		lastCreatedAt = req.LastCapture.CreatedAt
+	}
+	if createdAt, err := common.ParseCreatedAt(lastCreatedAt); err != nil {
+		return nil, fmt.Errorf("resolving feature flags: %w", err)
+	} else {
+		cfg.resolveFeatureFlags(createdAt)
+	}
 
 	var db, err = drv.Connect(ctx, &cfg)
 	if err != nil {
@@ -173,6 +234,9 @@ func (drv *BatchSQLDriver) Validate(ctx context.Context, req *pc.Request_Validat
 		var res Resource
 		if err := pf.UnmarshalStrict(binding.ResourceConfigJson, &res); err != nil {
 			return nil, fmt.Errorf("parsing resource config: %w", err)
+		}
+		if err := validateTemplateCursorUse(res); err != nil {
+			return nil, err
 		}
 
 		out = append(out, &pc.Response_Validated_Binding{
@@ -189,6 +253,11 @@ func (drv *BatchSQLDriver) Pull(open *pc.Request_Open, stream *boilerplate.PullO
 		return fmt.Errorf("parsing endpoint config: %w", err)
 	}
 	cfg.SetDefaults()
+	if createdAt, err := common.ParseCreatedAt(open.Capture.CreatedAt); err != nil {
+		return fmt.Errorf("resolving feature flags: %w", err)
+	} else {
+		cfg.resolveFeatureFlags(createdAt)
+	}
 
 	var db, err = drv.Connect(stream.Context(), &cfg)
 	if err != nil {
@@ -206,6 +275,8 @@ func (drv *BatchSQLDriver) Pull(open *pc.Request_Open, stream *boilerplate.PullO
 			resource: &res,
 			index:    idx,
 			stateKey: boilerplate.StateKey(binding.StateKey),
+
+			shouldEmitBackfillSignals: shouldEmitBackfillSignals(&cfg, &res),
 		})
 	}
 
@@ -257,6 +328,13 @@ func updateResourceStates(prevState captureState, bindings []bindingInfo) (captu
 		if stream == nil {
 			stream = &streamState{CursorNames: res.Cursor}
 		}
+		if stream.IsAwaitingBackfillComplete != nil && !binding.shouldEmitBackfillSignals {
+			// This binding no longer sends backfill signals, so the BackfillComplete
+			// it's awaiting must never be sent. The binding's next checkpoint saves
+			// the cleared field.
+			log.WithField("name", res.Name).Warn("binding no longer sends backfill signals, its backfill will not send a BackfillComplete")
+			stream.IsAwaitingBackfillComplete = nil
+		}
 		newState.Streams[sk] = stream
 	}
 	return newState, nil
@@ -283,6 +361,29 @@ type bindingInfo struct {
 	resource *Resource
 	index    int
 	stateKey boilerplate.StateKey
+
+	// Whether this binding's backfills are bracketed by BackfillBegin and
+	// BackfillComplete. Decided once at startup by shouldEmitBackfillSignals.
+	shouldEmitBackfillSignals bool
+
+	// As cursorDateTimeTypes returns, looked up once when the worker starts.
+	cursorTypes []string
+}
+
+// shouldEmitBackfillSignals reports whether backfills of the resource should be
+// bracketed by BackfillBegin and BackfillComplete. That requires emit_backfill_signals.
+// It also requires a backfill that's certain to capture every row of the source,
+// unless ignore_config_for_backfill_signals is set.
+func shouldEmitBackfillSignals(cfg *Config, res *Resource) bool {
+	if !cfg.Advanced.parsedFeatureFlags["emit_backfill_signals"] {
+		return false
+	}
+	if cfg.Advanced.parsedFeatureFlags["ignore_config_for_backfill_signals"] {
+		return true
+	}
+	// The default templates' first query reads the whole table without a filter.
+	// A template override might not.
+	return res.Template == ""
 }
 
 type captureState struct {
@@ -293,6 +394,11 @@ type streamState struct {
 	CursorNames  []string
 	CursorValues []any
 	LastPolled   time.Time
+
+	// True from when BackfillBegin is sent until BackfillComplete is sent, or until
+	// the configuration says backfill signals should no longer be sent. It's what
+	// tells a poll resuming an incremental backfill to send BackfillComplete.
+	IsAwaitingBackfillComplete *bool
 }
 
 func (s *captureState) Validate() error {
@@ -394,6 +500,10 @@ func (c *capture) worker(ctx context.Context, binding *bindingInfo) error {
 		"last":   state.LastPolled.Format(time.RFC3339Nano),
 	}).Info("starting worker")
 
+	if binding.cursorTypes, err = c.cursorDateTimeTypes(ctx, res); err != nil {
+		return fmt.Errorf("error looking up the cursor column types of binding %q: %w", res.Name, err)
+	}
+
 	for ctx.Err() == nil {
 		time.Sleep(100 * time.Millisecond) // Short delay to make startup logs tidier
 
@@ -453,14 +563,25 @@ func (c *capture) poll(ctx context.Context, binding *bindingInfo) error {
 	var cursorNames = state.CursorNames
 	var cursorValues = state.CursorValues
 
-	query, err := c.Driver.buildQuery(res, state)
+	nullsFirst, err := cursorNullsFirst(ctx, c.DB, res, state)
+	if err != nil {
+		return fmt.Errorf("error checking which cursor columns can be NULL: %w", err)
+	}
+	query, err := c.Driver.buildQuery(res, state, nullsFirst, binding.cursorTypes)
 	if err != nil {
 		return fmt.Errorf("error building query: %w", err)
 	}
 
+	var cursorArgs = make([]any, len(cursorValues))
+	for i, val := range cursorValues {
+		if cursorArgs[i], err = cursorArgValue(val, binding.cursorTypes[i]); err != nil {
+			return fmt.Errorf("error converting the value of cursor column %q: %w", cursorNames[i], err)
+		}
+	}
+
 	log.WithFields(log.Fields{
 		"query": query,
-		"args":  cursorValues,
+		"args":  cursorArgs,
 	}).Info("executing query")
 	var pollTime = time.Now().UTC()
 
@@ -474,7 +595,7 @@ func (c *capture) poll(ctx context.Context, binding *bindingInfo) error {
 
 	var queryExpanded string
 	var queryArgs []any
-	queryExpanded, queryArgs, err = expandQueryPlaceholders(query, cursorValues)
+	queryExpanded, queryArgs, err = expandQueryPlaceholders(query, cursorArgs)
 	if err != nil {
 		return fmt.Errorf("error expanding query placeholders: %w", err)
 	}
@@ -517,6 +638,27 @@ func (c *capture) poll(ctx context.Context, binding *bindingInfo) error {
 			cursorIndices = append(cursorIndices, columnIndex)
 		} else {
 			return fmt.Errorf("cursor column %q not found in query result", cursorName)
+		}
+	}
+
+	// Begin only when the query starts from the first row. A second BackfillBegin
+	// while resuming an incremental backfill would move the inferred deletes
+	// boundary past the rows already captured, and materializations would delete
+	// them at BackfillComplete.
+	//
+	// Begin is also sent only now that the query is running, so a query which
+	// can't start doesn't mark the collection's documents as stale.
+	//
+	// Other bindings' polls run at the same time as this one, so the signals use
+	// the Flush variants, which checkpoint those polls' documents first.
+	var isInitialBackfill = len(cursorValues) == 0
+	if binding.shouldEmitBackfillSignals && isInitialBackfill {
+		var isAwaiting = true
+		state.IsAwaitingBackfillComplete = &isAwaiting
+		if checkpointJSON, err := marshalStreamState(stateKey, state); err != nil {
+			return err
+		} else if err := c.Output.FlushAndBackfillBegin(binding.index, checkpointJSON, true); err != nil {
+			return fmt.Errorf("error emitting backfill begin: %w", err)
 		}
 	}
 
@@ -575,7 +717,11 @@ func (c *capture) poll(ctx context.Context, binding *bindingInfo) error {
 			var shouldEmit = false
 			if isFullRefresh {
 				shouldEmit = true
-			} else if prevCursorValues != nil && !cursorValuesEqual(prevCursorValues, currentCursorValues) {
+			} else if prevCursorValues != nil && !cursorValuesEqual(prevCursorValues, currentCursorValues) && !slices.Contains(prevCursorValues, nil) {
+				// The checkpointed cursor must not contain NULL. The resume query compares
+				// with `>` and `=` and neither is ever true for NULL, so it would skip rows
+				// this pass hasn't reached yet. A later boundary without NULLs is
+				// checkpointed instead.
 				state.CursorValues = prevCursorValues
 				shouldEmit = true
 			}
@@ -638,6 +784,17 @@ func (c *capture) poll(ctx context.Context, binding *bindingInfo) error {
 	if err := c.streamStateCheckpoint(stateKey, state); err != nil {
 		return err
 	}
+
+	// No need to check shouldEmitBackfillSignals here. updateResourceStates clears
+	// IsAwaitingBackfillComplete at startup when shouldEmitBackfillSignals is false.
+	if state.IsAwaitingBackfillComplete != nil {
+		state.IsAwaitingBackfillComplete = nil
+		if checkpointJSON, err := marshalStreamState(stateKey, state); err != nil {
+			return err
+		} else if err := c.Output.FlushAndBackfillComplete(binding.index, checkpointJSON, true); err != nil {
+			return fmt.Errorf("error emitting backfill complete: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -651,16 +808,25 @@ func cursorValuesEqual(a, b []any) bool {
 }
 
 func (c *capture) streamStateCheckpoint(sk boilerplate.StateKey, state *streamState) error {
-	var checkpointPatch = captureState{Streams: make(map[boilerplate.StateKey]*streamState)}
-	checkpointPatch.Streams[sk] = state
-
-	if checkpointJSON, err := json.Marshal(checkpointPatch); err != nil {
-		return fmt.Errorf("error serializing state checkpoint: %w", err)
+	if checkpointJSON, err := marshalStreamState(sk, state); err != nil {
+		return err
 	} else if err := c.Output.Checkpoint(checkpointJSON, true); err != nil {
 		return fmt.Errorf("error emitting checkpoint: %w", err)
 	}
 
 	return nil
+}
+
+// marshalStreamState serializes a merge-patch checkpoint updating one stream's state.
+func marshalStreamState(sk boilerplate.StateKey, state *streamState) (json.RawMessage, error) {
+	var checkpointPatch = captureState{Streams: make(map[boilerplate.StateKey]*streamState)}
+	checkpointPatch.Streams[sk] = state
+
+	var checkpointJSON, err = json.Marshal(checkpointPatch)
+	if err != nil {
+		return nil, fmt.Errorf("error serializing state checkpoint: %w", err)
+	}
+	return checkpointJSON, nil
 }
 
 func quoteIdentifier(name string) string {
@@ -701,7 +867,7 @@ func expandQueryPlaceholders(query string, argvals []any) (string, []any, error)
 	return query, argseq, errReturn
 }
 
-func (drv *BatchSQLDriver) buildQuery(res *Resource, state *streamState) (string, error) {
+func (drv *BatchSQLDriver) buildQuery(res *Resource, state *streamState, cursorNullsFirst []bool, cursorTypes []string) (string, error) {
 	templateString, err := drv.SelectQueryTemplate(res)
 	if err != nil {
 		return "", fmt.Errorf("error selecting query template: %w", err)
@@ -714,16 +880,19 @@ func (drv *BatchSQLDriver) buildQuery(res *Resource, state *streamState) (string
 	var cursorNames = state.CursorNames
 	var cursorValues = state.CursorValues
 
-	var quotedCursorNames []string
-	for _, cursorName := range cursorNames {
+	var quotedCursorNames, cursorArgs []string
+	for i, cursorName := range cursorNames {
 		quotedCursorNames = append(quotedCursorNames, quoteIdentifier(cursorName))
+		cursorArgs = append(cursorArgs, cursorArgSQL(fmt.Sprintf(":%d", i+1), cursorTypes[i]))
 	}
 
 	var templateArg = map[string]any{
-		"IsFirstQuery": len(cursorValues) == 0,
-		"CursorFields": quotedCursorNames,
-		"Owner":        res.Owner,
-		"TableName":    res.TableName,
+		"IsFirstQuery":     len(cursorValues) == 0,
+		"CursorFields":     quotedCursorNames,
+		"CursorArgs":       cursorArgs,
+		"CursorNullsFirst": cursorNullsFirst,
+		"Owner":            res.Owner,
+		"TableName":        res.TableName,
 	}
 
 	var queryBuf = new(strings.Builder)

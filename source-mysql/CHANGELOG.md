@@ -1,5 +1,29 @@
 # source-mysql
 
+## 2026-12-12
+
+### Fixed
+- Backfills now capture an empty `BLOB`, `TINYBLOB`, `MEDIUMBLOB` or `LONGBLOB` value as `""`. Before, some of them came out as `null`. Backfill the affected bindings to correct documents that were captured before this fix.
+
+## 2026-12-09
+
+### Fixed
+- Captures no longer fail with `failed to encode column of type "set" as backfill key` on tables whose key includes a `SET` column with 53 or fewer members.
+
+## 2026-11-30
+
+### Added
+- Discovery rules can include or exclude tables and map multiple tables
+  to a shared collection. Configure them with `discoveryFilters.rules`.
+
+### Fixed
+- Captures no longer fail with `replication became idle` when an XA transaction is the last thing written to the binlog.
+
+## 2026-11-23
+
+### Added
+- New `knownHosts` network tunnel option makes the connector verify the SSH server's host key.
+
 ## 2026-11-19
 
 ### Fixed

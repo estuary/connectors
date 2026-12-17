@@ -2,10 +2,13 @@ package filesink
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"testing"
 	"time"
 
+	pf "github.com/estuary/flow/go/protocols/flow"
+	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/stretchr/testify/require"
 )
 
@@ -157,4 +160,105 @@ func TestNextFilekey(t *testing.T) {
 			require.Equal(t, tt.want, ta.nextFileKey(b, tm))
 		})
 	}
+}
+
+type testConfig struct{}
+
+func (testConfig) CommonConfig() CommonConfig              { return CommonConfig{} }
+func (testConfig) FeatureFlags() (string, map[string]bool) { return "", nil }
+
+func testCollection(name string, fields ...string) pf.CollectionSpec {
+	c := pf.CollectionSpec{Name: pf.Collection(name)}
+	for _, f := range fields {
+		c.Projections = append(c.Projections, pf.Projection{Field: f, Ptr: "/" + f})
+	}
+	return c
+}
+
+func testFileDriver(newWriter func(Config, map[string]bool, *pf.MaterializationSpec_Binding, io.WriteCloser) (StreamWriter, error)) FileDriver[*SinglePhase, Resource] {
+	return FileDriver[*SinglePhase, Resource]{
+		NewConfig: func(json.RawMessage) (Config, error) { return testConfig{}, nil },
+		NewStore: func(context.Context, Config, map[string]bool) (Store[*SinglePhase], error) {
+			return &nullStore{}, nil
+		},
+		NewWriter: newWriter,
+		NewConstraints: func(p *pf.Projection) *pm.Response_Validated_Constraint {
+			return &pm.Response_Validated_Constraint{
+				Type:   pm.Response_Validated_Constraint_FIELD_OPTIONAL,
+				Reason: p.Ptr,
+			}
+		},
+	}
+}
+
+func TestValidateIndirectForm(t *testing.T) {
+	coll := testCollection("acmeCo/things", "id", "value")
+	d := testFileDriver(nil)
+
+	inline := &pm.Request_Validate{
+		ConfigJson: json.RawMessage(`{}`),
+		Bindings: []*pm.Request_Validate_Binding{
+			{ResourceConfigJson: json.RawMessage(`{"path":"a"}`), Collection: coll},
+			{ResourceConfigJson: json.RawMessage(`{"path":"b"}`), Collection: coll},
+		},
+	}
+	indirect := &pm.Request_Validate{
+		ConfigJson:        json.RawMessage(`{}`),
+		LinkedCollections: []pf.CollectionSpec{coll},
+		Bindings: []*pm.Request_Validate_Binding{
+			{ResourceConfigJson: json.RawMessage(`{"path":"a"}`), CollectionIndex: 0},
+			{ResourceConfigJson: json.RawMessage(`{"path":"b"}`), CollectionIndex: 0},
+		},
+	}
+
+	want, err := d.Validate(context.Background(), inline)
+	require.NoError(t, err)
+	require.Len(t, want.Bindings[0].ProjectionConstraints, 2)
+
+	got, err := d.Validate(context.Background(), indirect)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+
+	indirect.Bindings[1].CollectionIndex = 1
+	_, err = d.Validate(context.Background(), indirect)
+	require.ErrorContains(t, err, "cannot resolve collection")
+}
+
+func TestNewTransactorIndirectForm(t *testing.T) {
+	collA := testCollection("acmeCo/a", "id", "value")
+	collB := testCollection("acmeCo/b", "key")
+
+	var received []pf.CollectionSpec
+	d := testFileDriver(func(_ Config, _ map[string]bool, b *pf.MaterializationSpec_Binding, _ io.WriteCloser) (StreamWriter, error) {
+		received = append(received, b.Collection)
+		return nil, nil
+	})
+
+	open := pm.Request_Open{
+		Materialization: &pf.MaterializationSpec{
+			ConfigJson:        json.RawMessage(`{}`),
+			LinkedCollections: []pf.CollectionSpec{collA, collB},
+			Bindings: []*pf.MaterializationSpec_Binding{
+				{ResourceConfigJson: json.RawMessage(`{"path":"a1"}`), CollectionIndex: 0},
+				{ResourceConfigJson: json.RawMessage(`{"path":"b"}`), CollectionIndex: 1},
+				{ResourceConfigJson: json.RawMessage(`{"path":"a2"}`), CollectionIndex: 0},
+			},
+		},
+	}
+
+	tr, _, _, err := d.NewTransactor(context.Background(), open, nil)
+	require.NoError(t, err)
+	for _, b := range tr.(*transactor[*SinglePhase]).bindings {
+		_, err := b.newWriter(nil)
+		require.NoError(t, err)
+	}
+	require.Equal(t, []pf.CollectionSpec{collA, collB, collA}, received)
+
+	for _, b := range open.Materialization.Bindings {
+		require.Empty(t, b.Collection.Name)
+	}
+
+	open.Materialization.Bindings[1].CollectionIndex = 2
+	_, _, _, err = d.NewTransactor(context.Background(), open, nil)
+	require.ErrorContains(t, err, "cannot resolve collection")
 }

@@ -29,6 +29,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PositiveInt,
     PrivateAttr,
     ValidationInfo,
     ValidatorFunctionWrapHandler,
@@ -53,6 +54,8 @@ scopes = [
     "read_returns",  # OrderReturns
     "read_shopify_payments_disputes",  # Disputes
     "read_shopify_payments_dispute_evidences",  # Disputes.disputeEvidence
+    "read_shopify_payments_payouts",  # Payouts, BalanceTransactions
+    "read_shopify_payments_accounts",  # shopifyPaymentsAccount, which both are read through
     # FulfillmentOrder requires one of the following 4 scopes (not read_fulfillments).
     # See: https://shopify.dev/docs/api/admin-graphql/latest/objects/FulfillmentOrder
     "read_assigned_fulfillment_orders",
@@ -69,6 +72,11 @@ MAX_CONCURRENT_BULK_OPS = 5
 # at (2 + countries) x 11 + 2 points against its 1,000-point query ceiling. 88 countries is the
 # most that fits (Bruno `Pricing / cost over ceiling`); 50 leaves headroom.
 MAX_CONTEXTUAL_PRICING_COUNTRIES = 50
+
+# `store` starts the API's hostname. Allowing only hostname characters keeps
+# requests on myshopify.com, because a character such as "/" or ":" would end
+# the hostname before ".myshopify.com".
+HOST_LABEL_PATTERN = r"^[A-Za-z0-9.-]+$"
 
 # TODO(justin): OAuth support is temporarily removed for multi-store. Will revisit once the
 # OAuth app is approved and UI/runtime is ready to support OAuth inside array items with credentials.
@@ -113,6 +121,7 @@ class StoreConfig(BaseModel):
         title="Store Name",
         description="Shopify store name (the prefix of your admin URL, e.g., 'mystore' for mystore.myshopify.com)",
         min_length=1,
+        pattern=HOST_LABEL_PATTERN,
     )
     credentials: ShopifyClientCredentials | AccessToken = Field(
         discriminator="credentials_title",
@@ -270,7 +279,7 @@ class GraphQLResponse(BaseModel, Generic[T], extra="allow"):
             class ThrottleStatus(BaseModel, extra="allow"):
                 maximumAvailable: int
                 currentlyAvailable: int
-                restoreRate: int
+                restoreRate: PositiveInt
 
             throttleStatus: ThrottleStatus
 
@@ -548,8 +557,8 @@ class ConditionalField:
 def requires_any_scope(*scopes: str) -> Callable[["StoreCapabilities"], bool]:
     """Build an `is_available` predicate that holds when any of `scopes` is granted.
 
-    Mirrors the any-of semantics of QUALIFYING_SCOPES. A field reachable via any one of
-    several scopes is available if at least one is present.
+    Mirrors the any-of semantics of each QUALIFYING_SCOPES set. A field reachable via any one
+    of several scopes is available if at least one is present.
     """
     required = frozenset(scopes)
     return lambda capabilities: not required.isdisjoint(capabilities.scopes)
@@ -665,7 +674,8 @@ class ShopifyGraphQLResource(ShopifyDocument):
     NAME: ClassVar[str] = ""
     SORT_KEY: ClassVar[SortKey | None] = None
     SHOULD_USE_BULK_QUERIES: ClassVar[bool] = True
-    QUALIFYING_SCOPES: ClassVar[set[str]] = set()
+    # A store must grant at least one scope from each set.
+    QUALIFYING_SCOPES: ClassVar[list[set[str]]] = []
     # Cron expression driving a periodic re-initialization of this stream's binding.
     BACKFILL_SCHEDULE: ClassVar[str] = ""
     # Default interval between snapshots of a full-refresh stream.

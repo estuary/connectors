@@ -187,20 +187,20 @@ func testWriteRowBatched(ctx context.Context, m *streamV2Manager, binding int, c
 	return nil
 }
 
-// soleItem returns the one non-nil checkpoint item a flush produced for a binding,
+// soleItem returns the one non-nil state item a flush produced for a binding,
 // for tests pinned to a single-channel layout.
-func soleCheckpointItem(t *testing.T, entries map[int]streamV2Checkpoint, binding int) *streamV2ChannelCheckpointItem {
+func soleStateItem(t *testing.T, entries map[int]streamV2State, binding int) *streamV2ChannelState {
 	t.Helper()
-	var sv2Checkpoint []*streamV2ChannelCheckpointItem
-	for _, sv2ChannelCheckpointItem := range entries[binding] {
-		if sv2ChannelCheckpointItem != nil {
-			sv2Checkpoint = append(sv2Checkpoint, sv2ChannelCheckpointItem)
+	var sv2State []*streamV2ChannelState
+	for _, sv2ChannelState := range entries[binding] {
+		if sv2ChannelState != nil {
+			sv2State = append(sv2State, sv2ChannelState)
 		}
 	}
-	if len(sv2Checkpoint) != 1 {
-		t.Fatalf("expected exactly one item for binding %d, got %d", binding, len(sv2Checkpoint))
+	if len(sv2State) != 1 {
+		t.Fatalf("expected exactly one item for binding %d, got %d", binding, len(sv2State))
 	}
-	return sv2Checkpoint[0]
+	return sv2State[0]
 }
 
 // singleChannelLayout pins m to one channel per shard, for a test whose

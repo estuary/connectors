@@ -173,7 +173,8 @@ func createRsDialect(caseSensitiveIdentifierEnabled bool, featureFlags map[strin
 				},
 				sql.QuoteTransform(`"`, `""`),
 			))),
-		Literaler: sql.ToLiteralFn(sql.QuoteTransform("'", "''")),
+		// Backslash is an escape character in Redshift string literals.
+		Literaler: sql.ToLiteralFn(sql.QuoteTransformEscapedBackslash("'", "''")),
 		Placeholderer: sql.PlaceholderFn(func(index int) string {
 			// parameterIndex starts at 0, but postgres (and redshift, which is based on postgres)
 			// parameters start at $1
@@ -438,10 +439,10 @@ SELECT * FROM (SELECT -1, CAST(NULL AS SUPER) LIMIT 0) as nodoc
 
 {{ define "copyFromS3" }}
 COPY {{ $.Target }}
-FROM '{{ $.ManifestURL }}'
+FROM {{ Literal $.ManifestURL }}
 MANIFEST
-CREDENTIALS 'aws_access_key_id={{ $.Config.AWSAccessKeyID }};aws_secret_access_key={{ $.Config.AWSSecretAccessKey }}'
-REGION '{{ $.Config.Region }}'
+CREDENTIALS {{ Literal (printf "aws_access_key_id=%s;aws_secret_access_key=%s" $.Config.AWSAccessKeyID $.Config.AWSSecretAccessKey) }}
+REGION {{ Literal $.Config.Region }}
 {{ if $.CaseSensitiveIdentifierEnabled -}}
 JSON 'auto'
 {{- else -}}

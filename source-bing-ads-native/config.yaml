@@ -14,12 +14,31 @@ credentials:
 start_date: "2026-01-01T00:00:00Z"
 advanced:
     is_sandbox: true
+reports:
+    - name: campaign_weekly
+      report_type: CampaignPerformance
+      aggregation: Weekly
+      columns:
+        - CampaignId
+        - CampaignName
+        - Impressions
+        - Clicks
+        - Spend
+    - name: geo_hourly
+      report_type: GeographicPerformance
+      aggregation: Hourly
+      columns:
+        - CampaignId
+        - Country
+        - State
+        - Impressions
+        - Clicks
 sops:
     encrypted_suffix: _sops
     gcp_kms:
         - created_at: "2026-10-29T15:47:26Z"
           enc: CiUAdmEdwtxtepVWHFALINf3jQhBwWupEJej0cF5raogQk+0zcsLEkkAvE+nkyMJ1u3mo7vmF/0WfX+Jc5HkYrbQQ4+LjzYXtKOoIKXWP/DOQocSLmYlsCx4O13Xk5upOXlDqufv1cndrVJU4xg1fkAd
           resource_id: projects/estuary-theatre/locations/us-central1/keyRings/connector-keyring/cryptoKeys/connector-repository
-    lastmodified: "2026-11-02T16:35:02Z"
-    mac: ENC[AES256_GCM,data:dONM9CEdEQr7kQG7CdyntzX5caEG2M53sk4vxLgANvKmQyRiGrxIXPbzgmAc2OvAZHTpbUO0ATgi36WXd3bKhn3M9zcuAZMui0GO4yLxaF1LDqSQtjv6wLxJGlFN77uoIcH0H//ala53nu9gMcGEFbrDxp5AHzNFRs9T1G2zMaA=,iv:R3dJtasqZu4WWsgts7SeN8e1/koi87OHU39j6acS+GQ=,tag:XZrdouYz1wv+fg0H/FBpIg==,type:str]
+    lastmodified: "2026-12-07T22:15:41Z"
+    mac: ENC[AES256_GCM,data:zIWh21pNu7S7J7wn9M9zpAmoTN/2TcG+fR63RYI0IW9PW5ARstcupIx7YqYL7i23/rn5KnXUMS0T2k+Annf5rvXPVLls4fdou8mjb8CvWbTOlODtBEM0gOcf8Mk5cKOntuyALE1Ibc5ktzAd/yPq+77np7Rb1ccNJCVpdGoPIzc=,iv:+MBL3qiiL+n7LyPxEAXaad05Xd1wOTzcLvrprkn9TgY=,tag:e3xgsDD7c+ypht6pX0DxYw==,type:str]
     version: 3.13.3

@@ -3,13 +3,12 @@
 #
 
 
-import logging
 import os
 import urllib
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Callable, Iterable, List, Mapping, MutableMapping, Optional, Tuple, Union
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import requests
 import requests_cache
@@ -320,7 +319,13 @@ class HttpStream(Stream, ABC):
 
     @classmethod
     def _join_url(cls, url_base: str, path: str) -> str:
-        return urljoin(url_base, path)
+        url = urljoin(url_base, path)
+        # urljoin lets a path replace url_base's scheme or host, so we fail
+        # here instead of sending the request to a different host.
+        base, joined = urlparse(url_base), urlparse(url)
+        if (joined.scheme, joined.netloc) != (base.scheme, base.netloc):
+            raise ValueError(f"path {path!r} resolves to {url!r}, which has a different scheme or host than url_base {url_base!r}")
+        return url
 
     def _send(self, request: requests.PreparedRequest, request_kwargs: Mapping[str, Any]) -> requests.Response:
         """
@@ -341,17 +346,11 @@ class HttpStream(Stream, ABC):
         Unexpected transient exceptions use the default backoff parameters.
         Unexpected persistent exceptions are not handled and will cause the sync to fail.
         """
-        self.logger.debug(
-            "Making outbound API request", extra={"headers": request.headers, "url": request.url, "request_body": request.body}
-        )
+        # Headers and bodies are left out because they can carry credentials.
+        self.logger.debug("Making outbound API request", extra={"method": request.method, "url": request.url})
         response: requests.Response = self._session.send(request, **request_kwargs)
+        self.logger.debug("Receiving response", extra={"url": request.url, "status": response.status_code})
 
-        # Evaluation of response.text can be heavy, for example, if streaming a large response
-        # Do it only in debug mode
-        if self.logger.isEnabledFor(logging.DEBUG):
-            self.logger.debug(
-                "Receiving response", extra={"headers": response.headers, "status": response.status_code, "body": response.text}
-            )
         if self.should_retry(response):
             custom_backoff_time = self.backoff_time(response)
             error_message = self.error_message(response)
