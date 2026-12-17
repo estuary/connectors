@@ -83,7 +83,9 @@ class ProductsPage(BaseModel, extra="allow"):
 
 
 class QuoteLineItemsResponse(BaseModel, extra="allow"):
-    line_items: list["LineItem"]
+    # Left out for some drafts that need an upgrade (see api._fetch_line_items).
+    line_items: list["LineItem"] | None = None
+    quote_upgrade_required: bool = False
 
 
 class UsersResponse(BaseModel, extra="allow"):
@@ -114,8 +116,9 @@ class QuoteDetails(BaseModel, extra="allow"):
 class Quote(BaseDocument, extra="allow"):
     dealhub_quote_id: str
     status: str
-    # False when DealHub refuses the details request for this quote (see
-    # api.snapshot_quotes); the document then has only the list fields.
+    # False when DealHub refuses the details request for this quote or answers
+    # it without details (see api._fetch_quote_details); the document then has
+    # only the list fields.
     details_available: bool
 
 

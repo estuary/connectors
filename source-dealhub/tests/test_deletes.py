@@ -22,19 +22,26 @@ from estuary_cdk.http import HTTPError
 from source_dealhub import api
 from source_dealhub.models import ResourceConfig
 
-from .test_api import BASE, DETAILS_UNAVAILABLE, FakeHTTP, page, quote_row
+from .test_api import (
+    BASE,
+    DETAILS_UNAVAILABLE,
+    FakeHTTP,
+    needs_upgrade,
+    page,
+    quote_row,
+)
 
 
 def account(details: dict[int, Any]) -> FakeHTTP:
     """A DealHub account holding these quotes. A value is the quote's line item
-    SKUs, or the error its detail request gets."""
+    SKUs, or the body or error its detail request gets."""
     rows = {i: quote_row(i) for i in details}
     responses: dict[tuple[str, int | None], Any] = {
         (api.QUOTES_PATH, 0): page("quotes", list(rows.values()), 0, 50, False)
     }
     for i, row in rows.items():
         detail = details[i]
-        if not isinstance(detail, HTTPError):
+        if isinstance(detail, list):
             detail = {**row, "line_items": [{"sku": sku} for sku in detail]}
         responses[(f"/api/v2/quote/{row['dealhub_quote_id']}", None)] = detail
     return FakeHTTP(responses)
@@ -133,6 +140,9 @@ async def test_deleted_quote_leaves_the_collection():
         pytest.param({2: ["c"]}, ["c"], id="quote deleted"),
         # DealHub can start refusing a quote's details, and its line items go too.
         pytest.param({1: DETAILS_UNAVAILABLE, 2: ["c"]}, ["c"], id="quote refused"),
+        pytest.param(
+            {1: needs_upgrade(quote_row(1)), 2: ["c"]}, ["c"], id="needs upgrade"
+        ),
     ],
 )
 @pytest.mark.asyncio

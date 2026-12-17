@@ -143,6 +143,70 @@ async def test_line_items_one_doc_per_line_tagged_with_quote(
     assert len(warnings) == 1
 
 
+def needs_upgrade(row: dict) -> dict:
+    # The whole 200 body DealHub sent live for two drafts: none of the features
+    # asked for are in it.
+    return {**row, "status": "Draft", "quote_upgrade_required": True}
+
+
+@pytest.mark.asyncio
+async def test_draft_needing_an_upgrade_has_no_line_items(
+    caplog: pytest.LogCaptureFixture,
+):
+    rows = [quote_row(i) for i in range(2)]
+    http = FakeHTTP(
+        {
+            (api.QUOTES_PATH, 0): page("quotes", rows, 0, 50, False),
+            (f"/api/v2/quote/{rows[0]['dealhub_quote_id']}", None): needs_upgrade(
+                rows[0]
+            ),
+            # The flag alone doesn't matter: line items that are there are read.
+            (f"/api/v2/quote/{rows[1]['dealhub_quote_id']}", None): {
+                **needs_upgrade(rows[1]),
+                "line_items": [{"id": "1", "sku": "a"}],
+            },
+        }
+    )
+    with caplog.at_level(logging.WARNING):
+        docs = await collect(api.snapshot_line_items(http, BASE, LOG))  # type: ignore[arg-type]
+    assert [d.dealhub_quote_id for d in docs] == [rows[1]["dealhub_quote_id"]]
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert [r.args for r in warnings] == [{"quotes_without_line_items": 1}]
+
+
+@pytest.mark.asyncio
+async def test_draft_needing_an_upgrade_keeps_only_list_fields():
+    rows = [quote_row(i) for i in range(2)]
+    http = FakeHTTP(
+        {
+            (api.QUOTES_PATH, 0): page("quotes", rows, 0, 50, False),
+            (f"/api/v2/quote/{rows[0]['dealhub_quote_id']}", None): needs_upgrade(
+                rows[0]
+            ),
+            (f"/api/v2/quote/{rows[1]['dealhub_quote_id']}", None): {
+                **needs_upgrade(rows[1]),
+                "summary": {"currency": "USD"},
+            },
+        }
+    )
+    docs = await collect(api.snapshot_quotes(http, BASE, LOG))  # type: ignore[arg-type]
+    assert [d.details_available for d in docs] == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_missing_line_items_without_the_upgrade_flag_fails():
+    # An answer we don't know must not delete the quote's stored line items.
+    row = quote_row(0)
+    http = FakeHTTP(
+        {
+            (api.QUOTES_PATH, 0): page("quotes", [row], 0, 50, False),
+            (f"/api/v2/quote/{row['dealhub_quote_id']}", None): row,
+        }
+    )
+    with pytest.raises(RuntimeError, match="no line_items field"):
+        await collect(api.snapshot_line_items(http, BASE, LOG))  # type: ignore[arg-type]
+
+
 def all_refused(count: int) -> FakeHTTP:
     rows = [quote_row(i) for i in range(count)]
     responses: dict[tuple[str, int | None], Any] = {

@@ -240,17 +240,21 @@ async def _fetch_quote_details(
             )
         raise
 
-    details = QuoteDetails.model_validate_json(body)
+    details = QuoteDetails.model_validate_json(body).model_dump()
+    # A draft that needs an upgrade can get a 200 with none of the features in it.
+    details_missing = details.get("quote_upgrade_required") is True and not any(
+        feature in details for feature in QUOTE_FEATURES
+    )
     return Quote.model_validate(
-        {**item.model_dump(), **details.model_dump(), "details_available": True}
+        {**item.model_dump(), **details, "details_available": not details_missing}
     )
 
 
 async def _fetch_line_items(
     log: Logger, http: HTTPSession, base_url: str, item: QuoteListItem
 ) -> list[LineItem] | Literal["refused", "gone"]:
-    """The quote's line items, "refused" when DealHub refuses its details, or
-    "gone" when it was deleted after the list was read."""
+    """The quote's line items, "refused" when DealHub refuses its details or
+    leaves them out, or "gone" when it was deleted after the list was read."""
     url = _quote_detail_url(base_url, item)
     try:
         body = await http.request(log, url, params={"feature": LINE_ITEMS_FEATURE})
@@ -261,10 +265,20 @@ async def _fetch_line_items(
             return "refused"
         raise
 
-    line_items = QuoteLineItemsResponse.model_validate_json(body).line_items
-    for line_item in line_items:
+    response = QuoteLineItemsResponse.model_validate_json(body)
+    if response.line_items is None:
+        # Seen live (Dec 2026) for drafts DealHub marks as needing an upgrade: a
+        # 200 with only the quote's ID, status and upgrade flag. Without the flag
+        # it is an answer we don't know, and reading it as "no line items" would
+        # delete the quote's stored rows.
+        if response.quote_upgrade_required:
+            return "refused"
+        raise RuntimeError(
+            f"DealHub returned no line_items field for quote {item.dealhub_quote_id}."
+        )
+    for line_item in response.line_items:
         line_item.dealhub_quote_id = item.dealhub_quote_id
-    return line_items
+    return response.line_items
 
 
 def _next_offset(info: PageInfo, offset: int, rows: int) -> int | None:
