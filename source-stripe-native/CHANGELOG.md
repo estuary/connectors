@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-17
+
+### Fixed
+- `PromotionCode` now captures changes to existing promotion codes, not only newly created ones.
+
 ## 2026-08-31
 
 ### Fixed
