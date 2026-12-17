@@ -23,6 +23,13 @@ func isSimpleIdentifier(s string) bool {
 	return simpleIdentifierRegexp.MatchString(s) && !slices.Contains(SF_RESERVED_WORDS, strings.ToLower(s))
 }
 
+// quoteIdentifier quotes a name as an identifier, which Snowflake then
+// resolves exactly as written.
+var quoteIdentifier = sql.QuoteTransform(`"`, `""`)
+
+// quoteLiteral renders a string as a string literal.
+var quoteLiteral = sql.QuoteTransformEscapedBackslash("'", "''")
+
 // unquotedIdentifier removes SQL identifier quotes, yielding the exact name that
 // Snowflake stores.
 func unquotedIdentifier(ident string) string {
@@ -172,9 +179,9 @@ var snowflakeDialect = func(configSchema string, timestampType snowflakeTimestam
 		Identifierer: sql.IdentifierFn(sql.JoinTransform(".",
 			sql.PassThroughTransform(
 				isSimpleIdentifier,
-				sql.QuoteTransform(`"`, `""`),
+				quoteIdentifier,
 			))),
-		Literaler: sql.ToLiteralFn(sql.QuoteTransformEscapedBackslash("'", "''")),
+		Literaler: sql.ToLiteralFn(quoteLiteral),
 		Placeholderer: sql.PlaceholderFn(func(_ int) string {
 			return "?"
 		}),
@@ -302,7 +309,7 @@ SELECT {{ $.Table.Binding }}, {{ if eq $.Table.Document.BareDDL "VARIANT" }}TO_J
 	{{- range $ind, $bound := $.Bounds }}
 	{{ if $ind }}AND {{ else }}ON {{ end -}}
 	{{ $.Table.Identifier }}.{{ $bound.Identifier }} = r.{{ $bound.Identifier }}
-	{{- if $bound.LiteralLower }} AND {{ $.Table.Identifier }}.{{ $bound.Identifier }} >= {{ $bound.LiteralLower }} AND {{ $.Table.Identifier }}.{{ $bound.Identifier }} <= {{ $bound.LiteralUpper }}{{ end }}
+	{{- template "boundCondition" (BoundOn $.Table.Identifier $bound) }}
 	{{- end }}
 {{ else -}}
 SELECT * FROM (SELECT -1, CAST(NULL AS VARIANT) LIMIT 0) as nodoc
@@ -347,13 +354,13 @@ JOIN (
 {{- range $ind, $bound := $.Bounds }}
 {{ if $ind }}AND {{ else }}ON {{ end -}}
 {{ $.Table.Identifier }}.{{ $bound.Identifier }} = r.{{ $bound.Identifier }}
-{{- if $bound.LiteralLower }} AND {{ $.Table.Identifier }}.{{ $bound.Identifier }} >= {{ $bound.LiteralLower }} AND {{ $.Table.Identifier }}.{{ $bound.Identifier }} <= {{ $bound.LiteralUpper }}{{ end }}
+{{- template "boundCondition" (BoundOn $.Table.Identifier $bound) }}
 {{- end }}
 {{ end }}
 
 {{ define "createPipe" }}
 CREATE PIPE {{ $.PipeName }}
-  COMMENT = 'Pipe for table {{ $.Table.Path }}'
+  COMMENT = {{ Literal (printf "Pipe for table %v" $.Table.Path) }}
   AS COPY INTO {{ $.Table.Identifier }} (
 	{{ range $ind, $key := $.Table.Columns }}
 		{{- if $ind }}, {{ end -}}
@@ -380,7 +387,7 @@ COPY INTO {{ $.Table.Identifier }} (
 	{{ if eq $key.DDL "VARIANT" }}NULLIF($1[{{$ind}}], PARSE_JSON('null')){{ else if eq $key.BareDDL "BINARY" }}BASE64_DECODE_BINARY($1[{{$ind}}]){{ else }}$1[{{$ind}}]{{ end }} AS {{$key.Identifier -}}
 	{{- end }}
 	FROM {{ $.File }}
-);
+){{ if $.Pattern }} PATTERN = '{{ $.Pattern }}'{{ end }};
 {{ end }}
 
 
@@ -396,7 +403,7 @@ USING (
 ON {{ range $ind, $bound := $.Bounds }}
 	{{ if $ind -}} AND {{ end -}}
 	l.{{ $bound.Identifier }} = r.{{ $bound.Identifier }}
-	{{- if $bound.LiteralLower }} AND l.{{ $bound.Identifier }} >= {{ $bound.LiteralLower }} AND l.{{ $bound.Identifier }} <= {{ $bound.LiteralUpper }}{{ end }}
+	{{- template "boundCondition" (BoundOn "l" $bound) }}
 {{- end }}
 WHEN MATCHED AND r._flow_delete=true THEN
 	DELETE
@@ -426,7 +433,7 @@ WHEN NOT MATCHED AND r._flow_delete=false THEN
 
 {{ define "copyHistory" }}
 SELECT FILE_NAME, STATUS, FIRST_ERROR_MESSAGE, ROW_COUNT FROM TABLE(INFORMATION_SCHEMA.COPY_HISTORY(
-  TABLE_NAME=>'{{ $.TableName }}',
+  TABLE_NAME=>{{ Literal $.TableName }},
   START_TIME=>DATEADD(DAY, -14, CURRENT_TIMESTAMP())
 )) WHERE
 FILE_NAME IN ('{{ Join $.Files "','" }}')
@@ -462,7 +469,7 @@ type tablePipe struct {
 
 func renderTablePipeTemplate(table sql.Table, pipeName string, tpl *template.Template) (string, error) {
 	var w strings.Builder
-	if err := tpl.Execute(&w, &tablePipe{Table: table, PipeName: pipeName}); err != nil {
+	if err := tpl.Execute(&w, &tablePipe{Table: table, PipeName: pipeIdentifier(pipeName)}); err != nil {
 		return "", err
 	}
 	var s = w.String()
@@ -477,6 +484,36 @@ func renderTablePipeTemplate(table sql.Table, pipeName string, tpl *template.Tem
 type tableAndFile struct {
 	Table sql.Table
 	File  string
+	// Pattern, when set, restricts a COPY INTO to the files of File it matches.
+	Pattern string
+}
+
+// stagedDirsPattern matches the files of every staged dir in dirs, each a
+// distinct path of the flow_v1 stage. Their names use only [A-Za-z0-9_-],
+// which neither a regular expression nor a string literal treats as special.
+// The pattern names each dir by its remainder after stagedDirsPath, so that it
+// matches whether Snowflake applies it to a file's whole path or to its path
+// below stagedDirsPath.
+func stagedDirsPattern(dirs []string) string {
+	var common = stagedDirsPath(dirs)
+	var names = make([]string, len(dirs))
+	for i, d := range dirs {
+		names[i] = strings.TrimPrefix(d, common)
+	}
+	return ".*(" + strings.Join(names, "|") + ")/.*"
+}
+
+// stagedDirsPath is the longest path of the flow_v1 stage that leads every
+// staged dir in dirs. Snowflake lists the files under a query's stage path
+// before it applies the query's pattern.
+func stagedDirsPath(dirs []string) string {
+	var p = dirs[0]
+	for _, d := range dirs[1:] {
+		for !strings.HasPrefix(d, p) {
+			p = p[:len(p)-1]
+		}
+	}
+	return p
 }
 
 func renderTableAndFileTemplate(table sql.Table, file string, tpl *template.Template) (string, error) {

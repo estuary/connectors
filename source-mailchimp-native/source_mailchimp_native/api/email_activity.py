@@ -13,7 +13,7 @@ from ..models import (
     EmailCampaignStub,
     MemberEmailActivity,
 )
-from .shared import MAX_PAGE_SIZE, fetch_collection_page, snapshot_collection
+from .shared import MAX_PAGE_SIZE, dt_to_str, fetch_collection_page, snapshot_collection
 
 # Lower-bound re-read overlap: every incremental poll re-reads this much behind
 # its cursor. Bruno's `Email Activity / bounce shape` bounds visibility lag at
@@ -119,7 +119,7 @@ async def fetch_email_activity(
             EmailActivityEvent.ITEMS_KEY,
             MemberEmailActivity,
             log,
-            params={EmailActivityEvent.SINCE_PARAM: since.isoformat()},
+            params={EmailActivityEvent.SINCE_PARAM: dt_to_str(since)},
         )
         async for member in members:
             for event in member.activity:
@@ -234,7 +234,7 @@ async def backfill_email_activity(
             {
                 "count": MAX_PAGE_SIZE,
                 "offset": offset,
-                EmailActivityEvent.SINCE_PARAM: start_date.isoformat(),
+                EmailActivityEvent.SINCE_PARAM: dt_to_str(start_date),
             },
             log,
         )

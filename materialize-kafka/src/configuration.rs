@@ -4,6 +4,7 @@ use rdkafka::{
     client::{ClientContext, DefaultClientContext},
     error::KafkaError,
     producer::{DeliveryResult, ProducerContext, ThreadedProducer},
+    types::RDKafkaErrorCode,
     ClientConfig,
 };
 use schemars::{schema::RootSchema, JsonSchema};
@@ -12,6 +13,9 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Condvar, Mutex,
 };
+
+/// The largest `message.max.bytes` librdkafka accepts.
+const MAX_MESSAGE_BYTES: usize = 1_000_000_000;
 
 #[derive(Serialize, Deserialize)]
 pub struct EndpointConfig {
@@ -290,6 +294,14 @@ impl EndpointConfig {
         let mut config = self.common_config()?;
         config.set("compression.type", self.compression.to_string());
         config.set("enable.idempotence", "true"); // Ensure message ordering and minimize duplication
+        // librdkafka checks this limit against a message's uncompressed size
+        // when it is enqueued, while the broker applies the topic's
+        // max.message.bytes to the compressed batch. A message can exceed the
+        // document it was built from, since it may carry the document as an
+        // escaped JSON string alongside its projected fields, so the limit is
+        // set as high as librdkafka allows and the topic's limit decides.
+        // Batches stay bounded by batch.size.
+        config.set("message.max.bytes", MAX_MESSAGE_BYTES.to_string());
         Ok(config.create_with_context(AckTrackingContext::new())?)
     }
 
@@ -303,6 +315,9 @@ impl EndpointConfig {
 
         config.set("bootstrap.servers", self.bootstrap_servers.clone());
         config.set("security.protocol", self.security_protocol());
+        // A broker closing a connection is routine, because the client
+        // reconnects on its own.
+        config.set("log.connection.close", "false");
 
         match &self.credentials {
             Some(Credentials::UserPassword {
@@ -333,6 +348,54 @@ impl EndpointConfig {
 #[derive(Serialize, Deserialize)]
 pub struct Resource {
     pub topic: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avro_record_name: Option<String>,
+}
+
+/// How a binding names its top-level Avro record.
+#[derive(Debug, PartialEq)]
+pub enum RecordNaming {
+    /// No name was configured, so the task's creation date decides.
+    Default,
+    /// The name `root`, with the key record `root.Key` and nested records
+    /// named by their location under `root`.
+    Legacy,
+    /// The configured fullname.
+    Named(avro::RecordName),
+}
+
+/// The configured name that selects [`RecordNaming::Legacy`].
+const LEGACY_RECORD_NAME: &str = "root";
+
+/// Avro's primitive type names, which a schema may not redefine as the name of
+/// a record without a namespace.
+const AVRO_PRIMITIVES: [&str; 8] = [
+    "null", "boolean", "int", "long", "float", "double", "bytes", "string",
+];
+
+impl Resource {
+    pub fn record_naming(&self) -> Result<RecordNaming> {
+        let name = match self.avro_record_name.as_deref() {
+            None | Some("") => return Ok(RecordNaming::Default),
+            Some(LEGACY_RECORD_NAME) => return Ok(RecordNaming::Legacy),
+            Some(name) => name,
+        };
+        if AVRO_PRIMITIVES.contains(&name) {
+            anyhow::bail!(
+                "invalid Avro record name {name:?}: it is an Avro type name, so give it a \
+                 namespace, such as com.acme.{name}"
+            );
+        }
+        avro::RecordName::new(name)
+            .map(RecordNaming::Named)
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "invalid Avro record name {name:?}: use names of letters, digits and \
+                     underscores joined by dots, none starting with a digit, such as \
+                     com.acme.orders.Order"
+                )
+            })
+    }
 }
 
 impl JsonSchema for Resource {
@@ -354,6 +417,11 @@ impl JsonSchema for Resource {
                     "description": "Name of the Kafka topic to materialize to.",
                     "type": "string",
                     "x-collection-name": true
+                },
+                "avro_record_name": {
+                    "title": "Avro Record Name",
+                    "description": "Full name of the Avro record for this topic's messages, such as com.acme.orders.Order. Leave empty for the default name, and see the connector documentation for what that is. Changing this on a live binding means the topic will hold messages under both the old and new names.",
+                    "type": "string"
                 }
             }
         }))
@@ -391,12 +459,22 @@ impl AckTrackingContext {
         loop {
             // Check for failure (fail-fast)
             if let Some((ref error, binding_index)) = *guard {
-                return Err(anyhow::anyhow!(
+                let topic = &bindings[binding_index].topic;
+                let err = anyhow::anyhow!(
                     "Message delivery failed for topic '{}' (binding {}): {:?}",
-                    bindings[binding_index].topic,
+                    topic,
                     binding_index,
                     error
-                ));
+                );
+                if matches!(
+                    error,
+                    KafkaError::MessageProduction(RDKafkaErrorCode::MessageSizeTooLarge)
+                ) {
+                    return Err(err.context(format!(
+                        "a message is larger than topic '{topic}' accepts; raise the topic's max.message.bytes setting to allow larger messages"
+                    )));
+                }
+                return Err(err);
             }
 
             // Check if all pending messages have been successfully delivered
@@ -428,6 +506,10 @@ impl ProducerContext for AckTrackingContext {
 
                 // Only notify when all messages are acknowledged
                 if completed == pending {
+                    // A waiter holds the lock from reading the counters
+                    // until it begins waiting, so notifying under the lock
+                    // cannot fall between those two steps.
+                    let _guard = self.state.lock().unwrap();
                     self.notify.notify_all();
                 }
             }
@@ -447,4 +529,36 @@ pub fn schema_for<T: JsonSchema>() -> RootSchema {
     schemars::gen::SchemaSettings::draft2019_09()
         .into_generator()
         .into_root_schema_for::<T>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rdkafka::producer::BaseRecord;
+
+    // The producer checks a message's size when it is enqueued, so these sends
+    // succeed without reaching a broker.
+    #[test]
+    fn producer_accepts_large_messages() {
+        let config: EndpointConfig = serde_json::from_value(serde_json::json!({
+            "bootstrap_servers": "localhost:0",
+            "message_format": "JSON",
+            "topic_partitions": 1,
+            "topic_replication_factor": 1,
+        }))
+        .unwrap();
+        let producer = config.to_producer().unwrap();
+
+        let payload = vec![b'x'; 2_000_000];
+        producer
+            .send(BaseRecord::with_opaque_to("topic", 0).key("k").payload(&payload))
+            .map_err(|(err, _)| err)
+            .expect("a message over librdkafka's default limit is accepted");
+
+        let payload = vec![b'x'; 65 * 1024 * 1024];
+        producer
+            .send(BaseRecord::with_opaque_to("topic", 0).key("k").payload(&payload))
+            .map_err(|(err, _)| err)
+            .expect("a message over the largest document size is accepted");
+    }
 }

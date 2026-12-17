@@ -2,6 +2,7 @@ import json
 import subprocess
 
 TIMESTAMP_FIELDS = ["ts", "modified_at", "created_at"]
+TEXT_FIELDS = ["text", "html_text"]
 
 def test_capture(request, snapshot):
     result = subprocess.run(
@@ -38,8 +39,9 @@ def test_capture(request, snapshot):
             if field in rec:
                 rec[field] = "redacted-timestamp"
 
-        if "text" in rec:
-            rec["text"] = "redacted"
+        for field in TEXT_FIELDS:
+            if field in rec:
+                rec[field] = "redacted"
 
     assert snapshot("capture.stdout.json") == unique_stream_lines
 

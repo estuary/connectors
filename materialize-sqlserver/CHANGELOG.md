@@ -1,5 +1,36 @@
 # materialize-sqlserver
 
+## 2026-12-03
+
+### Added
+- Support for materialization specs that list each source collection once and refer to it from each binding.
+
+### Changed
+- When using soft deletes, inferred deletes now set `_meta/op` to `d` on the
+  rows published before a completed backfill instead of deleting them.
+
+## 2026-11-30
+
+### Changed
+- The `truncate_after_backfill` feature flag is now named `inferred_deletes`.
+
+## 2026-11-23
+
+### Added
+- New `knownHosts` network tunnel option makes the connector verify the SSH server's host key.
+
+### Fixed
+- Tables with an apostrophe in their name or schema can now be created.
+- With Exclude Flow Document enabled, binary fields with an apostrophe in
+  their name now load correctly.
+
+## 2026-11-13
+
+### Fixed
+- The materialization now reconnects when the database closes an idle
+  connection, instead of failing with "driver: bad connection". This mostly
+  affected low-volume tasks on Azure SQL.
+
 ## 2026-11-03
 
 ### Changed

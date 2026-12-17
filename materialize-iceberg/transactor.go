@@ -15,13 +15,14 @@ import (
 	"github.com/estuary/connectors/go/blob"
 	m "github.com/estuary/connectors/go/materialize"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
+	"github.com/estuary/connectors/materialize-iceberg/catalog"
 	"github.com/estuary/connectors/materialize-iceberg/python"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	"github.com/google/uuid"
 	"github.com/klauspost/compress/gzip"
 	"github.com/segmentio/encoding/json"
 	log "github.com/sirupsen/logrus"
-	"go.gazette.dev/core/consumer/protocol"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -45,10 +46,15 @@ type binding struct {
 	Idx    int
 	Mapped *boilerplate.MappedBinding[config, resource, mapped]
 	// publishedAtColumn is the column that holds each document's publication
-	// time, used to delete rows published before a completed backfill. Nil
-	// if the binding excludes flow_published_at.
+	// time, used by inferred deletes.
 	publishedAtColumn *boilerplate.MappedProjection[mapped]
-	load              struct {
+	// metaOpColumn is the column that holds each document's /_meta/op, which
+	// soft inferred deletes set to 'd'. Nil with hard deletes.
+	metaOpColumn *boilerplate.MappedProjection[mapped]
+	// inferredDeletesReason explains why the binding can't apply inferred
+	// deletes, when a column they need is nil.
+	inferredDeletesReason error
+	load                  struct {
 		keys        []python.NestedField
 		mergeBounds *mergeBoundsBuilder
 	}
@@ -64,6 +70,9 @@ type pendingMerge struct {
 	python.MergeBinding
 	Round int   `json:"round"`
 	Rows  int64 `json:"rows"`
+	// bounds are the key bounds of the merge, for its profile. A recovered
+	// merge has none.
+	bounds mergeBounds
 }
 
 type transactor struct {
@@ -71,10 +80,12 @@ type transactor struct {
 	recovery            bool
 	materializationName string
 
-	be      *m.BindingEvents
-	cfg     config
-	bucket  blob.Bucket
-	compute computeRunner
+	be       *m.BindingEvents
+	cfg      config
+	bucket   blob.Bucket
+	compute  computeRunner
+	catalog  *catalog.Catalog
+	profiler *boilerplate.QueryProfiler
 
 	templates  templates
 	bindings   []binding
@@ -83,12 +94,11 @@ type transactor struct {
 
 	pyFiles pyFileURIs
 
-	// truncateAfterBackfill permits deleting rows published before a
-	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a completed
+	// inferredDeletesEnabled permits inferred deletes.
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a completed
 	// backfill, for staging into this transaction's pendingMerge.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 }
 
 func (t *transactor) RecoverCheckpoint(ctx context.Context, spec pf.MaterializationSpec, rangeSpec pf.RangeSpec) (m.RuntimeCheckpoint, error) {
@@ -105,20 +115,22 @@ func (t *transactor) UnmarshalState(raw json.RawMessage) error {
 	return nil
 }
 
-func (t *transactor) Load(it *m.LoadIterator, loaded func(binding int, doc json.RawMessage) error) error {
+func (t *transactor) Load(it *m.LoadIterator, loaded func(binding int, doc json.RawMessage) error) (returnErr error) {
 	ctx := it.Context()
 
 	hadLoads := false
+	profile := t.profiler.NewProfile()
 	for it.Next() {
 		hadLoads = true
+		profile.AddKeys(it.Binding, 1)
 		b := t.bindings[it.Binding]
 
 		if converted, err := b.Mapped.ConvertKey(it.Key); err != nil {
 			return fmt.Errorf("converting Load key: %w", err)
 		} else if err = t.loadFiles.WriteRow(ctx, it.Binding, converted); err != nil {
 			return fmt.Errorf("writing Load key: %w", err)
-		} else {
-			b.load.mergeBounds.nextKey(converted)
+		} else if err := b.load.mergeBounds.nextKey(converted); err != nil {
+			return fmt.Errorf("tracking Load key bounds for resource %s: %w", b.Mapped.ResourcePath, err)
 		}
 	}
 	if it.Err() != nil {
@@ -149,10 +161,13 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(binding int, doc json.
 			Files:   files,
 		})
 
+		bounds := b.load.mergeBounds.build()
+		profile.SetBounds(b.Idx, mergeBounds(bounds))
+
 		var subQuery strings.Builder
 		if err := t.templates.loadQuery.Execute(&subQuery, templateInput{
 			binding: b,
-			Bounds:  b.load.mergeBounds.build(),
+			Bounds:  bounds,
 		}); err != nil {
 			return fmt.Errorf("loadQuery template: %w", err)
 		}
@@ -172,21 +187,30 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(binding int, doc json.
 	defer cleanupResults()
 
 	t.be.StartedEvaluatingLoads()
-	if err := t.compute.runJob(ctx, computeJob{
+	_, trace := profile.TraceAll(ctx, "load")
+	defer func() { trace.Finish(returnErr) }()
+	res, err := t.compute.runJob(ctx, computeJob{
 		Input:              loadInput,
 		EntryPointURI:      t.pyFiles.load,
 		PyFilesCommonURI:   t.pyFiles.common,
 		Name:               fmt.Sprintf("load for: %s", t.materializationName),
 		WorkingPrefix:      outputPrefix,
 		SparkJobProperties: t.cfg.Compute.SparkJobProperties,
-	}); err != nil {
+	})
+	traceJob(trace, res)
+	if err != nil {
 		return fmt.Errorf("load job failed: %w", err)
 	} else if err := t.loadFiles.CleanupCurrentTransaction(ctx); err != nil {
 		return fmt.Errorf("cleaning up load files: %w", err)
 	}
+	trace.Executed()
 	t.be.FinishedEvaluatingLoads()
 
-	if err := t.readLoadResults(ctx, outputPrefix, loaded); err != nil {
+	// readLoadResults serializes its calls of loaded.
+	if err := t.readLoadResults(ctx, outputPrefix, func(binding int, doc json.RawMessage) error {
+		trace.AddDocument(len(doc))
+		return loaded(binding, doc)
+	}); err != nil {
 		return fmt.Errorf("reading load results: %w", err)
 	} else if err := cleanupResults(); err != nil {
 		return fmt.Errorf("cleaning up generated load result files: %w", err)
@@ -215,8 +239,8 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 			return nil, fmt.Errorf("converting store parameters: %w", err)
 		} else if err := t.storeFiles.WriteRow(ctx, it.Binding, converted); err != nil {
 			return nil, fmt.Errorf("writing row for store: %w", err)
-		} else {
-			b.store.mergeBounds.nextKey(converted[:len(b.Mapped.Keys)])
+		} else if err := b.store.mergeBounds.nextKey(converted[:len(b.Mapped.Keys)]); err != nil {
+			return nil, fmt.Errorf("tracking Store key bounds for resource %s: %w", b.Mapped.ResourcePath, err)
 		}
 	}
 	if it.Err() != nil {
@@ -227,8 +251,8 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 	return func(ctx context.Context, runtimeCheckpoint *protocol.Checkpoint) (*pf.ConnectorState, m.OpFuture) {
 		pyBindings := make(map[string]*pendingMerge)
 		for idx, b := range t.bindings {
-			boundary, truncating := t.truncations[idx]
-			if !t.storeFiles.Started(idx) && !truncating {
+			boundary, hasInferredDeletes := t.inferredDeletes[idx]
+			if !t.storeFiles.Started(idx) && !hasInferredDeletes {
 				continue
 			}
 
@@ -237,16 +261,18 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 				IdempotencyToken: uuid.NewString(),
 			}
 
+			var bounds mergeBounds
 			if t.storeFiles.Started(idx) {
 				files, err := t.storeFiles.Flush(idx)
 				if err != nil {
 					return nil, m.FinishedOperation(fmt.Errorf("flushing store files: %w", err))
 				}
 
+				bounds = b.store.mergeBounds.build()
 				var mergeQuery strings.Builder
 				if err := t.templates.mergeQuery.Execute(&mergeQuery, templateInput{
 					binding: b,
-					Bounds:  b.store.mergeBounds.build(),
+					Bounds:  bounds,
 				}); err != nil {
 					return nil, m.FinishedOperation(fmt.Errorf("rendering mergeQuery template: %w", err))
 				}
@@ -256,22 +282,27 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 				mb.Files = files
 			}
 
-			if truncating {
-				var truncateQuery strings.Builder
-				if err := t.templates.truncateQuery.Execute(&truncateQuery, truncateInput{
+			if hasInferredDeletes {
+				var input = inferredDeletesInput{
 					binding:           b,
 					PublishedAtColumn: b.publishedAtColumn.Mapped.Name,
 					Boundary:          quoteLiteral(timestamptzLiteral(boundary)),
-				}); err != nil {
-					return nil, m.FinishedOperation(fmt.Errorf("rendering truncateQuery template: %w", err))
 				}
-				mb.TruncateQuery = truncateQuery.String()
+				if b.metaOpColumn != nil {
+					input.MetaOpColumn = b.metaOpColumn.Mapped.Name
+				}
+				var inferredDeletesQuery strings.Builder
+				if err := t.templates.inferredDeletesQuery.Execute(&inferredDeletesQuery, input); err != nil {
+					return nil, m.FinishedOperation(fmt.Errorf("rendering inferredDeletesQuery template: %w", err))
+				}
+				mb.InferredDeletesQuery = inferredDeletesQuery.String()
 			}
 
 			pyBindings[b.Mapped.StateKey] = &pendingMerge{
 				MergeBinding: mb,
 				Round:        round,
 				Rows:         rows[idx],
+				bounds:       bounds,
 			}
 		}
 
@@ -289,22 +320,22 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 }
 
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.truncations = make(map[int]time.Time, len(completes))
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
 	for idx, boundary := range completes {
 		var b = t.bindings[idx]
-		if !t.truncateAfterBackfill {
+		if !t.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"table":    b.Mapped.ResourcePath,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
-		if b.publishedAtColumn == nil {
-			var _, reason = publishedAtColumn(b.Mapped)
-			t.be.Warn(strings.Join(b.Mapped.ResourcePath, "."), fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", strings.Join(b.Mapped.ResourcePath, "."), reason))
+		if b.inferredDeletesReason != nil {
+			var table = strings.Join(b.Mapped.ResourcePath, ".")
+			t.be.Warn(table, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", table, b.inferredDeletesReason))
 			continue
 		}
-		t.truncations[idx] = boundary
+		t.inferredDeletes[idx] = boundary
 	}
 	return nil
 }
@@ -313,10 +344,7 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 	checkpointClear := make(map[string]*pendingMerge)
 	var mergeInput python.MergeInput
 	var allFileUris []string
-	var merged []struct {
-		path []string
-		*pendingMerge
-	}
+	var merged []mergedBinding
 
 	shouldProcess := m.StateKeyFilter(stateKeys)
 
@@ -358,12 +386,10 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 				}
 			}
 
-			mergeInput.Bindings = append(mergeInput.Bindings, pyMergeBinding.MergeBinding)
+			mergeBinding := pyMergeBinding.MergeBinding
+			mergeInput.Bindings = append(mergeInput.Bindings, mergeBinding)
 			allFileUris = append(allFileUris, pyMergeBinding.Files...)
-			merged = append(merged, struct {
-				path []string
-				*pendingMerge
-			}{b.Mapped.ResourcePath, pyMergeBinding})
+			merged = append(merged, mergedBinding{b.Idx, b.Mapped.ResourcePath, pyMergeBinding})
 		}
 	}
 
@@ -376,7 +402,9 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 		cleanupStatus := cleanPrefixOnceFn(ctx, t.bucket, outputPrefix)
 		defer cleanupStatus()
 
-		if err := t.compute.runJob(ctx, computeJob{
+		profile := t.profiler.NewProfile()
+		_, trace := profile.TraceAll(ctx, "merge")
+		res, err := t.compute.runJob(ctx, computeJob{
 			Input:              mergeInput,
 			EntryPointURI:      t.pyFiles.merge,
 			PyFilesCommonURI:   t.pyFiles.common,
@@ -384,7 +412,17 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 			WorkingPrefix:      outputPrefix,
 			IdempotencyToken:   token,
 			SparkJobProperties: t.cfg.Compute.SparkJobProperties,
-		}); err != nil {
+		})
+		traceJob(trace, res)
+		var commits commitReader
+		var commitsCtx, cancelCommits = context.WithTimeout(ctx, profileCommitsTimeout)
+		if trace.Slow() && res.stats.AppID != "" {
+			commits = t.readCommits(commitsCtx, res.stats.AppID)
+		}
+		profileMerges(profile, trace, merged, res.stats.Bindings, commits)
+		cancelCommits()
+		trace.Finish(err)
+		if err != nil {
 			return nil, fmt.Errorf("store merge job failed: %w", err)
 		}
 
@@ -419,7 +457,9 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 	return stateUpdate, nil
 }
 
-func (t *transactor) Destroy() {}
+func (t *transactor) Destroy() {
+	t.profiler.Stop()
+}
 
 func (t *transactor) readLoadResults(ctx context.Context, prefix string, loaded func(binding int, doc json.RawMessage) error) error {
 	var mu sync.Mutex

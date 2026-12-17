@@ -162,7 +162,7 @@ func TestStreamV2FileModeLive(t *testing.T) {
 
 	entries, err := m.flush(ctx)
 	require.NoError(t, err)
-	require.Equal(t, int64(3), soleCheckpointItem(t, entries, 0).Routed)
+	require.Equal(t, int64(3), soleStateItem(t, entries, 0).Routed)
 
 	rows, err := db.QueryContext(ctx, fmt.Sprintf("SELECT KEY, LENGTH(VAL), MD5(VAL) FROM %s ORDER BY KEY", tbl.Identifier))
 	require.NoError(t, err)

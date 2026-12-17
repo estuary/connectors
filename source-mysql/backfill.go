@@ -15,6 +15,11 @@ import (
 
 var statementTimeoutRegexp = regexp.MustCompile(`maximum statement execution time exceeded`)
 
+// MySQL compares a SET column with a number by converting both to doubles, which hold
+// whole numbers exactly only up to 2^53. A SET with more members can hold larger values,
+// so a keyed backfill's resume query could skip rows.
+const maxBackfillKeySetMembers = 53
+
 func (db *mysqlDatabase) ScanTableChunk(ctx context.Context, info *sqlcapture.DiscoveryInfo, state *sqlcapture.TableState, backfillFilter string, callback func(event sqlcapture.ChangeEvent) error) (bool, []byte, error) {
 	var keyColumns = state.KeyColumns
 	var resumeAfter = state.Scanned
@@ -39,6 +44,11 @@ func (db *mysqlDatabase) ScanTableChunk(ctx context.Context, info *sqlcapture.Di
 		query = db.keylessScanQuery(info, backfillFilter)
 		args = []any{state.BackfilledCount}
 	case sqlcapture.TableStatePreciseBackfill, sqlcapture.TableStateUnfilteredBackfill:
+		for _, colName := range keyColumns {
+			if colType, ok := columnTypes[colName].(*mysqlColumnType); ok && colType.Type == "set" && len(colType.EnumValues) > maxBackfillKeySetMembers {
+				return false, nil, fmt.Errorf("can't backfill by key column %q because it's a SET with more than %d members; use the %q backfill mode instead", colName, maxBackfillKeySetMembers, sqlcapture.BackfillModeWithoutKey)
+			}
+		}
 		var isPrecise = (state.Mode == sqlcapture.TableStatePreciseBackfill)
 		if resumeAfter != nil {
 			var resumeKey, err = sqlcapture.UnpackTuple(resumeAfter, decodeKeyFDB)
@@ -246,14 +256,14 @@ func backfillSelectFrom(info *sqlcapture.DiscoveryInfo) string {
 			selectList = "*, row_start, row_end"
 		}
 	}
-	return fmt.Sprintf("SELECT %s FROM `%s`.`%s`%s", selectList, info.Schema, info.Name, suffix)
+	return fmt.Sprintf("SELECT %s FROM %s.%s%s", selectList, quoteIdentifier(info.Schema), quoteIdentifier(info.Name), suffix)
 }
 
 func (db *mysqlDatabase) buildScanQuery(info *sqlcapture.DiscoveryInfo, start, isPrecise bool, keyColumns []string, columnTypes map[string]interface{}, backfillFilter string) string {
 	// Construct lists of key specifiers and placeholders. They will be joined with commas and used in the query itself.
 	var pkey []string
 	for _, colName := range keyColumns {
-		var quotedName = quoteColumnName(colName)
+		var quotedName = quoteIdentifier(colName)
 		// If a precise backfill is requested *and* the column type requires binary ordering for precise
 		// backfill comparisons to work, add the 'BINARY' qualifier to the column name.
 		if colType, ok := columnTypes[colName].(string); ok && isPrecise && columnBinaryKeyComparison[colType] {
@@ -297,7 +307,7 @@ func (db *mysqlDatabase) buildScanQuery(info *sqlcapture.DiscoveryInfo, start, i
 	return query.String()
 }
 
-func quoteColumnName(name string) string {
+func quoteIdentifier(name string) string {
 	// Per https://dev.mysql.com/doc/refman/8.0/en/identifiers.html, the identifier quote character
 	// is the backtick (`). If the identifier itself contains a backtick, it must be doubled.
 	return "`" + strings.ReplaceAll(name, "`", "``") + "`"

@@ -18,6 +18,7 @@
         "is_email_verified": true,
         "last_name": "Lazo",
         "role_at_organization": "engineering",
+        "type": "human",
         "uuid": "019c2351-c716-0000-37ba-0f2c008d919e"
       },
       "creation_type": "USR",
@@ -44,8 +45,13 @@
         "row_id": 0,
         "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
       },
-      "cohort_type": null,
-      "condition_type": null,
+      "cohort_type": "realtime",
+      "condition_type": {
+        "behavioral": false,
+        "cohorts": false,
+        "lifecycle": false,
+        "person_properties": true
+      },
       "count": 0,
       "created_at": "redacted",
       "created_by": {
@@ -57,6 +63,7 @@
         "is_email_verified": true,
         "last_name": "Lazo",
         "role_at_organization": "engineering",
+        "type": "human",
         "uuid": "019c2351-c716-0000-37ba-0f2c008d919e"
       },
       "deleted": false,
@@ -71,7 +78,24 @@
               "type": "AND",
               "values": [
                 {
+                  "bytecode": [
+                    "_H",
+                    1,
+                    32,
+                    "Chrome",
+                    32,
+                    "$browser",
+                    32,
+                    "properties",
+                    32,
+                    "person",
+                    1,
+                    3,
+                    11
+                  ],
+                  "conditionHash": "42b1ae431d9f4a64",
                   "key": "$browser",
+                  "negation": false,
                   "operator": "exact",
                   "type": "person",
                   "value": [
@@ -117,7 +141,37 @@
       "pending_version": "redacted",
       "query": null,
       "realtime": null,
+      "realtime_enabled": false,
       "version": "redacted"
+    }
+  ],
+  [
+    "acmeCo/EventPropertyDefinitions",
+    {
+      "_meta": {
+        "op": "c",
+        "project_id": 304748,
+        "row_id": 0,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "description": null,
+      "example_values": null,
+      "group_type_index": null,
+      "hidden": null,
+      "id": "01a0d0be-d450-7ca2-a6a5-94c3d899598d",
+      "is_numerical": false,
+      "is_seen_on_filtered_events": null,
+      "name": "$browser",
+      "property_type": "String",
+      "query_usage": null,
+      "tags": [],
+      "type": "event",
+      "updated_at": "redacted",
+      "updated_by": null,
+      "verified": null,
+      "verified_at": null,
+      "verified_by": null,
+      "warehouse_origin": null
     }
   ],
   [
@@ -153,9 +207,102 @@
       "issue_status": null,
       "person_id": "9ea938de-2f80-5325-921b-345b9ebc01e5",
       "person_mode": "full",
-      "properties": "{\"$current_url\":\"https://estuary-fixture.example.com/pricing\",\"$geoip_accuracy_radius\":20,\"$geoip_city_name\":\"Portland\",\"$geoip_continent_code\":\"NA\",\"$geoip_continent_name\":\"North America\",\"$geoip_country_code\":\"US\",\"$geoip_country_name\":\"United States\",\"$geoip_latitude\":45.5173,\"$geoip_longitude\":-122.6398,\"$geoip_postal_code\":\"97214\",\"$geoip_subdivision_1_code\":\"OR\",\"$geoip_subdivision_1_name\":\"Oregon\",\"$geoip_time_zone\":\"America/Los_Angeles\",\"$host\":\"estuary-fixture.example.com\",\"$ip\":\"75.164.164.30\",\"$pathname\":\"/pricing\",\"$referrer\":\"$direct\",\"$referring_domain\":\"$direct\",\"$session_id\":\"01a0be0b-3280-76d0-a858-3df570580520\",\"$set\":{\"$geoip_accuracy_radius\":20,\"$geoip_city_confidence\":null,\"$geoip_city_name\":\"Portland\",\"$geoip_continent_code\":\"NA\",\"$geoip_continent_name\":\"North America\",\"$geoip_country_code\":\"US\",\"$geoip_country_name\":\"United States\",\"$geoip_latitude\":45.5173,\"$geoip_longitude\":-122.6398,\"$geoip_postal_code\":\"97214\",\"$geoip_subdivision_1_code\":\"OR\",\"$geoip_subdivision_1_name\":\"Oregon\",\"$geoip_subdivision_2_code\":null,\"$geoip_subdivision_2_name\":null,\"$geoip_time_zone\":\"America/Los_Angeles\",\"$current_url\":\"https://estuary-fixture.example.com/pricing\",\"$pathname\":\"/pricing\",\"$referring_domain\":\"$direct\",\"$referrer\":\"$direct\"},\"$set_once\":{\"$initial_geoip_accuracy_radius\":20,\"$initial_geoip_city_confidence\":null,\"$initial_geoip_city_name\":\"Portland\",\"$initial_geoip_continent_code\":\"NA\",\"$initial_geoip_continent_name\":\"North America\",\"$initial_geoip_country_code\":\"US\",\"$initial_geoip_country_name\":\"United States\",\"$initial_geoip_latitude\":45.5173,\"$initial_geoip_longitude\":-122.6398,\"$initial_geoip_postal_code\":\"97214\",\"$initial_geoip_subdivision_1_code\":\"OR\",\"$initial_geoip_subdivision_1_name\":\"Oregon\",\"$initial_geoip_subdivision_2_code\":null,\"$initial_geoip_subdivision_2_name\":null,\"$initial_geoip_time_zone\":\"America/Los_Angeles\",\"$initial_current_url\":\"https://estuary-fixture.example.com/pricing\",\"$initial_pathname\":\"/pricing\",\"$initial_referring_domain\":\"$direct\",\"$initial_referrer\":\"$direct\"},\"distinct_id\":\"fixture-visitor-01\"}",
+      "properties": "{\"$current_url\":\"https://estuary-fixture.example.com/pricing\",\"$geoip_accuracy_radius\":20,\"$geoip_city_name\":\"Portland\",\"$geoip_continent_code\":\"NA\",\"$geoip_continent_name\":\"North America\",\"$geoip_country_code\":\"US\",\"$geoip_country_name\":\"United States\",\"$geoip_latitude\":45.5173,\"$geoip_longitude\":-122.6398,\"$geoip_postal_code\":\"97214\",\"$geoip_subdivision_1_code\":\"OR\",\"$geoip_subdivision_1_name\":\"Oregon\",\"$geoip_time_zone\":\"America/Los_Angeles\",\"$host\":\"estuary-fixture.example.com\",\"$ip\":\"75.164.164.30\",\"$pathname\":\"/pricing\",\"$referrer\":\"$direct\",\"$referring_domain\":\"$direct\",\"$session_id\":\"01a0be0b-3280-76d0-a858-3df570580520\",\"distinct_id\":\"fixture-visitor-01\"}",
       "timestamp": "2026-09-20T09:00:00Z",
       "uuid": "01a0be0b-3280-75ac-85b9-9379f8e1c83a"
+    }
+  ],
+  [
+    "acmeCo/Insights",
+    {
+      "_meta": {
+        "op": "c",
+        "project_id": 304748,
+        "row_id": 0,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "action_names": null,
+      "alerts": [],
+      "cache_target_age": "redacted",
+      "columns": "redacted",
+      "created_at": "redacted",
+      "created_by": null,
+      "dashboard_tiles": [
+        {
+          "dashboard_id": 1199499,
+          "deleted": null,
+          "id": 5817749
+        }
+      ],
+      "dashboards": [
+        1199499
+      ],
+      "deleted": false,
+      "derived_name": null,
+      "description": "Shows the number of unique users that use your app every day.",
+      "favorited": false,
+      "filter_override_context": null,
+      "filters_hash": "redacted",
+      "hasMore": "redacted",
+      "hogql": "redacted",
+      "id": 6630733,
+      "is_cached": "redacted",
+      "is_sample": true,
+      "last_modified_at": "2026-02-03T11:44:48.309221Z",
+      "last_modified_by": null,
+      "last_refresh": "redacted",
+      "last_viewed_at": "redacted",
+      "name": "Daily active users (DAUs)",
+      "next_allowed_client_refresh": "redacted",
+      "order": null,
+      "query": {
+        "kind": "InsightVizNode",
+        "source": {
+          "breakdownFilter": {
+            "breakdown_type": "event"
+          },
+          "dateRange": {
+            "date_from": "-30d",
+            "explicitDate": false
+          },
+          "filterTestAccounts": false,
+          "interval": "day",
+          "kind": "TrendsQuery",
+          "properties": [],
+          "series": [
+            {
+              "event": "$pageview",
+              "kind": "EventsNode",
+              "math": "dau",
+              "name": "$pageview"
+            }
+          ],
+          "trendsFilter": {
+            "aggregationAxisFormat": "numeric",
+            "display": "ActionsLineGraph",
+            "showAlertThresholdLines": false,
+            "showLegend": false,
+            "showPercentStackView": false,
+            "showValuesOnSeries": false,
+            "smoothingIntervals": 1,
+            "yAxisScaleType": "linear"
+          },
+          "version": "redacted"
+        }
+      },
+      "query_scan": null,
+      "query_status": "redacted",
+      "resolved_compare_date_range": null,
+      "resolved_date_range": "redacted",
+      "result": "redacted",
+      "saved": false,
+      "short_id": "xYB8Mklj",
+      "tags": [],
+      "timezone": "redacted",
+      "types": "redacted",
+      "updated_at": "redacted",
+      "user_access_level": "manager",
+      "warnings": null
     }
   ],
   [
@@ -174,10 +321,15 @@
       "default_role_id": null,
       "enforce_2fa": null,
       "enforce_verified_domains": null,
+      "external_project_links": [],
       "has_signed_baa": false,
       "id": "019c2351-c712-0000-8470-cf277880e65a",
+      "ip_restrictions": [],
+      "ip_restrictions_enabled": false,
+      "ip_restrictions_warning": null,
       "is_active": true,
       "is_ai_data_processing_approved": false,
+      "is_ai_data_processing_locked": false,
       "is_ai_training_cta_shown": true,
       "is_ai_training_locked": true,
       "is_ai_training_opted_in": false,
@@ -191,6 +343,7 @@
       "members_can_invite": true,
       "members_can_see_org_members": true,
       "members_can_use_personal_api_keys": true,
+      "membership_joined_at": "2026-02-03T11:44:48.582401+00:00",
       "membership_level": 15,
       "metadata": {
         "instance_tag": "none"
@@ -200,6 +353,7 @@
       "projects": [
         {
           "id": 304748,
+          "logo_media_id": null,
           "name": "Default project",
           "organization_id": "019c2351-c712-0000-8470-cf277880e65a"
         }
@@ -219,6 +373,7 @@
           "is_demo": false,
           "name": "Default project",
           "organization": "019c2351-c712-0000-8470-cf277880e65a",
+          "project_group": null,
           "project_id": 304748,
           "timezone": "UTC",
           "uuid": "019c2351-c720-0000-990d-d080c67e1de8"
@@ -226,6 +381,46 @@
       ],
       "updated_at": "redacted",
       "uses_most_specific_access_resolution": true
+    }
+  ],
+  [
+    "acmeCo/PersonDistinctIds",
+    {
+      "_meta": {
+        "project_id": 304748,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "distinct_id": "estuary-bruno-late-identify",
+      "person_id": "bd42594f-2b96-5cc5-861d-12a8f35a3a4b"
+    }
+  ],
+  [
+    "acmeCo/PersonPropertyDefinitions",
+    {
+      "_meta": {
+        "op": "c",
+        "project_id": 304748,
+        "row_id": 0,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "description": null,
+      "example_values": null,
+      "group_type_index": null,
+      "hidden": null,
+      "id": "01a0d0be-d450-7ca2-a6a5-94df130e5226",
+      "is_numerical": false,
+      "is_seen_on_filtered_events": null,
+      "name": "$browser",
+      "property_type": "String",
+      "query_usage": null,
+      "tags": [],
+      "type": "person",
+      "updated_at": "redacted",
+      "updated_by": null,
+      "verified": null,
+      "verified_at": null,
+      "verified_by": null,
+      "warehouse_origin": null
     }
   ],
   [
@@ -253,20 +448,236 @@
         "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
       },
       "access_control": false,
+      "anonymize_ips": false,
+      "api_host": "https://us.i.posthog.com",
       "api_token": "phc_LBtLjvA9nNdXVxUypMYevTWAWCI4h7xBCtCMjTxncDf",
+      "app_urls": [],
+      "autocapture_exceptions_errors_to_ignore": null,
+      "autocapture_exceptions_opt_in": null,
+      "autocapture_opt_out": false,
+      "autocapture_web_vitals_allowed_metrics": null,
+      "autocapture_web_vitals_opt_in": true,
+      "available_error_tracking_ai_features": [
+        "issue_summaries"
+      ],
+      "available_setup_task_ids": "redacted",
+      "base_currency": "USD",
+      "business_model": null,
+      "capture_console_log_opt_in": true,
+      "capture_dead_clicks": false,
+      "capture_performance_opt_in": true,
       "completed_snippet_onboarding": false,
+      "conversations_enabled": null,
+      "conversations_settings": null,
+      "cookieless_server_hash_mode": 0,
+      "created_at": "redacted",
+      "customer_analytics_config": {
+        "account_group_type_index": null,
+        "activity_event": {
+          "event": "$pageview",
+          "kind": "EventsNode",
+          "name": "$pageview"
+        },
+        "default_pinned_properties": [],
+        "payment_event": {},
+        "role_default_pinned_properties": [],
+        "signup_event": {},
+        "signup_pageview_event": {},
+        "subscription_event": {}
+      },
+      "data_attributes": [
+        "data-attr"
+      ],
+      "default_data_theme": 1,
+      "default_evaluation_contexts_enabled": false,
+      "default_modifiers": {
+        "bounceRateDurationSeconds": null,
+        "bounceRatePageViewMode": "count_pageviews",
+        "convertToProjectTimezone": true,
+        "cookielessTrafficIsRegular": null,
+        "customBotDefinitions": null,
+        "customChannelTypeRules": null,
+        "dataWarehouseEventsModifiers": null,
+        "debug": null,
+        "forceClickhouseDataSkippingIndexes": null,
+        "formatCsvAllowDoubleQuotes": null,
+        "ignoreUnreadColumnSkipIndexes": null,
+        "inCohortVia": "auto",
+        "inlineCohortCalculation": "auto",
+        "keepBotClassificationOutOfPrewhere": null,
+        "materializationMode": "legacy_null_as_null",
+        "materializeRepeatedCTEs": null,
+        "materializedColumnsOptimizationMode": null,
+        "mergeFederatedAggregateJoins": null,
+        "negatedPersonFiltersNotIn": null,
+        "optimizeCrossJoins": null,
+        "optimizeJoinedFilters": false,
+        "optimizeProjections": null,
+        "parserMode": null,
+        "personIdPushdown": null,
+        "personsArgMaxVersion": "auto",
+        "personsJoinMode": null,
+        "personsOnEventsMode": "person_id_override_properties_on_events",
+        "propertyGroupsMode": "optimized",
+        "pushDownPredicates": null,
+        "s3TableUseInvalidColumns": null,
+        "sessionFilterGlobalJoin": null,
+        "sessionIdPushdown": false,
+        "sessionPropertyPreAggregation": false,
+        "sessionTableVersion": "auto",
+        "sessionTimestampBufferMinutes": null,
+        "sessionsV2JoinMode": "uuid",
+        "timings": null,
+        "typeAwareCastSimplification": null,
+        "useMaterializedViews": true,
+        "useNewEventsSchema": true,
+        "usePreaggregatedIntermediateResults": null,
+        "usePreaggregatedTableTransforms": null,
+        "useWebAnalyticsPreAggregatedTables": null,
+        "webAnalyticsFirstPageviewFilters": null
+      },
+      "deletion_scheduled_at": null,
+      "effective_membership_level": 8,
+      "extra_settings": {
+        "recorder_script": "posthog-recorder"
+      },
+      "feature_flag_confirmation_enabled": false,
+      "feature_flag_confirmation_message": null,
+      "feature_flag_policy_config": {
+        "allowed_hosts": [],
+        "allowed_ips": [],
+        "blocked_hosts": [],
+        "blocked_ips": [],
+        "require_tags": false
+      },
+      "flag_calls_only_in_flag_evaluations": true,
+      "flag_evaluations_mode": 2,
+      "flags_persistence_default": false,
+      "group_types": [],
       "has_completed_onboarding_for": {
         "product_analytics": true
       },
+      "has_group_types": false,
+      "heatmaps_opt_in": true,
+      "home_tab_dashboard": null,
+      "human_friendly_comparison_periods": false,
       "id": 304748,
       "ingested_event": true,
+      "inject_web_apps": false,
+      "is_ai_data_processing_approved": false,
       "is_demo": false,
+      "is_pending_deletion": false,
+      "live_events_columns": null,
+      "logo_media_id": null,
+      "logs_settings": null,
+      "managed_viewsets": {
+        "engineering_analytics": false,
+        "revenue_analytics": false
+      },
+      "marketing_analytics_config": {
+        "attribution_mode": "last_touch",
+        "attribution_window_days": 90,
+        "campaign_field_preferences": {},
+        "campaign_name_mappings": {},
+        "conversion_goals": [],
+        "custom_source_mappings": {},
+        "filter_test_accounts": false,
+        "sources_map": {}
+      },
+      "modifiers": {
+        "personsOnEventsMode": "person_id_override_properties_on_events"
+      },
       "name": "Default project",
+      "onboarding_tasks": {
+        "create_feature_flag": "completed",
+        "enable_console_logs": "completed",
+        "set_up_web_vitals": "completed"
+      },
       "organization": "019c2351-c712-0000-8470-cf277880e65a",
+      "path_cleaning_filters": [],
+      "person_display_name_properties": null,
+      "person_on_events_querying_enabled": true,
+      "primary_dashboard": 1199499,
+      "proactive_tasks_enabled": null,
+      "product_description": null,
+      "product_intents": "redacted",
       "project_id": 304748,
+      "realtime_cohorts": {
+        "access": "off",
+        "cohorts_used": null,
+        "max_cohorts": null
+      },
+      "receive_org_level_activity_logs": false,
+      "recording_domains": null,
+      "require_evaluation_contexts": false,
+      "revenue_analytics_config": {
+        "base_currency": "USD",
+        "events": [],
+        "filter_test_accounts": false
+      },
+      "session_recording_event_trigger_config": [],
+      "session_recording_linked_flag": null,
+      "session_recording_masking_config": null,
+      "session_recording_minimum_duration_milliseconds": null,
+      "session_recording_network_payload_capture_config": null,
+      "session_recording_opt_in": false,
+      "session_recording_retention_period": "30d",
+      "session_recording_sample_rate": null,
+      "session_recording_trigger_groups": null,
+      "session_recording_trigger_match_type_config": null,
+      "session_recording_url_blocklist_config": [],
+      "session_recording_url_trigger_config": [],
+      "session_replay_config": null,
+      "survey_config": null,
+      "surveys_opt_in": null,
       "tags": [],
+      "test_account_filters": [
+        {
+          "key": "$host",
+          "operator": "not_regex",
+          "type": "event",
+          "value": "^(localhost|127\\.0\\.0\\.1)($|:)"
+        }
+      ],
+      "test_account_filters_default_checked": null,
       "timezone": "UTC",
-      "uuid": "019c2351-c720-0000-990d-d080c67e1de8"
+      "updated_at": "redacted",
+      "user_access_level": "admin",
+      "uuid": "019c2351-c720-0000-990d-d080c67e1de8",
+      "web_analytics_pre_aggregated_tables_enabled": false,
+      "week_start_day": null,
+      "workflows_config": {
+        "capture_workflows_engagement_events": false,
+        "default_email_integration_id": null,
+        "email_tracking_consent_mode": "off",
+        "email_utm_params": {},
+        "email_utm_tags_enabled": false,
+        "email_workflow_run_link_tag_enabled": true,
+        "marketing_frequency_cap_hold_hours": null,
+        "marketing_frequency_cap_max_messages": null,
+        "marketing_frequency_cap_window_days": null,
+        "replay_vision_scan_rate_limit_per_day": null,
+        "replay_vision_scan_team_rate_limit_per_day": null,
+        "workflow_task_rate_limit_per_day": null,
+        "workflow_task_team_rate_limit_per_day": null
+      }
+    }
+  ],
+  [
+    "acmeCo/SessionPropertyDefinitions",
+    {
+      "_meta": {
+        "op": "c",
+        "project_id": 304748,
+        "row_id": 0,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "id": "$start_timestamp",
+      "is_numerical": false,
+      "is_seen_on_filtered_events": null,
+      "name": "$start_timestamp",
+      "property_type": "DateTime",
+      "tags": []
     }
   ],
   [

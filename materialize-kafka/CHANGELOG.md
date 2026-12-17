@@ -1,5 +1,47 @@
 # materialize-kafka
 
+## 2026-12-17
+
+### Added
+- New `avro_record_name` binding configuration field sets the full name of
+  the binding's Avro records, such as `com.acme.orders.Order`, so consumers
+  that use generated classes can read them. The key record is then named
+  `com.acme.orders.OrderKey`. Changing it on a live binding leaves the topic
+  with messages under both the old and new names.
+- Materializations created on or after 2027-01-01 name a binding's Avro records
+  after its collection when `avro_record_name` is empty, such as
+  `dev.estuary.acmeco.prod.orders` for `acmeCo/prod/orders`. Older
+  materializations keep the name `root`, and any binding can set
+  `avro_record_name` to `root` to keep it too.
+### Changed
+- Messages larger than 1 MB are no longer rejected unless they exceed the
+  topic's own `max.message.bytes` limit.
+
+## 2026-12-15
+
+### Fixed
+- A materialization no longer fails on every start when it selects a
+  user-defined projection of an object, an array, or a field of several types.
+
+## 2026-12-03
+
+### Added
+- Materializations can run with the `indirect-specs` shard flag. Flow then
+  sends each collection once, even when several bindings read from it.
+
+## 2026-11-13
+
+### Changed
+- Task logs no longer report an error each time a Kafka broker closes a
+  connection that the connector then reopens on its own.
+
+### Fixed
+- A materialization could stop committing indefinitely, with no error, until
+  its shard restarted. The connector could miss the notification that the
+  last message of a transaction had been delivered.
+- A materialization could also stop indefinitely while it waited for room in
+  the Kafka client's send queue. That wait is now bounded and retried.
+
 ## 2026-09-22
 
 ### Added

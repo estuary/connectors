@@ -137,14 +137,16 @@ def create_facebook_api_http_error(
     }
     if error_subcode:
         error_dict["error_subcode"] = error_subcode
+    body = json.dumps({"error": error_dict})
     return HTTPError(
         message=(
             f"Encountered HTTP error status 400 which cannot be retried.\n"
             f"URL: https://graph.facebook.com/v21.0/act_123/insights\n"
             f"Response:\n"
-            f'{json.dumps({"error": error_dict})}'
+            f"{body}"
         ),
         code=400,
+        body=body.encode(),
     )
 
 

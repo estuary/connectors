@@ -1173,5 +1173,201 @@
     "resourcePath": [
       "budget_summary_report"
     ]
+  },
+  {
+    "recommendedName": "custom_report_campaign_weekly",
+    "resourceConfig": {
+      "name": "custom_report_campaign_weekly",
+      "interval": "P1D"
+    },
+    "documentSchema": {
+      "$defs": {
+        "Meta": {
+          "properties": {
+            "op": {
+              "default": "u",
+              "description": "Operation type (c: Create, u: Update, d: Delete)",
+              "enum": [
+                "c",
+                "u",
+                "d"
+              ],
+              "title": "Op",
+              "type": "string"
+            },
+            "row_id": {
+              "default": -1,
+              "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+              "title": "Row Id",
+              "type": "integer"
+            }
+          },
+          "title": "Meta",
+          "type": "object"
+        }
+      },
+      "additionalProperties": true,
+      "properties": {
+        "_meta": {
+          "$ref": "#/$defs/Meta",
+          "description": "Document metadata"
+        },
+        "AccountId": {
+          "title": "Accountid",
+          "type": "string"
+        },
+        "TimePeriod": {
+          "title": "Timeperiod",
+          "type": "string"
+        },
+        "CampaignId": {
+          "title": "Campaignid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "AccountId",
+        "TimePeriod",
+        "CampaignId"
+      ],
+      "title": "CampaignPerformanceReportRequestRow",
+      "type": "object",
+      "x-infer-schema": true,
+      "if": {
+        "required": [
+          "_meta"
+        ],
+        "properties": {
+          "_meta": {
+            "required": [
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "const": "d"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "reduce": {
+          "strategy": "merge",
+          "delete": true
+        }
+      }
+    },
+    "key": [
+      "/AccountId",
+      "/TimePeriod",
+      "/CampaignId"
+    ],
+    "resourcePath": [
+      "custom_report_campaign_weekly"
+    ]
+  },
+  {
+    "recommendedName": "custom_report_geo_hourly",
+    "resourceConfig": {
+      "name": "custom_report_geo_hourly",
+      "interval": "PT1H"
+    },
+    "documentSchema": {
+      "$defs": {
+        "Meta": {
+          "properties": {
+            "op": {
+              "default": "u",
+              "description": "Operation type (c: Create, u: Update, d: Delete)",
+              "enum": [
+                "c",
+                "u",
+                "d"
+              ],
+              "title": "Op",
+              "type": "string"
+            },
+            "row_id": {
+              "default": -1,
+              "description": "Row ID of the Document, counting up from zero, or -1 if not known",
+              "title": "Row Id",
+              "type": "integer"
+            }
+          },
+          "title": "Meta",
+          "type": "object"
+        }
+      },
+      "additionalProperties": true,
+      "properties": {
+        "_meta": {
+          "$ref": "#/$defs/Meta",
+          "description": "Document metadata"
+        },
+        "AccountId": {
+          "title": "Accountid",
+          "type": "string"
+        },
+        "TimePeriod": {
+          "title": "Timeperiod",
+          "type": "string"
+        },
+        "CampaignId": {
+          "title": "Campaignid",
+          "type": "string"
+        },
+        "Country": {
+          "title": "Country",
+          "type": "string"
+        },
+        "State": {
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "AccountId",
+        "TimePeriod",
+        "CampaignId",
+        "Country",
+        "State"
+      ],
+      "title": "GeographicPerformanceReportRequestRow",
+      "type": "object",
+      "x-infer-schema": true,
+      "if": {
+        "required": [
+          "_meta"
+        ],
+        "properties": {
+          "_meta": {
+            "required": [
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "const": "d"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "reduce": {
+          "strategy": "merge",
+          "delete": true
+        }
+      }
+    },
+    "key": [
+      "/AccountId",
+      "/TimePeriod",
+      "/CampaignId",
+      "/Country",
+      "/State"
+    ],
+    "resourcePath": [
+      "custom_report_geo_hourly"
+    ]
   }
 ]

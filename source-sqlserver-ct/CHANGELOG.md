@@ -1,5 +1,21 @@
 # source-sqlserver-ct
 
+## 2026-11-30
+
+### Added
+- Discovery rules can include or exclude tables and map multiple tables
+  to a shared collection. Configure them with `discoveryFilters.rules`.
+
+## 2026-11-23
+
+### Added
+- New `knownHosts` network tunnel option makes the connector verify the SSH server's host key.
+
+## 2026-11-19
+
+### Fixed
+- Backfill queries now escape `]` in schema and table names, so a table whose name contains `]` can be backfilled.
+
 ## 2026-10-30
 
 ### Changed

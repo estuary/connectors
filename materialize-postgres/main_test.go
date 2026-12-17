@@ -10,7 +10,7 @@ import (
 )
 
 var (
-	dbAddress = flag.String("db_address", "localhost:5432", "The database server address")
+	dbAddress = flag.String("db_address", "localhost:5435", "The database server address")
 )
 
 func TestMain(m *testing.M) {

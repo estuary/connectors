@@ -30,21 +30,21 @@ type discoveryOptions struct {
 }
 
 type discoveryFilters struct {
-	IncludeSchemas []string `json:"include_schemas,omitempty" jsonschema:"title=Include Schemas,description=If specified only tables in the listed schemas will be discovered." jsonschema_extras:"nonsensitive=true"`
-	ExcludeSchemas []string `json:"exclude_schemas,omitempty" jsonschema:"title=Exclude Schemas,description=Tables in the listed schemas will be excluded from discovery." jsonschema_extras:"nonsensitive=true"`
-	TablePatterns  []string `json:"table_patterns,omitempty"  jsonschema:"title=Table Patterns,description=If specified only tables matching at least one of these glob patterns will be discovered. A pattern containing a '.' matches against the qualified 'schema.table' name. A pattern without a '.' matches the unqualified table name in any schema. Use '*' or '?' as wildcards." jsonschema_extras:"nonsensitive=true"`
-	DiscoverNonCT  bool     `json:"discover_tables_without_ct,omitempty" jsonschema:"title=Discover Tables Without Change Tracking,description=When set the connector will discover all tables even if they do not have Change Tracking enabled. Combined as a union with the equivalent setting under Advanced Options." jsonschema_extras:"nonsensitive=true"`
+	IncludeSchemas []string                  `json:"include_schemas,omitempty" jsonschema:"title=Include Schemas,description=If specified only tables in the listed schemas will be discovered." jsonschema_extras:"nonsensitive=true"`
+	ExcludeSchemas []string                  `json:"exclude_schemas,omitempty" jsonschema:"title=Exclude Schemas,description=Tables in the listed schemas will be excluded from discovery." jsonschema_extras:"nonsensitive=true"`
+	TablePatterns  []string                  `json:"table_patterns,omitempty"  jsonschema:"title=Table Patterns,description=If specified only tables matching at least one of these glob patterns will be discovered. A pattern containing a '.' matches against the qualified 'schema.table' name. A pattern without a '.' matches the unqualified table name in any schema. Use '*' or '?' as wildcards." jsonschema_extras:"nonsensitive=true"`
+	DiscoverNonCT  bool                      `json:"discover_tables_without_ct,omitempty" jsonschema:"title=Discover Tables Without Change Tracking,description=When set the connector will discover all tables even if they do not have Change Tracking enabled. Combined as a union with the equivalent setting under Advanced Options." jsonschema_extras:"nonsensitive=true"`
+	Rules          sqlcapture.DiscoveryRules `json:"rules,omitempty" jsonschema:"title=Discovery Rules,description=Rules run in order on tables that pass the existing discovery filters. Use them to include or exclude tables or to set their destination collections. Tables that share a collection must have the same structure and primary key."`
 }
 
-// Validate checks that the configured discovery filters are well-formed. The
-// only thing that can actually be invalid here is a malformed table pattern.
+// Validate checks the table patterns and ordered discovery rules.
 func (f *discoveryFilters) Validate() error {
 	for _, raw := range f.TablePatterns {
 		if _, err := tableglob.Compile(raw); err != nil {
 			return err
 		}
 	}
-	return nil
+	return f.Rules.Validate()
 }
 
 // apply filters the input table list by the configured exclude-schemas and
@@ -141,6 +141,10 @@ func tableIDsPredicate(schemaCol, tableCol string, tables []sqlcapture.TableID, 
 		args = append(args, mssqldb.NVarCharMax(t.Schema), mssqldb.NVarCharMax(t.Table))
 	}
 	return "(" + strings.Join(terms, " OR ") + ")", args
+}
+
+func (db *sqlserverDatabase) DiscoveryRules() sqlcapture.DiscoveryRules {
+	return db.config.DiscoveryFilters.Rules
 }
 
 // ListTables returns identifiers for all tables visible for capture after the

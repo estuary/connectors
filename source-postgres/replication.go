@@ -10,6 +10,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -42,6 +43,12 @@ const (
 	// block for. But all we do when it's hit is check the context for cancellation and retry,
 	// so the precise value isn't very important.
 	replicationStreamReadTimeout = 100 * time.Millisecond
+
+	// standbyStatusInterval controls how often the connector sends a standby status update to PostgreSQL.
+	standbyStatusInterval = 10 * time.Second
+
+	// rxBufferInitialSize is the initial size of the receive buffer into which replication messages are read.
+	rxBufferInitialSize = 1 * 1024 * 1024
 )
 
 // PostgreSQL Message Types as defined in https://www.postgresql.org/docs/current/protocol-message-formats.html
@@ -61,18 +68,6 @@ var slotInUseRe = regexp.MustCompile(`replication slot ".*" is active for PID`)
 // derived context) when the replication stream goes silent for longer than the configured
 // liveness timeout, indicating a likely silently disconnected connection.
 var errReceiveTimeout = fmt.Errorf("no replication messages received from server within %s", replicationStreamReceiveTimeout)
-
-const standbyStatusInterval = 10 * time.Second
-
-var (
-	// rxBufferInitialSize is the initial size of the receive buffer into which replication messages are read.
-	rxBufferInitialSize = 1 * 1024 * 1024
-
-	// rxBufferMaximumSize is the maximum size to which the receive buffer may grow, and thus also the
-	// maximum size of a single message we can handle. Set to 50% of the container memory limit, which
-	// is determined at startup by common.ConfigureMemoryLimit reading the cgroup limit.
-	rxBufferMaximumSize = int(common.MemoryLimit() / 2)
-)
 
 // A replicationStream represents the process of receiving PostgreSQL
 // Logical Replication events, managing keepalives and status updates,
@@ -434,7 +429,7 @@ func (s *replicationStream) StartReplication(ctx context.Context, discovery map[
 	}).Info("starting replication")
 
 	// Construct and send the START_REPLICATION command to the database.
-	var sql = fmt.Sprintf(`START_REPLICATION SLOT %s LOGICAL %s ("proto_version" '1', "publication_names" '%s')`, s.replSlot, startLSN, s.pubName)
+	var sql = fmt.Sprintf(`START_REPLICATION SLOT %s LOGICAL %s ("proto_version" '1', "publication_names" '%s')`, s.replSlot, startLSN, strings.ReplaceAll(s.pubName, `'`, `''`))
 	if bs, err := (&pgproto3.Query{String: sql}).Encode(nil); err != nil {
 		return fmt.Errorf("error encoding START_REPLICATION query: %w", err)
 	} else if _, err := s.conn.Conn.Write(bs); err != nil {
@@ -585,9 +580,9 @@ func (s *replicationStream) receiveMessage(ctx context.Context) ([]byte, error) 
 			s.rxoff = 0                              // Reset the offset to the start of the buffer.
 		}
 
-		// 3. Read more data from the connection into the buffer. If the buffer is full, return an error.
-		//    We will eventually need to handle this more gracefully by growing the buffer or something.
+		// 3. Read more data, growing the buffer up to half the configured container memory limit.
 		if len(s.rxbuf) >= cap(s.rxbuf) {
+			var rxBufferMaximumSize = int(common.MemoryLimit() / 2)
 			if cap(s.rxbuf) >= rxBufferMaximumSize {
 				// Attempt to generate a useful human-readable description of the offending message
 				var msgSize = float32(msgLen+1) / float32(1024*1024)

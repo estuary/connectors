@@ -10,6 +10,7 @@ Supported shapes exercised here (declared via `NestedConnection.parent_path`):
   - `[]`                     connection directly on the document node
   - `["wrapper", "things"]`  connection on each element of a list nested under an object
   - `["agreements"]`         connection nested inside another connection (resolved in order)
+  - `["conditions", "regionsCondition"]`  connection under nullable objects (Markets, real)
 """
 
 import json
@@ -22,6 +23,7 @@ import pytest
 
 from source_shopify_native.api import _paginate_through_resources
 from source_shopify_native.graphql.client import ShopifyGraphQLClient
+from source_shopify_native.graphql.markets import Markets
 from source_shopify_native.graphql.orders.refunds import OrderRefunds
 from source_shopify_native.models import (
     NestedConnection,
@@ -195,44 +197,78 @@ def log():
 
 @pytest.mark.asyncio
 async def test_top_level_list_inline(log):
-    """A refund whose inline page is complete is flattened with no extra request."""
+    """A refund whose inline pages are complete is flattened with no extra request."""
     order = {
         "id": "gid://shopify/Order/1",
         "refunds": [
-            {"id": "gid://shopify/Refund/1", "refundLineItems": _conn([{"id": "a"}, {"id": "b"}])},
+            {
+                "id": "gid://shopify/Refund/1",
+                "refundLineItems": _conn([{"id": "a"}, {"id": "b"}]),
+                "orderAdjustments": _conn([{"id": "c"}]),
+                "refundShippingLines": _conn([{"id": "d"}]),
+                "transactions": _conn([{"id": "e"}]),
+            },
         ],
     }
     http = MockHTTP(outer_pages=[_outer_page("orders", [order])])
 
     docs = await _capture(OrderRefunds, http, log)
 
-    dumped = docs[0].model_dump(by_alias=True)
-    assert dumped["refunds"][0]["refundLineItems"] == [{"id": "a"}, {"id": "b"}]
+    refund = docs[0].model_dump(by_alias=True)["refunds"][0]
+    assert refund["refundLineItems"] == [{"id": "a"}, {"id": "b"}]
+    assert refund["orderAdjustments"] == [{"id": "c"}]
+    assert refund["refundShippingLines"] == [{"id": "d"}]
+    assert refund["transactions"] == [{"id": "e"}]
     assert len(http.queries) == 1  # outer query only
 
 
 @pytest.mark.asyncio
-async def test_top_level_list_overflow_drains(log):
+async def test_top_level_list_missing_raises(log):
+    """An order without the `refunds` field the query selects is a query bug, not a null."""
+    order = {"id": "gid://shopify/Order/1"}
+    http = MockHTTP(outer_pages=[_outer_page("orders", [order])])
+
+    with pytest.raises(TypeError, match="missing"):
+        await _capture(OrderRefunds, http, log)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field", ["refundLineItems", "orderAdjustments", "refundShippingLines", "transactions"]
+)
+async def test_top_level_list_overflow_drains(log, field):
     """A refund whose inline page reports hasNextPage drains the rest via node(id: <refund>)."""
-    order = {
-        "id": "gid://shopify/Order/1",
-        "refunds": [
-            {
-                "id": "gid://shopify/Refund/1",
-                "refundLineItems": _conn([{"id": "a"}], has_next=True, end_cursor="C1"),
-            },
-        ],
+    # Every connection on the refund is complete and empty except `field`, which has more pages.
+    refund = {
+        "id": "gid://shopify/Refund/1",
+        "refundLineItems": _conn([]),
+        "orderAdjustments": _conn([]),
+        "refundShippingLines": _conn([]),
+        "transactions": _conn([]),
     }
+    refund[field] = _conn([{"id": "a"}], has_next=True, end_cursor="C1")
+    order = {"id": "gid://shopify/Order/1", "refunds": [refund]}
     http = MockHTTP(
         outer_pages=[_outer_page("orders", [order])],
-        node_pages={"gid://shopify/Refund/1": [_node_page("refundLineItems", [{"id": "b"}])]},
+        node_pages={"gid://shopify/Refund/1": [_node_page(field, [{"id": "b"}])]},
     )
 
     docs = await _capture(OrderRefunds, http, log)
 
     dumped = docs[0].model_dump(by_alias=True)
-    assert dumped["refunds"][0]["refundLineItems"] == [{"id": "a"}, {"id": "b"}]
-    assert any('node(id: "gid://shopify/Refund/1"' in q for q in http.queries)
+    assert dumped["refunds"][0][field] == [{"id": "a"}, {"id": "b"}]
+    assert len(http.queries) == 2
+    overflow_query = http.queries[1]
+    assert 'node(id: "gid://shopify/Refund/1")' in overflow_query
+    assert "... on Refund" in overflow_query
+    assert f'{field}(first: 250, after: "C1")' in overflow_query
+    # GraphQL rejects a fragment the query defines but never uses. Every connection except
+    # `transactions` selects money amounts through _MoneyBagFields.
+    if field == "transactions":
+        assert "_MoneyBagFields" not in overflow_query
+    else:
+        assert "fragment _MoneyBagFields on MoneyBag" in overflow_query
+        assert "..._MoneyBagFields" in overflow_query
 
 
 # --- []: connection directly on the node ----------------------------------------------------------
@@ -315,3 +351,61 @@ async def test_connection_in_connection_resolves_both(log):
     assert dumped["agreements"][0]["id"] == "gid://shopify/SalesAgreement/1"
     assert dumped["agreements"][0]["sales"] == [{"id": "s1"}, {"id": "s2"}]
     assert len(http.queries) == 1  # everything inline, no overflow
+
+
+# --- ["conditions", "regionsCondition"]: a nullable path to a parent that isn't a Node (real) ------
+
+
+def _market(n: int, conditions: dict | None) -> dict:
+    return {"id": f"gid://shopify/Market/{n}", "conditions": conditions, "catalogs": _conn([])}
+
+
+@pytest.mark.asyncio
+async def test_nullable_path_resolves_regions_and_keeps_nulls(log):
+    """A market's regions are flattened in place. A market with no regionsCondition, or no
+    conditions at all, comes through as Shopify returned it."""
+    regions = [{"id": "gid://shopify/MarketRegionCountry/1", "name": "Mexico", "code": "MX"}]
+    http = MockHTTP(
+        outer_pages=[
+            _outer_page(
+                "markets",
+                [
+                    _market(1, {"conditionTypes": ["REGION"], "regionsCondition": {"regions": _conn(regions)}}),
+                    _market(2, {"conditionTypes": ["COMPANY_LOCATION"], "regionsCondition": None}),
+                    _market(3, None),
+                ],
+            )
+        ]
+    )
+
+    docs = await _capture(Markets, http, log)
+
+    dumped = [doc.model_dump(by_alias=True) for doc in docs]
+    assert dumped[0]["conditions"]["regionsCondition"]["regions"] == regions
+    assert dumped[1]["conditions"]["regionsCondition"] is None
+    assert dumped[2]["conditions"] is None
+    assert len(http.queries) == 1
+
+
+@pytest.mark.asyncio
+async def test_regions_overflow_raises(log):
+    """RegionsCondition has no id to page from, so a market reporting more regions than its inline
+    page fails loudly instead of capturing part of the list."""
+    conditions = {
+        "conditionTypes": ["REGION"],
+        "regionsCondition": {"regions": _conn([{"id": "r1"}], has_next=True, end_cursor="C1")},
+    }
+    http = MockHTTP(outer_pages=[_outer_page("markets", [_market(1, conditions)])])
+
+    with pytest.raises(ValueError, match="no id"):
+        await _capture(Markets, http, log)
+
+
+@pytest.mark.asyncio
+async def test_market_without_conditions_raises(log):
+    """A market missing the `conditions` field the query selects is a query bug, not a null."""
+    market = {"id": "gid://shopify/Market/1", "catalogs": _conn([])}
+    http = MockHTTP(outer_pages=[_outer_page("markets", [market])])
+
+    with pytest.raises(TypeError, match="missing"):
+        await _capture(Markets, http, log)

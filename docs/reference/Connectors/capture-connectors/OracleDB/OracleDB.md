@@ -167,6 +167,13 @@ To allow secure connections via SSH tunneling:
 | **`/database`** | Database | Logical database name to capture from. Defaults to ORCL. In multi-container environments use the PDB name. | string | Required |
 | `/historyMode` | History Mode | Capture each change event, without merging. | boolean | `false` |
 
+##### Discovery Filters
+
+| Property | Title | Description | Type | Required/Default |
+| --- | --- | --- | --- | --- |
+| `/discoveryFilters` | Discovery Filters | Options for controlling discovery results. | object | |
+| `/discoveryFilters/rules` | Discovery Rules | [Ordered rules](../sql-discovery-rules.md) that include or exclude tables or set their destination collections. | array of objects | |
+
 ##### Advanced options
 
 | Property | Title | Description | Type | Required/Default |
@@ -176,7 +183,7 @@ To allow secure connections via SSH tunneling:
 | `/advanced/backfill_chunk_size` | Backfill Chunk Size | The number of rows which should be fetched from the database in a single backfill query. | integer | `50000` |
 | `/advanced/incremental_chunk_size` | Incremental Chunk Size | The number of rows which should be fetched from the database in a single incremental query. | integer | `10000` |
 | `/advanced/dictionary_mode` | Dictionary Mode | How should dictionaries be used in Logminer: one of `online`, `extract`, or `smart`. When using online mode schema changes to the table may break the capture but resource usage is limited. When using extract mode schema changes are handled gracefully but more resources of your database (including disk) are used by the process. Defaults to smart which automatically switches between the two. | string | `smart` |
-| `/advanced/discover_schemas` | Discover Schemas | If this is specified only tables in the selected schema(s) will be automatically discovered. Omit all entries to discover tables from all schemas. | string |  |
+| `/advanced/discover_schemas` | Discover Schemas | If set, discovery limits candidates to the listed schemas before applying discovery rules. Leave empty to consider all visible schemas. | array of strings |  |
 | `/advanced/node_id` | Node ID | Node ID for the capture. Each node in a replication cluster must have a unique 32-bit ID. The specific value doesn't matter so long as it is unique. If unset or zero the connector will pick a value. | integer |  |
 | `/advanced/source_tag` | Source Tag | This value is added as the property 'tag' in the source metadata of each document. | string |  |
 | `/advanced/rediscovery_interval` | Rediscovery Interval | How often the connector re-runs discovery while a capture is running, in order to notice schema changes and newly added tables. Accepts duration strings like `15m` or `1h`, from `1m` up to `8760h`. | string | `"15m"` |

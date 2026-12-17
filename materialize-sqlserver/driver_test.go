@@ -31,10 +31,21 @@ func testConfig() config {
 	}
 }
 
-func TestIntegration(t *testing.T) {
+// startDatabase runs the local SQL Server for the duration of t, and skips t
+// in short mode.
+func startDatabase(t *testing.T) {
+	t.Helper()
 	if testing.Short() {
-		t.Skip()
+		t.Skip("skipping test in short mode")
 	}
+	require.NoError(t, exec.Command("docker", "compose", "-f", "docker-compose.yaml", "up", "--wait").Run())
+	t.Cleanup(func() {
+		exec.Command("docker", "compose", "-f", "docker-compose.yaml", "down", "-v").Run()
+	})
+}
+
+func TestIntegration(t *testing.T) {
+	startDatabase(t)
 
 	makeResourceFn := func(table string, delta bool) tableConfig {
 		return tableConfig{
@@ -42,11 +53,6 @@ func TestIntegration(t *testing.T) {
 			Delta: delta,
 		}
 	}
-
-	require.NoError(t, exec.Command("docker", "compose", "-f", "docker-compose.yaml", "up", "--wait").Run())
-	t.Cleanup(func() {
-		exec.Command("docker", "compose", "-f", "docker-compose.yaml", "down", "-v").Run()
-	})
 
 	t.Run("materialize", func(t *testing.T) {
 		sql.RunMaterializationTest(t, NewDriver(), "testdata/materialize.flow.yaml", makeResourceFn, nil,
@@ -59,46 +65,48 @@ func TestIntegration(t *testing.T) {
 				ConfigOverrides: map[string]any{"advanced.no_flow_document": true}})
 	})
 
-	t.Run("truncate", func(t *testing.T) {
+	t.Run("inferred-deletes", func(t *testing.T) {
 		if testutil.RuntimeV1() {
 			t.Skip("backfill signals require runtime-next")
 		}
-		testutil.RunTestAllTasks(t, "testdata/truncate.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
-			var ctx = context.Background()
-			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn)
-			connector, err := cfg.ToSQLConnector(ctx)
-			require.NoError(t, err)
-			var db = stdsql.OpenDB(connector)
-			defer db.Close()
+		testutil.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
+			for _, hardDelete := range []bool{true, false} {
+				t.Run(fmt.Sprintf("hardDelete=%t", hardDelete), func(t *testing.T) {
+					var ctx = context.Background()
+					var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn,
+						sql.RuntimeConfig{ConfigOverrides: map[string]any{"hardDelete": hardDelete}})
+					connector, err := cfg.ToSQLConnector(ctx)
+					require.NoError(t, err)
+					var db = stdsql.OpenDB(connector)
+					defer db.Close()
 
-			testutil.RunFlowctl(t, "raw", "preview-next",
-				"--name", task.Name,
-				"--source", task.SourcePath,
-				"--fixture", "testdata/truncate.fixture.json",
-				"--shards", "1",
-				"--timeout", "5m",
-				"--network", "flow-test",
-			)
+					testutil.RunFlowctl(t, "raw", "preview-next",
+						"--name", task.Name,
+						"--source", task.SourcePath,
+						"--fixture", "testdata/inferred-deletes.fixture.json",
+						"--shards", "1",
+						"--timeout", "5m",
+						"--network", "flow-test",
+					)
 
-			// The fixture stores ids 1-3, then re-stores only id 1 during a
-			// backfill. Only the standard table with a flow_published_at column
-			// loses the rows published before the backfill.
-			for table, want := range map[string][]int64{
-				"truncate_standard":        {1},
-				"truncate_delta":           {1, 1, 2, 3},
-				"truncate_no_published_at": {1, 2, 3},
-			} {
-				var rows, err = db.QueryContext(ctx, "SELECT id FROM "+task.Resource(t, table)+" ORDER BY id;")
-				require.NoError(t, err)
-				var ids []int64
-				for rows.Next() {
-					var id int64
-					require.NoError(t, rows.Scan(&id))
-					ids = append(ids, id)
-				}
-				require.NoError(t, rows.Err())
-				require.NoError(t, rows.Close())
-				require.Equal(t, want, ids, table)
+					// The fixture stores ids 1-3, then re-stores only id 1 during a
+					// backfill. Only a standard table with a flow_published_at column
+					// loses the rows published before the backfill, or with soft
+					// deletes has them marked deleted ("d").
+					var standard = []string{"1"}
+					if !hardDelete {
+						standard = []string{"1", "2d", "3d"}
+					}
+					for table, want := range map[string][]string{
+						"inferred_deletes_standard":        standard,
+						"inferred_deletes_delta":           {"1", "1", "2", "3"},
+						"inferred_deletes_no_published_at": {"1", "2", "3"},
+					} {
+						var rows, err = db.QueryContext(ctx, "SELECT id, [_meta/op] FROM "+task.Resource(t, table)+" ORDER BY id;")
+						require.NoError(t, err)
+						require.Equal(t, want, sql.ScanInferredDeletesRows(t, rows), table)
+					}
+				})
 			}
 		})
 	})
@@ -131,14 +139,7 @@ func TestIntegration(t *testing.T) {
 }
 
 func TestPrereqs(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping test in short mode")
-	}
-
-	require.NoError(t, exec.Command("docker", "compose", "-f", "docker-compose.yaml", "up", "--wait").Run())
-	t.Cleanup(func() {
-		exec.Command("docker", "compose", "-f", "docker-compose.yaml", "down", "-v").Run()
-	})
+	startDatabase(t)
 
 	cfg := testConfig()
 
@@ -195,14 +196,7 @@ func TestPrereqs(t *testing.T) {
 // NewEndpoint runs before the prerequisite checks, so a login failure must be
 // reported as a connection failure rather than as the first query it runs.
 func TestNewEndpointConnectError(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping test in short mode")
-	}
-
-	require.NoError(t, exec.Command("docker", "compose", "-f", "docker-compose.yaml", "up", "--wait").Run())
-	t.Cleanup(func() {
-		exec.Command("docker", "compose", "-f", "docker-compose.yaml", "down", "-v").Run()
-	})
+	startDatabase(t)
 
 	cfg := testConfig()
 	cfg.Password = "wrong" + cfg.Password

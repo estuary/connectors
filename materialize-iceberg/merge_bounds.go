@@ -19,6 +19,19 @@ type mergeBound struct {
 	LiteralUpper string
 }
 
+// mergeBounds are the bounds of each of a binding's key fields.
+type mergeBounds []mergeBound
+
+// ProfileFields describes the bounds as sql.MergeBounds does.
+func (bounds mergeBounds) ProfileFields() map[string]any {
+	var out = make(sql.MergeBounds, len(bounds))
+	for i, b := range bounds {
+		out[i].Field = b.Field
+		out[i].LiteralLower, out[i].LiteralUpper = b.LiteralLower, b.LiteralUpper
+	}
+	return out.ProfileFields()
+}
+
 type mergeBoundsBuilder struct {
 	keys      []boilerplate.MappedProjection[mapped]
 	literaler func(any) string
@@ -37,7 +50,15 @@ func newMergeBoundsBuilder(keys []boilerplate.MappedProjection[mapped]) *mergeBo
 	}
 }
 
-func (b *mergeBoundsBuilder) nextKey(key []any) {
+// nextKey updates the observed minimum and maximum key for a transaction. A
+// null key field is an error, because a null has no order among the other
+// values.
+func (b *mergeBoundsBuilder) nextKey(key []any) error {
+	for idx, k := range key {
+		if k == nil {
+			return fmt.Errorf("key field %q is null", b.keys[idx].Field)
+		}
+	}
 	if b.lower == nil {
 		b.lower = append([]any(nil), key...)
 		b.upper = append([]any(nil), key...)
@@ -58,6 +79,8 @@ func (b *mergeBoundsBuilder) nextKey(key []any) {
 		b.lower[idx] = minKey(b.lower[idx], k)
 		b.upper[idx] = maxKey(b.upper[idx], k)
 	}
+
+	return nil
 }
 
 func minKey(k1 any, k2 any) any {
@@ -67,15 +90,39 @@ func minKey(k1 any, k2 any) any {
 		return false
 	case string:
 		return min(k1, k2.(string))
-	case int64:
-		return min(k1, k2.(int64))
-	case uint64:
-		return min(k1, k2.(uint64))
+	case int64, uint64:
+		if integerLess(k2, k1) {
+			return k2
+		}
+		return k1
 	case float64:
 		return min(k1, k2.(float64))
 	default:
 		panic(fmt.Sprintf("minKey unhandled key type %T (value: %v)", k1, k1))
 	}
+}
+
+// integerLess compares two integer keys, either of which may be an int64 or a
+// uint64: a key above the largest int64 is decoded as a uint64, so one column
+// can hold both.
+func integerLess(k1 any, k2 any) bool {
+	switch k1 := k1.(type) {
+	case int64:
+		switch k2 := k2.(type) {
+		case int64:
+			return k1 < k2
+		case uint64:
+			return k1 < 0 || uint64(k1) < k2
+		}
+	case uint64:
+		switch k2 := k2.(type) {
+		case int64:
+			return k2 >= 0 && k1 < uint64(k2)
+		case uint64:
+			return k1 < k2
+		}
+	}
+	panic(fmt.Sprintf("comparing integer key with %T and %T", k1, k2))
 }
 
 func maxKey(k1 any, k2 any) any {
@@ -85,10 +132,11 @@ func maxKey(k1 any, k2 any) any {
 		return false
 	case string:
 		return max(k1, k2.(string))
-	case int64:
-		return max(k1, k2.(int64))
-	case uint64:
-		return max(k1, k2.(uint64))
+	case int64, uint64:
+		if integerLess(k1, k2) {
+			return k2
+		}
+		return k1
 	case float64:
 		return max(k1, k2.(float64))
 	default:

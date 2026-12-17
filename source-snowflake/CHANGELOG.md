@@ -1,5 +1,16 @@
 # source-snowflake
 
+## 2026-12-15
+
+### Added
+- Support for capture specs that list each collection once and refer to it from each binding.
+
+## 2026-11-23
+
+### Fixed
+- A private key that is not an RSA key is now rejected with a clear
+  configuration error instead of crashing the connector.
+
 ## 2026-10-12
 
 ### Fixed

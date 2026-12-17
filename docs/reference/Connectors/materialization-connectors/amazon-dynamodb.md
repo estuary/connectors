@@ -15,7 +15,13 @@ To use this connector, you'll need:
   - `BatchGetItem` on all resources
   - `BatchWriteItem` on all resources
   - `CreateTable` on all resources
+  - `DeleteTable` on all resources
   - `DescribeTable` on all resources
+
+  The following permissions are optional, and are both needed to apply inferred deletes to
+  the items published before a backfill once the backfill completes:
+  - `Scan` on all resources
+  - `UpdateItem` on all resources
 
   These permissions should be specified with the `dynamodb:` prefix in an IAM policy document. For
   more details and examples, see [Using identity-based policies with Amazon

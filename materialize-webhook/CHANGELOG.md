@@ -1,5 +1,19 @@
 # materialize-webhook
 
+## 2026-12-07
+
+### Added
+- Support for materialization specs that list each source collection once and refer to it from each binding.
+
+## 2026-11-23
+
+### Fixed
+- Custom header values are now marked as secret, so the dashboard masks them
+  and encrypts them when the configuration is saved. Previously a header value,
+  such as an authorization token, was stored as plain text. Existing
+  materializations will have their header values encrypted the next time their
+  configuration is saved.
+
 ## 2026-11-03
 
 ### Changed

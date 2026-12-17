@@ -33,7 +33,7 @@ var featureFlagDefaults = map[string]common.FlagDefault{
 	"datetime_keys_as_string":          common.FlagEnabled,
 	"retain_existing_data_on_backfill": common.FlagDisabled,
 	"native_binary_column_type":        common.FlagEnabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
 // snowflakeTimestampType specifies how timestamp columns should be handled in Snowflake.
@@ -135,10 +135,16 @@ func (c config) toURI(includeSchema bool, materializationName string) (string, e
 	// client_session_keep_alive causes the driver to issue a periodic keepalive request.
 	// Without this, the authentication token will expire after 4 hours of inactivity.
 	queryParams.Add("client_session_keep_alive", "true")
+	// ABORT_DETACHED_QUERY makes Snowflake abort the session's running queries
+	// about 5 minutes after the client stops responding, so that a query of a
+	// process that died doesn't hold up a later attempt that waits for it.
+	queryParams.Add("ABORT_DETACHED_QUERY", "true")
 	// The default maxRetryCount is 7, and the backoff time is 16 seconds. This
 	// bumps that up quite a bit, to continue attempting retryable errors for
 	// about 10 minutes before crashing.
 	queryParams.Add("maxRetryCount", "35")
+	// A login gives up after loginTimeout seconds. The driver's default is 5 minutes.
+	queryParams.Add("loginTimeout", "60")
 	// jwtClientTimeout controls the HTTP client timeout in seconds for each
 	// attempt to authenticate when using the JWT authentication.  The default
 	// values is 10s.
@@ -146,13 +152,14 @@ func (c config) toURI(includeSchema bool, materializationName string) (string, e
 	// In addition to this variable, retries are made according to the
 	// maxRetryCount and loginTimeout variables on certain errors.
 	queryParams.Add("jwtClientTimeout", "30")
-	// The default for CLIENT_RESULT_CHUNK_SIZE is 160. This specifies how many megabytes are in each
-	// result chunk we receive. This option, together with the MaxChunkDownloadWorkers option of
-	// gosnowflake which defaults to 10, determine how much memory can be used at once. With 24
-	// megabytes per chunk we can go up to 240MB assuming 10 download workers, however
-	// according to https://github.com/snowflakedb/gosnowflake/issues/1371#issuecomment-2854052516
-	// there is some overhead that we need to be cautious about
+	// CLIENT_RESULT_CHUNK_SIZE (default 160) is the size in megabytes of each result chunk, and
+	// CLIENT_PREFETCH_THREADS (gosnowflake default 10) is how many chunks a query downloads ahead
+	// of its reader. Together they bound the result memory held by each open query, so they are
+	// set small enough that several concurrent queries fit in memory. A decoded chunk takes more
+	// memory than its nominal size, according to
+	// https://github.com/snowflakedb/gosnowflake/issues/1371#issuecomment-2854052516.
 	queryParams.Add("CLIENT_RESULT_CHUNK_SIZE", "24")
+	queryParams.Add("CLIENT_PREFETCH_THREADS", "2")
 
 	// Optional params
 	if c.Warehouse != "" {

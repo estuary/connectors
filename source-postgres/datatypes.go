@@ -101,6 +101,20 @@ func registerDatatypeTweaks(ctx context.Context, conn *pgx.Conn, m *pgtype.Map) 
 		Codec: &customDecodingCodec{decodeRawJSONB, &pgtype.JSONBCodec{Marshal: json.Marshal, Unmarshal: json.Unmarshal}},
 	})
 
+	// Newer PGX versions have dedicated codecs for these types, which decode them differently
+	// (XML as bytes, tsvector as a struct, xid8 as an integer). Keep capturing them as the text
+	// strings we've always produced, using the same codec as unknown OIDs get in the transcoders.
+	for _, t := range []struct {
+		name string
+		oid  uint32
+	}{
+		{"xml", pgtype.XMLOID}, {"_xml", pgtype.XMLArrayOID},
+		{"tsvector", pgtype.TSVectorOID}, {"_tsvector", pgtype.TSVectorArrayOID},
+		{"xid8", pgtype.XID8OID}, {"_xid8", pgtype.XID8ArrayOID},
+	} {
+		m.RegisterType(&pgtype.Type{Name: t.name, OID: t.oid, Codec: &pgtype.TextCodec{}})
+	}
+
 	// Query pg_catalog.pg_type for specific extension types we support, and install the
 	// appropriate scalar and array codecs for them.
 	var queryExtensionTypes = `
@@ -368,6 +382,57 @@ func oversizePlaceholderJSON(orig []byte) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"flow_truncated":true,"original_size":%d}`, len(orig)))
 }
 
+// maxJSONDepth is the number of levels of a JSON value that truncateDeeplyNestedJSON
+// keeps. Flow's runtime empties any object or array nested more than 126 levels deep
+// in a document, and a column value in /_meta/before starts 3 levels down. So a
+// placeholder at level 123 of the value is the deepest one that survives.
+const maxJSONDepth = 122
+
+// truncateDeeplyNestedJSON replaces each object or array nested more than maxDepth
+// levels deep in value with `{"flow_truncated":true}`. It returns value itself if
+// nothing is that deep.
+func truncateDeeplyNestedJSON(value json.RawMessage, maxDepth int) json.RawMessage {
+	// Each level takes at least an opening and a closing bracket.
+	if len(value) < 2*(maxDepth+1) {
+		return value
+	}
+
+	var out []byte // Stays nil until the first cut
+	var copied = 0 // Bytes of value before this index are already in out or were cut
+	var depth = 0  // Nesting level at the current byte
+	var inString = false
+	for i := 0; i < len(value); i++ {
+		if inString {
+			switch value[i] {
+			case '\\':
+				i++ // Skip the escaped byte, which might be a quote
+			case '"':
+				inString = false
+			}
+			continue
+		}
+		switch value[i] {
+		case '"':
+			inString = true
+		case '{', '[':
+			depth++
+			if depth == maxDepth+1 {
+				out = append(out, value[copied:i]...)
+				out = append(out, `{"flow_truncated":true}`...)
+			}
+		case '}', ']':
+			if depth == maxDepth+1 {
+				copied = i + 1
+			}
+			depth--
+		}
+	}
+	if out == nil {
+		return value
+	}
+	return append(out, value[copied:]...)
+}
+
 // translateRecordField "translates" a value from the PostgreSQL driver into
 // an appropriate JSON-encodeable output format. As a concrete example, the
 // PostgreSQL `cidr` type becomes a `*net.IPNet`, but the default JSON
@@ -462,6 +527,9 @@ func (db *postgresDatabase) translateRecordField(discoveredColumnType postgresTy
 		if len(x) > truncateColumnThreshold {
 			return oversizePlaceholderJSON(x), nil
 		}
+		if db.featureFlags["truncate_deeply_nested_json"] {
+			return truncateDeeplyNestedJSON(x, maxJSONDepth), nil
+		}
 		return x, nil
 	case pgtype.Array[any]:
 		return db.translateArray(discoveredColumnType, isPrimaryKey, x)
@@ -492,7 +560,7 @@ func (db *postgresDatabase) translateRecordField(discoveredColumnType postgresTy
 	case pgtype.Bits:
 		return x.Value() // The Value() method encodes to the desired "0101" text string
 	case pgtype.Interval:
-		return x.Value()
+		return formatInterval(x), nil
 	case pgtype.Line:
 		return x.Value()
 	case pgtype.Lseg:
@@ -521,6 +589,37 @@ func stringifySpecialFloats(x float64) (string, bool) {
 		return "-Infinity", true
 	}
 	return "", false
+}
+
+// formatInterval reproduces the interval text encoding of PGX v5.6.0, quirks included,
+// because intervals may be collection keys and so captured values must never change.
+func formatInterval(x pgtype.Interval) any {
+	if !x.Valid {
+		return nil
+	}
+	var buf []byte
+	if x.Months != 0 {
+		buf = strconv.AppendInt(buf, int64(x.Months), 10)
+		buf = append(buf, " mon "...)
+	}
+	if x.Days != 0 {
+		buf = strconv.AppendInt(buf, int64(x.Days), 10)
+		buf = append(buf, " day"...)
+	}
+	if x.Microseconds != 0 {
+		buf = append(buf, ' ')
+		var abs = x.Microseconds
+		if abs < 0 {
+			abs = -abs
+			buf = append(buf, '-')
+		}
+		const usPerSecond, usPerMinute, usPerHour = 1_000_000, 60 * 1_000_000, 60 * 60 * 1_000_000
+		buf = fmt.Appendf(buf, "%02d:%02d:%02d", abs/usPerHour, (abs%usPerHour)/usPerMinute, (abs%usPerMinute)/usPerSecond)
+		if us := abs % usPerSecond; us != 0 {
+			buf = fmt.Appendf(buf, ".%06d", us)
+		}
+	}
+	return string(buf)
 }
 
 var unknownElementType = postgresBasicType{Name: "unknown-range-element-type"}

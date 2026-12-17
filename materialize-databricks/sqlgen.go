@@ -19,6 +19,13 @@ func translateFlowField(f string) string {
 	return columnSanitizerRegexp.ReplaceAllString(f, "_")
 }
 
+// The quoting of a string literal and of one part of an identifier, for the
+// dialect and for statements built outside of its templates.
+var (
+	quoteLiteral    = sql.QuoteTransformEscapedBackslash("'", "\\'")
+	quoteIdentifier = sql.QuoteTransform("`", "``")
+)
+
 // createDatabricksDialect returns a representation of the Databricks SQL dialect.
 // https://docs.databricks.com/en/sql/language-manual/index.html
 func createDatabricksDialect(featureFlags map[string]bool) sql.Dialect {
@@ -104,20 +111,18 @@ func createDatabricksDialect(featureFlags map[string]bool) sql.Dialect {
 			notQuoted := func(s string) bool {
 				return sql.IsSimpleIdentifier(s) && !slices.Contains(DATABRICKS_RESERVED_WORDS, strings.ToLower(s))
 			}
-			quoteTf := sql.QuoteTransform("`", "``")
-
 			if len(path) == 1 {
 				translated := translateFlowField(path[0])
 				if notQuoted(translated) {
 					return translated
 				} else {
-					return quoteTf(translated)
+					return quoteIdentifier(translated)
 				}
 			} else {
-				return sql.JoinTransform(".", sql.PassThroughTransform(notQuoted, quoteTf))(path...)
+				return sql.JoinTransform(".", sql.PassThroughTransform(notQuoted, quoteIdentifier))(path...)
 			}
 		}),
-		Literaler: sql.ToLiteralFn(sql.QuoteTransformEscapedBackslash("'", "\\'")),
+		Literaler: sql.ToLiteralFn(quoteLiteral),
 		Placeholderer: sql.PlaceholderFn(func(_ int) string {
 			return "?"
 		}),
@@ -235,22 +240,7 @@ FROM {{ $.Table.Identifier }}{{ if $.Version }} VERSION AS OF {{ $.Version }} AS
 	{{- end }}
 {{- end }}
 
--- The range condition of a key column's merge bound: one range of its lower
--- and upper literals, or the union of its ranges when it has them.
-
-{{ define "boundCondition" -}}
-{{- if $.Bound.Ranges }} AND (
-	{{- range $i, $r := $.Bound.Ranges }}{{ if $i }} OR {{ end -}}
-	({{ $.Alias }}.{{ $.Bound.Identifier }} >= {{ $r.LiteralLower }} AND {{ $.Alias }}.{{ $.Bound.Identifier }} <= {{ $r.LiteralUpper }})
-	{{- end }})
-{{- else if $.Bound.LiteralLower }} AND {{ $.Alias }}.{{ $.Bound.Identifier }} >= {{ $.Bound.LiteralLower }} AND {{ $.Alias }}.{{ $.Bound.Identifier }} <= {{ $.Bound.LiteralUpper }}
-{{- end }}
-{{- end }}
-
--- The staged files of a transaction: one relation per staging directory, and
--- one scan per file for files staged at the root by earlier versions.
--- TODO: remove the per-file scans in about January 2027, with the root-level
--- file path in renderCommitQueries.
+-- The staged files of a transaction: one relation per staging directory.
 
 {{ define "loadSource" }}
 {{- range $di, $dir := $.Directories }}
@@ -262,17 +252,6 @@ FROM {{ $.Table.Identifier }}{{ if $.Version }} VERSION AS OF {{ $.Version }} AS
 			{{ template "cast" $key -}}
 			{{- end }}
 			FROM read_files({{ Literal $dir }}, format => 'json', schema => {{ Literal $.Schema }}, mode => 'FAILFAST', schemaEvolutionMode => 'none')
-		)
-{{- end }}
-{{- range $fi, $file := $.Files }}
-		{{ if or $fi $.Directories }} UNION ALL {{ end -}}
-		(
-			SELECT
-			{{ range $ind, $key := $.Table.Keys }}
-			{{- if $ind }}, {{ end -}}
-			{{ template "cast" $key -}}
-			{{- end }}
-			FROM json.`+"`{{ $file }}`"+`
 		)
 {{- end }}
 {{ end }}
@@ -298,17 +277,6 @@ FROM {{ $.Table.Identifier }}{{ if $.Version }} VERSION AS OF {{ $.Version }} AS
 			{{ template "cast" $key -}}
 			{{- end }}, _flow_delete::BOOLEAN
 			FROM read_files({{ Literal $dir }}, format => 'json', schema => {{ Literal $.Schema }}, mode => 'FAILFAST', schemaEvolutionMode => 'none')
-		)
-{{- end }}
-{{- range $fi, $file := $.Files }}
-		{{ if or $fi $.Directories $.Tables }} UNION ALL {{ end -}}
-		(
-			SELECT
-			{{ range $ind, $key := $.Table.Columns }}
-			{{- if $ind }}, {{ end -}}
-			{{ template "cast" $key -}}
-			{{- end }}, _flow_delete::BOOLEAN
-			FROM json.`+"`{{ $file }}`"+`
 		)
 {{- end }}
 {{ end }}
@@ -344,6 +312,8 @@ FROM {{ $.Table.Identifier }}{{ if $.Version }} VERSION AS OF {{ $.Version }} AS
 	DATE_FORMAT({{ $ident }}, 'yyyy-MM-dd')
 {{- else if and (eq $.AsFlatType "string") (eq $.Format "date-time") (not $.IsPrimaryKey) -}}
 	date_format(from_utc_timestamp({{ $ident }}, 'UTC'), "yyyy-MM-dd'T'HH:mm:ss.SSSSSSSSS'Z'")
+{{- else if and (or (eq $.AsFlatType "object") (eq $.AsFlatType "array") (eq $.AsFlatType "multiple")) (not $.UserDefinedDDL) -}}
+	coalesce(try_parse_json({{ $ident }}), CAST({{ $ident }} AS VARIANT))
 {{- else -}}
 	{{ $ident }}
 {{- end -}}
@@ -360,9 +330,6 @@ FROM {{ $.Table.Identifier }}{{ if $.Version }} VERSION AS OF {{ $.Version }} AS
   FROM {{ Literal $.StagingPath }}
 	)
   FILEFORMAT = JSON
-  {{- if $.Files }}
-  FILES = ('{{ Join $.Files "','" }}')
-  {{- end }}
   FORMAT_OPTIONS ( 'mode' = 'FAILFAST', 'ignoreMissingFiles' = 'false', 'inferSchema' = 'false' )
 	COPY_OPTIONS ( 'mergeSchema' = 'true' )
   ;
@@ -425,8 +392,7 @@ CREATE TABLE IF NOT EXISTS {{ $.Identifier }} (
 	);
 {{ end }}
   `, template.FuncMap{
-		"BoundOn":    func(alias string, bound sql.MergeBound) boundOn { return boundOn{Alias: alias, Bound: bound} },
-		"QuoteAlias": sql.QuoteTransform("`", "``"),
+		"QuoteAlias": quoteIdentifier,
 	})
 
 	return templates{
@@ -443,9 +409,7 @@ CREATE TABLE IF NOT EXISTS {{ $.Identifier }} (
 }
 
 type tableWithFiles struct {
-	// Files are relative to StagingPath for COPY INTO, which reads the whole
-	// of StagingPath when there are none, and full paths otherwise.
-	Files       []string
+	// StagingPath is the directory a COPY INTO reads.
 	StagingPath string
 	Table       *sql.Table
 	Bounds      []sql.MergeBound
@@ -469,12 +433,6 @@ func (t *tableWithFiles) LoadAlias() string {
 	return t.Table.Identifier
 }
 
-// boundOn is a merge bound on the key column of the table aliased Alias.
-type boundOn struct {
-	Alias string
-	Bound sql.MergeBound
-}
-
 // stagingCopy renders the creation of a staging table and the copy of a
 // directory of staged files into it.
 type stagingCopy struct {
@@ -483,13 +441,13 @@ type stagingCopy struct {
 	Directory  string
 }
 
-func RenderTableWithFiles(table sql.Table, files []string, stagingPath string, tpl *template.Template, bounds []sql.MergeBound) (string, error) {
-	return renderTemplate(tpl, &tableWithFiles{Table: &table, Files: files, StagingPath: stagingPath, Bounds: bounds})
+func RenderTableWithFiles(table sql.Table, stagingPath string, tpl *template.Template, bounds []sql.MergeBound) (string, error) {
+	return renderTemplate(tpl, &tableWithFiles{Table: &table, StagingPath: stagingPath, Bounds: bounds})
 }
 
-// RenderTableWithStaged renders a load or merge over staging directories and root-level files.
-func RenderTableWithStaged(table sql.Table, dirs, rootFiles []string, schema string, tpl *template.Template, bounds []sql.MergeBound) (string, error) {
-	return renderTemplate(tpl, &tableWithFiles{Table: &table, Directories: dirs, Files: rootFiles, Schema: schema, Bounds: bounds})
+// RenderTableWithStaged renders a load or merge over staging directories.
+func RenderTableWithStaged(table sql.Table, dirs []string, schema string, tpl *template.Template, bounds []sql.MergeBound) (string, error) {
+	return renderTemplate(tpl, &tableWithFiles{Table: &table, Directories: dirs, Schema: schema, Bounds: bounds})
 }
 
 func renderTemplate(tpl *template.Template, data any) (string, error) {

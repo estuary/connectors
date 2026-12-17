@@ -163,7 +163,7 @@ func (dbStore *dropboxStore) List(ctx context.Context, query filesource.Query) (
 
 		// Only add files and folders that are lexicographically
 		// greater than or equal to the query's StartAt property.
-		if query.StartAt < obj.Path {
+		if query.StartAt <= obj.Path {
 			objects = append(objects, obj)
 		}
 	}
@@ -225,7 +225,6 @@ func configSchema(parserSchema json.RawMessage) json.RawMessage {
 			"path": {
 				"type": "string",
 				"title": "Path",
-				"format": "string",
 				"pattern": "^/.+",
 				"description": "The path to the Dropbox folder to read from. For example, \"/my-folder\".",
 				"order": 1

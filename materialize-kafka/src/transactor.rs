@@ -2,21 +2,21 @@ use anyhow::{Context, Result};
 use avro::{encode, encode_key};
 use bytes::Bytes;
 use proto_flow::materialize::{
-    request::{Open, Store},
-    response::{Acknowledged, Flushed, Opened, StartedCommit},
+    request::{self, Open, Store},
+    response::{self, Acknowledged, Flushed, Opened, StartedCommit},
     Response,
 };
 use rdkafka::{
     error::KafkaError,
-    producer::{BaseRecord, Producer},
+    producer::{BaseRecord, Producer, ThreadedProducer},
     types::RDKafkaErrorCode,
-    util::Timeout,
 };
+use std::time::Duration;
 use tuple::Element;
 
 use crate::{
     binding_info::{get_binding_info, BindingInfo},
-    configuration::{EndpointConfig, MessageFormat},
+    configuration::{AckTrackingContext, EndpointConfig, MessageFormat},
     Input, Output,
 };
 
@@ -30,15 +30,15 @@ pub async fn run_transactions(input: &mut Input, output: &mut Output, open: Open
     let producer_context = producer.context();
 
     output.send(Response {
-        opened: Some(Opened {
+        kind: Some(response::Kind::Opened(Opened {
             runtime_checkpoint: None,
             ..Default::default()
-        }),
+        })),
         ..Default::default()
     })?;
 
     let bindings = get_binding_info(
-        &spec.bindings,
+        &spec,
         &config.message_format,
         config.schema_registry.as_ref(),
         config.avro_logical_types,
@@ -54,63 +54,80 @@ pub async fn run_transactions(input: &mut Input, output: &mut Output, open: Open
             None => return Ok(()),
         };
 
-        if request.flush.is_some() {
-            output.send(Response {
-                flushed: Some(Flushed { state: None }),
-                ..Default::default()
-            })?;
-            tracing::debug!("wrote Flushed");
-        } else if let Some(store) = request.store {
-            let mut msg = msg_for_store(
-                &config.message_format,
-                &mut key_buf,
-                &mut payload_buf,
-                store,
-                &bindings,
-            )?;
-            producer_context.increment_pending();
-
-            loop {
-                match producer.send(msg) {
-                    Ok(_) => {
-                        break;
-                    }
-                    Err((err, original_message)) => match err {
-                        KafkaError::MessageProduction(RDKafkaErrorCode::QueueFull) => {
-                            tracing::debug!("polling producer since queue is full");
-                            producer.poll(Timeout::Never);
-                            msg = original_message;
-                        }
-                        _ => {
-                            anyhow::bail!(
-                                "failed to send store message to topic {}: {}",
-                                original_message.topic,
-                                err
-                            )
-                        }
-                    },
-                }
+        match request.kind {
+            Some(request::Kind::Flush(_)) => {
+                output.send(Response {
+                    kind: Some(response::Kind::Flushed(Flushed { state: None })),
+                    ..Default::default()
+                })?;
+                tracing::debug!("wrote Flushed");
             }
-        } else if request.start_commit.is_some() {
-            // Wait for explicit delivery confirmations for all messages,
-            // or fail-fast on first delivery failure.
-            producer_context.wait_for_all_successful_acks(&bindings)?;
+            Some(request::Kind::Store(store)) => {
+                let msg = msg_for_store(
+                    &config.message_format,
+                    &mut key_buf,
+                    &mut payload_buf,
+                    store,
+                    &bindings,
+                )?;
+                producer_context.increment_pending();
+                send_when_queue_has_room(&producer, msg)?;
+            }
+            Some(request::Kind::StartCommit(_)) => {
+                // Wait for explicit delivery confirmations for all messages,
+                // or fail-fast on first delivery failure.
+                producer_context.wait_for_all_successful_acks(&bindings)?;
 
-            output.send(Response {
-                started_commit: Some(StartedCommit { state: None }),
-                ..Default::default()
-            })?;
-            tracing::debug!("wrote StartedCommit");
-        } else if request.acknowledge.is_some() {
-            output.send(Response {
-                acknowledged: Some(Acknowledged { state: None }),
-                ..Default::default()
-            })?;
-            tracing::debug!("wrote Acknowledged");
+                output.send(Response {
+                    kind: Some(response::Kind::StartedCommit(StartedCommit { state: None })),
+                    ..Default::default()
+                })?;
+                tracing::debug!("wrote StartedCommit");
+            }
+            Some(request::Kind::Acknowledge(_)) => {
+                output.send(Response {
+                    kind: Some(response::Kind::Acknowledged(Acknowledged { state: None })),
+                    ..Default::default()
+                })?;
+                tracing::debug!("wrote Acknowledged");
+            }
+            _ => {}
         }
 
         key_buf.clear();
         payload_buf.clear();
+    }
+}
+
+const QUEUE_FULL_POLL_TIMEOUT: Duration = Duration::from_millis(10);
+
+/// Enqueues `msg` on `producer`, retrying for as long as the producer's queue
+/// is full.
+pub fn send_when_queue_has_room(
+    producer: &ThreadedProducer<AckTrackingContext>,
+    mut msg: BaseRecord<'_, Vec<u8>, Vec<u8>, usize>,
+) -> Result<()> {
+    loop {
+        match producer.send(msg) {
+            Ok(_) => return Ok(()),
+            Err((err, original_message)) => match err {
+                KafkaError::MessageProduction(RDKafkaErrorCode::QueueFull) => {
+                    tracing::debug!("polling producer since queue is full");
+                    // The producer's own polling thread may serve every
+                    // delivery report, so this poll must not wait without
+                    // bound for an event.
+                    producer.poll(QUEUE_FULL_POLL_TIMEOUT);
+                    msg = original_message;
+                }
+                _ => {
+                    anyhow::bail!(
+                        "failed to send store message to topic {}: {}",
+                        original_message.topic,
+                        err
+                    )
+                }
+            },
+        }
     }
 }
 

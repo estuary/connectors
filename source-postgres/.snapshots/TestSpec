@@ -185,6 +185,102 @@
             "title": "Discover Unpublished Tables",
             "description": "When set the capture will discover all tables including those not currently in the publication. Combined as a union with the equivalent setting under Advanced Options.",
             "nonsensitive": true
+          },
+          "rules": {
+            "items": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "const": "include",
+                      "default": "include",
+                      "nonsensitive": true,
+                      "order": 0
+                    },
+                    "pattern": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Glob matching a table name or a schema-qualified table name.",
+                      "nonsensitive": true
+                    }
+                  },
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "action",
+                    "pattern"
+                  ],
+                  "title": "Include"
+                },
+                {
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "const": "exclude",
+                      "default": "exclude",
+                      "nonsensitive": true,
+                      "order": 0
+                    },
+                    "pattern": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Glob matching a table name or a schema-qualified table name.",
+                      "nonsensitive": true
+                    }
+                  },
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "action",
+                    "pattern"
+                  ],
+                  "title": "Exclude"
+                },
+                {
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "const": "map",
+                      "default": "map",
+                      "nonsensitive": true,
+                      "order": 0
+                    },
+                    "pattern": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Glob matching a table name or a schema-qualified table name.",
+                      "nonsensitive": true
+                    },
+                    "collection": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Destination collection name. Use {schema} and {table} to substitute source names.",
+                      "nonsensitive": true
+                    }
+                  },
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "action",
+                    "pattern",
+                    "collection"
+                  ],
+                  "title": "Map to Collection"
+                }
+              ],
+              "type": "object",
+              "title": "Discovery Rule",
+              "default": {
+                "action": "include"
+              },
+              "discriminator": {
+                "propertyName": "action"
+              }
+            },
+            "type": "array",
+            "title": "Discovery Rules",
+            "description": "Rules run in order on tables that pass the existing discovery filters. Use them to include or exclude tables or to set their destination collections. Tables that share a collection must have the same structure and primary key."
           }
         },
         "additionalProperties": false,
@@ -330,6 +426,19 @@
                 "description": "Private key to connect to the remote SSH server.",
                 "multiline": true,
                 "secret": true
+              },
+              "knownHosts": {
+                "type": "string",
+                "title": "SSH Known Hosts",
+                "description": "Host keys of the SSH server in OpenSSH known_hosts format, one per line: the output of `ssh-keyscan -p 2222 bastion.example.com`, for example `[bastion.example.com]:2222 ssh-ed25519 AAAA...`.",
+                "multiline": true
+              },
+              "skipHostKeyVerification": {
+                "type": "boolean",
+                "title": "Skip Host Key Verification",
+                "description": "Connect without verifying the SSH server's host key.",
+                "nonsensitive": true,
+                "x-hidden-field": true
               }
             },
             "additionalProperties": false,

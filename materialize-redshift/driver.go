@@ -1,13 +1,11 @@
 package connector
 
 import (
-	"bytes"
 	"context"
 	stdsql "database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"path"
 	"slices"
@@ -27,13 +25,13 @@ import (
 	networkTunnel "github.com/estuary/connectors/go/network-tunnel"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	sql "github.com/estuary/connectors/materialize-sql"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	log "github.com/sirupsen/logrus"
-	"go.gazette.dev/core/consumer/protocol"
 
 	// Imported for side-effects (registers the required stdsql driver)
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -65,16 +63,7 @@ var featureFlagDefaults = map[string]common.FlagDefault{
 	"s3_use_dualstack_endpoints":       common.FlagDisabled,
 	"retain_existing_data_on_backfill": common.FlagDisabled,
 	"native_binary_column_type":        common.FlagEnabled,
-	"truncate_after_backfill":          common.FlagEnabled,
-}
-
-type sshForwarding struct {
-	SshEndpoint string `json:"sshEndpoint" jsonschema:"title=SSH Endpoint,description=Endpoint of the remote SSH server that supports tunneling (in the form of ssh://user@hostname[:port])" jsonschema_extras:"pattern=^ssh://.+@.+$"`
-	PrivateKey  string `json:"privateKey" jsonschema:"title=SSH Private Key,description=Private key to connect to the remote SSH server." jsonschema_extras:"secret=true,multiline=true"`
-}
-
-type tunnelConfig struct {
-	SshForwarding *sshForwarding `json:"sshForwarding,omitempty" jsonschema:"title=SSH Forwarding"`
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
 type advancedConfig struct {
@@ -83,20 +72,20 @@ type advancedConfig struct {
 }
 
 type config struct {
-	Address            string           `json:"address" jsonschema:"title=Address,description=Host and port of the database. Example: red-shift-cluster-name.account.us-east-2.redshift.amazonaws.com:5439" jsonschema_extras:"order=0"`
-	User               string           `json:"user" jsonschema:"title=User,description=Database user to connect as." jsonschema_extras:"order=1"`
-	Password           string           `json:"password" jsonschema:"title=Password,description=Password for the specified database user." jsonschema_extras:"secret=true,order=2"`
-	Database           string           `json:"database,omitempty" jsonschema:"title=Database,description=Name of the logical database to materialize to. The materialization will attempt to connect to the default database for the provided user if omitted." jsonschema_extras:"order=3"`
-	Schema             string           `json:"schema,omitempty" jsonschema:"title=Database Schema,default=public,description=Database schema for bound collection tables (unless overridden within the binding resource configuration) as well as the flow_checkpoints_v1 metadata table." jsonschema_extras:"order=4"`
-	Bucket             string           `json:"bucket" jsonschema:"title=S3 Staging Bucket,description=Name of the S3 bucket to use for staging data loads." jsonschema_extras:"order=5"`
-	AWSAccessKeyID     string           `json:"awsAccessKeyId" jsonschema:"title=Access Key ID,description=AWS Access Key ID for reading and writing data to the S3 staging bucket." jsonschema_extras:"order=6"`
-	AWSSecretAccessKey string           `json:"awsSecretAccessKey" jsonschema:"title=Secret Access Key,description=AWS Secret Access Key for reading and writing data to the S3 staging bucket." jsonschema_extras:"secret=true,order=7"`
-	Region             string           `json:"region" jsonschema:"title=Region,description=Region of the S3 staging bucket. For optimal performance this should be in the same region as the Redshift database cluster." jsonschema_extras:"order=8"`
-	BucketPath         string           `json:"bucketPath,omitempty" jsonschema:"title=Bucket Path,description=A prefix that will be used to store objects in S3." jsonschema_extras:"order=9"`
-	HardDelete         bool             `json:"hardDelete,omitempty" jsonschema:"title=Hard Delete,description=If this option is enabled items deleted in the source will also be deleted from the destination. By default is disabled and _meta/op in the destination will signify whether rows have been deleted (soft-delete).,default=false" jsonschema_extras:"order=10,nonsensitive=true"`
-	Schedule           m.ScheduleConfig `json:"syncSchedule,omitempty" jsonschema:"title=Sync Schedule,description=Configure schedule of transactions for the materialization."`
-	DBTJobTrigger      dbt.JobConfig    `json:"dbt_job_trigger,omitempty" jsonschema:"title=dbt Cloud Job Trigger,description=Trigger a dbt Job when new data is available"`
-	NetworkTunnel      *tunnelConfig    `json:"networkTunnel,omitempty" jsonschema:"title=Network Tunnel,description=Connect to your Redshift cluster through an SSH server that acts as a bastion host for your network."`
+	Address            string                      `json:"address" jsonschema:"title=Address,description=Host and port of the database. Example: red-shift-cluster-name.account.us-east-2.redshift.amazonaws.com:5439" jsonschema_extras:"order=0"`
+	User               string                      `json:"user" jsonschema:"title=User,description=Database user to connect as." jsonschema_extras:"order=1"`
+	Password           string                      `json:"password" jsonschema:"title=Password,description=Password for the specified database user." jsonschema_extras:"secret=true,order=2"`
+	Database           string                      `json:"database,omitempty" jsonschema:"title=Database,description=Name of the logical database to materialize to. The materialization will attempt to connect to the default database for the provided user if omitted." jsonschema_extras:"order=3"`
+	Schema             string                      `json:"schema,omitempty" jsonschema:"title=Database Schema,default=public,description=Database schema for bound collection tables (unless overridden within the binding resource configuration) as well as the flow_checkpoints_v1 metadata table." jsonschema_extras:"order=4"`
+	Bucket             string                      `json:"bucket" jsonschema:"title=S3 Staging Bucket,description=Name of the S3 bucket to use for staging data loads." jsonschema_extras:"order=5"`
+	AWSAccessKeyID     string                      `json:"awsAccessKeyId" jsonschema:"title=Access Key ID,description=AWS Access Key ID for reading and writing data to the S3 staging bucket." jsonschema_extras:"order=6"`
+	AWSSecretAccessKey string                      `json:"awsSecretAccessKey" jsonschema:"title=Secret Access Key,description=AWS Secret Access Key for reading and writing data to the S3 staging bucket." jsonschema_extras:"secret=true,order=7"`
+	Region             string                      `json:"region" jsonschema:"title=Region,description=Region of the S3 staging bucket. For optimal performance this should be in the same region as the Redshift database cluster." jsonschema_extras:"order=8"`
+	BucketPath         string                      `json:"bucketPath,omitempty" jsonschema:"title=Bucket Path,description=A prefix that will be used to store objects in S3." jsonschema_extras:"order=9"`
+	HardDelete         bool                        `json:"hardDelete,omitempty" jsonschema:"title=Hard Delete,description=If this option is enabled items deleted in the source will also be deleted from the destination. By default is disabled and _meta/op in the destination will signify whether rows have been deleted (soft-delete).,default=false" jsonschema_extras:"order=10,nonsensitive=true"`
+	Schedule           m.ScheduleConfig            `json:"syncSchedule,omitempty" jsonschema:"title=Sync Schedule,description=Configure schedule of transactions for the materialization."`
+	DBTJobTrigger      dbt.JobConfig               `json:"dbt_job_trigger,omitempty" jsonschema:"title=dbt Cloud Job Trigger,description=Trigger a dbt Job when new data is available"`
+	NetworkTunnel      *networkTunnel.TunnelConfig `json:"networkTunnel,omitempty" jsonschema:"title=Network Tunnel,description=Connect to your Redshift cluster through an SSH server that acts as a bastion host for your network."`
 
 	Advanced advancedConfig `json:"advanced,omitempty" jsonschema:"title=Advanced Options,description=Options for advanced users. You should not typically need to modify these." jsonschema_extras:"advanced=true"`
 }
@@ -147,7 +136,7 @@ func (c config) FeatureFlags() (string, map[string]common.FlagDefault) {
 }
 
 func (c config) networkTunnelEnabled() bool {
-	return c.NetworkTunnel != nil && c.NetworkTunnel.SshForwarding != nil && c.NetworkTunnel.SshForwarding.SshEndpoint != ""
+	return c.NetworkTunnel.InUse()
 }
 
 func (c config) toURI() string {
@@ -232,21 +221,7 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 		StartTunnel: func(ctx context.Context, cfg config) error {
 			// If SSH Endpoint is configured, then try to start a tunnel before establishing connections
 			if cfg.networkTunnelEnabled() {
-				host, port, err := net.SplitHostPort(cfg.Address)
-				if err != nil {
-					return fmt.Errorf("splitting address to host and port: %w", err)
-				}
-
-				var sshConfig = &networkTunnel.SshConfig{
-					SshEndpoint: cfg.NetworkTunnel.SshForwarding.SshEndpoint,
-					PrivateKey:  []byte(cfg.NetworkTunnel.SshForwarding.PrivateKey),
-					ForwardHost: host,
-					ForwardPort: port,
-					LocalPort:   "5432",
-				}
-				var tunnel = sshConfig.CreateTunnel()
-
-				if err := tunnel.Start(); err != nil {
+				if _, err := cfg.NetworkTunnel.Start(ctx, cfg.Address, "5432"); err != nil {
 					return err
 				}
 			}
@@ -310,6 +285,7 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				ConcurrentApply:     true,
 				NoFlowDocument:      cfg.Advanced.NoFlowDocument,
 				KeyChangeInPlace:    true,
+				MultiShard:          true,
 				Options: m.MaterializeOptions{
 					ExtendedLogging: true,
 					AckSchedule: &m.AckScheduleOption{
@@ -328,26 +304,24 @@ type transactor struct {
 	templates                      templates
 	bindings                       []*binding
 	be                             *m.BindingEvents
+	profiler                       *boilerplate.QueryProfiler
 	cfg                            config
 	store                          *s3Store
 	caseSensitiveIdentifierEnabled bool
 	dialect                        sql.Dialect
 
-	rangeKey string
-	// The shard whose key range begins at 0 applies every shard's staged
-	// work; the others only stage.
-	primary          bool
 	checkpointsTable *checkpointsTable
 	// IDs of every stateItem already committed, across the materialization.
 	committedTokens map[string]bool
-	// The whole state: staged transactions not yet applied, from every shard.
-	state connectorState
-	// truncateAfterBackfill permits deleting the rows published before a
+	// Staged transactions not yet applied. The shard whose key range begins
+	// at 0 applies every shard's; the others only stage.
+	state *boilerplate.ShardedState[*stateItem]
+	// inferredDeletesEnabled permits deleting the rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a backfill that
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a backfill that
 	// completed in the current transaction, for staging by Store.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 	// Set only for a task crossing over from the old format, whose row still
 	// holds the runtime checkpoint and whose state has nothing staged.
 	runtimeCheckpoint m.RuntimeCheckpoint
@@ -398,8 +372,6 @@ func prepareNewTransactor(
 			cfg:                            cfg,
 			be:                             be,
 			caseSensitiveIdentifierEnabled: caseSensitiveIdentifierEnabled,
-			rangeKey:                       rangeKeyOf(fence.KeyBegin, fence.KeyEnd),
-			primary:                        fence.KeyBegin == 0,
 			dialect:                        ep.Dialect,
 			checkpointsTable: &checkpointsTable{
 				table:           ep.Dialect.Identifier(fence.TablePath...),
@@ -407,10 +379,15 @@ func prepareNewTransactor(
 				keyBegin:        fence.KeyBegin,
 				keyEnd:          fence.KeyEnd,
 			},
-			committedTokens:       make(map[string]bool),
-			state:                 make(connectorState),
-			truncateAfterBackfill: sql.TruncateAfterBackfill(featureFlags),
+			committedTokens:        make(map[string]bool),
+			inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
 		}
+
+		var stateKeys []string
+		for _, b := range bindings {
+			stateKeys = append(stateKeys, b.StateKey)
+		}
+		d.state = boilerplate.NewShardedState[*stateItem](fence.KeyBegin, fence.KeyEnd, stateKeys)
 
 		client, err := d.cfg.toS3Client(ctx, featureFlags)
 		if err != nil {
@@ -423,12 +400,20 @@ func prepareNewTransactor(
 				return nil, fmt.Errorf("addBinding of %s: %w", target.Path, err)
 			}
 		}
+		d.profiler = newQueryProfiler(cfg, d.bindings)
 
 		// The crossover decision below needs the state before the runtime
 		// hands it over separately.
-		state, err := parseState(open.StateJson)
+		recovered, err := d.state.Recover(open.StateJson)
 		if err != nil {
 			return nil, err
+		}
+		// Whether this shard's own entry was still pending.
+		var staged bool
+		for _, bucket := range recovered {
+			if _, ok := bucket[d.state.RangeKey()]; ok {
+				staged = true
+			}
 		}
 
 		conn, err := pgx.Connect(ctx, d.cfg.toURI())
@@ -446,9 +431,6 @@ func prepareNewTransactor(
 		if d.committedTokens, legacyCheckpoint, crossedOver, err = d.checkpointsTable.readAll(ctx, conn); err != nil {
 			return nil, err
 		}
-		if d.primary {
-			d.state = state
-		}
 
 		// A shard's row is authoritative only until it has staged a
 		// transaction: after that the recovery log is, and returning the
@@ -456,7 +438,7 @@ func prepareNewTransactor(
 		// transaction twice. A row this connector has already written to
 		// once is never authoritative again, even though it keeps mirroring
 		// a legacy checkpoint from then on.
-		if legacyCheckpoint != nil && !crossedOver && !state.hasRange(d.rangeKey) {
+		if legacyCheckpoint != nil && !crossedOver && !staged {
 			d.runtimeCheckpoint = legacyCheckpoint
 		}
 
@@ -477,7 +459,11 @@ type binding struct {
 	mergeIntoSQL              string
 	deleteQuerySQL            string
 	loadQuerySQL              string
-	truncateSQL               string
+	// inferredDeletesSQL deletes the rows published before a boundary, or with
+	// soft deletes marks them deleted. It is empty when inferredDeletesReason
+	// says why the binding can't apply inferred deletes.
+	inferredDeletesSQL    string
+	inferredDeletesReason error
 
 	// The transaction being staged, if any.
 	staged *stateItem
@@ -524,9 +510,7 @@ func (t *transactor) addBinding(target sql.Table, is *boilerplate.InfoSchema) er
 		}
 	}
 
-	if col, err := target.PublishedAtColumn(); err == nil {
-		b.truncateSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < $1;", target.Identifier, col.Identifier)
-	}
+	b.inferredDeletesSQL, b.inferredDeletesReason = setupInferredDeletes(target, t.cfg.HardDelete)
 
 	// The load/store/delete tables template are re-evaluated every transaction
 	// to account for the specific string lengths observed for string keys.
@@ -564,6 +548,28 @@ func (t *transactor) addBinding(target sql.Table, is *boilerplate.InfoSchema) er
 	return nil
 }
 
+// setupInferredDeletes returns the statement that removes the rows of target
+// published before the boundary bound as $1: deleting them, or with soft
+// deletes setting their _meta/op to 'd'. Rows already marked 'd' are left
+// alone, so they aren't rewritten or counted again by later backfills. If
+// target can't apply inferred deletes, it returns the reason instead.
+func setupInferredDeletes(target sql.Table, hardDelete bool) (string, error) {
+	published, err := target.PublishedAtColumn()
+	if err != nil {
+		return "", err
+	}
+	if hardDelete {
+		return fmt.Sprintf("DELETE FROM %s WHERE %s < $1;", target.Identifier, published.Identifier), nil
+	}
+	op, err := target.MetaOpColumn()
+	if err != nil {
+		return "", err
+	}
+	// Redshift has no IS DISTINCT FROM.
+	return fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s < $1 AND (%s IS NULL OR %s <> 'd');",
+		target.Identifier, op.Identifier, published.Identifier, op.Identifier, op.Identifier), nil
+}
+
 // copyFromS3 renders the COPY of a staged manifest into target.
 func (t *transactor) copyFromS3(target string, manifestKey string, truncateColumns bool) (string, error) {
 	var sql strings.Builder
@@ -580,55 +586,14 @@ func (t *transactor) copyFromS3(target string, manifestKey string, truncateColum
 }
 
 func (t *transactor) UnmarshalState(state json.RawMessage) error {
-	if !t.primary {
-		return nil
-	}
-	pending, err := parseState(state)
-	if err != nil {
-		return err
-	}
-	t.state = pending
-	return nil
+	_, err := t.state.Recover(state)
+	return err
 }
 
-// mergePeerStatePatches folds the other shards' StartedCommit patches of the
-// just-committed transaction into the primary's state. Runtime v1 never
-// sends any, so the primary's own entries can't come from here: StartCommit
-// records them directly, and runtime v2's echo of them is skipped.
-func (t *transactor) mergePeerStatePatches(patches []json.RawMessage) error {
-	if !t.primary {
-		return nil
-	}
-	for _, patch := range patches {
-		if bytes.Equal(bytes.TrimSpace(patch), []byte("null")) {
-			// The runtime's encoding of a peer's full (non-merge-patch) state
-			// replacement, which no shard here ever produces.
-			return fmt.Errorf("unexpected state reset patch in aggregated shard state")
-		}
-		state, err := parseState(patch)
-		if err != nil {
-			return fmt.Errorf("parsing aggregated state patch: %w", err)
-		}
-		for sk, bucket := range state {
-			for rk, e := range bucket {
-				if rk == t.rangeKey {
-					continue // Own range: already recorded by StartCommit.
-				}
-				// The previous transaction's entry is applied before the next
-				// one's patch arrives, so a collision would lose staged work.
-				if t.state[sk][rk] != nil {
-					return fmt.Errorf("shard %s staged a new transaction for %s while its previous one is still pending", rk, sk)
-				}
-				t.state.add(sk, rk, e)
-			}
-		}
-	}
-	return nil
-}
-
-func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) error) error {
+func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) error) (returnErr error) {
 	var ctx = it.Context()
 	gotLoads := false
+	var profile = d.profiler.NewProfile()
 
 	// Keep track of the maximum length of any string values encountered so the temporary load table
 	// can be created with long enough string columns.
@@ -636,6 +601,7 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 
 	for it.Next() {
 		gotLoads = true
+		profile.AddKeys(it.Binding, 1)
 
 		var b = d.bindings[it.Binding]
 		b.loadFile.start()
@@ -679,93 +645,113 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		return nil
 	}
 
+	var loads []bindingLoad
+	var objects []string
+	defer func() { d.store.deleteObjects(ctx, objects) }()
+	for idx, b := range d.bindings {
+		if !b.loadFile.started {
+			continue
+		}
+		files, err := b.loadFile.flush()
+		if err != nil {
+			return fmt.Errorf("flushing load file for binding[%d]: %w", idx, err)
+		}
+		objects = append(objects, files...)
+		manifest, err := d.putManifest(ctx, files)
+		if err != nil {
+			return err
+		}
+		objects = append(objects, manifest)
+		loads = append(loads, bindingLoad{binding: idx, files: files, manifest: manifest, maxStringLength: maxStringLengths[idx]})
+	}
+
+	// Temporary tables are scoped to a session, so each binding loads on a
+	// connection of its own.
+	return m.EvaluateLoadsConcurrently(it, d.be, maxConcurrentLoads, loads, loaded, func(ctx context.Context, load bindingLoad, loaded func(int, json.RawMessage) error) error {
+		return d.loadBinding(ctx, profile, load, loaded)
+	})
+}
+
+// maxConcurrentLoads is how many bindings' load queries run at once.
+const maxConcurrentLoads = 5
+
+// bindingLoad is a binding's load keys, staged for its load query.
+type bindingLoad struct {
+	binding         int
+	files           []string
+	manifest        string
+	maxStringLength int
+}
+
+// loadBinding copies the binding's staged load keys into a temporary table on
+// a connection of its own and passes the documents they match to loaded.
+func (d *transactor) loadBinding(ctx context.Context, profile *boilerplate.QueryProfile, load bindingLoad, loaded func(int, json.RawMessage) error) (returnErr error) {
+	var b = d.bindings[load.binding]
+
 	conn, err := pgx.Connect(ctx, d.cfg.toURI())
 	if err != nil {
 		return fmt.Errorf("load pgx.Connect: %w", err)
 	}
 	defer conn.Close(ctx)
 
-	// Transaction for processing the loads.
 	txn, err := conn.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("load BeginTx: %w", err)
 	}
 	defer txn.Rollback(ctx)
 
-	var subqueries []string
-	for idx, b := range d.bindings {
-		if !b.loadFile.started {
-			// No loads for this binding.
-			continue
-		}
-
-		subqueries = append(subqueries, b.loadQuerySQL)
-
-		var createLoadTableSQL strings.Builder
-		if err := b.createLoadTableTemplate.Execute(&createLoadTableSQL, loadTableParams{
-			Target:        b.target,
-			VarCharLength: maxStringLengths[idx],
-		}); err != nil {
-			return fmt.Errorf("evaluating create load table template: %w", err)
-		} else if _, err := txn.Exec(ctx, createLoadTableSQL.String()); err != nil {
-			return fmt.Errorf("creating load table for target table '%s': %w", b.target.Identifier, err)
-		}
-
-		files, err := b.loadFile.flush()
-		if err != nil {
-			return fmt.Errorf("flushing load file for binding[%d]: %w", idx, err)
-		}
-		manifest, err := d.putManifest(ctx, files)
-		if err != nil {
-			return err
-		}
-		var objects = append(slices.Clone(files), manifest)
-		defer d.store.deleteObjects(ctx, objects)
-
-		if copySQL, err := d.copyFromS3(fmt.Sprintf("flow_temp_table_%d", b.target.Binding), manifest, false); err != nil {
-			return err
-		} else if _, err := txn.Exec(ctx, copySQL); err != nil {
-			return handleCopyIntoErr(ctx, txn, d.dialect, d.cfg.Bucket, files, b.target.Identifier, err)
-		}
+	var createLoadTableSQL strings.Builder
+	if err := b.createLoadTableTemplate.Execute(&createLoadTableSQL, loadTableParams{
+		Target:        b.target,
+		VarCharLength: load.maxStringLength,
+	}); err != nil {
+		return fmt.Errorf("evaluating create load table template: %w", err)
+	} else if _, err := txn.Exec(ctx, createLoadTableSQL.String()); err != nil {
+		return fmt.Errorf("creating load table for target table '%s': %w", b.target.Identifier, err)
 	}
 
-	// Issue a union join of the target tables and their (now staged) load keys,
-	// and send results to the |loaded| callback.
-	loadAllSQL := strings.Join(subqueries, "\nUNION ALL\n") + ";"
-	d.be.StartedEvaluatingLoads()
-	rows, err := txn.Query(ctx, loadAllSQL)
+	if copySQL, err := d.copyFromS3(fmt.Sprintf("flow_temp_table_%d", b.target.Binding), load.manifest, false); err != nil {
+		return err
+	} else if _, err := d.execTraced(ctx, txn, load.binding, copySQL); err != nil {
+		return handleCopyIntoErr(ctx, txn, d.dialect, d.cfg.Bucket, load.files, b.target.Identifier, err)
+	}
+
+	var _, trace = profile.Trace(ctx, load.binding, "load")
+	defer func() { trace.Finish(returnErr) }()
+	rows, err := txn.Query(ctx, b.loadQuerySQL)
 	if err != nil {
-		return fmt.Errorf("querying load documents: %w", err)
+		return fmt.Errorf("querying load documents for '%s': %w", b.target.Identifier, err)
 	}
 	defer rows.Close()
-	d.be.FinishedEvaluatingLoads()
 
 	for rows.Next() {
+		// pgx returns from Query before the results begin to arrive.
+		trace.Executed()
 		var binding int
-		var document json.RawMessage
-
-		if err = rows.Scan(&binding, &document); err != nil {
+		var doc json.RawMessage
+		if err = rows.Scan(&binding, &doc); err != nil {
 			return fmt.Errorf("scanning load document: %w", err)
 		}
+		trace.AddDocument(len(doc))
 
-		doc := json.RawMessage(document)
-		if b := d.bindings[binding]; len(b.nullFieldsToStrip) > 0 {
+		if len(b.nullFieldsToStrip) > 0 {
 			if doc, err = sql.StripNullFields(doc, b.nullFieldsToStrip); err != nil {
 				return fmt.Errorf("stripping null fields: %w", err)
 			}
 		}
-		if err = loaded(binding, doc); err != nil {
+		if err := loaded(binding, doc); err != nil {
 			return err
 		}
 	}
 	if err = rows.Err(); err != nil {
-		return fmt.Errorf("querying Loads: %w", err)
+		return fmt.Errorf("querying Loads for '%s': %w", b.target.Identifier, err)
 	}
+	trace.Executed()
+	setQueryID(ctx, txn, trace)
 
 	if err := txn.Commit(ctx); err != nil {
 		return fmt.Errorf("committing load transaction: %w", err)
 	}
-
 	return nil
 }
 
@@ -885,14 +871,14 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		}
 	}
 
-	for binding, boundary := range d.truncations {
+	for binding, boundary := range d.inferredDeletes {
 		var b = d.bindings[binding]
 		if b.staged == nil {
 			b.staged = &stateItem{ID: uuid.NewString(), Round: it.Round}
 		}
-		b.staged.TruncateBefore = &boundary
+		b.staged.InferredDeletesBefore = &boundary
 	}
-	d.truncations = nil
+	d.inferredDeletes = nil
 
 	return func(ctx context.Context, checkpoint *protocol.Checkpoint) (*pf.ConnectorState, m.OpFuture) {
 		if checkpoint != nil {
@@ -903,117 +889,74 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 			d.lastRuntimeCheckpoint = raw
 		}
 
-		// Only this transaction's entries: an entry whose state key no longer
-		// has a binding stays pending forever and must not be re-sent. The
-		// primary records its own entries here rather than waiting for
-		// Acknowledge's statePatches to echo them: runtime v1 sends none.
-		var update = make(connectorState)
+		var staged = make(map[string]*stateItem)
 		for _, b := range d.bindings {
-			if b.staged == nil {
-				continue
+			if b.staged != nil {
+				staged[b.target.StateKey] = b.staged
+				b.staged = nil
 			}
-			update.add(b.target.StateKey, d.rangeKey, b.staged)
-			if d.primary {
-				d.state.add(b.target.StateKey, d.rangeKey, b.staged)
-			}
-			b.staged = nil
 		}
-
-		patch, err := json.Marshal(update)
+		state, err := d.state.StartCommit(staged)
 		if err != nil {
-			return nil, m.FinishedOperation(fmt.Errorf("marshalling staged transactions: %w", err))
+			return nil, m.FinishedOperation(err)
 		}
-		return &pf.ConnectorState{UpdatedJson: patch, MergePatch: true}, nil
+		return state, nil
 	}, nil
 }
 
 // Flush records completed backfills on the primary only, since every shard
 // receives the same completions and only the primary applies staged work.
 func (d *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	if !d.primary {
+	if !d.state.Primary() {
 		return nil
 	}
-	d.truncations = make(map[int]time.Time, len(completes))
+	d.inferredDeletes = make(map[int]time.Time, len(completes))
 	for binding, boundary := range completes {
 		var b = d.bindings[binding]
 		if b.target.DeltaUpdates {
 			continue
-		} else if !d.truncateAfterBackfill {
+		} else if !d.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
-		if b.truncateSQL == "" {
-			var _, reason = b.target.PublishedAtColumn()
-			d.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, reason))
+		if b.inferredDeletesSQL == "" {
+			d.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, b.inferredDeletesReason))
 			continue
 		}
-		d.truncations[binding] = boundary
+		d.inferredDeletes[binding] = boundary
 	}
 	return nil
 }
 
 func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMessage, stateKeys []string) (*pf.ConnectorState, error) {
-	if err := d.mergePeerStatePatches(statePatches); err != nil {
-		return nil, err
-	}
-	if !d.primary {
-		return nil, nil
-	}
-
-	// Entries of a binding with no live table are left pending. Clearing an
-	// entry from the state is a null at its place.
-	var shouldProcess = m.StateKeyFilter(stateKeys)
-	var pending = make(connectorState)
-	var clear = make(connectorState)
-	var toDelete []string
-	for _, b := range d.bindings {
-		var sk = b.target.StateKey
-		if !shouldProcess(sk) {
-			continue
+	return d.state.Acknowledge(statePatches, stateKeys, func(pending boilerplate.ShardedEntries[*stateItem]) error {
+		// Mirror the runtime checkpoint into the checkpoints row, for a
+		// downgraded connector to resume from, only when this call settles
+		// every pending entry (not a partial, Apply-RPC-scoped commit) and a
+		// StartCommit has actually run in this process to produce one. See
+		// lastRuntimeCheckpoint's comment for the accepted downgrade gap this
+		// leaves open on a recovery Acknowledge.
+		var legacyCheckpoint []byte
+		if pending.Len() == d.state.Pending().Len() {
+			legacyCheckpoint = d.lastRuntimeCheckpoint
 		}
-		for rk, e := range d.state[sk] {
-			pending.add(sk, rk, e)
-			clear.add(sk, rk, nil)
-			toDelete = append(toDelete, e.objects()...)
+
+		if err := d.commit(ctx, pending, legacyCheckpoint); err != nil {
+			return err
 		}
-	}
-	if len(pending) == 0 {
-		return nil, nil
-	}
 
-	// Mirror the runtime checkpoint into the checkpoints row, for a
-	// downgraded connector to resume from, only when this call settles
-	// every pending entry (not a partial, Apply-RPC-scoped commit) and a
-	// StartCommit has actually run in this process to produce one. See
-	// lastRuntimeCheckpoint's comment for the accepted downgrade gap this
-	// leaves open on a recovery Acknowledge.
-	var legacyCheckpoint []byte
-	if pending.entryCount() == d.state.entryCount() {
-		legacyCheckpoint = d.lastRuntimeCheckpoint
-	}
-
-	if err := d.commit(ctx, pending, legacyCheckpoint); err != nil {
-		return nil, err
-	}
-
-	d.store.deleteObjects(ctx, toDelete)
-	for sk, bucket := range pending {
-		for rk := range bucket {
-			delete(d.state[sk], rk)
+		var toDelete []string
+		for _, bucket := range pending {
+			for _, e := range bucket {
+				toDelete = append(toDelete, e.objects()...)
+			}
 		}
-		if len(d.state[sk]) == 0 {
-			delete(d.state, sk)
-		}
-	}
-
-	patch, err := json.Marshal(clear)
-	if err != nil {
-		return nil, fmt.Errorf("marshalling state clearing patch: %w", err)
-	}
-	return &pf.ConnectorState{UpdatedJson: patch, MergePatch: true}, nil
+		d.store.deleteObjects(ctx, toDelete)
+		return nil
+	})
 }
 
 // lastCopyCount is the number of rows the session's most recent COPY loaded.
@@ -1034,15 +977,15 @@ type commitGroup struct {
 	// first merged entry's; a multi-shard commit is unchecked anyway.
 	round    int
 	hasRound bool
-	// truncated is the number of rows the group's truncation deleted, once
-	// it has run.
-	truncated *int64
+	// inferredDeleted is the number of rows the group's inferred deletes
+	// deleted, once they have run.
+	inferredDeleted *int64
 }
 
 // commit runs the staged transactions of pending as one Redshift
 // transaction, skipping any whose token is already committed. legacyCheckpoint,
 // when non-nil, is mirrored into the checkpoints row alongside the tokens.
-func (d *transactor) commit(ctx context.Context, pending connectorState, legacyCheckpoint []byte) error {
+func (d *transactor) commit(ctx context.Context, pending boilerplate.ShardedEntries[*stateItem], legacyCheckpoint []byte) error {
 	var groups []*commitGroup
 	var tokensMap = make(checkpointTokensMap)
 	for _, b := range d.bindings {
@@ -1064,10 +1007,10 @@ func (d *transactor) commit(ctx context.Context, pending connectorState, legacyC
 			g.merged.DeleteFiles = append(g.merged.DeleteFiles, e.DeleteFiles...)
 			g.merged.MustMerge = g.merged.MustMerge || e.MustMerge
 			g.merged.Rows += e.Rows
-			if e.TruncateBefore != nil && (g.merged.TruncateBefore == nil || e.TruncateBefore.After(*g.merged.TruncateBefore)) {
-				g.merged.TruncateBefore = e.TruncateBefore
+			if e.InferredDeletesBefore != nil && (g.merged.InferredDeletesBefore == nil || e.InferredDeletesBefore.After(*g.merged.InferredDeletesBefore)) {
+				g.merged.InferredDeletesBefore = e.InferredDeletesBefore
 			}
-			if rk == d.rangeKey || !g.hasRound {
+			if rk == d.state.RangeKey() || !g.hasRound {
 				g.round, g.hasRound = e.Round, true
 			}
 			for _, column := range e.Widen {
@@ -1077,7 +1020,7 @@ func (d *transactor) commit(ctx context.Context, pending connectorState, legacyC
 			}
 			tokensMap.add(b.target.StateKey, rk, e.ID)
 		}
-		if len(g.merged.StoreFiles) > 0 || len(g.merged.DeleteFiles) > 0 || g.merged.TruncateBefore != nil {
+		if len(g.merged.StoreFiles) > 0 || len(g.merged.DeleteFiles) > 0 || g.merged.InferredDeletesBefore != nil {
 			groups = append(groups, g)
 		}
 	}
@@ -1166,8 +1109,8 @@ func (d *transactor) commit(ctx context.Context, pending connectorState, legacyC
 		if g.merged.Rows > 0 {
 			stats = stats.WithStaged(g.merged.Rows)
 		}
-		if g.truncated != nil {
-			stats = stats.WithTruncated(*g.truncated)
+		if g.inferredDeleted != nil {
+			stats = stats.WithTruncated(*g.inferredDeleted)
 		}
 		d.be.ReportRowStats(g.round, g.binding.target.Path, stats)
 	}
@@ -1214,9 +1157,9 @@ func (d *transactor) applyStaged(ctx context.Context, conn *pgx.Conn, groups []*
 
 			if copySQL, err := d.copyFromS3(fmt.Sprintf("flow_temp_table_%d_deleted", b.target.Binding), g.deleteManifest, false); err != nil {
 				return nil, err
-			} else if _, err := txn.Exec(ctx, copySQL); err != nil {
+			} else if _, err := d.execTraced(ctx, txn, b.target.Binding, copySQL); err != nil {
 				return nil, handleCopyIntoErr(ctx, txn, d.dialect, d.cfg.Bucket, g.merged.DeleteFiles, b.target.Identifier, err)
-			} else if tag, err := txn.Exec(ctx, b.deleteQuerySQL); err != nil {
+			} else if tag, err := d.execTraced(ctx, txn, b.target.Binding, b.deleteQuerySQL); err != nil {
 				return nil, fmt.Errorf("deleting from table '%s': %w", b.target.Identifier, err)
 			} else {
 				affected[g] += tag.RowsAffected()
@@ -1241,11 +1184,11 @@ func (d *transactor) applyStaged(ctx context.Context, conn *pgx.Conn, groups []*
 
 			if copySQL, err := d.copyFromS3(fmt.Sprintf("flow_temp_table_%d", b.target.Binding), g.storeManifest, true); err != nil {
 				return nil, err
-			} else if _, err := txn.Exec(ctx, copySQL); err != nil {
+			} else if _, err := d.execTraced(ctx, txn, b.target.Binding, copySQL); err != nil {
 				return nil, handleCopyIntoErr(ctx, txn, d.dialect, d.cfg.Bucket, g.merged.StoreFiles, b.target.Identifier, err)
 			} else if n, err := lastCopyCount(ctx, txn); err != nil {
 				return nil, fmt.Errorf("reading rows staged for table '%s': %w", b.target.Identifier, err)
-			} else if _, err := txn.Exec(ctx, b.mergeIntoSQL); err != nil {
+			} else if _, err := d.execTraced(ctx, txn, b.target.Binding, b.mergeIntoSQL); err != nil {
 				return nil, fmt.Errorf("merging to table '%s': %w", b.target.Identifier, err)
 			} else {
 				// MERGE's command tag counts only the rows it inserted, so
@@ -1257,7 +1200,7 @@ func (d *transactor) applyStaged(ctx context.Context, conn *pgx.Conn, groups []*
 			// Can copy directly into the target table since all values are new.
 			if copySQL, err := d.copyFromS3(b.target.Identifier, g.storeManifest, true); err != nil {
 				return nil, err
-			} else if _, err := txn.Exec(ctx, copySQL); err != nil {
+			} else if _, err := d.execTraced(ctx, txn, b.target.Binding, copySQL); err != nil {
 				return nil, handleCopyIntoErr(ctx, txn, d.dialect, d.cfg.Bucket, g.merged.StoreFiles, b.target.Identifier, err)
 			} else if n, err := lastCopyCount(ctx, txn); err != nil {
 				return nil, fmt.Errorf("reading rows loaded into table '%s': %w", b.target.Identifier, err)
@@ -1266,24 +1209,25 @@ func (d *transactor) applyStaged(ctx context.Context, conn *pgx.Conn, groups []*
 			}
 		}
 
-		// The truncation runs after the stores, so that it keeps the rows
-		// they just wrote, which were published after the boundary.
-		if g.merged.TruncateBefore == nil {
+		// The inferred deletes run after the stores, so that they keep the
+		// rows the stores just wrote, which were published after the boundary.
+		if g.merged.InferredDeletesBefore == nil {
 			// Pass.
-		} else if b.truncateSQL == "" {
-			var _, reason = b.target.PublishedAtColumn()
-			return nil, fmt.Errorf("unable to apply truncation boundary %s for table %s: %w",
-				g.merged.TruncateBefore.Format(time.RFC3339), b.target.Identifier, reason)
-		} else if tag, err := txn.Exec(ctx, b.truncateSQL, *g.merged.TruncateBefore); err != nil {
-			return nil, fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err)
-		} else {
-			var n = tag.RowsAffected()
-			g.truncated = &n
+		} else if b.inferredDeletesSQL == "" {
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
-				"boundary": *g.merged.TruncateBefore,
-				"deleted":  n,
-			}).Info("truncated rows published before the backfill")
+				"boundary": *g.merged.InferredDeletesBefore,
+				"reason":   b.inferredDeletesReason.Error(),
+			}).Warn("skipping staged inferred deletes because the binding no longer supports them")
+		} else if tag, err := d.execTraced(ctx, txn, b.target.Binding, b.inferredDeletesSQL, *g.merged.InferredDeletesBefore); err != nil {
+			return nil, fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
+		} else {
+			var n = tag.RowsAffected()
+			g.inferredDeleted = &n
+			boilerplate.LogInferredDeletes(map[string]any{
+				"table":    b.target.Identifier,
+				"boundary": *g.merged.InferredDeletesBefore,
+			}, n, d.cfg.HardDelete)
 		}
 
 		d.be.FinishedResourceCommit(b.target.Path)
@@ -1398,4 +1342,6 @@ func handleCopyIntoErr(ctx context.Context, txn pgx.Tx, dialect sql.Dialect, buc
 	}
 }
 
-func (d *transactor) Destroy() {}
+func (d *transactor) Destroy() {
+	d.profiler.Stop()
+}

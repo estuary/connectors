@@ -1,5 +1,60 @@
 # Changelog
 
+## 2026-12-02
+
+### Added
+- New `payouts` and `balance_transactions` streams capture Shopify Payments
+  payouts and balance transactions.
+
+## 2026-12-01
+
+### Fixed
+- `inventory_levels` captures changes to a level's `available` quantity even when its inventory item hasn't changed.
+- `inventory_levels` emits each inventory level once per poll.
+
+### Changed
+- `inventory_levels` documents' `__parentId` is the level's location instead of its inventory item.
+
+### Removed
+- `inventory_levels` documents no longer include `scheduledChanges`, which was always empty.
+
+## 2026-11-24
+
+### Added
+- `order_refunds` refunds now include `orderAdjustments`, `refundShippingLines`
+  with the refunded shipping line's `id`, and `transactions` with each
+  transaction's `id`.
+- `orders` line items now include `title` and `variantTitle`.
+
+## 2026-11-23
+
+### Changed
+- Bulk query results are downloaded without the store's access token.
+- Waits at most 5 minutes at a time for Shopify's API rate limit to recover.
+- `store` only accepts letters, digits, dots, and hyphens.
+
+## 2026-11-18
+
+### Added
+- `orders` line item discount allocations now include `discountApplication`,
+  the discount that produced each allocation, with its `index`, type, value,
+  and `code` or `title`. The `index` matches the order's `discountApplications`
+  entry, except for discounts added by an order edit, which that list omits.
+- New `product_variant_contextual_pricing` stream captures each product variant's price and
+  compare-at price in the countries listed in the new `Contextual Pricing Countries` advanced
+  setting.
+- New `price_lists` stream captures the store's price lists.
+- New `price_list_prices` stream captures each product variant's price on each price list.
+
+### Changed
+- The `markets` stream captures the countries each market covers.
+
+## 2026-11-16
+
+### Added
+- `orders` discount applications from discount codes now include `code`, the
+  discount code that was applied to the order.
+
 ## 2026-11-02
 
 ### Added

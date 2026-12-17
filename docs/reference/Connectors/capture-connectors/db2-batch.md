@@ -110,6 +110,31 @@ When a full-refresh binding outputs to a collection keyed by `/_meta/row_id`,
 the connector can infer deletions: if a refresh yields fewer rows than the
 previous poll, deletion documents are emitted for the missing row IDs.
 
+### Inferred deletes
+
+This connector supports [inferred deletes](/reference/deletions/#inferred-deletes):
+rows deleted from Db2 are removed from the destination when the connector
+reads a whole table or view again. This is separate from the deletion
+documents described under [Collection keys](#collection-keys), which the
+connector emits itself.
+
+- **Full-refresh** bindings do this on every poll.
+- **Cursor-incremental** bindings do this for their first query and each time
+  they are [backfilled](/reference/backfilling-data/). Later polls only read
+  rows past the cursor, so they remove nothing.
+- Bindings with a query template override don't do this, because the query
+  might not return every row. Adding the
+  [`ignore_config_for_backfill_signals`](/guides/advanced-usage/feature-flags/#ignore_config_for_backfill_signals)
+  feature flag turns it on for them. Only add it when every override query
+  returns all the rows of its table or view and sorts rows with a NULL cursor
+  value first. Otherwise a backfill can remove destination rows that still
+  exist in Db2.
+
+This is on by default for captures created on or after 2026-12-18. Older
+captures keep their existing behavior unless the
+[`emit_backfill_signals`](/guides/advanced-usage/feature-flags/#emit_backfill_signals--no_emit_backfill_signals)
+feature flag is added.
+
 ## Configuration
 
 Configure this connector in the Estuary web app or using YAML config files with

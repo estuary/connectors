@@ -154,9 +154,14 @@ type queryParams struct {
 	Bounds            []sql.MergeBound
 }
 
-type truncateParams struct {
+// inferredDeletesParams renders the statement that removes the rows published
+// before Boundary: deleting them, or with soft deletes setting their _meta/op
+// to 'd'. Rows already marked 'd' are left alone, so they aren't rewritten or
+// counted again by later backfills.
+type inferredDeletesParams struct {
 	sql.Table
-	PublishedAtColumn string
+	PublishedAtColumn *sql.Column
+	OpColumn          *sql.Column
 	Boundary          string
 }
 
@@ -184,7 +189,7 @@ type templates struct {
 	storeInsertQuery         *template.Template
 	dropStoreTable           *template.Template
 	storeCopyIntoDirectQuery *template.Template
-	truncateQuery            *template.Template
+	inferredDeletesQuery     *template.Template
 	updateFence              *template.Template
 }
 
@@ -203,7 +208,7 @@ func renderTemplates(dialect sql.Dialect) *templates {
 		storeInsertQuery:         tplAll.Lookup("storeInsertQuery"),
 		dropStoreTable:           tplAll.Lookup("dropStoreTable"),
 		storeCopyIntoDirectQuery: tplAll.Lookup("storeCopyIntoDirectQuery"),
-		truncateQuery:            tplAll.Lookup("truncateQuery"),
+		inferredDeletesQuery:     tplAll.Lookup("inferredDeletesQuery"),
 		updateFence:              tplAll.Lookup("updateFence"),
 	}
 }
@@ -261,12 +266,12 @@ CREATE TABLE {{ template "temp_name_load" $ }} (
 
 COPY INTO {{ template "temp_name_load" $ }}
 ({{- range $ind, $key := $.Keys }}{{- if $ind }}, {{ end }}{{$key.Identifier}}{{- end }})
-FROM {{ range $ind, $uri := $.URIs }}{{- if $ind }}, {{ end }}'{{$uri}}'{{- end }}
+FROM {{ range $ind, $uri := $.URIs }}{{- if $ind }}, {{ end }}{{ Literal $uri }}{{- end }}
 WITH (
 	FILE_TYPE = 'CSV',
 	COMPRESSION = 'Gzip',
 	FIELDQUOTE = '{{ Backtick }}',
-	CREDENTIAL = (IDENTITY='Storage Account Key', SECRET='{{ $.StorageAccountKey }}')
+	CREDENTIAL = (IDENTITY='Storage Account Key', SECRET={{ Literal $.StorageAccountKey }})
 );
 {{ end }}
 
@@ -332,12 +337,12 @@ CREATE TABLE {{ template "temp_name_store" $ }} (
 
 COPY INTO {{ template "temp_name_store" $ }}
 ({{- range $ind, $col := $.Columns }}{{- if $ind }}, {{ end }}{{$col.Identifier}}{{- end }}, _flow_delete)
-FROM {{ range $ind, $uri := $.URIs }}{{- if $ind }}, {{ end }}'{{$uri}}'{{- end }}
+FROM {{ range $ind, $uri := $.URIs }}{{- if $ind }}, {{ end }}{{ Literal $uri }}{{- end }}
 WITH (
 	FILE_TYPE = 'CSV',
 	COMPRESSION = 'Gzip',
 	FIELDQUOTE = '{{ Backtick }}',
-	CREDENTIAL = (IDENTITY='Storage Account Key', SECRET='{{ $.StorageAccountKey }}')
+	CREDENTIAL = (IDENTITY='Storage Account Key', SECRET={{ Literal $.StorageAccountKey }})
 );
 {{- end }}
 
@@ -377,17 +382,21 @@ DROP TABLE {{ template "temp_name_store" $ }};
 {{ define "storeCopyIntoDirectQuery" }}
 COPY INTO {{$.Identifier}}
 ({{- range $ind, $col := $.Columns }}{{- if $ind }}, {{ end }}{{$col.Identifier}}{{- end }})
-FROM {{ range $ind, $uri := $.URIs }}{{- if $ind }}, {{ end }}'{{$uri}}'{{- end }}
+FROM {{ range $ind, $uri := $.URIs }}{{- if $ind }}, {{ end }}{{ Literal $uri }}{{- end }}
 WITH (
 	FILE_TYPE = 'CSV',
 	COMPRESSION = 'Gzip',
 	FIELDQUOTE = '{{ Backtick }}',
-	CREDENTIAL = (IDENTITY='Storage Account Key', SECRET='{{ $.StorageAccountKey }}')
+	CREDENTIAL = (IDENTITY='Storage Account Key', SECRET={{ Literal $.StorageAccountKey }})
 );
 {{ end }}
 
-{{ define "truncateQuery" }}
-DELETE FROM {{ $.Identifier }} WHERE {{ $.PublishedAtColumn }} < {{ Literal $.Boundary }};
+{{ define "inferredDeletesQuery" }}
+{{- if $.OpColumn }}
+UPDATE {{ $.Identifier }} SET {{ $.OpColumn.Identifier }} = 'd' WHERE {{ $.PublishedAtColumn.Identifier }} < {{ Literal $.Boundary }} AND ({{ $.OpColumn.Identifier }} IS NULL OR {{ $.OpColumn.Identifier }} <> 'd');
+{{- else }}
+DELETE FROM {{ $.Identifier }} WHERE {{ $.PublishedAtColumn.Identifier }} < {{ Literal $.Boundary }};
+{{- end }}
 {{ end }}
 
 {{ define "updateFence" }}

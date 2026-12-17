@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-14
+
+### Fixed
+- A request that Facebook rejects with its rate-limit error (code 613) is sent
+  again after a random, growing wait instead of being counted as a failed
+  request. This may reduce task restarts on captures that hit Facebook's rate
+  limits. The task fails if a request is still rate limited after an hour of
+  waiting.
+
 ## 2026-10-28
 
 ### Fixed

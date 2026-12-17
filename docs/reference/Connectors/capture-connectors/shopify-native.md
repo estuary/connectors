@@ -11,6 +11,7 @@ This connector captures data from [Shopify's GraphQL Admin API](https://shopify.
 The following data resources are supported through the Shopify API:
 
 * [Abandoned Checkouts](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/abandonedCheckouts?example=Retrieves+a+list+of+abandoned+checkouts)
+* [Balance Transactions](https://shopify.dev/docs/api/admin-graphql/2026-01/objects/ShopifyPaymentsBalanceTransaction)
 * [Custom Collections](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/collections?example=Retrieves+a+list+of+custom+collections)
    * Custom Collection Metafields
 * [Customers](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/customers)
@@ -31,7 +32,11 @@ The following data resources are supported through the Shopify API:
    * Order Risks
    * Order Shipping Lines
    * Order Transactions
+* [Payouts](https://shopify.dev/docs/api/admin-graphql/2026-01/objects/ShopifyPaymentsPayout)
+* [Price Lists](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/priceLists)
+   * Price List Prices
 * [Product Variants](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/productvariants)
+   * Product Variant Contextual Pricing
 * [Products](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/products)
    * Product Media
    * Product Metafields
@@ -63,6 +68,11 @@ Shopify has deprecated the creation of legacy custom apps. Existing access token
 
 For custom apps created through the [Shopify Dev Dashboard](https://help.shopify.com/en/manual/apps/app-types/custom-apps). Uses `client_id` and `client_secret` to obtain short-lived access tokens (~24 hours) that auto-refresh at runtime. This is the recommended authentication method for new integrations.
 
+Before you configure the connector, go to the app's **Settings** page in the Dev Dashboard and, under **Access requests**:
+
+* Click **Enable bulk queries**. The connector captures most streams with bulk queries, which Shopify rejects until this is enabled. Shopify turns it off again if the app runs no bulk queries for 31 days. See [Shopify's bulk query documentation](https://shopify.dev/docs/apps/build/apis/graphql-admin/bulk-operations/queries).
+* If the app is installed on a development store, open **Protected customer data**, select **Customer data** and the **Name**, **Email**, **Phone number** and **Address** fields, and save. Without it, Shopify denies the app access to orders and customer data on the development store. See [Shopify's protected customer data documentation](https://shopify.dev/docs/apps/launch/protected-customer-data).
+
 ### Required Permissions
 
 When authenticating with an access token or client credentials, ensure the following permissions are granted:
@@ -83,15 +93,31 @@ When authenticating with an access token or client credentials, ensure the follo
 * `read_products`
 * `read_publications`
 * `read_returns`
+* `read_shopify_payments_accounts`
 * `read_shopify_payments_disputes`
+* `read_shopify_payments_payouts`
+* `read_third_party_fulfillment_orders`
 * `read_users`
+  * Shopify grants it only after approval, and only to Shopify Plus or Advanced stores or to finance embedded apps.
+  * Without it, the `staff_members` stream isn't discovered, and `orders` and `order_returns` documents omit `staffMember`.
+  * Even with it, the connector captures `staff_members` and `staffMember` only on Shopify Plus or Advanced stores and development stores.
 * `read_own_subscription_contracts`
+
+The `fulfillment_orders` stream is discovered with any one of the four `*_fulfillment_orders` permissions, but it only captures the fulfillment orders that the granted permissions cover. Grant all four to capture every fulfillment order.
+
+If the app also has the optional `read_shopify_payments_dispute_evidences` permission, `disputes` documents include `disputeEvidence`. Shopify grants this permission only to publicly distributed apps built for dispute or chargeback management, after approval through Shopify Support. Don't add it to the app's configuration without that approval: Shopify then fails to create the app version. See [Shopify's access scopes documentation](https://shopify.dev/docs/api/usage/access-scopes).
 
 ### Bulk Query Operation Limitations
 
 This connector submits and processes the results of [bulk query operations](https://shopify.dev/docs/api/admin-graphql/2026-01/mutations/bulkoperationrunquery) to capture data. As of API version 2026-01, Shopify supports up to [5 concurrent bulk query operations](https://shopify.dev/docs/api/usage/bulk-operations/queries#limitations). The connector takes advantage of this to run multiple bulk queries in parallel for improved performance.
 
 The limit of 5 applies to each app on each store, so bulk queries submitted through a different app don't compete with the connector. If another system submits bulk queries through the same app as the connector, lower `/advanced/max_concurrent_bulk_ops` to leave slots free for it. The connector can't count that system's queries, so keep its usage within the slots you leave free, or the connector's bulk queries will be rejected. When a capture starts, it cancels bulk queries still running from its previous session and leaves other systems' bulk queries running. It recognises its own by a `# Estuary Flow Managed Bulk Query` comment it adds to each one.
+
+### Payouts and Balance Transactions
+
+The connector reads new payouts on the binding's interval. Shopify doesn't record when a payout last changed, so its first read each UTC day also re-reads every payout issued in the last 30 days to capture status changes.
+
+A balance transaction is usually captured before it's part of a payout, so its `associatedPayout` starts out empty. The payouts read fills it in once the payout is created, so the `balance_transactions` binding requires the `payouts` binding to be enabled. To get a transaction's payout status, join its `associatedPayout.id` to `id` in `payouts`.
 
 ## Configuration
 
@@ -114,6 +140,7 @@ you'll sign in directly and won't need the access token.
 | `/advanced/window_size` | Window Size | Window size for incremental streams in ISO 8601 format (e.g., P30D means 30 days, PT6H means 6 hours). | string | P30D |
 | `/advanced/should_use_composite_key` | Use Composite Key | Include store identifier (`/_meta/store`) in collection keys. Enabled by default for new captures. Set to `true` and backfill all bindings before adding stores to a legacy capture. | boolean | `true` (new) / `false` (legacy) |
 | `/advanced/max_concurrent_bulk_ops` | Max Concurrent Bulk Operations | Maximum number of bulk query operations the connector runs at the same time for each store, from 1 to 5. Lower it to leave slots free for other systems that submit bulk queries through the same app. See [Bulk Query Operation Limitations](#bulk-query-operation-limitations). | integer | 5 |
+| `/advanced/contextual_pricing_countries` | Contextual Pricing Countries | Two-letter country codes, such as `GB`, to capture each product variant's price and compare-at price in. Listing a country adds the `product_variant_contextual_pricing` stream. Up to 50 countries. | array | `[]` |
 
 **Credential properties for Private App Credentials:**
 

@@ -1,5 +1,38 @@
 # Changelog
 
+## 2026-12-09
+
+### Added
+- The `truncate_deeply_nested_json` feature flag replaces any part of a
+  `json` or `jsonb` value nested more than 122 levels deep with
+  `{"flow_truncated":true}`.
+
+## 2026-12-01
+
+### Fixed
+- With AWS IAM authentication, the connector creates a new authentication
+  token for each database connection it opens.
+
+## 2026-11-30
+
+### Added
+- Discovery rules can include or exclude tables and map multiple tables
+  to a shared collection. Configure them with `discoveryFilters.rules`.
+
+## 2026-11-23
+
+### Added
+- New `knownHosts` network tunnel option makes the connector verify the SSH server's host key.
+
+## 2026-11-19
+
+### Fixed
+- Backfill queries and table prerequisite checks now escape `"` in schema and table names, so a table whose name contains `"` can be captured.
+- Prerequisite checks now pass `user`, `slotName`, and `publicationName` as bound parameters, and `START_REPLICATION` escapes `'` in the publication name, so a `'` in those values no longer breaks those queries.
+
+### Changed
+- The connector now rejects a `slotName` or `watermarksTable` that isn't made of valid unquoted identifiers, and a `min_backfill_xid` that isn't an integer. Read-only captures skip the `watermarksTable` check.
+
 ## 2026-11-09
 
 ### Fixed

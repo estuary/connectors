@@ -28,20 +28,20 @@ const (
 )
 
 type discoveryFilters struct {
-	IncludeSchemas []string `json:"include_schemas,omitempty" jsonschema:"title=Include Schemas,description=If specified only tables in the listed schemas will be discovered. Combined as a union with the 'Discovery Schema Selection' setting under Advanced Options." jsonschema_extras:"nonsensitive=true"`
-	ExcludeSchemas []string `json:"exclude_schemas,omitempty" jsonschema:"title=Exclude Schemas,description=Tables in the listed schemas will be excluded from discovery." jsonschema_extras:"nonsensitive=true"`
-	TablePatterns  []string `json:"table_patterns,omitempty"  jsonschema:"title=Table Patterns,description=If specified only tables matching at least one of these glob patterns will be discovered. A pattern containing a '.' matches against the qualified 'schema.table' name. A pattern without a '.' matches the unqualified table name in any schema. Use '*' or '?' as wildcards." jsonschema_extras:"nonsensitive=true"`
+	IncludeSchemas []string                  `json:"include_schemas,omitempty" jsonschema:"title=Include Schemas,description=If specified only tables in the listed schemas will be discovered. Combined as a union with the 'Discovery Schema Selection' setting under Advanced Options." jsonschema_extras:"nonsensitive=true"`
+	ExcludeSchemas []string                  `json:"exclude_schemas,omitempty" jsonschema:"title=Exclude Schemas,description=Tables in the listed schemas will be excluded from discovery." jsonschema_extras:"nonsensitive=true"`
+	TablePatterns  []string                  `json:"table_patterns,omitempty"  jsonschema:"title=Table Patterns,description=If specified only tables matching at least one of these glob patterns will be discovered. A pattern containing a '.' matches against the qualified 'schema.table' name. A pattern without a '.' matches the unqualified table name in any schema. Use '*' or '?' as wildcards." jsonschema_extras:"nonsensitive=true"`
+	Rules          sqlcapture.DiscoveryRules `json:"rules,omitempty" jsonschema:"title=Discovery Rules,description=Rules run in order on tables that pass the existing discovery filters. Use them to include or exclude tables or to set their destination collections. Tables that share a collection must have the same structure and primary key."`
 }
 
-// Validate checks that the configured discovery filters are well-formed. The
-// only thing that can actually be invalid here is a malformed table pattern.
+// Validate checks the table patterns and ordered discovery rules.
 func (f *discoveryFilters) Validate() error {
 	for _, raw := range f.TablePatterns {
 		if _, err := tableglob.Compile(raw); err != nil {
 			return err
 		}
 	}
-	return nil
+	return f.Rules.Validate()
 }
 
 // apply filters the input table list by the configured exclude-schemas and
@@ -82,6 +82,10 @@ func matchesAnyPattern(patterns []*tableglob.Pattern, t sqlcapture.TableID) bool
 	return false
 }
 
+func (db *mysqlDatabase) DiscoveryRules() sqlcapture.DiscoveryRules {
+	return db.config.DiscoveryFilters.Rules
+}
+
 // ListTables returns identifiers for all tables visible for capture after the
 // connector's configured discovery filters are applied.
 func (db *mysqlDatabase) ListTables(ctx context.Context) ([]sqlcapture.TableID, error) {
@@ -97,6 +101,12 @@ func (db *mysqlDatabase) ListTables(ctx context.Context) ([]sqlcapture.TableID, 
 	if err != nil {
 		return nil, fmt.Errorf("error applying discovery filters: %w", err)
 	}
+	// Older captures may still have either the configured watermark table or
+	// the original default, even though the connector no longer writes to it.
+	tables = slices.DeleteFunc(tables, func(t sqlcapture.TableID) bool {
+		name := sqlcapture.JoinStreamID(t.Schema, t.Table).String()
+		return name == "flow.watermarks" || name == db.config.Advanced.WatermarksTable
+	})
 	return tables, nil
 }
 
@@ -170,18 +180,6 @@ func (db *mysqlDatabase) extendTableDetails(ctx context.Context, dst map[sqlcapt
 			)
 		}
 
-		// The connector used to require a watermarks table as part of its operation, and so we
-		// automatically excluded it from the discovered bindings as an implementation detail. Now
-		// the connector no longer uses watermarks, but some number of users will still have the
-		// table lingering around and we don't want to suddenly start capturing it, so for now
-		// we're keeping this logic to filter it out of discovery.
-		//
-		// We filter out both the name from the configuration and the hard-coded default name, so
-		// that even if configuration updates cause the deprecated property to be lost we'll still
-		// keep filtering out the table in the common cases.
-		if streamID.String() == db.config.Advanced.WatermarksTable || streamID.String() == "flow.watermarks" {
-			table.OmitBinding = true
-		}
 		table.UseSchemaInference = db.featureFlags["use_schema_inference"]
 		table.EmitSourcedSchemas = db.featureFlags["emit_sourced_schemas"]
 		dst[streamID] = table

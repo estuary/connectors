@@ -39,6 +39,25 @@ func (parts *pipeParts) toQualifiedName() string {
 	return strings.ToUpper(fmt.Sprintf("%s.%s.%s", parts.Catalog, parts.Schema, parts.toPipeName()))
 }
 
+// isQuotedIdentifier reports whether a name is already one quoted identifier.
+func isQuotedIdentifier(s string) bool {
+	return len(s) >= 2 && strings.HasPrefix(s, `"`) && strings.HasSuffix(s, `"`) &&
+		!strings.Contains(strings.ReplaceAll(s[1:len(s)-1], `""`, ``), `"`)
+}
+
+// pipeIdentifier renders a qualified pipe name for use in a statement,
+// quoting each part that is not a simple identifier. Pipe names are
+// uppercase, so a quoted part names the same object as the unquoted one.
+func pipeIdentifier(pipeName string) string {
+	var parts = strings.Split(pipeName, ".")
+	for i, part := range parts {
+		if !isSimpleIdentifier(part) && !isQuotedIdentifier(part) {
+			parts[i] = quoteIdentifier(part)
+		}
+	}
+	return strings.Join(parts, ".")
+}
+
 // Deconstruct a pipeName into its constituent parts
 func pipeNameToParts(pipeName string) pipeParts {
 	pipeNameSplit := strings.Split(pipeName, ".")

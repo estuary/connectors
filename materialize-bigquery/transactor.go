@@ -19,11 +19,11 @@ import (
 	"github.com/estuary/connectors/go/writer"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	sql "github.com/estuary/connectors/materialize-sql"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/google/uuid"
 	log "github.com/sirupsen/logrus"
-	"go.gazette.dev/core/consumer/protocol"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/api/iterator"
 )
@@ -38,16 +38,21 @@ type checkpointItem struct {
 	Bounds     []mergeBoundLiterals `json:",omitempty"`
 	SourceURIs []string             `json:",omitempty"`
 	JobPrefix  string               `json:",omitempty"`
-	// TruncateBefore is the boundary of a backfill that completed in the
-	// transaction. The entry's apply deletes the target's rows published
+	// InferredDeletesBefore is the boundary of a backfill that completed in
+	// the transaction. The entry's apply deletes the target's rows published
 	// before it, after the entry's stores. It is omitted when unset, so
 	// that the entry stays readable by a connector build without it.
-	TruncateBefore *time.Time `json:",omitempty"`
+	InferredDeletesBefore *time.Time `json:"TruncateBefore,omitempty"`
 
 	// round is the transaction round this session staged the entry in, for
 	// attributing its commit's row stats. Recovered and peer entries are
 	// reported outside of round pairing, so theirs is left zero.
 	round int
+	// rangeFirst marks an entry recovered from {rangeKey: {stateKey: entry}},
+	// the layout earlier versions wrote, which is where it is cleared.
+	// TODO(#5681): remove three months after the release that stopped
+	// writing that layout has rolled out.
+	rangeFirst bool
 }
 
 // mergeBoundLiterals is the serialized form of a key column's sql.MergeBound:
@@ -57,20 +62,39 @@ type checkpointItem struct {
 type mergeBoundLiterals struct {
 	Lower string `json:",omitempty"`
 	Upper string `json:",omitempty"`
+	// Ranges are the sql.MergeBound's ranges, if its values split at gaps.
+	Ranges []mergeRangeLiterals `json:",omitempty"`
+}
+
+type mergeRangeLiterals struct {
+	Lower string
+	Upper string
 }
 
 func boundsLiterals(bounds []sql.MergeBound) []mergeBoundLiterals {
 	var out = make([]mergeBoundLiterals, len(bounds))
 	for i, b := range bounds {
 		out[i] = mergeBoundLiterals{Lower: b.LiteralLower, Upper: b.LiteralUpper}
+		for _, r := range b.Ranges {
+			out[i].Ranges = append(out[i].Ranges, mergeRangeLiterals{Lower: r.LiteralLower, Upper: r.LiteralUpper})
+		}
 	}
 	return out
 }
 
-type checkpoint = map[string]*checkpointItem  // keyed by bare StateKey
-type rangeCheckpoints = map[string]checkpoint // keyed by "%08x-%08x"
+// checkpoints holds entries by binding StateKey, then by the range key
+// ("%08x-%08x") of the shard that staged them, which is how they persist.
+type checkpoints map[string]map[string]*checkpointItem
+
+func (c checkpoints) add(stateKey, rangeKey string, item *checkpointItem) {
+	if c[stateKey] == nil {
+		c[stateKey] = make(map[string]*checkpointItem)
+	}
+	c[stateKey][rangeKey] = item
+}
 
 // legacyRangeKey holds entries written before range-scoping (bare StateKey).
+// TODO(#5681): remove after 2026-12-02.
 const legacyRangeKey = ""
 
 var rangeKeyRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{8}$`)
@@ -121,19 +145,19 @@ type transactor struct {
 
 	bindings []*binding
 	be       *m.BindingEvents
-	cp       checkpoint
-	// peerShardsCheckpoints holds pending entries of other shards, and of
-	// sessions predating the range-scoped checkpoint format (legacyRangeKey).
-	// Only the primary shard tracks and executes these.
-	peerShardsCheckpoints rangeCheckpoints
-	primaryShard          bool
-	rangeKey              string
-	// truncateAfterBackfill permits deleting the rows published before a
+	profiler *boilerplate.QueryProfiler
+	// cp holds this shard's entries under its own range key. The primary
+	// shard also holds, and alone executes, the pending entries of other
+	// shards and of sessions predating range-scoping (legacyRangeKey).
+	cp           checkpoints
+	primaryShard bool
+	rangeKey     string
+	// inferredDeletesEnabled permits deleting the rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a backfill that
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a backfill that
 	// completed in the current transaction, for staging by Store.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 
 	objAndArrayAsJson       bool
 	loggedStorageApiMessage bool
@@ -182,22 +206,21 @@ func prepareNewTransactor(
 		}
 
 		t := &transactor{
-			runtimeCheckpoint:     fence.Checkpoint,
-			materializationName:   materializationName,
-			cfg:                   cfg,
-			dialect:               ep.Dialect,
-			templates:             templates,
-			objAndArrayAsJson:     featureFlags["objects_and_arrays_as_json"],
-			skipCleanup:           featureFlags["skip_cleanup"],
-			client:                client,
-			be:                    be,
-			cp:                    make(checkpoint, 0),
-			peerShardsCheckpoints: make(rangeCheckpoints),
-			primaryShard:          primaryShard,
-			rangeKey:              fmt.Sprintf("%08x-%08x", keyBegin, keyEnd),
-			truncateAfterBackfill: sql.TruncateAfterBackfill(featureFlags),
-			loadFiles:             boilerplate.NewStagedFiles(stagedFileClient{}, bucket, writer.DefaultJsonFileSizeLimit, cfg.effectiveBucketPath(), false, false),
-			storeFiles:            boilerplate.NewStagedFiles(stagedFileClient{}, bucket, writer.DefaultJsonFileSizeLimit, cfg.effectiveBucketPath(), true, false),
+			runtimeCheckpoint:      fence.Checkpoint,
+			materializationName:    materializationName,
+			cfg:                    cfg,
+			dialect:                ep.Dialect,
+			templates:              templates,
+			objAndArrayAsJson:      featureFlags["objects_and_arrays_as_json"],
+			skipCleanup:            featureFlags["skip_cleanup"],
+			client:                 client,
+			be:                     be,
+			cp:                     make(checkpoints),
+			primaryShard:           primaryShard,
+			rangeKey:               fmt.Sprintf("%08x-%08x", keyBegin, keyEnd),
+			inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
+			loadFiles:              boilerplate.NewStagedFiles(stagedFileClient{}, bucket, writer.DefaultJsonFileSizeLimit, cfg.effectiveBucketPath(), false, false),
+			storeFiles:             boilerplate.NewStagedFiles(stagedFileClient{}, bucket, writer.DefaultJsonFileSizeLimit, cfg.effectiveBucketPath(), true, false),
 		}
 
 		for _, binding := range bindings {
@@ -224,6 +247,7 @@ func prepareNewTransactor(
 				return nil, fmt.Errorf("addBinding of %s: %w", binding.Path, err)
 			}
 		}
+		t.profiler = newQueryProfiler(client, t.bindings)
 
 		return t, nil
 	}
@@ -248,17 +272,16 @@ func (t *transactor) addBinding(target sql.Table, fieldSchemas map[string]*bigqu
 		target:           target,
 		loadSchema:       loadSchema,
 		storeSchema:      storeSchema,
-		loadMergeBounds:  sql.NewMergeBoundsBuilder(target.Keys, dialect.Literal),
-		storeMergeBounds: sql.NewMergeBoundsBuilder(target.Keys, dialect.Literal),
+		loadMergeBounds:  newMergeBoundsBuilder(target, dialect.Literal),
+		storeMergeBounds: newMergeBoundsBuilder(target, dialect.Literal),
+		timestampKeys:    timestampKeys(target),
 	}
 
 	if t.cfg.Advanced.NoFlowDocument {
 		b.nullFieldsToStrip = target.NullablePropertiesToStrip()
 	}
 
-	if col, err := target.PublishedAtColumn(); err == nil {
-		b.truncateSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < %%s;", target.Identifier, col.Identifier)
-	}
+	b.inferredDeletesSQL, b.inferredDeletesReason = setupInferredDeletes(target, t.cfg.HardDelete)
 
 	for _, m := range []struct {
 		sql *string
@@ -286,6 +309,28 @@ func (t *transactor) addBinding(target sql.Table, fieldSchemas map[string]*bigqu
 
 	t.bindings = append(t.bindings, b)
 	return nil
+}
+
+// setupInferredDeletes returns the statement that removes the rows of target
+// published before a boundary, with %s for the boundary literal: deleting
+// them, or with soft deletes setting their _meta/op to 'd'. Rows already marked
+// 'd' are left alone, so they aren't rewritten or counted again by later
+// backfills. If target can't apply inferred deletes, it returns the reason
+// instead.
+func setupInferredDeletes(target sql.Table, hardDelete bool) (string, error) {
+	published, err := target.PublishedAtColumn()
+	if err != nil {
+		return "", err
+	}
+	if hardDelete {
+		return fmt.Sprintf("DELETE FROM %s WHERE %s < %%s;", target.Identifier, published.Identifier), nil
+	}
+	op, err := target.MetaOpColumn()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s < %%s AND %s IS DISTINCT FROM 'd';",
+		target.Identifier, op.Identifier, published.Identifier, op.Identifier), nil
 }
 
 // fieldSchemasByName indexes a table's field schemas by lowercased column
@@ -344,55 +389,80 @@ func (t *transactor) UnmarshalState(state json.RawMessage) error {
 		return nil
 	}
 
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(state, &raw); err != nil {
-		return fmt.Errorf("unmarshaling checkpoint state: %w", err)
+	cp, err := parseCheckpoints(state)
+	if err != nil {
+		return err
 	}
-
-	for key, val := range raw {
-		if rangeKeyRe.MatchString(key) {
-			var bucket checkpoint
-			if err := json.Unmarshal(val, &bucket); err != nil {
-				return fmt.Errorf("unmarshaling checkpoint range %q: %w", key, err)
-			}
-			if key == t.rangeKey {
-				t.cp = bucket
-			} else {
-				t.peerShardsCheckpoints[key] = bucket
-			}
-			continue
-		}
-
-		// A bare StateKey: an entry from before range-scoping was added.
-		var item checkpointItem
-		if err := json.Unmarshal(val, &item); err != nil {
-			return fmt.Errorf("unmarshaling checkpoint entry %q: %w", key, err)
-		}
-		t.legacyBucket()[key] = &item
-	}
+	t.cp = cp
 
 	return nil
 }
 
-func (t *transactor) legacyBucket() checkpoint {
-	if t.peerShardsCheckpoints[legacyRangeKey] == nil {
-		t.peerShardsCheckpoints[legacyRangeKey] = make(checkpoint)
+// parseCheckpoints decodes a checkpoint, persisted as {stateKey: {rangeKey:
+// entry}}. Entries that earlier versions wrote as {rangeKey: {stateKey:
+// entry}} are marked rangeFirst, and entries from before range-scoping are
+// held under legacyRangeKey.
+func parseCheckpoints(state json.RawMessage) (checkpoints, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(state, &raw); err != nil {
+		return nil, fmt.Errorf("unmarshaling checkpoint state: %w", err)
 	}
-	return t.peerShardsCheckpoints[legacyRangeKey]
+
+	var out = make(checkpoints)
+	for key, val := range raw {
+		var nested map[string]*checkpointItem
+		var err = json.Unmarshal(val, &nested)
+
+		if rangeKeyRe.MatchString(key) {
+			if err != nil {
+				return nil, fmt.Errorf("unmarshaling checkpoint range %q: %w", key, err)
+			}
+			for stateKey, item := range nested {
+				if item != nil {
+					item.rangeFirst = true
+				}
+				out.add(stateKey, key, item)
+			}
+		} else if err == nil && allRangeKeys(nested) {
+			for rangeKey, item := range nested {
+				out.add(key, rangeKey, item)
+			}
+		} else {
+			// A bare StateKey: an entry from before range-scoping was added.
+			var item checkpointItem
+			if err := json.Unmarshal(val, &item); err != nil {
+				return nil, fmt.Errorf("unmarshaling checkpoint entry %q: %w", key, err)
+			}
+			out.add(key, legacyRangeKey, &item)
+		}
+	}
+
+	return out, nil
 }
 
-func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) error) error {
+func allRangeKeys(nested map[string]*checkpointItem) bool {
+	for key := range nested {
+		if !rangeKeyRe.MatchString(key) {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) error) (returnErr error) {
 	var ctx = it.Context()
 
+	var profile = t.profiler.NewProfile()
 	for it.Next() {
 		var b = t.bindings[it.Binding]
+		profile.AddKeys(it.Binding, 1)
 
 		if converted, err := b.target.ConvertKey(it.Key); err != nil {
 			return fmt.Errorf("converting load key: %w", err)
 		} else if err = t.loadFiles.WriteRow(ctx, it.Binding, converted); err != nil {
 			return fmt.Errorf("writing normalized key to keyfile: %w", err)
-		} else {
-			b.loadMergeBounds.NextKey(converted)
+		} else if err := b.loadMergeBounds.NextKey(b.boundsKey(converted)); err != nil {
+			return fmt.Errorf("tracking Load key bounds for resource %s: %w", b.target.Path, err)
 		}
 	}
 	if it.Err() != nil {
@@ -404,7 +474,7 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	}
 
 	// Build the queries of all documents across all bindings that were requested.
-	var subqueries []string
+	var subqueries []loadSubquery
 	// This is the map of external table references we will populate.
 	var edcTableDefs = make(map[string]bigquery.ExternalData)
 	var externalData = make(map[string][]string)
@@ -421,13 +491,11 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 				loadTemplate = t.templates.loadQueryNoFlowDocument
 			}
 
-			if loadQuery, err := renderQueryTemplate(b.target, loadTemplate, b.loadMergeBounds.Build(), t.objAndArrayAsJson); err != nil {
-				return fmt.Errorf("rendering load query template: %w", err)
-			} else {
-				subqueries = append(subqueries, loadQuery)
-				edcTableDefs[b.tempTableName] = edc(uris, b.loadSchema)
-				externalData[b.tempTableName] = uris
-			}
+			var bounds = b.loadMergeBounds.Build()
+			profile.SetBounds(idx, bounds)
+			subqueries = append(subqueries, loadSubquery{table: b.target, tpl: loadTemplate, bounds: bounds})
+			edcTableDefs[b.tempTableName] = edc(uris, b.loadSchema)
+			externalData[b.tempTableName] = uris
 		}
 	}
 
@@ -436,7 +504,10 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	}
 
 	// Build the query across all tables.
-	queryStr := strings.Join(subqueries, "\nUNION ALL\n") + ";"
+	queryStr, err := renderLoadQuery(subqueries, maxLoadQueryLength, t.objAndArrayAsJson)
+	if err != nil {
+		return fmt.Errorf("rendering load query template: %w", err)
+	}
 	query := t.client.newQuery(queryStr)
 	query.TableDefinitions = edcTableDefs // Tell bigquery where to get the external references in gcs.
 
@@ -452,11 +523,15 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	query.WriteDisposition = bigquery.WriteTruncate
 
 	t.be.StartedEvaluatingLoads()
+	var _, trace = profile.TraceAll(ctx, "load")
+	defer func() { trace.Finish(returnErr) }()
 	job, err := t.client.runQuery(ctx, query)
 	if err != nil {
 		ll.WithError(err).Error("client runQuery failed")
 		return fmt.Errorf("load query: %w", err)
 	}
+	traceJob(trace, job)
+	trace.Executed()
 
 	bqit, err := job.Read(ctx)
 	if err != nil {
@@ -482,6 +557,7 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		}
 
 		doc := bd.Document
+		trace.AddDocument(len(doc))
 		if b := t.bindings[bd.Binding]; len(b.nullFieldsToStrip) > 0 {
 			var err error
 			if doc, err = sql.StripNullFields(doc, b.nullFieldsToStrip); err != nil {
@@ -523,8 +599,8 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 			return nil, fmt.Errorf("converting store parameters: %w", err)
 		} else if err = t.storeFiles.WriteRow(ctx, it.Binding, append(converted, flowDelete)); err != nil {
 			return nil, fmt.Errorf("writing Store to scratch file: %w", err)
-		} else {
-			b.storeMergeBounds.NextKey(converted[:len(b.target.Keys)])
+		} else if err := b.storeMergeBounds.NextKey(b.boundsKey(converted[:len(b.target.Keys)])); err != nil {
+			return nil, fmt.Errorf("tracking Store key bounds for resource %s: %w", b.target.Path, err)
 		}
 	}
 	if it.Err() != nil {
@@ -541,33 +617,39 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 			return nil, fmt.Errorf("flushing store file for %s: %w", b.target.Path, err)
 		}
 
-		t.cp[b.target.StateKey] = &checkpointItem{
+		t.cp.add(b.target.StateKey, t.rangeKey, &checkpointItem{
 			Bounds:     boundsLiterals(b.storeMergeBounds.Build()),
 			NeedsMerge: b.mustMerge,
 			SourceURIs: uris,
 			JobPrefix:  uuid.NewString(),
 			round:      it.Round,
-		}
+		})
 
 		b.mustMerge = false
 		b.storeMergeBounds.Reset()
 	}
 
-	for binding, boundary := range t.truncations {
+	for binding, boundary := range t.inferredDeletes {
 		var b = t.bindings[binding]
-		if t.cp[b.target.StateKey] == nil {
-			t.cp[b.target.StateKey] = &checkpointItem{JobPrefix: uuid.NewString(), round: it.Round}
+		if t.cp[b.target.StateKey][t.rangeKey] == nil {
+			t.cp.add(b.target.StateKey, t.rangeKey, &checkpointItem{JobPrefix: uuid.NewString(), round: it.Round})
 		}
-		t.cp[b.target.StateKey].TruncateBefore = &boundary
+		t.cp[b.target.StateKey][t.rangeKey].InferredDeletesBefore = &boundary
 	}
-	t.truncations = nil
+	t.inferredDeletes = nil
 
 	return func(ctx context.Context, runtimeCheckpoint *protocol.Checkpoint) (*pf.ConnectorState, m.OpFuture) {
-		// Nest under this shard's range key: range keys are disjoint across
-		// shards, so concurrent patches never clobber when the runtime
-		// consolidates connector state. A single-shard task uses the same
-		// format, with one bucket covering the full key range.
-		var checkpointJSON, err = json.Marshal(rangeCheckpoints{t.rangeKey: t.cp})
+		// Record this shard's entries, which sit under its range key: range
+		// keys are disjoint across shards, so concurrent patches never
+		// clobber when the runtime consolidates connector state. A
+		// single-shard task uses the same format, with the full key range.
+		var patch = make(checkpoints, len(t.cp))
+		for stateKey, bucket := range t.cp {
+			if item := bucket[t.rangeKey]; item != nil {
+				patch.add(stateKey, t.rangeKey, item)
+			}
+		}
+		var checkpointJSON, err = json.Marshal(patch)
 		if err != nil {
 			return nil, m.FinishedOperation(fmt.Errorf("creating checkpoint json: %w", err))
 		}
@@ -589,34 +671,17 @@ func (t *transactor) mergePeerStatePatches(patches []json.RawMessage) error {
 			return fmt.Errorf("unexpected state reset patch in aggregated shard state")
 		}
 
-		var raw map[string]json.RawMessage
-		if err := json.Unmarshal(patch, &raw); err != nil {
+		peers, err := parseCheckpoints(patch)
+		if err != nil {
 			return fmt.Errorf("parsing aggregated state patch: %w", err)
 		}
 
-		for key, val := range raw {
-			if key == t.rangeKey {
-				continue // our own contribution, echoed back by the runtime
-			}
-
-			if !rangeKeyRe.MatchString(key) {
-				var item checkpointItem
-				if err := json.Unmarshal(val, &item); err != nil {
-					return fmt.Errorf("parsing aggregated state patch entry %q: %w", key, err)
+		for stateKey, bucket := range peers {
+			for rangeKey, item := range bucket {
+				if rangeKey == t.rangeKey {
+					continue // our own contribution, echoed back by the runtime
 				}
-				t.legacyBucket()[key] = &item
-				continue
-			}
-
-			var bucket checkpoint
-			if err := json.Unmarshal(val, &bucket); err != nil {
-				return fmt.Errorf("parsing aggregated state patch bucket %q: %w", key, err)
-			}
-			if t.peerShardsCheckpoints[key] == nil {
-				t.peerShardsCheckpoints[key] = make(checkpoint)
-			}
-			for stateKey, item := range bucket {
-				t.peerShardsCheckpoints[key][stateKey] = item
+				t.cp.add(stateKey, rangeKey, item)
 			}
 		}
 	}
@@ -627,7 +692,7 @@ func (t *transactor) mergePeerStatePatches(patches []json.RawMessage) error {
 // Flush records completed backfills on the primary only, since every shard
 // receives the same completions and only the primary applies staged work.
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.truncations = make(map[int]time.Time, len(completes))
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
 	if !t.primaryShard {
 		return nil
 	}
@@ -635,19 +700,18 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 		var b = t.bindings[binding]
 		if b.target.DeltaUpdates {
 			continue
-		} else if !t.truncateAfterBackfill {
+		} else if !t.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
-		if b.truncateSQL == "" {
-			var _, reason = b.target.PublishedAtColumn()
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, reason))
+		if b.inferredDeletesSQL == "" {
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, b.inferredDeletesReason))
 			continue
 		}
-		t.truncations[binding] = boundary
+		t.inferredDeletes[binding] = boundary
 	}
 	return nil
 }
@@ -662,7 +726,7 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 	if !t.primaryShard {
 		for _, b := range t.bindings {
 			if shouldProcess(b.target.StateKey) {
-				delete(t.cp, b.target.StateKey)
+				delete(t.cp[b.target.StateKey], t.rangeKey)
 			}
 		}
 		return nil, nil
@@ -687,7 +751,6 @@ func (t *transactor) acknowledgeApply(ctx context.Context, shouldProcess func(st
 	// unlimited just to maintain some sense of decorum.
 	group.SetLimit(100)
 
-	var peerRangeKeys = slices.Sorted(maps.Keys(t.peerShardsCheckpoints))
 	var drained []pendingItem
 
 	for _, b := range t.bindings {
@@ -701,11 +764,11 @@ func (t *transactor) acknowledgeApply(ctx context.Context, shouldProcess func(st
 		// This binding's pending entries: its own, then those of legacy
 		// sessions and peer shards.
 		var items []pendingItem
-		if item := t.cp[sk]; item != nil {
+		if item := t.cp[sk][t.rangeKey]; item != nil {
 			items = append(items, pendingItem{t.rangeKey, sk, item})
 		}
-		for _, rk := range peerRangeKeys {
-			if item := t.peerShardsCheckpoints[rk][sk]; item != nil {
+		for _, rk := range slices.Sorted(maps.Keys(t.cp[sk])) {
+			if item := t.cp[sk][rk]; item != nil && rk != t.rangeKey {
 				items = append(items, pendingItem{rk, sk, item})
 			}
 		}
@@ -716,6 +779,7 @@ func (t *transactor) acknowledgeApply(ctx context.Context, shouldProcess func(st
 
 		group.Go(func() error {
 			t.be.StartedResourceCommit(b.target.Path)
+			var profile = t.profiler.NewProfile()
 
 			// Entries still using the deprecated Query field were already
 			// fully rendered when staged, so they run individually. The rest
@@ -727,12 +791,12 @@ func (t *transactor) acknowledgeApply(ctx context.Context, shouldProcess func(st
 			var coalesce []*checkpointItem
 			var coalescedURIs []string
 			var sourceURIs []string
-			var truncateBefore *time.Time
-			var truncateJobPrefix string
+			var inferredDeletesBefore *time.Time
+			var inferredDeletesJobPrefix string
 			for _, e := range items {
 				sourceURIs = append(sourceURIs, e.item.SourceURIs...)
-				if e.item.TruncateBefore != nil && (truncateBefore == nil || e.item.TruncateBefore.After(*truncateBefore)) {
-					truncateBefore, truncateJobPrefix = e.item.TruncateBefore, e.item.JobPrefix
+				if e.item.InferredDeletesBefore != nil && (inferredDeletesBefore == nil || e.item.InferredDeletesBefore.After(*inferredDeletesBefore)) {
+					inferredDeletesBefore, inferredDeletesJobPrefix = e.item.InferredDeletesBefore, e.item.JobPrefix
 				}
 				if e.item.Query == "" {
 					coalesce = append(coalesce, e.item)
@@ -742,7 +806,7 @@ func (t *transactor) acknowledgeApply(ctx context.Context, shouldProcess func(st
 					}
 					continue
 				}
-				stat, err := t.client.queryIdempotent(groupCtx, b.storeSchema, e.item.Query, e.item.JobPrefix, e.item.SourceURIs, e.item.TempTableName)
+				stat, err := t.commitQuery(groupCtx, profile, b, b.storeSchema, e.item.Query, e.item.JobPrefix, e.item.SourceURIs, e.item.TempTableName)
 				if err != nil {
 					return fmt.Errorf("acknowledge query for %q: %w", b.target.Path, err)
 				}
@@ -753,19 +817,20 @@ func (t *transactor) acknowledgeApply(ctx context.Context, shouldProcess func(st
 				}).Debug("acknowledge legacy query executed")
 			}
 
-			// A truncation-only entry stages no files.
+			// An entry with only inferred deletes stages no files.
 			var stats = m.TotalRowStats(0)
 			if len(coalescedURIs) > 0 {
 				query := b.storeInsertSQL
 				if needsMerge {
 					var err error
 					bounds := combineBounds(b.target.Keys, coalesce)
+					profile.SetBounds(b.target.Binding, sql.MergeBounds(bounds))
 					query, err = renderQueryTemplate(b.target, t.templates.storeUpdate, bounds, t.objAndArrayAsJson)
 					if err != nil {
 						return fmt.Errorf("rendering merge query template: %w", err)
 					}
 				}
-				stat, err := t.client.queryIdempotent(groupCtx, b.storeSchema, query, coalesce[0].JobPrefix, coalescedURIs, b.tempTableName)
+				stat, err := t.commitQuery(groupCtx, profile, b, b.storeSchema, query, coalesce[0].JobPrefix, coalescedURIs, b.tempTableName)
 				if err != nil {
 					return fmt.Errorf("acknowledge query for %q: %w", b.target.Path, err)
 				}
@@ -776,27 +841,26 @@ func (t *transactor) acknowledgeApply(ctx context.Context, shouldProcess func(st
 				}).Debug("acknowledge query executed")
 			}
 
-			// The truncation runs after the stores, so that it keeps the rows
-			// they just wrote, which were published after the boundary.
-			if truncateBefore == nil {
+			// The inferred deletes run after the stores, so that they keep the
+			// rows the stores just wrote, which were published after the
+			// boundary.
+			if inferredDeletesBefore == nil {
 				// Pass.
-			} else if b.truncateSQL == "" {
-				var _, reason = b.target.PublishedAtColumn()
+			} else if b.inferredDeletesSQL == "" {
 				log.WithFields(log.Fields{
 					"table":    b.target.Identifier,
-					"boundary": *truncateBefore,
-					"reason":   reason.Error(),
-				}).Warn("skipping staged truncation because the binding no longer supports it")
-			} else if stat, err := t.client.queryIdempotent(groupCtx, nil, fmt.Sprintf(b.truncateSQL, timestampLiteral(*truncateBefore)), truncateJobPrefix+"-truncate", nil, ""); err != nil {
-				return fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err)
+					"boundary": *inferredDeletesBefore,
+					"reason":   b.inferredDeletesReason.Error(),
+				}).Warn("skipping staged inferred deletes because the binding no longer supports them")
+			} else if stat, err := t.commitQuery(groupCtx, t.profiler.NewProfile(), b, nil, fmt.Sprintf(b.inferredDeletesSQL, timestampLiteral(*inferredDeletesBefore)), inferredDeletesJobPrefix+"-truncate", nil, ""); err != nil {
+				return fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err)
 			} else {
-				var n = dmlRowStats(stat).Deleted
+				var n = dmlRowStats(stat).Total
 				stats = stats.WithTruncated(n)
-				log.WithFields(log.Fields{
+				boilerplate.LogInferredDeletes(map[string]any{
 					"table":    b.target.Identifier,
-					"boundary": *truncateBefore,
-					"deleted":  n,
-				}).Info("truncated rows published before the backfill")
+					"boundary": *inferredDeletesBefore,
+				}, n, t.cfg.HardDelete)
 			}
 			if len(coalescedURIs) > 0 || stats.Truncated != nil {
 				t.be.ReportRowStats(round, b.target.Path, stats)
@@ -825,24 +889,24 @@ func (t *transactor) acknowledgeApply(ctx context.Context, shouldProcess func(st
 	}
 
 	// Null each executed entry at the JSON path it occupies: nested under
-	// its range key, or top-level for legacyRangeKey.
+	// its state key then range key, the reverse for rangeFirst entries, or
+	// top-level for legacyRangeKey.
 	var clear = make(map[string]interface{})
+	var clearAt = func(outer, inner string) {
+		if clear[outer] == nil {
+			clear[outer] = make(map[string]interface{})
+		}
+		clear[outer].(map[string]interface{})[inner] = nil
+	}
 	for _, d := range drained {
 		if d.rangeKey == legacyRangeKey {
 			clear[d.stateKey] = nil
-			delete(t.legacyBucket(), d.stateKey)
-			continue
-		}
-		if clear[d.rangeKey] == nil {
-			clear[d.rangeKey] = make(map[string]interface{})
-		}
-		clear[d.rangeKey].(map[string]interface{})[d.stateKey] = nil
-
-		if d.rangeKey == t.rangeKey {
-			delete(t.cp, d.stateKey)
+		} else if d.item.rangeFirst {
+			clearAt(d.rangeKey, d.stateKey)
 		} else {
-			delete(t.peerShardsCheckpoints[d.rangeKey], d.stateKey)
+			clearAt(d.stateKey, d.rangeKey)
 		}
+		delete(t.cp[d.stateKey], d.rangeKey)
 	}
 
 	checkpointJSON, err := json.Marshal(clear)
@@ -853,6 +917,20 @@ func (t *transactor) acknowledgeApply(ctx context.Context, shouldProcess func(st
 	return &pf.ConnectorState{UpdatedJson: json.RawMessage(checkpointJSON), MergePatch: true}, nil
 }
 
+// commitQuery runs a commit query of the binding as queryIdempotent does,
+// profiled as the binding's, and returns its job's final status.
+func (t *transactor) commitQuery(ctx context.Context, profile *boilerplate.QueryProfile, b *binding, schema bigquery.Schema, query, jobPrefix string, sourceURIs []string, tempTableName string) (_ *bigquery.JobStatus, err error) {
+	var _, trace = profile.Trace(ctx, b.target.Binding, boilerplate.StatementKind(query))
+	defer func() { trace.Finish(err) }()
+
+	job, err := t.client.queryIdempotent(ctx, schema, query, jobPrefix, sourceURIs, tempTableName)
+	if err != nil {
+		return nil, err
+	}
+	traceJob(trace, job)
+	return job.LastStatus(), nil
+}
+
 // timestampLiteral renders a TIMESTAMP literal floored to microseconds, the
 // precision of the column it is compared against.
 func timestampLiteral(ts time.Time) string {
@@ -860,21 +938,72 @@ func timestampLiteral(ts time.Time) string {
 }
 
 func (t *transactor) Destroy() {
+	t.profiler.Stop()
 	_ = t.client.bigqueryClient.Close()
+}
+
+// maxLoadQueryLength is the longest load query, in bytes, which keeps the
+// split ranges of its merge bounds. BigQuery rejects a query whose text is
+// longer than 1,024,000 characters.
+const maxLoadQueryLength = 1_000_000
+
+// loadSubquery is one binding's part of a load query.
+type loadSubquery struct {
+	table  sql.Table
+	tpl    *template.Template
+	bounds []sql.MergeBound
+}
+
+// renderLoadQuery renders the UNION ALL of subqueries. A query longer than
+// limit is rendered with each merge bound as its one enclosing range, which
+// takes less text than its split ranges.
+func renderLoadQuery(subqueries []loadSubquery, limit int, objAndArrayAsJson bool) (string, error) {
+	var render = func(split bool) (string, error) {
+		var parts = make([]string, 0, len(subqueries))
+		for _, sq := range subqueries {
+			var bounds = sq.bounds
+			if !split {
+				bounds = slices.Clone(bounds)
+				for i := range bounds {
+					bounds[i].Ranges = nil
+				}
+			}
+			var part, err = renderQueryTemplate(sq.table, sq.tpl, bounds, objAndArrayAsJson)
+			if err != nil {
+				return "", err
+			}
+			parts = append(parts, part)
+		}
+		return strings.Join(parts, "\nUNION ALL\n") + ";", nil
+	}
+
+	if query, err := render(true); err != nil || len(query) <= limit {
+		return query, err
+	}
+	return render(false)
 }
 
 // combineBounds unions the per-key-column merge bounds of coalesced checkpoint
 // entries. A column keeps a bound only when every entry carries one, and
 // differing literals combine with LEAST/GREATEST cast to the column's type:
 // those functions compare in their operands' type, and comparing e.g.
-// timestamp literals as strings can pick the wrong extremum.
+// timestamp literals as strings can pick the wrong extremum. When any entry's
+// bound splits into ranges, the combined bound is the union of every entry's
+// ranges, taking an unsplit bound as a single range.
 func combineBounds(keys []sql.Column, items []*checkpointItem) []sql.MergeBound {
 	var out = make([]sql.MergeBound, len(keys))
 	for i, key := range keys {
 		out[i] = sql.MergeBound{Column: key}
 
-		var valid = true
+		var valid, split = true, false
 		var lowers, uppers []string
+		var ranges []sql.MergeRange
+		var addRange = func(lower, upper string) {
+			var r = sql.MergeRange{LiteralLower: lower, LiteralUpper: upper}
+			if !slices.Contains(ranges, r) {
+				ranges = append(ranges, r)
+			}
+		}
 		for _, item := range items {
 			if len(item.Bounds) != len(keys) || item.Bounds[i].Lower == "" || item.Bounds[i].Upper == "" {
 				valid = false
@@ -886,6 +1015,13 @@ func combineBounds(keys []sql.Column, items []*checkpointItem) []sql.MergeBound 
 			if !slices.Contains(uppers, item.Bounds[i].Upper) {
 				uppers = append(uppers, item.Bounds[i].Upper)
 			}
+			if len(item.Bounds[i].Ranges) == 0 {
+				addRange(item.Bounds[i].Lower, item.Bounds[i].Upper)
+			}
+			for _, r := range item.Bounds[i].Ranges {
+				split = true
+				addRange(r.Lower, r.Upper)
+			}
 		}
 		if !valid {
 			continue
@@ -893,6 +1029,9 @@ func combineBounds(keys []sql.Column, items []*checkpointItem) []sql.MergeBound 
 
 		out[i].LiteralLower = extremumExpr("LEAST", lowers, key)
 		out[i].LiteralUpper = extremumExpr("GREATEST", uppers, key)
+		if split {
+			out[i].Ranges = ranges
+		}
 	}
 	return out
 }

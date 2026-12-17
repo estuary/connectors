@@ -44,7 +44,7 @@ dependencies = [
 [[package]]
 name = "allocator"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#9d20f62259865dcd51578cdce78eb4660dbf385c"
+source = "git+https://github.com/estuary/flow#16115b6396372fb66d55c8018b6e01c343a355b6"
 dependencies = [
  "jemalloc-ctl",
  "jemallocator",
@@ -326,6 +326,16 @@ dependencies = [
  "serde",
  "wasm-bindgen",
  "windows-link",
+]
+
+[[package]]
+name = "chrono-tz"
+version = "0.10.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6139a8597ed92cf816dfb33f5dd6cf0bb93a6adc938f11039f371bc5bcd26c3"
+dependencies = [
+ "chrono",
+ "phf",
 ]
 
 [[package]]
@@ -631,7 +641,7 @@ dependencies = [
 [[package]]
 name = "doc"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#9d20f62259865dcd51578cdce78eb4660dbf385c"
+source = "git+https://github.com/estuary/flow#16115b6396372fb66d55c8018b6e01c343a355b6"
 dependencies = [
  "base64 0.22.1",
  "bigdecimal",
@@ -639,7 +649,7 @@ dependencies = [
  "bytes",
  "futures",
  "highway",
- "itertools 0.13.0",
+ "itertools 0.14.0",
  "json",
  "proto-gazette",
  "regex",
@@ -753,7 +763,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1436,13 +1446,13 @@ dependencies = [
 [[package]]
 name = "json"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#9d20f62259865dcd51578cdce78eb4660dbf385c"
+source = "git+https://github.com/estuary/flow#16115b6396372fb66d55c8018b6e01c343a355b6"
 dependencies = [
  "addr",
  "bigdecimal",
  "bitvec",
  "iri-string",
- "itertools 0.13.0",
+ "itertools 0.14.0",
  "lazy_static",
  "percent-encoding",
  "regex",
@@ -1569,22 +1579,24 @@ dependencies = [
 [[package]]
 name = "models"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#9d20f62259865dcd51578cdce78eb4660dbf385c"
+source = "git+https://github.com/estuary/flow#16115b6396372fb66d55c8018b6e01c343a355b6"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "bytes",
  "caseless",
  "chrono",
+ "chrono-tz",
  "enumset",
  "handlebars",
  "humantime-serde",
- "itertools 0.13.0",
+ "itertools 0.14.0",
  "lazy_static",
  "regex",
  "schemars",
  "serde",
  "serde_json",
+ "strum",
  "superslice",
  "time",
  "unicode-normalization",
@@ -1830,6 +1842,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "phf"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "913273894cec178f401a31ec4b656318d95473527be05c0752cc41cdc32be8b7"
+dependencies = [
+ "phf_shared",
+]
+
+[[package]]
+name = "phf_shared"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06005508882fb681fd97892ecff4b7fd0fee13ef1aa569f8695dae7ab9099981"
+dependencies = [
+ "siphasher",
+]
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1939,7 +1969,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac6c3320f9abac597dcbc668774ef006702672474aad53c6d596b62e487b40b1"
 dependencies = [
  "heck",
- "itertools 0.13.0",
+ "itertools 0.14.0",
  "log",
  "multimap",
  "once_cell",
@@ -1959,7 +1989,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9120690fafc389a67ba3803df527d0ec9cbbc9cc45e4cc20b332996dfb672425"
 dependencies = [
  "anyhow",
- "itertools 0.13.0",
+ "itertools 0.14.0",
  "proc-macro2",
  "quote",
  "syn",
@@ -1977,12 +2007,12 @@ dependencies = [
 [[package]]
 name = "proto-build"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#9d20f62259865dcd51578cdce78eb4660dbf385c"
+source = "git+https://github.com/estuary/flow#16115b6396372fb66d55c8018b6e01c343a355b6"
 
 [[package]]
 name = "proto-flow"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#9d20f62259865dcd51578cdce78eb4660dbf385c"
+source = "git+https://github.com/estuary/flow#16115b6396372fb66d55c8018b6e01c343a355b6"
 dependencies = [
  "bytes",
  "pbjson",
@@ -1990,6 +2020,7 @@ dependencies = [
  "pbjson-types",
  "prost",
  "prost-build",
+ "prost-types",
  "proto-build",
  "proto-gazette",
  "regex",
@@ -2001,7 +2032,7 @@ dependencies = [
 [[package]]
 name = "proto-gazette"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#9d20f62259865dcd51578cdce78eb4660dbf385c"
+source = "git+https://github.com/estuary/flow#16115b6396372fb66d55c8018b6e01c343a355b6"
 dependencies = [
  "bytes",
  "pbjson",
@@ -2264,7 +2295,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2294,6 +2325,7 @@ version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9558e172d4e8533736ba97870c4b2cd63f84b382a3d6eb063da41b91cce17289"
 dependencies = [
+ "chrono",
  "dyn-clone",
  "ref-cast",
  "schemars_derive",
@@ -2485,6 +2517,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
 
 [[package]]
+name = "siphasher"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
+
+[[package]]
 name = "slab"
 version = "0.4.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2579,6 +2617,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
+name = "strum"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9628de9b8791db39ceda2b119bbe13134770b56c138ec1d3af810d045c04f9bd"
+dependencies = [
+ "strum_macros",
+]
+
+[[package]]
+name = "strum_macros"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab85eea0270ee17587ed4156089e10b9e6880ee688791d45a905f5b1ca36f664"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn",
+]
+
+[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2661,7 +2720,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2935,7 +2994,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 [[package]]
 name = "tuple"
 version = "0.0.0"
-source = "git+https://github.com/estuary/flow#9d20f62259865dcd51578cdce78eb4660dbf385c"
+source = "git+https://github.com/estuary/flow#16115b6396372fb66d55c8018b6e01c343a355b6"
 dependencies = [
  "memchr",
  "serde_json",

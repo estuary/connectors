@@ -6,6 +6,7 @@ import (
 	stdjson "encoding/json"
 	"fmt"
 	"io"
+	"runtime"
 
 	"github.com/estuary/connectors/go/encrow"
 	"github.com/klauspost/pgzip"
@@ -27,8 +28,9 @@ const (
 )
 
 type jsonConfig struct {
-	disableCompression bool
-	skipNulls          bool
+	disableCompression   bool
+	skipNulls            bool
+	compressionBlockSize int
 }
 
 type JsonOption func(*jsonConfig)
@@ -36,6 +38,16 @@ type JsonOption func(*jsonConfig)
 func WithJsonDisableCompression() JsonOption {
 	return func(cfg *jsonConfig) {
 		cfg.disableCompression = true
+	}
+}
+
+// WithJsonCompressionBlockSize sets the size of the blocks that are compressed in
+// parallel, which is also the size of the buffer an open writer holds. A smaller
+// block lowers the memory of each open writer, at some cost in compression ratio
+// and throughput. It must be larger than 16 KiB.
+func WithJsonCompressionBlockSize(size int) JsonOption {
+	return func(cfg *jsonConfig) {
+		cfg.compressionBlockSize = size
 	}
 }
 
@@ -75,6 +87,11 @@ func NewJsonWriter(w io.WriteCloser, fields []string, opts ...JsonOption) *JsonW
 		if err != nil {
 			// Only possible if compressionLevel is not valid.
 			panic("invalid compression level for gzip.NewWriterLevel")
+		}
+		if cfg.compressionBlockSize != 0 {
+			if err := gz.SetConcurrency(cfg.compressionBlockSize, runtime.GOMAXPROCS(0)); err != nil {
+				panic(fmt.Sprintf("invalid compression block size: %s", err))
+			}
 		}
 		jw.gz = gz
 		jw.w = gz

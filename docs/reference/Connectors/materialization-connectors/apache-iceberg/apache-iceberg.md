@@ -9,6 +9,21 @@ orchestrates Spark jobs running on your configured compute system to merge
 updates into materialized tables as new data is available in the source
 collections.
 
+## Features
+
+This connector and its variants support the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Merge updates | ✅ | For delta updates, see the [Iceberg delta updates connector](../amazon-s3-iceberg.md) |
+| REST or Glue catalogs | ✅ |  |
+| [Sync schedules](/reference/materialization-sync-schedule) | ✅ | Configurable intervals for data materialization |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Supports AWS PrivateLink |
+| [Terraform configuration](/guides/terraform) | ✅<br/>Available for the Apache Iceberg connector | Manage Iceberg connector tasks with Terraform |
+| [dbt Cloud integration](/guides/dbt-integration) | ✅ | Trigger dbt jobs on data load |
+| [Hard deletes](/reference/deletions/#hard-deletes) | ✅ |  |
+| [Optimization settings](#glue-table-optimizers) | ✅<br/>Support for Glue tables | Settings to automate table maintenance |
+
 ## Prerequisites
 
 To use this connector, you'll need:
@@ -708,6 +723,7 @@ EMR Credentials specify the authentication method for EMR and writing to the sta
 | **`/table`** | Table                 | Table name                           | string | Required         |
 | `/namespace` | Alternative Namespace | Alternative namespace for this table | string |                  |
 | `/additional_table_properties` | Additional Table Properties | Additional Iceberg table properties to set when the table is created. These are set only at creation time and cannot be changed afterwards. Example: `{'write.parquet.compression-codec': 'zstd'}` | object |  |
+| `/partition_by` | Partition By | Partition spec for the table, as a comma-separated list of field names and transforms. See [Partitioning](#partitioning). Example: `days(created_at), bucket(16, id)` | string |  |
 
 ### Sample
 
@@ -768,6 +784,58 @@ Estuary collection fields with `{type: string, format: time}` and `{type: string
 materialized as **string** columns rather than **time** and **uuid** columns for compatibility with
 Apache Spark.
 
+## Partitioning
+
+Set a binding's `partition_by` to partition its table. It lists the partition fields in the form
+of Spark's `PARTITIONED BY` clause, separated by commas:
+
+| Partition field       | Partitions by                                           | Column types                                   |
+|-----------------------|---------------------------------------------------------|------------------------------------------------|
+| `field`               | the value itself                                        | all but JSON (object and array fields)         |
+| `years(field)`        | year                                                    | date, timestamptz                              |
+| `months(field)`       | month                                                   | date, timestamptz                              |
+| `days(field)`         | day                                                     | date, timestamptz                              |
+| `hours(field)`        | hour                                                    | timestamptz                                    |
+| `bucket(N, field)`    | a hash of the value, into `N` buckets                   | long, decimal, string, binary, date, timestamptz |
+| `truncate(W, field)`  | the value truncated to width `W`                        | long, decimal, string, binary                  |
+
+Fields are named as in the collection, not as columns. Quote a field name in backticks if it
+contains a comma, a parenthesis or whitespace. For example:
+
+```yaml
+bindings:
+  - resource:
+      table: orders
+      partition_by: days(created_at), bucket(16, id)
+    source: ${PREFIX}/orders
+```
+
+The fields that `partition_by` names are always materialized.
+
+A time transform lets readers skip the partitions outside the times they query. A bucket of the
+collection key lets the connector's loads read only the partitions that hold the keys they look up. More partitions mean more, smaller data files per merge, so prefer a coarse time transform
+and a modest bucket count.
+
+The connector creates a new table with the binding's `partition_by`. When `partition_by` changes,
+the connector makes a partition spec of the new fields the table's default, and later merges write
+data under it. Data already written keeps its partitioning until it is rewritten. To rewrite it,
+run Iceberg's [`rewrite_data_files`](https://iceberg.apache.org/docs/latest/spark-procedures/#rewrite_data_files)
+procedure, which writes data under the default spec, or backfill the binding. Removing
+`partition_by` makes new data unpartitioned.
+
+A binding without `partition_by` leaves the partitioning of its table alone, including partitioning
+added outside the connector, for example with Spark's `ALTER TABLE ... ADD PARTITION FIELD`.
+
+The catalog must allow the connector to set a table's partition spec. If it refuses, the connector
+fails with an error that names the change it was making.
+
+When a field's type changes in a way the connector migrates in place, such as an integer field that
+becomes a string, the table's partitioning follows the field to its new column. The column with the
+field's old values stays in the table, renamed to `<field>_flow_retired_<id>`, because the table's
+earlier partition specs still use it. Backfill the binding to remove it. The connector refuses the
+migration, and asks for a backfill, when a partition transform cannot apply to the new type, or when
+a partition field added outside the connector is named after the column.
+
 ## Table Maintenance
 
 If you're using the AWS Glue catalog, you can configure [Glue Table Optimizers](#glue-table-optimizers)
@@ -776,6 +844,38 @@ to enable automatic maintenance on your tables, including data file compaction, 
 If you do not use Glue for your catalog or otherwise do not configure automatic optimization through the connector,
 you should conduct [regular maintenance](https://iceberg.apache.org/docs/latest/maintenance/)
 for your materialized tables to ensure optimal query performance.
+
+### Expire old snapshots
+
+Each transaction adds a snapshot to every table that received data. Iceberg keeps every snapshot in
+the table's metadata file until something expires it, so without expiry that file grows without
+limit. A large metadata file slows down every commit, and it can make the connector run out of
+memory.
+
+We strongly recommend that you expire old snapshots on every table the connector writes to. An
+expired snapshot can no longer be used for time travel, so choose a retention period that covers
+the history you need to query. Whether your catalog does this for you depends on the catalog:
+
+- **AWS Glue:** Snapshot retention is off by default. Set
+  [`/glue_optimizers/enable_retention`](#glue-table-optimizers) to `true`, and the connector enables
+  Glue's [snapshot retention
+  optimizer](https://docs.aws.amazon.com/glue/latest/dg/snapshot-retention-management.html) on each
+  table it manages. You can also enable the optimizer yourself by following [Enabling snapshot
+  retention optimizer](https://docs.aws.amazon.com/glue/latest/dg/enable-snapshot-retention.html).
+- **S3 Table Buckets:** [Snapshot
+  management](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-maintenance.html#s3-tables-maintenance-snapshot)
+  is on by default. It keeps snapshots for 120 hours and always keeps at least 1. It stops working
+  for the whole table if the table has a user-defined tag or branch, or if the
+  `history.expire.max-snapshot-age-ms` or `history.expire.min-snapshots-to-keep` table property is
+  set. For this reason, do not set those properties in `additional_table_properties`.
+- **Snowflake Open Catalog and other Apache Polaris catalogs:** The catalog does not expire
+  snapshots. Run Iceberg's
+  [`expire_snapshots`](https://iceberg.apache.org/docs/latest/spark-procedures/#expire_snapshots)
+  procedure on a schedule.
+- **Dremio Cloud:** [Automatic
+  optimization](https://docs.dremio.com/dremio-cloud/manage-govern/optimization) compacts files but
+  does not expire snapshots. Run [`VACUUM TABLE ... EXPIRE
+  SNAPSHOTS`](https://docs.dremio.com/dremio-cloud/sql/commands/vacuum-table) on a schedule.
 
 Every backfill drops and recreates the table. With S3 Tables, the connector requests a purge of the
 dropped table's files. Other catalogs, including AWS Glue, remove only the catalog entry by default

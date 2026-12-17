@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/elastic/go-elasticsearch/v8/esutil"
 	m "github.com/estuary/connectors/go/materialize"
 	"github.com/estuary/connectors/go/retry"
+	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sync/errgroup"
@@ -58,24 +61,61 @@ type binding struct {
 	// Index within the collection key to use for the routing parameter. nil if no routing field
 	// is configured.
 	routingField *int
+
+	// publishedAtField is the translated field name of the selected
+	// projection of /_meta/uuid as a date-time, used to find documents
+	// published before a completed backfill. It's empty for delta-updates
+	// bindings.
+	publishedAtField string
+	// metaOpField is the translated field name of the selected projection of
+	// /_meta/op as a string, which soft inferred deletes set to 'd'. It's
+	// empty with hard deletes.
+	metaOpField string
+	// inferredDeletesErr explains why a standard binding can't apply inferred
+	// deletes, when a field they need is empty.
+	inferredDeletesErr error
 }
 
 type transactor struct {
-	cfg          config
-	client       *client
-	bindings     []binding
-	isServerless bool
-	be           *m.BindingEvents
+	cfg                 config
+	client              *client
+	materializationName string
+	bindings            []binding
+	isServerless        bool
+	be                  *m.BindingEvents
 
 	// Used to correlate the binding number for loaded documents from Elasticsearch.
 	indexToBinding map[string]int
+
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a completed
+	// backfill, for inferred deletes after this transaction's stores.
+	inferredDeletes map[int]time.Time
 }
 
 func (t *transactor) RecoverCheckpoint(ctx context.Context, spec pf.MaterializationSpec, range_ pf.RangeSpec) (m.RuntimeCheckpoint, error) {
 	return nil, nil
 }
 func (t *transactor) UnmarshalState(state json.RawMessage) error { return nil }
-func (t *transactor) Flush(context.Context, map[int]time.Time) error {
+
+func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
+	for idx, boundary := range completes {
+		b := t.bindings[idx]
+		if b.deltaUpdates {
+			continue
+		} else if !t.inferredDeletesEnabled {
+			log.WithFields(log.Fields{
+				"index":    b.index,
+				"boundary": boundary,
+			}).Info("inferred deletes are disabled by feature flags")
+			continue
+		} else if b.inferredDeletesErr != nil {
+			t.be.Warn(b.index, fmt.Sprintf("Inferred deletes were not applied to index %q because %s.", b.index, b.inferredDeletesErr))
+			continue
+		}
+		t.inferredDeletes[idx] = boundary
+	}
 	return nil
 }
 
@@ -290,10 +330,98 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 	}
 
 	close(batchCh)
-	return nil, group.Wait()
+	err := group.Wait()
+	if err != nil {
+		return nil, err
+	}
+
+	// Inferred deletes run after the stores, so their query sees each
+	// document's post-store publication time and skips documents this
+	// transaction just refreshed.
+	for idx, boundary := range t.inferredDeletes {
+		b := t.bindings[idx]
+		applied, err := t.client.applyInferredDeletes(ctx, b.index, b.publishedAtField, b.metaOpField, boundary, inferredDeletesTagPrefix(t.materializationName, b.index), t.isServerless)
+		if isForbidden(err) {
+			t.be.Warn(b.index, fmt.Sprintf("Inferred deletes were not applied to index %q because the credentials lack the privileges to do so: %s.", b.index, err))
+			continue
+		} else if scriptsDisallowed(err) {
+			t.be.Warn(b.index, fmt.Sprintf("Inferred deletes were not applied to index %q because the cluster doesn't allow the inline Painless script that sets %q to 'd' in the documents published before the backfill: %s.", b.index, b.metaOpField, err))
+			continue
+		} else if err != nil {
+			return nil, fmt.Errorf("applying inferred deletes to index %q: %w", b.index, err)
+		}
+		boilerplate.LogInferredDeletes(map[string]any{
+			"index":    b.index,
+			"boundary": boundary,
+		}, applied, t.cfg.HardDelete)
+		t.be.ReportRowStats(it.Round, b.path, m.ExactRowStats(0, 0, 0).WithTruncated(applied))
+	}
+	clear(t.inferredDeletes)
+
+	return nil, nil
 }
 
 func (t *transactor) Destroy() {}
+
+// inferredDeletesTagPrefix is the prefix of the X-Opaque-Id that tags the
+// delete by query tasks of materializationName applying inferred deletes to
+// index. Elasticsearch copies the header onto the task, where listing tasks
+// reports it. Neither name can contain a colon, so the prefix of one
+// materialization and index is never a prefix of another's.
+func inferredDeletesTagPrefix(materializationName string, index string) string {
+	return fmt.Sprintf("estuary-truncate:%s:%s:", materializationName, index)
+}
+
+// cancelInferredDeletes cancels this materialization's inferred deletes of
+// documents published before a completed backfill that may still be running
+// from an earlier transaction attempt. It returns an error if they can't be
+// listed. Failing to cancel one is reported as a warning.
+func (t *transactor) cancelInferredDeletes(ctx context.Context) error {
+	prefixes := make([]string, 0, len(t.bindings))
+	for _, b := range t.bindings {
+		prefixes = append(prefixes, inferredDeletesTagPrefix(t.materializationName, b.index))
+	}
+
+	var running map[string]string
+	err := requestRetry.Do(ctx, "listing running inferred deletes", func(ctx context.Context) error {
+		var err error
+		running, err = t.client.listInferredDeletesTasks(ctx, prefixes)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("listing running inferred deletes: %w", err)
+	}
+
+	for taskID, tag := range running {
+		var index string
+		for _, b := range t.bindings {
+			if strings.HasPrefix(tag, inferredDeletesTagPrefix(t.materializationName, b.index)) {
+				index = b.index
+				break
+			}
+		}
+		err := t.client.cancelTask(ctx, taskID)
+		if isForbidden(err) {
+			t.be.Warn("cancel inferred deletes "+index, fmt.Sprintf("Inferred deletes of index %q from an earlier run are still running and were not cancelled because the credentials lack the privileges to do so: %s.", index, err))
+			continue
+		} else if err != nil {
+			t.be.Warn("cancel inferred deletes "+index, fmt.Sprintf("Inferred deletes of index %q from an earlier run are still running and could not be cancelled: %s.", index, err))
+			continue
+		}
+		log.WithFields(log.Fields{
+			"index": index,
+			"task":  taskID,
+		}).Info("cancelled inferred deletes from an earlier run")
+	}
+	return nil
+}
+
+// isForbidden reports whether err is Elasticsearch rejecting a request because
+// the credentials lack the privilege for it.
+func isForbidden(err error) bool {
+	e, ok := errors.AsType[*responseError](err)
+	return ok && e.status == http.StatusForbidden
+}
 
 // storeAction returns the Elasticsearch _bulk action metadata line for storing
 // (not deleting) a single document.
@@ -340,13 +468,8 @@ type gotDoc struct {
 	Index   string                     `json:"_index"`
 	Found   bool                       `json:"found"`
 	Source  map[string]json.RawMessage `json:"_source"`
-	Error   *docError                  `json:"error"`
+	Error   *esError                   `json:"error"`
 	Timeout bool                       `json:"timed_out"`
-}
-
-type docError struct {
-	Type   string `json:"type"`
-	Reason string `json:"reason"`
 }
 
 func (t *transactor) loadDocs(ctx context.Context, getDocs []getDoc, loaded func(int, json.RawMessage) error) error {

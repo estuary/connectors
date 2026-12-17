@@ -14,6 +14,7 @@ from ..client import FacebookAPIError, FacebookError
 from ..models import DATA_RETENTION_PERIOD, FacebookInsightsResource
 from ..enums import ActionBreakdown, ApiLevel, AttributionWindow, Breakdown
 from ..fields import OPT_IN_REQUIRED_BREAKDOWNS
+from ..rate_limit import request_with_rate_limit_retry
 
 from .errors import (
     CannotSplitFurtherError,
@@ -550,7 +551,9 @@ class FacebookInsightsJobManager:
         log.debug(f"Submitting async insights job{filter_desc}", {"params": params})
 
         response = AsyncJobSubmissionResponse.model_validate_json(
-            await self._http.request(log, url, method="POST", params=params)
+            await request_with_rate_limit_retry(
+                self._http, log, url, method="POST", params=params
+            )
         )
 
         if response.error:
@@ -572,7 +575,7 @@ class FacebookInsightsJobManager:
         log.debug(f"Checking status for job: {job_id}")
 
         response = AsyncJobStatusResponse.model_validate_json(
-            await self._http.request(log, url)
+            await request_with_rate_limit_retry(self._http, log, url)
         )
 
         if response.error:
@@ -590,7 +593,9 @@ class FacebookInsightsJobManager:
 
         while True:
             response = FacebookPaginatedInsightsResponse.model_validate_json(
-                await self._http.request(log, url, params=params)
+                await request_with_rate_limit_retry(
+                    self._http, log, url, params=params
+                )
             )
 
             if response.error:
@@ -652,7 +657,9 @@ class FacebookInsightsJobManager:
 
         while True:
             response = FacebookPaginatedInsightsResponse.model_validate_json(
-                await self._http.request(log, url, params=params)
+                await request_with_rate_limit_retry(
+                    self._http, log, url, params=params
+                )
             )
 
             if response.error:

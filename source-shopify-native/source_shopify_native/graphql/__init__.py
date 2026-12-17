@@ -12,8 +12,13 @@ from .inventory.inventory_levels import InventoryLevels
 from .locations.locations import Locations
 from .locations.metafields import LocationMetafields
 from .markets import Markets
+from .price_lists import PriceListPrices, PriceLists
 from .products.products import Products
 from .products.variants import ProductVariants
+from .products.contextual_pricing import (
+    ProductVariantContextualPricing,
+    ProductVariantContextualPricingPage,
+)
 from .products.media import ProductMedia
 from .products.metafields import ProductMetafields
 from .products.metafields import ProductVariantMetafields
@@ -30,6 +35,8 @@ from .orders.transactions import OrderTransactions
 from .subscriptions.subscription_contracts import SubscriptionContracts
 from .staff_members import StaffMembers
 from .disputes import Disputes
+from .payments.payouts import Payouts
+from .payments.balance_transactions import BalanceTransactions
 
 
 __all__ = [
@@ -47,8 +54,12 @@ __all__ = [
     "Locations",
     "LocationMetafields",
     "Markets",
+    "PriceLists",
+    "PriceListPrices",
     "Products",
     "ProductVariants",
+    "ProductVariantContextualPricing",
+    "ProductVariantContextualPricingPage",
     "ProductMedia",
     "ProductMetafields",
     "ProductVariantMetafields",
@@ -63,5 +74,7 @@ __all__ = [
     "OrderShippingLines",
     "OrderTransactions",
     "Disputes",
+    "Payouts",
+    "BalanceTransactions",
     "SubscriptionContracts",
 ]

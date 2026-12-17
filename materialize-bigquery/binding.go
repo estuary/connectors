@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"cloud.google.com/go/bigquery"
 	sql "github.com/estuary/connectors/materialize-sql"
@@ -13,7 +14,12 @@ type binding struct {
 	target            sql.Table
 	nullFieldsToStrip []string
 	storeInsertSQL    string
-	truncateSQL       string
+	// inferredDeletesSQL deletes the rows published before a boundary, or with
+	// soft deletes marks them deleted, with %s for the boundary literal. It is
+	// empty when inferredDeletesReason says why the binding can't apply
+	// inferred deletes.
+	inferredDeletesSQL    string
+	inferredDeletesReason error
 
 	loadSchema       bigquery.Schema
 	storeSchema      bigquery.Schema
@@ -21,6 +27,49 @@ type binding struct {
 	mustMerge        bool
 	loadMergeBounds  *sql.MergeBoundsBuilder
 	storeMergeBounds *sql.MergeBoundsBuilder
+	// timestampKeys are the indices of the TIMESTAMP key columns.
+	timestampKeys []int
+}
+
+func isTimestampColumn(col sql.Column) bool {
+	return col.BareDDL == "TIMESTAMP"
+}
+
+func timestampKeys(target sql.Table) []int {
+	var out []int
+	for idx, key := range target.Keys {
+		if isTimestampColumn(key) {
+			out = append(out, idx)
+		}
+	}
+	return out
+}
+
+// newMergeBoundsBuilder bounds TIMESTAMP keys exactly, and splits them and
+// string and integer keys into ranges at gaps. TIMESTAMP keys must pass through boundsKey.
+func newMergeBoundsBuilder(target sql.Table, literal func(any) string) *sql.MergeBoundsBuilder {
+	return sql.NewMergeBoundsBuilder(target.Keys, literal,
+		sql.WithExactDatetimeBounds(isTimestampColumn),
+		sql.WithDatetimeRanges(),
+		sql.WithStringRanges(),
+		sql.WithIntegerRanges(),
+	)
+}
+
+// boundsKey returns key with its TIMESTAMP values floored to microseconds, for
+// tracking merge bounds. BigQuery stores a timestamp floored to microseconds
+// and rejects a literal with finer precision.
+func (b *binding) boundsKey(key []any) []any {
+	if len(b.timestampKeys) == 0 {
+		return key
+	}
+	key = append([]any(nil), key...)
+	for _, idx := range b.timestampKeys {
+		if ts, ok := sql.ParseDatetime(key[idx]); ok {
+			key[idx] = ts.UTC().Truncate(time.Microsecond).Format("2006-01-02T15:04:05.000000Z")
+		}
+	}
+	return key
 }
 
 // errNullFlowDocument is returned when a load query reads a row whose

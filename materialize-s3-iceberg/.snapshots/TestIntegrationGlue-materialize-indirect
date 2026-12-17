@@ -1,0 +1,93 @@
+Task: acmeCo/tests/materialize-s3-iceberg/indirect
+
+Resource: tests.indirect_a
+["applied.actionDescription", "create table \"tests.indirect_a\"\ncreate table \"tests.indirect_b\"\ncreate table \"tests.indirect_other\""]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{},"tests%2Findirect_b":{},"tests%2Findirect_other":{}}}}]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{"currentCheckpoint":"<checkpoint-1>","fileKeys":["s3://<bucket>/<prefix>/tests/indirect_a_<hash>/data/<uuid>.parquet"],"round":1,"rows":6},"tests%2Findirect_b":{"currentCheckpoint":"<checkpoint-1>","fileKeys":["s3://<bucket>/<prefix>/tests/indirect_b_<hash>/data/<uuid>.parquet"],"round":1,"rows":6},"tests%2Findirect_other":{"currentCheckpoint":"<checkpoint-1>","fileKeys":["s3://<bucket>/<prefix>/tests/indirect_other_<hash>/data/<uuid>.parquet"],"round":1,"rows":2}}}}]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{"currentCheckpoint":"<checkpoint-1>"},"tests%2Findirect_b":{"currentCheckpoint":"<checkpoint-1>"},"tests%2Findirect_other":{"currentCheckpoint":"<checkpoint-1>"}}}}]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{"currentCheckpoint":"<checkpoint-1>"},"tests%2Findirect_b":{"currentCheckpoint":"<checkpoint-1>"},"tests%2Findirect_other":{"currentCheckpoint":"<checkpoint-1>"}}}}]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{"currentCheckpoint":"<checkpoint-2>","fileKeys":["s3://<bucket>/<prefix>/tests/indirect_a_<hash>/data/<uuid>.parquet"],"previousCheckpoint":"<checkpoint-1>","round":3,"rows":10},"tests%2Findirect_b":{"currentCheckpoint":"<checkpoint-2>","fileKeys":["s3://<bucket>/<prefix>/tests/indirect_b_<hash>/data/<uuid>.parquet"],"previousCheckpoint":"<checkpoint-1>","round":3,"rows":10},"tests%2Findirect_other":{"currentCheckpoint":"<checkpoint-2>","fileKeys":["s3://<bucket>/<prefix>/tests/indirect_other_<hash>/data/<uuid>.parquet"],"previousCheckpoint":"<checkpoint-1>","round":3,"rows":1}}}}]
+["applied.actionDescription", ""]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{"currentCheckpoint":"<checkpoint-2>","previousCheckpoint":"<checkpoint-1>"},"tests%2Findirect_b":{"currentCheckpoint":"<checkpoint-2>","previousCheckpoint":"<checkpoint-1>"},"tests%2Findirect_other":{"currentCheckpoint":"<checkpoint-2>","previousCheckpoint":"<checkpoint-1>"}}}}]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{"currentCheckpoint":"<checkpoint-2>","previousCheckpoint":"<checkpoint-1>"},"tests%2Findirect_b":{"currentCheckpoint":"<checkpoint-2>","previousCheckpoint":"<checkpoint-1>"},"tests%2Findirect_other":{"currentCheckpoint":"<checkpoint-2>","previousCheckpoint":"<checkpoint-1>"}}}}]
+
+{"Name":"_meta/op","Nullable":false,"Type":"string"}
+{"Name":"canary","Nullable":false,"Type":"string"}
+{"Name":"flow_published_at","Nullable":false,"Type":"timestamptz"}
+{"Name":"id","Nullable":false,"Type":"long"}
+{"Name":"val","Nullable":true,"Type":"long"}
+
+Table Data:
+{"_meta/op":"c","canary":"Kringle's","flow_published_at":"1970-01-01 01:00:04+00","id":5,"val":5}
+{"_meta/op":"c","canary":"amputation's","flow_published_at":"1970-01-01 01:00:00+00","id":1,"val":1}
+{"_meta/op":"c","canary":"armament's","flow_published_at":"1970-01-01 01:00:01+00","id":2,"val":2}
+{"_meta/op":"c","canary":"devilish","flow_published_at":"1970-01-01 03:00:02+00","id":9,"val":9}
+{"_meta/op":"c","canary":"glucose's","flow_published_at":"1970-01-01 03:00:03+00","id":10,"val":10}
+{"_meta/op":"c","canary":"grosbeak's","flow_published_at":"1970-01-01 01:00:05+00","id":6,"val":6}
+{"_meta/op":"c","canary":"penguin","flow_published_at":"1970-01-01 03:00:05+00","id":12,"val":12}
+{"_meta/op":"c","canary":"pieced","flow_published_at":"1970-01-01 03:00:00+00","id":7,"val":7}
+{"_meta/op":"c","canary":"roaches","flow_published_at":"1970-01-01 03:00:01+00","id":8,"val":8}
+{"_meta/op":"c","canary":"splatters","flow_published_at":"1970-01-01 01:00:02+00","id":3,"val":3}
+{"_meta/op":"c","canary":"strengthen","flow_published_at":"1970-01-01 01:00:03+00","id":4,"val":4}
+{"_meta/op":"d","canary":"amputation's","flow_published_at":"1970-01-01 03:00:07+00","id":1,"val":1}
+{"_meta/op":"d","canary":"armament's","flow_published_at":"1970-01-01 03:00:08+00","id":2,"val":2}
+{"_meta/op":"d","canary":"asteroid","flow_published_at":"1970-01-01 03:00:04+00","id":11,"val":11}
+{"_meta/op":"d","canary":"penguin","flow_published_at":"1970-01-01 03:00:06+00","id":12,"val":12}
+{"_meta/op":"u","canary":"splatters","flow_published_at":"1970-01-01 03:00:09+00","id":3,"val":3}
+
+Resource: tests.indirect_b
+["applied.actionDescription", "create table \"tests.indirect_a\"\ncreate table \"tests.indirect_b\"\ncreate table \"tests.indirect_other\""]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{},"tests%2Findirect_b":{},"tests%2Findirect_other":{}}}}]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{"currentCheckpoint":"<checkpoint-1>","fileKeys":["s3://<bucket>/<prefix>/tests/indirect_a_<hash>/data/<uuid>.parquet"],"round":1,"rows":6},"tests%2Findirect_b":{"currentCheckpoint":"<checkpoint-1>","fileKeys":["s3://<bucket>/<prefix>/tests/indirect_b_<hash>/data/<uuid>.parquet"],"round":1,"rows":6},"tests%2Findirect_other":{"currentCheckpoint":"<checkpoint-1>","fileKeys":["s3://<bucket>/<prefix>/tests/indirect_other_<hash>/data/<uuid>.parquet"],"round":1,"rows":2}}}}]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{"currentCheckpoint":"<checkpoint-1>"},"tests%2Findirect_b":{"currentCheckpoint":"<checkpoint-1>"},"tests%2Findirect_other":{"currentCheckpoint":"<checkpoint-1>"}}}}]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{"currentCheckpoint":"<checkpoint-1>"},"tests%2Findirect_b":{"currentCheckpoint":"<checkpoint-1>"},"tests%2Findirect_other":{"currentCheckpoint":"<checkpoint-1>"}}}}]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{"currentCheckpoint":"<checkpoint-2>","fileKeys":["s3://<bucket>/<prefix>/tests/indirect_a_<hash>/data/<uuid>.parquet"],"previousCheckpoint":"<checkpoint-1>","round":3,"rows":10},"tests%2Findirect_b":{"currentCheckpoint":"<checkpoint-2>","fileKeys":["s3://<bucket>/<prefix>/tests/indirect_b_<hash>/data/<uuid>.parquet"],"previousCheckpoint":"<checkpoint-1>","round":3,"rows":10},"tests%2Findirect_other":{"currentCheckpoint":"<checkpoint-2>","fileKeys":["s3://<bucket>/<prefix>/tests/indirect_other_<hash>/data/<uuid>.parquet"],"previousCheckpoint":"<checkpoint-1>","round":3,"rows":1}}}}]
+["applied.actionDescription", ""]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{"currentCheckpoint":"<checkpoint-2>","previousCheckpoint":"<checkpoint-1>"},"tests%2Findirect_b":{"currentCheckpoint":"<checkpoint-2>","previousCheckpoint":"<checkpoint-1>"},"tests%2Findirect_other":{"currentCheckpoint":"<checkpoint-2>","previousCheckpoint":"<checkpoint-1>"}}}}]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{"currentCheckpoint":"<checkpoint-2>","previousCheckpoint":"<checkpoint-1>"},"tests%2Findirect_b":{"currentCheckpoint":"<checkpoint-2>","previousCheckpoint":"<checkpoint-1>"},"tests%2Findirect_other":{"currentCheckpoint":"<checkpoint-2>","previousCheckpoint":"<checkpoint-1>"}}}}]
+
+{"Name":"_meta/op","Nullable":false,"Type":"string"}
+{"Name":"canary","Nullable":false,"Type":"string"}
+{"Name":"flow_published_at","Nullable":false,"Type":"timestamptz"}
+{"Name":"id","Nullable":false,"Type":"long"}
+{"Name":"val","Nullable":true,"Type":"long"}
+
+Table Data:
+{"_meta/op":"c","canary":"Kringle's","flow_published_at":"1970-01-01 01:00:04+00","id":5,"val":5}
+{"_meta/op":"c","canary":"amputation's","flow_published_at":"1970-01-01 01:00:00+00","id":1,"val":1}
+{"_meta/op":"c","canary":"armament's","flow_published_at":"1970-01-01 01:00:01+00","id":2,"val":2}
+{"_meta/op":"c","canary":"devilish","flow_published_at":"1970-01-01 03:00:02+00","id":9,"val":9}
+{"_meta/op":"c","canary":"glucose's","flow_published_at":"1970-01-01 03:00:03+00","id":10,"val":10}
+{"_meta/op":"c","canary":"grosbeak's","flow_published_at":"1970-01-01 01:00:05+00","id":6,"val":6}
+{"_meta/op":"c","canary":"penguin","flow_published_at":"1970-01-01 03:00:05+00","id":12,"val":12}
+{"_meta/op":"c","canary":"pieced","flow_published_at":"1970-01-01 03:00:00+00","id":7,"val":7}
+{"_meta/op":"c","canary":"roaches","flow_published_at":"1970-01-01 03:00:01+00","id":8,"val":8}
+{"_meta/op":"c","canary":"splatters","flow_published_at":"1970-01-01 01:00:02+00","id":3,"val":3}
+{"_meta/op":"c","canary":"strengthen","flow_published_at":"1970-01-01 01:00:03+00","id":4,"val":4}
+{"_meta/op":"d","canary":"amputation's","flow_published_at":"1970-01-01 03:00:07+00","id":1,"val":1}
+{"_meta/op":"d","canary":"armament's","flow_published_at":"1970-01-01 03:00:08+00","id":2,"val":2}
+{"_meta/op":"d","canary":"asteroid","flow_published_at":"1970-01-01 03:00:04+00","id":11,"val":11}
+{"_meta/op":"d","canary":"penguin","flow_published_at":"1970-01-01 03:00:06+00","id":12,"val":12}
+{"_meta/op":"u","canary":"splatters","flow_published_at":"1970-01-01 03:00:09+00","id":3,"val":3}
+
+Resource: tests.indirect_other
+["applied.actionDescription", "create table \"tests.indirect_a\"\ncreate table \"tests.indirect_b\"\ncreate table \"tests.indirect_other\""]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{},"tests%2Findirect_b":{},"tests%2Findirect_other":{}}}}]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{"currentCheckpoint":"<checkpoint-1>","fileKeys":["s3://<bucket>/<prefix>/tests/indirect_a_<hash>/data/<uuid>.parquet"],"round":1,"rows":6},"tests%2Findirect_b":{"currentCheckpoint":"<checkpoint-1>","fileKeys":["s3://<bucket>/<prefix>/tests/indirect_b_<hash>/data/<uuid>.parquet"],"round":1,"rows":6},"tests%2Findirect_other":{"currentCheckpoint":"<checkpoint-1>","fileKeys":["s3://<bucket>/<prefix>/tests/indirect_other_<hash>/data/<uuid>.parquet"],"round":1,"rows":2}}}}]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{"currentCheckpoint":"<checkpoint-1>"},"tests%2Findirect_b":{"currentCheckpoint":"<checkpoint-1>"},"tests%2Findirect_other":{"currentCheckpoint":"<checkpoint-1>"}}}}]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{"currentCheckpoint":"<checkpoint-1>"},"tests%2Findirect_b":{"currentCheckpoint":"<checkpoint-1>"},"tests%2Findirect_other":{"currentCheckpoint":"<checkpoint-1>"}}}}]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{"currentCheckpoint":"<checkpoint-2>","fileKeys":["s3://<bucket>/<prefix>/tests/indirect_a_<hash>/data/<uuid>.parquet"],"previousCheckpoint":"<checkpoint-1>","round":3,"rows":10},"tests%2Findirect_b":{"currentCheckpoint":"<checkpoint-2>","fileKeys":["s3://<bucket>/<prefix>/tests/indirect_b_<hash>/data/<uuid>.parquet"],"previousCheckpoint":"<checkpoint-1>","round":3,"rows":10},"tests%2Findirect_other":{"currentCheckpoint":"<checkpoint-2>","fileKeys":["s3://<bucket>/<prefix>/tests/indirect_other_<hash>/data/<uuid>.parquet"],"previousCheckpoint":"<checkpoint-1>","round":3,"rows":1}}}}]
+["applied.actionDescription", ""]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{"currentCheckpoint":"<checkpoint-2>","previousCheckpoint":"<checkpoint-1>"},"tests%2Findirect_b":{"currentCheckpoint":"<checkpoint-2>","previousCheckpoint":"<checkpoint-1>"},"tests%2Findirect_other":{"currentCheckpoint":"<checkpoint-2>","previousCheckpoint":"<checkpoint-1>"}}}}]
+["connectorState",{"updated":{"bindingStates":{"tests%2Findirect_a":{"currentCheckpoint":"<checkpoint-2>","previousCheckpoint":"<checkpoint-1>"},"tests%2Findirect_b":{"currentCheckpoint":"<checkpoint-2>","previousCheckpoint":"<checkpoint-1>"},"tests%2Findirect_other":{"currentCheckpoint":"<checkpoint-2>","previousCheckpoint":"<checkpoint-1>"}}}}]
+
+{"Name":"flow_published_at","Nullable":false,"Type":"timestamptz"}
+{"Name":"id","Nullable":false,"Type":"long"}
+{"Name":"label","Nullable":false,"Type":"string"}
+
+Table Data:
+{"flow_published_at":"1970-01-01 01:00:14+00","id":1,"label":"first"}
+{"flow_published_at":"1970-01-01 01:00:15+00","id":2,"label":"second"}
+{"flow_published_at":"1970-01-01 03:00:16+00","id":1,"label":"updated"}
+
+

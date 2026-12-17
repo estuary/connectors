@@ -1,6 +1,8 @@
 package sqlcapture
 
 import (
+	"context"
+	"encoding/json"
 	"path"
 	"testing"
 
@@ -253,4 +255,89 @@ func TestValidVersion(t *testing.T) {
 			require.Equal(t, tt.valid, ValidVersion(tt.major, tt.minor, tt.reqMajor, tt.reqMinor))
 		})
 	}
+}
+
+func TestBindingKeyColumns(t *testing.T) {
+	var fallback = []string{"/_meta/source/pos"}
+	for _, tc := range []struct {
+		key, override, want []string
+	}{
+		{[]string{"/id"}, nil, []string{"id"}},
+		{[]string{"/_meta/source/schema", "/_meta/source/table", "/id~1part"}, nil, []string{"id/part"}},
+		{fallback, nil, nil},
+		{[]string{"/_meta/source/schema", "/_meta/source/table", "/_meta/source/pos"}, nil, nil},
+		{fallback, []string{"custom"}, []string{"custom"}},
+	} {
+		b := Binding{CollectionKey: tc.key, Resource: Resource{PrimaryKey: tc.override}}
+		require.Equal(t, tc.want, b.keyColumns(fallback))
+	}
+}
+
+func TestDiscoverMappedCollections(t *testing.T) {
+	var rules DiscoveryRules
+	require.NoError(t, json.Unmarshal([]byte(`[
+		{"action":"map","pattern":"*","collection":"{table}"},
+		{"action":"map","pattern":"sandbox.*","collection":"{schema}/{table}"},
+		{"action":"exclude","pattern":"private.*"}
+	]`), &rules))
+	db := &mockDatabase{
+		Rules:       rules,
+		FallbackKey: []string{"/_meta/source/position"},
+		ListTablesFunc: func(context.Context) ([]TableID, error) {
+			return []TableID{
+				{"b", "events"}, {"a", "events"}, {"sandbox", "orders"}, {"a", "orders"}, {"b", "orders"},
+				{"private", "orders"}, {"a", "view"}, {"b", "view"}, {"a", "omit"}, {"b", "omit"},
+				{"a", "materialized"}, {"b", "materialized"}, {"a", "flow_checkpoints_v1"}, {"a", "flow_materializations_v2"},
+			}, nil
+		},
+		DiscoverTableDetailsFunc: func(_ context.Context, ids []TableID) (map[StreamID]*DiscoveryInfo, error) {
+			require.Equal(t, []TableID{{"a", "events"}, {"a", "materialized"}, {"a", "omit"}, {"a", "orders"}, {"a", "view"}, {"sandbox", "orders"}}, ids)
+			out := make(map[StreamID]*DiscoveryInfo)
+			for _, id := range ids {
+				info := &DiscoveryInfo{Schema: id.Schema, Name: id.Table, BaseTable: true}
+				switch id.Table {
+				case "view":
+					info.BaseTable = false
+				case "omit":
+					info.OmitBinding = true
+				case "materialized":
+					info.ColumnNames = []string{"flow_published_at"}
+				case "orders":
+					info.PrimaryKey = []string{"id"}
+					info.Columns = map[string]ColumnInfo{"id": {Name: "id"}}
+				}
+				out[JoinStreamID(id.Schema, id.Table)] = info
+			}
+			// Some connectors also return watermark details for replication.
+			out[JoinStreamID("flow", "watermarks")] = &DiscoveryInfo{BaseTable: true}
+			return out, nil
+		},
+	}
+	discovered, err := DiscoverCatalog(t.Context(), db)
+	require.NoError(t, err)
+	require.NoError(t, discovered.Validate())
+	require.Len(t, discovered.LinkedCollections, 3)
+	require.Len(t, discovered.Bindings, 5)
+	var destinations = make(map[TableID]string)
+	for _, b := range discovered.Bindings {
+		var r Resource
+		require.NoError(t, json.Unmarshal(b.ResourceConfigJson, &r))
+		c := discovered.LinkedCollections[b.CollectionIndex]
+		destinations[TableID{r.Namespace, r.Stream}] = c.RecommendedName
+		switch c.RecommendedName {
+		case "events":
+			require.True(t, c.IsFallbackKey)
+			require.Equal(t, BackfillModeWithoutKey, r.Mode)
+			require.Equal(t, []string{"/_meta/source/schema", "/_meta/source/table", "/_meta/source/position"}, c.Key)
+		case "orders":
+			require.False(t, c.IsFallbackKey)
+			require.Equal(t, []string{"/_meta/source/schema", "/_meta/source/table", "/id"}, c.Key)
+		case "sandbox/orders":
+			require.Equal(t, []string{"/id"}, c.Key)
+		}
+	}
+	require.Equal(t, map[TableID]string{
+		{"a", "events"}: "events", {"b", "events"}: "events", {"a", "orders"}: "orders", {"b", "orders"}: "orders",
+		{"sandbox", "orders"}: "sandbox/orders",
+	}, destinations)
 }

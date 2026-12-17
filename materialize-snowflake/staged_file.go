@@ -85,8 +85,14 @@ type stagedFile struct {
 	// temporary directory to store local files
 	tempdir string
 
+	// Leads the name of every stage directory of this stagedFile.
+	prefix string
+
 	// Bounds in-flight PUTs across every stagedFile of the transactor.
 	uploads *semaphore.Weighted
+
+	// Options for the writer of each local file.
+	writerOpts []writer.JsonOption
 
 	// The full directory path of local files for this binding formed by joining tempdir and uuid.
 	dir string
@@ -112,14 +118,21 @@ type stagedFile struct {
 	groupCtx context.Context // Used to check for group cancellation upon the worker returning an error.
 }
 
-func newStagedFile(tempdir string, uploads *semaphore.Weighted) *stagedFile {
+func newStagedFile(tempdir string, uploads *semaphore.Weighted, writerOpts ...writer.JsonOption) *stagedFile {
 	return &stagedFile{
-		tempdir: tempdir,
-		uploads: uploads,
+		tempdir:    tempdir,
+		uploads:    uploads,
+		writerOpts: writerOpts,
 	}
 }
 
 const MaxConcurrentUploads = 5
+
+// stagedFileSizeLimit is the compressed size at which a staged file is closed
+// and uploaded while rows are still being written. A transaction's last file
+// uploads after its final row, so a smaller limit shortens that wait, and
+// Snowflake loads the files of a query in parallel, one file per thread.
+const stagedFileSizeLimit = 64 << 20
 
 // The gosnowflake driver hands uploadPartSize to the S3 transfer manager as
 // both the part size and the multipart threshold. The transfer manager then
@@ -146,7 +159,7 @@ func (f *stagedFile) start(ctx context.Context, db *stdsql.DB) error {
 		return nil
 	}
 	f.started = true
-	f.uuid = uuid.NewString()
+	f.uuid = f.prefix + uuid.NewString()
 	f.dir = filepath.Join(f.tempdir, f.uuid)
 	f.uploaded = nil
 
@@ -203,8 +216,8 @@ func (f *stagedFile) writeRow(row []interface{}) error {
 	}
 
 	// Concurrently start the PUT process for this file if the current file has reached
-	// fileSizeLimit.
-	if f.writer.Written() >= writer.DefaultJsonFileSizeLimit {
+	// stagedFileSizeLimit.
+	if f.writer.Written() >= stagedFileSizeLimit {
 		if err := f.putFile(); err != nil {
 			return fmt.Errorf("writeRow putFile: %w", err)
 		}
@@ -323,7 +336,7 @@ func (f *stagedFile) newFile() error {
 		buf:  bufio.NewWriter(file),
 		file: file,
 	}
-	f.writer = writer.NewJsonWriter(f.buf, nil)
+	f.writer = writer.NewJsonWriter(f.buf, nil, f.writerOpts...)
 
 	return nil
 }

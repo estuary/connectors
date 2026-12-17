@@ -1,0 +1,14 @@
+# ================================
+# Collection "acmeCo/test/combined": 6 Documents
+# ================================
+{"_meta":{"op":"c","source":{"schema":"test","snapshot":true,"table":"MappedBackfill_left","cursor":"backfill:0"}},"id":1,"label":"left-one"}
+{"_meta":{"op":"c","source":{"schema":"test","snapshot":true,"table":"MappedBackfill_left","cursor":"backfill:1"}},"id":2,"label":"left-two"}
+{"_meta":{"op":"c","source":{"schema":"test","snapshot":true,"table":"MappedBackfill_left","cursor":"backfill:2"}},"id":3,"label":"left-three"}
+{"_meta":{"op":"c","source":{"schema":"test","snapshot":true,"table":"MappedBackfill_right","cursor":"backfill:0"}},"id":1,"label":"right-one"}
+{"_meta":{"op":"c","source":{"schema":"test","snapshot":true,"table":"MappedBackfill_right","cursor":"backfill:1"}},"id":2,"label":"right-two"}
+{"_meta":{"op":"c","source":{"schema":"test","snapshot":true,"table":"MappedBackfill_right","cursor":"backfill:2"}},"id":3,"label":"right-three"}
+# ================================
+# Final State Checkpoint
+# ================================
+{"bindingStateV1":{"test%2FMappedBackfill_left":{"backfilled":3,"key_columns":["id"],"metadata":{"charset":"utf8mb4","schema":{"columns":["id","label"],"types":{"id":{"type":"int"},"label":{"charset":"utf8mb4","type":"text"}}}},"mode":"Active"},"test%2FMappedBackfill_right":{"backfilled":3,"key_columns":["id"],"metadata":{"charset":"utf8mb4","schema":{"columns":["id","label"],"types":{"id":{"type":"int"},"label":{"charset":"utf8mb4","type":"text"}}}},"mode":"Active"}},"cursor":"binlog.000123:56789"}
+

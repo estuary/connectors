@@ -1,6 +1,68 @@
 # materialize-bigquery
 
+## 2026-12-09
+
+### Fixed
+- A task split across shards triggers the dbt Cloud job once per sync instead of once per shard.
+- A task split across shards no longer waits for its sync schedule while catching up on a backlog.
+
+## 2026-12-08
+
+### Changed
+- Load and merge queries split the bound of an integer key into up to 8
+  ranges at the widest gaps between its values, so a few outlying keys no
+  longer widen the scan over everything in between.
+
+## 2026-12-07
+
+### Added
+- Support for materialization specs that list each source collection once and refer to it from each binding.
+### Changed
+- When using soft deletes, inferred deletes now set `_meta/op` to `d` on the
+  rows published before a completed backfill instead of deleting them.
+- When using soft deletes, inferred deletes are no longer applied to bindings
+  that exclude the `_meta/op` field.
+
+## 2026-12-02
+
+### Added
+- Load and commit queries that run for at least five seconds are logged as
+  `query profile` lines with their job statistics, such as queue and
+  execution time, slot time, bytes billed and performance insights, the keys
+  and key bounds of the tables they read, and each table's size, partitioning
+  and clustering on its first slow query.
+
+## 2026-11-30
+
+### Changed
+- The `truncate_after_backfill` feature flag is now named `inferred_deletes`.
+
+## 2026-11-23
+
+### Changed
+- A Bucket Path with a `.` or `..` path segment is now rejected.
+
+## 2026-11-21
+
+### Fixed
+- Changing a `BOOLEAN`, `INTEGER`, `FLOAT`, `BIGNUMERIC`, or `TIMESTAMP` column
+  to `JSON` uses `TO_JSON` instead of `PARSE_JSON`, which only accepts strings.
+  This should stop materializations from failing with `No matching signature
+  for function PARSE_JSON` when a field's new type includes objects or arrays.
+- Changing a `STRING` column to `JSON` keeps text that isn't valid JSON as a
+  JSON string instead of setting it to NULL.
+
 ## 2026-11-11
+
+### Changed
+- Load and merge queries on tables with a `TIMESTAMP` key column bound it by
+  the transaction's exact key range, rather than whole days, and split that
+  range at wide gaps between the keys, so a few keys far from the rest no
+  longer widen the scan to everything in between.
+- Load and merge queries also split the range of a string key column at wide
+  gaps between the transaction's keys. Ids that don't increase in byte order,
+  such as Klaviyo's, which step from `z` to `A`, no longer widen the scan to
+  most of the table when a transaction holds ids from both sides of a step.
 
 ### Fixed
 - A materialization no longer fails to start when a selected field matches an

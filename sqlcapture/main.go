@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/estuary/connectors/go/common"
 	cerrors "github.com/estuary/connectors/go/connector-errors"
 	schemagen "github.com/estuary/connectors/go/schema-gen"
 	boilerplate "github.com/estuary/connectors/source-boilerplate"
@@ -121,6 +122,22 @@ type Binding struct {
 	CollectionKey []string // JSON pointers
 }
 
+// keyColumns identifies the database columns used for backfill and replication.
+func (b *Binding) keyColumns(fallbackKey []string) []string {
+	if len(b.Resource.PrimaryKey) > 0 {
+		return b.Resource.PrimaryKey
+	}
+	key := tableKeyPointers(b.CollectionKey)
+	if slices.Equal(key, fallbackKey) {
+		return nil
+	}
+	var columns []string
+	for _, ptr := range key {
+		columns = append(columns, collectionKeyToPrimaryKey(ptr))
+	}
+	return columns
+}
+
 // Driver is an implementation of the pc.DriverServer interface which performs
 // captures from a SQL database.
 type Driver struct {
@@ -128,7 +145,9 @@ type Driver struct {
 	ResourceSchema   json.RawMessage // Optional: if set, overrides the default resource schema
 	DocumentationURL string
 
-	Connect func(ctx context.Context, name string, cfg json.RawMessage) (Database, error)
+	// Connect opens the database for a task created on createdAt, which cutoff-gated
+	// feature flags resolve against.
+	Connect func(ctx context.Context, name string, cfg json.RawMessage, createdAt common.CreatedAt) (Database, error)
 
 	// Optional: if set, Pull waits a random time up to the returned duration before connecting.
 	MaxStartupDelay func(cfg json.RawMessage) (time.Duration, error)
@@ -205,7 +224,15 @@ func (d *Driver) Apply(ctx context.Context, req *pc.Request_Apply) (*pc.Response
 
 // Validate that store resources and proposed collection bindings are compatible.
 func (d *Driver) Validate(ctx context.Context, req *pc.Request_Validate) (*pc.Response_Validated, error) {
-	var db, err = d.Connect(ctx, string(req.Name), req.ConfigJson)
+	var lastCreatedAt string // Empty for a brand-new task, which has no last spec.
+	if req.LastCapture != nil {
+		lastCreatedAt = req.LastCapture.CreatedAt
+	}
+	createdAt, err := common.ParseCreatedAt(lastCreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	db, err := d.Connect(ctx, string(req.Name), req.ConfigJson, createdAt)
 	if err != nil {
 		return nil, fmt.Errorf("error connecting to database: %w", err)
 	}
@@ -252,7 +279,7 @@ func (d *Driver) Validate(ctx context.Context, req *pc.Request_Validate) (*pc.Re
 
 		// When performing a keyed backfill, it's an error for the collection key to be the fallback key. It has to be one or more top-level properties.
 		if (res.Mode == BackfillModeAutomatic || res.Mode == BackfillModeNormal || res.Mode == BackfillModePrecise) && len(res.PrimaryKey) == 0 {
-			if slices.Equal(req.BindingCollection(binding).Key, db.FallbackCollectionKey()) {
+			if slices.Equal(tableKeyPointers(req.BindingCollection(binding).Key), db.FallbackCollectionKey()) {
 				var err = fmt.Errorf("output collection for stream %q has the fallback key, which can't be used for a backfill", streamID)
 				log.WithError(err).Debug("prerequisite error")
 				errs = append(errs, err)
@@ -297,39 +324,17 @@ func (d *Driver) Validate(ctx context.Context, req *pc.Request_Validate) (*pc.Re
 
 // Discover returns the set of resources available from this Driver.
 func (d *Driver) Discover(ctx context.Context, req *pc.Request_Discover) (*pc.Response_Discovered, error) {
-	var db, err = d.Connect(ctx, "Flow Discovery", req.ConfigJson)
+	createdAt, err := common.ParseCreatedAt(req.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	db, err := d.Connect(ctx, "Flow Discovery", req.ConfigJson, createdAt)
 	if err != nil {
 		return nil, fmt.Errorf("error connecting to database: %w", err)
 	}
 	defer db.Close(ctx)
 
-	discoveredBindings, err := DiscoverCatalog(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-
-	// Filter Flow materialization metadata tables out of the discovered catalog before output.
-	// The materialization table names "flow_materializations_v2" and "flow_checkpoints_v1"
-	// are expected to remain stable and may exist in any schema, depending on how the
-	// materialization is configured.
-	var filteredBindings = []*pc.Response_Discovered_Binding{} // Empty discovery must result in `[]` rather than `null`
-	for _, binding := range discoveredBindings {
-		var res Resource
-		if err := pf.UnmarshalStrict(binding.ResourceConfigJson, &res); err != nil {
-			return nil, fmt.Errorf("error parsing resource config: %w", err)
-		}
-		res.SetDefaults()
-		if res.Stream != "flow_materializations_v2" && res.Stream != "flow_checkpoints_v1" {
-			filteredBindings = append(filteredBindings, binding)
-		} else {
-			log.WithFields(log.Fields{
-				"schema": res.Namespace,
-				"table":  res.Stream,
-			}).Debug("filtered well-known table from discovery")
-		}
-	}
-
-	return &pc.Response_Discovered{Bindings: filteredBindings}, nil
+	return DiscoverCatalog(ctx, db)
 }
 
 // Pull is a very long lived RPC through which the Flow runtime and a
@@ -399,7 +404,11 @@ func (d *Driver) Pull(open *pc.Request_Open, stream *boilerplate.PullOutput) err
 		}
 	}
 	log.WithField("eventType", "connectorStatus").Info("Connecting to database")
-	db, err := d.Connect(ctx, string(open.Capture.Name), open.Capture.ConfigJson)
+	createdAt, err := common.ParseCreatedAt(open.Capture.CreatedAt)
+	if err != nil {
+		return err
+	}
+	db, err := d.Connect(ctx, string(open.Capture.Name), open.Capture.ConfigJson, createdAt)
 	if err != nil {
 		return fmt.Errorf("error connecting to database: %w", err)
 	}
