@@ -1,0 +1,10 @@
+captures:
+  acmeCo/source-openai-ads:
+    endpoint:
+      local:
+        command:
+          - python
+          - "-m"
+          - source_openai_ads
+        config: config.yaml
+    bindings: []
