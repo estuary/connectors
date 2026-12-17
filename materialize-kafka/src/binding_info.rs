@@ -1,4 +1,7 @@
-use crate::configuration::{MessageFormat, RecordNaming, Resource, SchemaRegistryConfig};
+use crate::configuration::{
+    MessageFormat, RecordNaming, Resource, SchemaRegistryConfig, SubjectNameStrategy,
+};
+use crate::evolve;
 use anyhow::{Context, Result};
 use doc::{shape::ObjProperty, Shape};
 use json::{ptr::Token, Pointer};
@@ -59,76 +62,77 @@ pub async fn get_binding_info(
     let cfg =
         schema_registry_config.expect("schema registry config must be provided for Avro encoding");
 
-    // Get the schema ID for each binding, registering it if necessary. The
-    // subject name is synthesized from a hash of the schema itself, and uses
-    // what amounts to a TopicRecordNameStrategy, where the record name is the
-    // hash of the schema. In this way a schema change is treated as a new type
-    // of record.
-    let schema_ids = stream::iter(
+    // Get the schema ID for each binding, registering it if necessary.
+    let registered = stream::iter(
         computed
-            .iter()
-            .map(|binding| {
-                let key_schema = binding.key_schema.clone();
-                let schema = binding.schema.clone();
+            .into_iter()
+            .zip(spec.bindings.iter())
+            .map(|(binding, spec_binding)| {
                 let http = http.clone();
-                let SchemaRegistryConfig {
-                    endpoint,
-                    username,
-                    password,
-                    ..
-                } = cfg.clone();
+                let cfg = cfg.clone();
 
                 async move {
-                    let mut key_and_sch = [0; 2];
-                    for (idx, sch) in [key_schema, schema].iter().enumerate() {
-                        // Parsing Canonical Form strips logicalType
-                        // annotations, so a schema carrying them is
-                        // registered as serialized.
-                        let schema_str = if avro_logical_types {
-                            serde_json::to_string(sch)?
-                        } else {
-                            sch.canonical_form()
+                    let resource: Resource =
+                        serde_json::from_slice(&spec_binding.resource_config_json)
+                            .context("parsing resource configuration")?;
+                    let strategy = resource.subject_name_strategy(cfg.subject_name_strategy);
+
+                    let mut schemas = Vec::with_capacity(2);
+                    for (suffix, sch) in [("key", binding.key_schema), ("value", binding.schema)] {
+                        let (sch, subject, schema_str) = match strategy {
+                            SubjectNameStrategy::Unique => {
+                                let schema_str = unique_schema_str(&sch, avro_logical_types)?;
+                                let subject = subject_for_schema(&binding.topic, &schema_str);
+                                (sch, subject, schema_str)
+                            }
+                            SubjectNameStrategy::TopicName => {
+                                let subject = format!("{}-{suffix}", binding.topic);
+                                let sch = next_version(&http, &cfg, &subject, sch).await?;
+                                if suffix == "key" {
+                                    check_key_schema(&subject, &sch)?;
+                                }
+                                let schema_str = evolve::registry_json(&sch, avro_logical_types);
+                                (sch, subject, schema_str)
+                            }
                         };
-                        let subject = subject_for_schema(&binding.topic, &schema_str);
-                        let schema_id = upsert_schema(
-                            http.clone(),
-                            &endpoint,
-                            &username,
-                            &password,
-                            &subject,
-                            &schema_str,
-                        )
-                        .await?;
-
-                        key_and_sch[idx] = schema_id;
+                        let schema_id = upsert_schema(&http, &cfg, &subject, &schema_str).await?;
+                        schemas.push((sch, schema_id));
                     }
+                    let (schema, schema_id) = schemas.pop().unwrap();
+                    let (key_schema, key_schema_id) = schemas.pop().unwrap();
 
-                    Ok((key_and_sch[0], key_and_sch[1]))
+                    Ok(BindingInfo {
+                        topic: binding.topic,
+                        schema: Some(BindingSchema {
+                            key_schema,
+                            key_schema_id,
+                            schema,
+                            schema_id,
+                        }),
+                        key_ptr: binding.key_ptr,
+                        field_names: binding.field_names,
+                    })
                 }
             })
             .collect::<Vec<_>>(),
     )
     .buffered(CONCURRENT_SCHEMA_REQUESTS)
     .collect::<Vec<_>>()
-    .await
-    .into_iter()
-    .collect::<Result<Vec<_>>>()?;
+    .await;
 
-    Ok(computed
-        .into_iter()
-        .zip(schema_ids)
-        .map(|(binding, (key_schema_id, schema_id))| BindingInfo {
-            topic: binding.topic,
-            schema: Some(BindingSchema {
-                key_schema: binding.key_schema,
-                key_schema_id,
-                schema: binding.schema,
-                schema_id,
-            }),
-            key_ptr: binding.key_ptr,
-            field_names: binding.field_names,
-        })
-        .collect())
+    registered.into_iter().collect()
+}
+
+/// The text of `schema` as a [`SubjectNameStrategy::Unique`] subject holds
+/// it, which also names the subject.
+fn unique_schema_str(schema: &avro::Schema, avro_logical_types: bool) -> Result<String> {
+    // Parsing Canonical Form strips logicalType annotations, so a schema
+    // carrying them is registered as serialized.
+    Ok(if avro_logical_types {
+        serde_json::to_string(schema)?
+    } else {
+        schema.canonical_form()
+    })
 }
 
 fn subject_for_schema(topic: &str, schema_str: &str) -> String {
@@ -141,19 +145,92 @@ struct SchemaId {
     id: u32,
 }
 
-async fn upsert_schema(
-    http: Client,
-    endpoint: &str,
-    username: &str,
-    password: &str,
+#[derive(Deserialize, Debug)]
+struct SubjectVersion {
+    schema: String,
+    #[serde(default, rename = "schemaType")]
+    schema_type: Option<String>,
+}
+
+/// Fails unless `schema` has the shape that encoding a message key requires:
+/// a record whose first field is the record of key components.
+fn check_key_schema(subject: &str, schema: &avro::Schema) -> Result<()> {
+    let components = match schema {
+        avro::Schema::Record(record) => record
+            .fields
+            .first()
+            .filter(|field| field.name == avro::FLOW_KEY_NAME),
+        _ => None,
+    };
+    if !matches!(components, Some(field) if matches!(field.schema, avro::Schema::Record(_))) {
+        anyhow::bail!(
+            "schema registry subject {subject} holds key schemas that the connector can't \
+             write message keys under. Materialize the collection to a new topic, or delete \
+             the subject"
+        );
+    }
+    Ok(())
+}
+
+/// The schema to register as the next version of `subject`, which is `next`
+/// evolved from the subject's latest version, or `next` alone for a new
+/// subject.
+pub async fn next_version(
+    http: &Client,
+    cfg: &SchemaRegistryConfig,
+    subject: &str,
+    next: avro::Schema,
+) -> Result<avro::Schema> {
+    Ok(match latest_schema(http, cfg, subject).await? {
+        Some(prior) => evolve::evolve(&prior, next),
+        None => evolve::finalize(next),
+    })
+}
+
+/// The latest schema of `subject`, or None if the subject doesn't exist.
+async fn latest_schema(
+    http: &Client,
+    cfg: &SchemaRegistryConfig,
+    subject: &str,
+) -> Result<Option<avro::Schema>> {
+    let url = format!("{}/subjects/{}/versions/latest", cfg.endpoint, subject);
+    let res = http
+        .get(&url)
+        .basic_auth(&cfg.username, Some(&cfg.password))
+        .send()
+        .await?;
+
+    if res.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    } else if !res.status().is_success() {
+        let status = res.status();
+        let body = res.text().await?;
+        anyhow::bail!("request GET {url} failed with status {status}: {body}");
+    }
+
+    let version: SubjectVersion = res.json().await?;
+    if let Some(schema_type) = version.schema_type.filter(|t| t != "AVRO") {
+        anyhow::bail!("subject {subject} holds {schema_type} schemas, not Avro");
+    }
+    let schema = avro::Schema::parse_str(&version.schema)
+        .with_context(|| format!("parsing the latest schema of subject {subject}"))?;
+    Ok(Some(schema))
+}
+
+pub async fn upsert_schema(
+    http: &Client,
+    cfg: &SchemaRegistryConfig,
     subject: &str,
     schema_str: &str,
 ) -> Result<u32> {
-    let url = format!("{}/subjects/{}/versions?normalize=true", endpoint, subject);
+    let url = format!(
+        "{}/subjects/{}/versions?normalize=true",
+        cfg.endpoint, subject
+    );
 
     let res = http
         .post(&url)
-        .basic_auth(username, Some(&password))
+        .basic_auth(&cfg.username, Some(&cfg.password))
         .json(&serde_json::json!({
             "schema": schema_str,
             "schemaType": "AVRO"
@@ -161,7 +238,14 @@ async fn upsert_schema(
         .send()
         .await?;
 
-    if !res.status().is_success() {
+    if res.status() == reqwest::StatusCode::CONFLICT {
+        let body = res.text().await?;
+        anyhow::bail!(
+            "the schema registry rejected the new schema of subject {subject} as incompatible \
+             with its earlier versions: {body}. Relax the subject's compatibility level, and the \
+             task registers the schema when it next restarts"
+        );
+    } else if !res.status().is_success() {
         let status = res.status();
         let body = res.text().await?;
         anyhow::bail!(
@@ -838,5 +922,40 @@ mod tests {
         )
         .unwrap();
         assert!(resource.record_naming().is_ok());
+    }
+
+    // A key evolved from the connector's own key subject still encodes, and
+    // one evolved from a subject holding other key schemas is refused.
+    #[test]
+    fn test_check_key_schema() {
+        let key = |p1: serde_json::Value| {
+            avro::Schema::parse(&serde_json::json!({"type": "record", "name": "root.Key",
+                "fields": [{"name": "_flow_key", "type": {"type": "record",
+                    "name": "root.Key.Parts", "fields": [{"name": "p1", "type": p1}]}}]}))
+            .unwrap()
+        };
+        let next = key(serde_json::json!("string"));
+        let ptr = [Pointer::from_str("/id")];
+
+        for prior in [next.clone(), key(serde_json::json!("long"))] {
+            let schema = evolve::evolve(&prior, next.clone());
+            check_key_schema("t-key", &schema).unwrap();
+            avro::encode_key(
+                &mut Vec::new(),
+                &schema,
+                &serde_json::json!({"id": "a"}),
+                &ptr,
+            )
+            .unwrap();
+        }
+
+        for prior in [
+            serde_json::json!("string"),
+            serde_json::json!({"type": "record", "name": "OrderKey",
+                "fields": [{"name": "id", "type": "long"}]}),
+        ] {
+            let schema = evolve::evolve(&avro::Schema::parse(&prior).unwrap(), next.clone());
+            assert!(check_key_schema("t-key", &schema).is_err(), "{prior}");
+        }
     }
 }
