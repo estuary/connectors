@@ -1,0 +1,121 @@
+sql> CREATE TABLE test.scankeytypes_numericspecialvalues_573440 (key NUMERIC PRIMARY KEY, data TEXT)
+sql> INSERT INTO test.scankeytypes_numericspecialvalues_573440 VALUES ('NaN', 'Data 0'), (2, 'Data 1'), ('-Infinity', 'Data 2'), (0, 'Data 3'), ('Infinity', 'Data 4'), (-1.5, 'Data 5')
+=== Discover: Discover Tables ===
+acmeCo/test_capture/test/scankeytypes_numericspecialvalues_573440
+=== Run: Backfill ===
+[
+  "acmeCo/test_capture/test/scankeytypes_numericspecialvalues_573440",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "loc": "REDACTED",
+        "schema": "test",
+        "snapshot": true,
+        "table": "scankeytypes_numericspecialvalues_573440"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "Data 2",
+    "key": "-Infinity"
+  }
+]
+[
+  "acmeCo/test_capture/test/scankeytypes_numericspecialvalues_573440",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "loc": "REDACTED",
+        "schema": "test",
+        "snapshot": true,
+        "table": "scankeytypes_numericspecialvalues_573440"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "Data 5",
+    "key": "-1.5"
+  }
+]
+[
+  "acmeCo/test_capture/test/scankeytypes_numericspecialvalues_573440",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "loc": "REDACTED",
+        "schema": "test",
+        "snapshot": true,
+        "table": "scankeytypes_numericspecialvalues_573440"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "Data 3",
+    "key": "0"
+  }
+]
+[
+  "acmeCo/test_capture/test/scankeytypes_numericspecialvalues_573440",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "loc": "REDACTED",
+        "schema": "test",
+        "snapshot": true,
+        "table": "scankeytypes_numericspecialvalues_573440"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "Data 1",
+    "key": "2"
+  }
+]
+[
+  "acmeCo/test_capture/test/scankeytypes_numericspecialvalues_573440",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "loc": "REDACTED",
+        "schema": "test",
+        "snapshot": true,
+        "table": "scankeytypes_numericspecialvalues_573440"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "Data 4",
+    "key": "Infinity"
+  }
+]
+[
+  "acmeCo/test_capture/test/scankeytypes_numericspecialvalues_573440",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "loc": "REDACTED",
+        "schema": "test",
+        "snapshot": true,
+        "table": "scankeytypes_numericspecialvalues_573440"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "Data 0",
+    "key": "NaN"
+  }
+]
+--- Final Checkpoint ---
+{
+  "bindingStateV1": {
+    "test%2Fscankeytypes_numericspecialvalues_573440": {
+      "backfilled": 6,
+      "key_columns": [
+        "key"
+      ],
+      "mode": "Active"
+    }
+  },
+  "cursor": "REDACTED"
+}
+

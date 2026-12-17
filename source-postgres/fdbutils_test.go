@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/estuary/flow/go/protocols/fdb/tuple"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/require"
 )
@@ -124,4 +125,33 @@ func buildNumericKeyTestCases(t *testing.T, db *postgresTestDatabase, k int) (ct
 	}
 
 	return
+}
+
+// TestEncodeKeySpecialValues checks that row keys built from change capture's text-format
+// values sort in the same order Postgres sorts the values.
+func TestEncodeKeySpecialValues(t *testing.T) {
+	var db = &postgresDatabase{}
+	var typeMap = pgtype.NewMap()
+
+	for _, tc := range []struct {
+		name   string
+		oid    uint32
+		values []string // In Postgres's sort order
+	}{
+		{"numeric", pgtype.NumericOID, []string{"-Infinity", "-1.5", "0", "0.25", "2", "Infinity", "NaN"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var transcoder = db.constructFDBTranscoder(typeMap, &pgconn.FieldDescription{
+				DataTypeOID: tc.oid,
+				Format:      pgtype.TextFormatCode,
+			})
+			var prevKey []byte
+			for _, value := range tc.values {
+				var key, err = transcoder.TranscodeFDB(nil, []byte(value))
+				require.NoError(t, err, value)
+				require.Positive(t, bytes.Compare(key, prevKey), "key for %q should sort after the one before it", value)
+				prevKey = key
+			}
+		})
+	}
 }
