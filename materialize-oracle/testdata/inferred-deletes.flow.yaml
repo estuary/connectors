@@ -45,27 +45,3 @@ materializations:
         protobuf: true
         config: config.21c.yaml
     bindings: *bindings
-
-  # With soft deletes, the rows published before the backfill are marked
-  # deleted instead.
-  acmeCo/tests/materialize-oracle-inferred-deletes-soft:
-    endpoint:
-      local:
-        command: ["go", "run", "./cmd/connector"]
-        protobuf: true
-        config:
-          address: localhost:1522
-          user: flow
-          credentials:
-            auth_type: UserPassword
-            password: flowpassword
-          database: FREEPDB1
-          sslmode: disable
-          advanced:
-            feature_flags: allow_existing_tables_for_new_bindings
-    bindings:
-    - resource:
-        table: inferred_deletes_soft
-      source: tests/inferred-deletes
-      fields:
-        recommended: true

@@ -37,25 +37,3 @@ materializations:
       fields:
         recommended: true
         exclude: [flow_published_at]
-
-  # With soft deletes, the rows published before the backfill are marked
-  # deleted instead.
-  acmeCo/tests/materialize-postgres-inferred-deletes-soft:
-    endpoint:
-      local:
-        command: ["go", "run", "./cmd/connector"]
-        protobuf: true
-        config:
-          address: localhost:5435
-          user: flow
-          password: flow
-          database: flow
-          schema: public
-          advanced:
-            feature_flags: allow_existing_tables_for_new_bindings
-    bindings:
-    - resource:
-        table: inferred_deletes_soft
-      source: tests/inferred-deletes
-      fields:
-        recommended: true

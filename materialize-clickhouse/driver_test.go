@@ -50,61 +50,37 @@ func TestIntegration(t *testing.T) {
 	})
 
 	t.Run("inferred-deletes", func(t *testing.T) {
-		if testutil.RuntimeV1() {
-			t.Skip("backfill signals require runtime-next")
-		}
-		testutil.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
-			for _, hardDelete := range []bool{true, false} {
-				t.Run(fmt.Sprintf("hardDelete=%t", hardDelete), func(t *testing.T) {
-					var ctx = t.Context()
-					var task = sql.PrepareTestTask(t, NewDriver().sqlDriver, bundled, taskName, cfg, makeResourceFn,
-						sql.RuntimeConfig{ConfigOverrides: map[string]any{"hardDelete": hardDelete}})
-					conn, err := clickhouse.Open(cfg.newClickhouseOptions())
-					require.NoError(t, err)
-					defer conn.Close()
+		sql.InferredDeletesTest[config, tableConfig]{
+			Driver:       NewDriver().sqlDriver,
+			MakeResource: makeResourceFn,
+			Network:      "flow-test",
+			ReadRows: func(t *testing.T, cfg config, task testutil.TestTask, table string, hardDelete bool) []string {
+				conn, err := clickhouse.Open(cfg.newClickhouseOptions())
+				require.NoError(t, err)
+				defer conn.Close()
 
-					testutil.RunFlowctl(t, "raw", "preview-next",
-						"--name", task.Name,
-						"--source", task.SourcePath,
-						"--fixture", "testdata/inferred-deletes.fixture.json",
-						"--shards", "1",
-						"--timeout", "5m",
-						"--network", "flow-test",
-					)
-
-					// The fixture stores ids 1-3, then re-stores only id 1 during
-					// a backfill. Soft deletes also mark the superseded version of
-					// id 1, so FINAL reads only each key's current version. Hard
-					// deletes don't use FINAL so that deduplication cannot stand
-					// in for deletion.
-					var standard, standardFinal = []string{"1"}, ""
-					if !hardDelete {
-						standard, standardFinal = []string{"1", "2d", "3d"}, " FINAL"
-					}
-					for _, tc := range []struct {
-						table string
-						final string
-						want  []string
-					}{
-						{"inferred_deletes_standard", standardFinal, standard},
-						{"inferred_deletes_delta", "", []string{"1", "1", "2", "3"}},
-					} {
-						rows, err := conn.Query(ctx, fmt.Sprintf("SELECT id, `_meta/op` FROM `%s`%s ORDER BY id;", task.Resource(t, tc.table), tc.final))
-						require.NoError(t, err)
-						var got []string
-						for rows.Next() {
-							var id int64
-							var op string
-							require.NoError(t, rows.Scan(&id, &op))
-							got = append(got, sql.InferredDeletesRow(id, &op))
-						}
-						require.NoError(t, rows.Err())
-						require.NoError(t, rows.Close())
-						require.Equal(t, tc.want, got, tc.table)
-					}
-				})
-			}
-		})
+				// Soft deletes also mark the superseded version of id 1, so
+				// FINAL reads only each key's current version. Hard deletes
+				// don't use FINAL so that deduplication cannot stand in for
+				// deletion.
+				var final string
+				if !hardDelete && table == "inferred_deletes_standard" {
+					final = " FINAL"
+				}
+				rows, err := conn.Query(t.Context(), fmt.Sprintf("SELECT id, `_meta/op` FROM `%s`%s ORDER BY id;", task.Resource(t, table), final))
+				require.NoError(t, err)
+				defer rows.Close()
+				var got []string
+				for rows.Next() {
+					var id int64
+					var op string
+					require.NoError(t, rows.Scan(&id, &op))
+					got = append(got, sql.InferredDeletesRow(id, &op))
+				}
+				require.NoError(t, rows.Err())
+				return got
+			},
+		}.Run(t)
 	})
 
 	t.Run("apply-drain", func(t *testing.T) {

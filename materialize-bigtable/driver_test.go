@@ -108,7 +108,7 @@ func TestIntegration(t *testing.T) {
 				boilerplate.RunFlowctl(t, "raw", "preview-next",
 					"--name", task.Name,
 					"--source", task.SourcePath,
-					"--fixture", "testdata/inferred-deletes.fixture.json",
+					"--fixture", boilerplate.InferredDeletesFixture,
 					"--shards", "1",
 					"--timeout", "5m",
 					"--network", "flow-test",
