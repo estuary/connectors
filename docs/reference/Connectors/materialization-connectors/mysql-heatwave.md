@@ -6,6 +6,16 @@ description: Use the MySQL HeatWave connector to materialize collections into Or
 
 This connector lets you materialize data from your Estuary collections directly into Oracle MySQL HeatWave instances.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| [SSH tunneling](/guides/connect-network) | ✅ | [Private and BYOC](/private-byoc) deployments can also support [reverse SSH](/guides/connect-network/#expose-ports-on-a-reverse-ssh-tunnel-bastion) |
+| [dbt Cloud integration](/guides/dbt-integration) | ✅ | Trigger dbt jobs on data load |
+| [Hard deletes](/reference/deletions/#hard-deletes) | ✅ |  |
+
 ## Prerequisites
 To use this materialization connector, you’ll need the following:
 

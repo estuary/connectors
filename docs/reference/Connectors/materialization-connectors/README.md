@@ -25,7 +25,7 @@ In the future, other open-source materialization connectors from third parties c
 
 ### Database connectors
 
-* [AlloyDB](./alloydb.md)
+* [AlloyDB](./PostgreSQL/alloydb.md)
 * [Amazon DynamoDB](./amazon-dynamodb.md)
 * [Amazon MySQL](./MySQL/amazon-rds-mysql.md)
 * [Amazon PostgreSQL](./PostgreSQL/amazon-rds-postgres.md)
@@ -46,7 +46,7 @@ In the future, other open-source materialization connectors from third parties c
 * [SQLite](./SQLite.md)
 * [SQL Server](./SQLServer/)
 * [Supabase](./PostgreSQL/supabase.md)
-* [TimescaleDB](./timescaledb.md)
+* [TimescaleDB](./PostgreSQL/timescaledb.md)
 
 ### Lakehouse connectors
 

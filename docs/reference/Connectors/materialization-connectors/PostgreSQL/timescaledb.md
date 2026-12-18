@@ -1,5 +1,6 @@
 ---
 description: Use the TimescaleDB connector to materialize data collections into tables or hypertables, with settings for delta updates, hard deletes, and additional creation SQL.
+slug: /reference/Connectors/materialization-connectors/timescaledb/
 ---
 
 # TimescaleDB
