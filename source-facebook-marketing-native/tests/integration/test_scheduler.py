@@ -8,15 +8,22 @@ handling using a MockHTTPSession that simulates Facebook's API behavior.
 import asyncio
 import json
 import logging
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date, timedelta
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
+from estuary_cdk.http import HTTPError
 
 from source_facebook_marketing_native.insights import InsightsScheduler
 from source_facebook_marketing_native.insights.errors import CannotSplitFurtherError
 from source_facebook_marketing_native.models import (
     AdsInsights,
     AdsInsightsAgeAndGender,
+    FacebookInsightsResource,
 )
 from source_facebook_marketing_native.graph_api_client import (
     GraphAPIClient,
@@ -28,6 +35,7 @@ from source_facebook_marketing_native.insights.runner import MAX_RETRIES
 from source_facebook_marketing_native.insights.scheduler import RESULT_QUEUE_MAX_SIZE
 
 from tests.factories import (
+    MockHTTPSession,
     create_job_submission_response,
     create_job_status_response,
     create_insights_response,
@@ -61,6 +69,19 @@ def throttle_requests(mock_http, throttled_method: str, times: int = 5) -> dict[
 
     mock_http.request = request
     return throttled
+
+
+def descend_to_single_ad(request: dict[str, Any]) -> dict[str, Any]:
+    """Discovery responses that walk account -> campaign -> adset -> ad."""
+    params = request.get("params", {})
+    if params and "filtering" in params:
+        filtering = json.loads(params["filtering"])
+        field = filtering[0]["field"]
+        if field == "campaign.id":
+            return create_discovery_response(["single_adset"], "adset_id")
+        elif field == "adset.id":
+            return create_discovery_response(["single_ad"], "ad_id")
+    return create_discovery_response(["single_campaign"], "campaign_id")
 
 
 # =============================================================================
@@ -536,19 +557,6 @@ class TestAtomicFailure:
 class TestFieldSplitting:
     """A single ad that fails is retried with progressively fewer fields."""
 
-    @staticmethod
-    def _descend_to_single_ad(request):
-        """Discovery responses that walk account -> campaign -> adset -> ad."""
-        params = request.get("params", {})
-        if params and "filtering" in params:
-            filtering = json.loads(params["filtering"])
-            field = filtering[0]["field"]
-            if field == "campaign.id":
-                return create_discovery_response(["single_adset"], "adset_id")
-            elif field == "adset.id":
-                return create_discovery_response(["single_ad"], "ad_id")
-        return create_discovery_response(["single_campaign"], "campaign_id")
-
     def _wire(
         self,
         mock_http,
@@ -596,7 +604,7 @@ class TestFieldSplitting:
 
         mock_http.add_handler(r"/act_[^/]+/insights$", handle_submit, method="POST")
         mock_http.add_handler(
-            r"/act_[^/]+/insights$", self._descend_to_single_ad, method="GET"
+            r"/act_[^/]+/insights$", descend_to_single_ad, method="GET"
         )
         mock_http.add_handler(r"job_\d+$", handle_status, method="GET")
         mock_http.add_handler(r"job_\d+/insights", handle_results, method="GET")
@@ -852,7 +860,7 @@ class TestFieldSplitting:
 
         mock_http.add_handler(r"/act_[^/]+/insights$", handle_submit, method="POST")
         mock_http.add_handler(
-            r"/act_[^/]+/insights$", self._descend_to_single_ad, method="GET"
+            r"/act_[^/]+/insights$", descend_to_single_ad, method="GET"
         )
         mock_http.add_handler(r"job_\d+$", handle_status, method="GET")
         mock_http.add_handler(r"job_\d+/insights", handle_results, method="GET")
@@ -918,7 +926,7 @@ class TestFieldSplitting:
 
         mock_http.add_handler(r"/act_[^/]+/insights$", handle_submit, method="POST")
         mock_http.add_handler(
-            r"/act_[^/]+/insights$", self._descend_to_single_ad, method="GET"
+            r"/act_[^/]+/insights$", descend_to_single_ad, method="GET"
         )
         mock_http.add_handler(r"job_\d+$", handle_status, method="GET")
         mock_http.add_handler(r"job_\d+/insights", handle_results, method="GET")
@@ -976,7 +984,7 @@ class TestFieldSplitting:
             return create_insights_response([row])
 
         original_add(r"/act_[^/]+/insights$", handle_submit, method="POST")
-        original_add(r"/act_[^/]+/insights$", self._descend_to_single_ad, method="GET")
+        original_add(r"/act_[^/]+/insights$", descend_to_single_ad, method="GET")
         original_add(r"job_\d+$", handle_status, method="GET")
         original_add(r"job_\d+/insights", handle_results, method="GET")
 
@@ -989,6 +997,175 @@ class TestFieldSplitting:
         assert len(results) == 1
         assert results[0]["impressions"] == "impressions_value"
         assert results[0]["clicks"] == "clicks_value"
+
+
+# =============================================================================
+# TestDateSplitting - Splitting A Single Ad's Job By Date Before Its Fields
+# =============================================================================
+
+
+@dataclass
+class SubmittedJob:
+    """What one job submission asked Facebook for."""
+
+    fields: set[str]
+    since: str
+    until: str
+    filtering: str | None
+
+    def days(self) -> int:
+        return (date.fromisoformat(self.until) - date.fromisoformat(self.since)).days + 1
+
+
+class TestDateSplitting:
+    """A single ad whose job keeps failing is split by date before its fields."""
+
+    @staticmethod
+    def _wire(
+        mock_http: MockHTTPSession,
+        fails: Callable[[SubmittedJob], bool],
+        failure: str,
+    ) -> list[SubmittedJob]:
+        """Fail any job for which `fails(job)` is true, and succeed otherwise.
+
+        `failure` picks how the job fails: "job_failed" fails it while it's
+        polled, and "data_limit" rejects its submission with the data-limit
+        error. A job that succeeds returns one row per day of its range, with
+        a value for every field it asked for. Returns every job submitted.
+        """
+        submitted: list[SubmittedJob] = []
+
+        def handle_submit(request: dict[str, Any]) -> dict[str, str] | HTTPError:
+            params = request["params"]
+            time_range = json.loads(params["time_range"])
+            job = SubmittedJob(
+                fields=set(params["fields"].split(",")),
+                since=time_range["since"],
+                until=time_range["until"],
+                filtering=params.get("filtering"),
+            )
+            submitted.append(job)
+            if failure == "data_limit" and fails(job):
+                return create_data_limit_http_error()
+            return create_job_submission_response(f"job_{len(submitted)}")
+
+        def job_for(job_id: str) -> SubmittedJob:
+            return submitted[int(job_id.removeprefix("job_")) - 1]
+
+        def handle_status(request: dict[str, Any]) -> dict[str, Any]:
+            job_id = request["url"].split("/")[-1]
+            if fails(job_for(job_id)):
+                return create_job_status_response(
+                    job_id, "Job Failed", percent=0,
+                    error_code=2, error_subcode=1504044,
+                )
+            return create_job_status_response(job_id, "Job Completed")
+
+        def handle_results(request: dict[str, Any]) -> dict[str, Any]:
+            job = job_for(request["url"].split("/")[-2])
+            metrics = sorted(job.fields - {"account_id", "ad_id", "date_start"})
+            start = date.fromisoformat(job.since)
+            rows: list[dict[str, Any]] = []
+            for offset in range(job.days()):
+                day = (start + timedelta(days=offset)).isoformat()
+                row = {"ad_id": "single_ad", "date_start": day}
+                for name in metrics:
+                    row[name] = f"{name}_{day}"
+                rows.append(row)
+            return create_insights_response(rows)
+
+        mock_http.add_handler(r"/act_[^/]+/insights$", handle_submit, method="POST")
+        mock_http.add_handler(
+            r"/act_[^/]+/insights$", descend_to_single_ad, method="GET"
+        )
+        mock_http.add_handler(r"job_\d+$", handle_status, method="GET")
+        mock_http.add_handler(r"job_\d+/insights", handle_results, method="GET")
+        return submitted
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "failure, attempts",
+        [("job_failed", MAX_RETRIES), ("data_limit", 1)],
+    )
+    async def test_long_single_ad_job_splits_by_date_until_it_succeeds(
+        self,
+        failure: str,
+        attempts: int,
+        scheduler: InsightsScheduler,
+        mock_http: MockHTTPSession,
+        mock_log: logging.Logger,
+        mock_model: type[FacebookInsightsResource],
+        mock_sleep: MagicMock,
+    ):
+        """Every day arrives once with every field, and no field split runs."""
+        submitted = self._wire(mock_http, lambda job: job.days() > 3, failure)
+
+        results: list[dict[str, Any]] = []
+        async for record in scheduler.fetch_insights(
+            mock_log, mock_model, "act_123", {"since": "2024-01-01", "until": "2024-01-10"}
+        ):
+            results.append(record)
+
+        assert sorted(r["date_start"] for r in results) == [
+            f"2024-01-{day:02d}" for day in range(1, 11)
+        ]
+        for record in results:
+            assert set(mock_model.fields) <= set(record), record["date_start"]
+
+        assert all(job.fields == set(mock_model.fields) for job in submitted)
+
+        # Each job that kept failing, including each half of a date split, used
+        # its whole retry budget before it split.
+        failed = Counter(
+            (job.filtering, job.since, job.until) for job in submitted if job.days() > 3
+        )
+        ad_ranges = {key[1:] for key in failed if key[0] and "ad.id" in key[0]}
+        assert ad_ranges == {
+            ("2024-01-01", "2024-01-10"),
+            ("2024-01-01", "2024-01-05"),
+            ("2024-01-06", "2024-01-10"),
+        }
+        assert set(failed.values()) == {attempts}
+
+    @pytest.mark.asyncio
+    async def test_one_day_job_that_still_fails_splits_its_fields(
+        self,
+        scheduler: InsightsScheduler,
+        mock_http: MockHTTPSession,
+        mock_log: logging.Logger,
+        mock_model: type[FacebookInsightsResource],
+        mock_sleep: MagicMock,
+    ):
+        """A field Facebook can't report on one day is dropped from that day only."""
+        submitted = self._wire(
+            mock_http,
+            lambda job: "impressions" in job.fields and job.since <= "2024-01-03" <= job.until,
+            "job_failed",
+        )
+
+        results: list[dict[str, Any]] = []
+        async for record in scheduler.fetch_insights(
+            mock_log, mock_model, "act_123", {"since": "2024-01-01", "until": "2024-01-04"}
+        ):
+            results.append(record)
+
+        by_day = {record["date_start"]: record for record in results}
+        assert len(results) == 4
+        assert sorted(by_day) == ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"]
+
+        assert "impressions" not in by_day["2024-01-03"]
+        assert by_day["2024-01-03"]["clicks"] == "clicks_2024-01-03"
+        for day in ["2024-01-01", "2024-01-02", "2024-01-04"]:
+            assert by_day[day]["impressions"] == f"impressions_{day}"
+
+        field_split_jobs = [
+            job for job in submitted if job.fields != set(mock_model.fields)
+        ]
+        assert field_split_jobs
+        assert all(
+            (job.since, job.until) == ("2024-01-03", "2024-01-03")
+            for job in field_split_jobs
+        )
 
 
 # =============================================================================

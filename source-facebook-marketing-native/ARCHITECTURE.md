@@ -35,8 +35,8 @@ Snapshots run as one task per binding.
 | `permissions.py` | `PermissionManager`, which drops `ad_account` fields that the user's role on an account can't read. | `graph_api_client` |
 | `graph_api_client.py` | `GraphAPIClient`, which sends Graph API requests and waits out Facebook's rate limit. Every Graph API request goes through it except the credential checks in `utils.py`. It also holds `parse_facebook_error`, which reads Facebook's error out of an `HTTPError`. | CDK `HTTPSession` |
 | `insights/scheduler.py` | `InsightsScheduler`, which decides when each insights job runs. It limits how many run at once, runs each `fetch_insights` call's jobs, and hands their rows to the fetch functions. | `insights/runner`, `insights/job_client` |
-| `insights/runner.py` | `JobRunner`, which runs one job. It retries the job when Facebook fails it, and splits it by entity when it keeps failing. | `insights/field_split`, `insights/job_client` |
-| `insights/field_split.py` | `FieldSplitter`, which splits a single-ad job's fields when the job keeps failing, then merges the parts back into whole rows. | `insights/job_client` |
+| `insights/runner.py` | `JobRunner`, which runs one job. It retries the job when Facebook fails it. When it keeps failing, it splits the job by entity, or by date once the job is down to one ad. | `insights/field_split`, `insights/job_client` |
+| `insights/field_split.py` | `FieldSplitter`, which splits the fields of a job for one ad and one day when the job keeps failing, then merges the parts back into whole rows. | `insights/job_client` |
 | `insights/job_client.py` | `InsightsJobClient`, which makes the Graph API calls for Facebook's async insights jobs. It submits jobs, polls them, downloads their rows, and looks up the entity IDs a job splits into. | `graph_api_client` |
 | `insights/types.py`, `insights/errors.py`, `insights/metrics.py` | Jobs and their outcomes, the data-limit error check, and progress counters. | `graph_api_client` (`errors.py` only) |
 | `models.py` | Every Pydantic model: the endpoint config, the document model for every stream, the Graph API's response and error models, and `build_custom_ads_insights_model` for custom insights. | |
@@ -256,8 +256,19 @@ A split narrows the job by entity first:
 - A job for several campaigns, ad sets, or ads splits its list in half.
 - A job for one campaign looks up its ad sets, and a job for one ad set looks up
   its ads. Either one splits what it found into two jobs with half each.
-- A job for one ad can't be narrowed by entity, so the runner hands it to
-  `FieldSplitter`, which splits its fields instead.
+- A job for one ad can't be narrowed by entity, so it splits its date range
+  into two jobs for the same ad. Facebook's `until` is inclusive, so a job for
+  2024-01-01 to 2024-01-10 splits into 2024-01-01 to 2024-01-05 and 2024-01-06
+  to 2024-01-10. The [Ad Account Insights reference](https://developers.facebook.com/docs/marketing-api/reference/ad-account/insights/)
+  defines `until` as "to the beginning midnight of the following day". Each half retries on its own and splits again if it keeps
+  failing.
+- A job for one ad and one day can't be narrowed any further, so the runner
+  hands it to `FieldSplitter`, which splits its fields instead.
+
+The date split comes before the field split because a field split holds every
+part's rows until its last part finishes, and a field it drops is missing from
+every day of its range. A job split by date downloads one page at a time like
+any other job.
 
 When a lookup finds only one entity, the split makes one job. When it finds
 none, the split makes no jobs, because there's no data to request. A lookup row
@@ -267,7 +278,7 @@ same job task as the failed job, so they hold its account slot.
 A field split (`FieldSplitter.run`) halves the list of fields until each part
 succeeds, and every part keeps the key fields. A field that fails
 `MAX_FIELD_LEAF_RETRIES` (2) times on its own is dropped and logged, and the
-date range's documents go out without it. A part's fields also count as dropped
+day's documents go out without it. A part's fields also count as dropped
 when it returns no rows while another part returns rows. Nothing in the
 documents marks a dropped field, so the "Incomplete data" warning is the only
 record of it. If every field fails, or Facebook returns a row without one of the
@@ -277,11 +288,12 @@ the job's account slot, and each part holds a download slot only while it
 downloads. Their rows stay in memory until every part has finished and the parts
 are merged on the model's full primary key.
 
-Here's an example of one account job splitting. Every failure in it is the
-data-limit error, so each failed job splits right away. Every box is a separate
-Facebook job. The two parts in the dashed group run one after another inside
-ad Y's account slot. A job that splits frees its account slot, and the generator
-runs the new jobs alongside the call's other jobs, up to the limits above.
+Here's an example of one account job for two days splitting. Every failure in
+it is the data-limit error, so each failed job splits right away. Every box is a
+separate Facebook job. The two parts in the dashed group run one after another
+inside the account slot of ad Y's job for day 2. A job that splits frees its
+account slot, and the generator runs the new jobs alongside the call's other
+jobs, up to the limits above.
 
 ```mermaid
 flowchart TD
@@ -295,8 +307,10 @@ flowchart TD
     adsetA["Ad set A<br/>succeeds"]
     adsetB["Ad set B<br/>fails, and the lookup finds 2 ads"]
     adX["Ad X<br/>succeeds"]
-    adY["Ad Y<br/>fails, so its fields are split"]
-    subgraph fieldsplit["Field split: parts run one after another inside ad Y's account slot"]
+    adY["Ad Y<br/>fails, so its dates are split"]
+    adYday1["Ad Y, day 1<br/>succeeds"]
+    adYday2["Ad Y, day 2<br/>fails, so its fields are split"]
+    subgraph fieldsplit["Field split: parts run one after another in day 2's account slot"]
         part1["Key fields + first half of the others<br/>succeeds"]
         part2["Key fields + second half of the others<br/>succeeds"]
     end
@@ -311,8 +325,10 @@ flowchart TD
     c4 --> adsetB
     adsetB --> adX
     adsetB --> adY
-    adY --> part1
-    adY --> part2
+    adY --> adYday1
+    adY --> adYday2
+    adYday2 --> part1
+    adYday2 --> part2
 
     style fieldsplit stroke-dasharray: 5 5
 ```
@@ -328,6 +344,8 @@ flowchart TD
     queue. A job task gives up its download slot once its last row is in the
     queue, so the download limit doesn't cover these rows.
   - A field split holds every finished part's rows until the split finishes.
+    It only runs for one ad and one day, so it holds at most one day of rows
+    for one ad.
   - Apart from field splits, downloaded rows that haven't been emitted come to
     about 60 pages plus one page per running call, or about 100 MiB plus
     1.7 MiB per call.
