@@ -58,7 +58,7 @@ pub async fn get_binding_info(
             .collect());
     }
 
-    let http = Client::new();
+    let http = Client::builder().timeout(crate::KAFKA_TIMEOUT).build()?;
     let cfg =
         schema_registry_config.expect("schema registry config must be provided for Avro encoding");
 
