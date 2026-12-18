@@ -758,6 +758,17 @@ func encodeKeyFDB(key any) (tuple.TupleElement, error) {
 		return key.String(), nil
 	case time.Time:
 		return key.Format(sortableRFC3339Nano), nil
+	case pgtype.InfinityModifier: // infinite 'timestamp', 'timestamptz', and 'date' values
+		// A finite value's string starts with a digit, so "-infinity" sorts before every
+		// finite value and "infinity" after, the same as in Postgres.
+		switch key {
+		case pgtype.Infinity:
+			return "infinity", nil
+		case pgtype.NegativeInfinity:
+			return "-infinity", nil
+		default:
+			return nil, fmt.Errorf("unexpected infinity modifier %v", key)
+		}
 	case pgtype.Numeric:
 		return encodePgNumericKeyFDB(key)
 	default:

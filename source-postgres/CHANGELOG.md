@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-18
+
+### Fixed
+- The connector can capture tables whose `numeric` key columns hold `NaN`,
+  `Infinity`, or `-Infinity`.
+- The connector can capture tables whose `timestamp`, `timestamptz`, or
+  `date` key columns hold `infinity` or `-infinity`.
+
 ## 2026-12-17
 
 ### Added
