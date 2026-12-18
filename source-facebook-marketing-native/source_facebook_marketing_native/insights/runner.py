@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import date, timedelta
 from logging import Logger
 
 from estuary_cdk.http import HTTPError
@@ -39,7 +40,8 @@ class JobRunner:
     """
     Runs one insights job and retries it when Facebook fails it. A job that
     keeps failing splits into smaller jobs by entity. A job for a single ad
-    can't split that way, so it falls back to splitting its fields.
+    can't split that way, so it splits its date range in half instead, and a
+    job for a single ad and a single day falls back to splitting its fields.
     """
 
     def __init__(self, job_client: InsightsJobClient, download_slots: asyncio.Semaphore):
@@ -61,7 +63,8 @@ class JobRunner:
 
         Returns JobSuccess if records were passed to `put_row`, or JobSplit
         if the job was split into child jobs. A job that cannot be split by
-        entity falls back to splitting its field set.
+        entity splits its date range instead, and only a one-day job falls
+        back to splitting its field set.
         """
         job_desc = job.describe()
         last_error: Exception | None = None
@@ -144,21 +147,38 @@ class JobRunner:
         error: Exception | None = None,
     ) -> JobOutcome:
         """
-        Split a job into children, or split it by field if it is already atomic.
+        Split a job into children by entity, or by date once it's down to one
+        ad, or split it by field once it's down to one ad and one day.
 
         A single-ad job cannot be narrowed any further by entity, but the failure
         may live inside one field rather than in the breadth of the request - a
         single ad whose `actions` array explodes across the action breakdowns
         will fail no matter how few ads are asked for. Splitting the field set
         recovers everything except the offending field.
+
+        Splitting by date comes first because a field split keeps every part's
+        rows in memory until its last part finishes, and a field it drops is
+        missing from every day of its range. A job split by date downloads one
+        page at a time like any other job. Once the job covers one day, a field
+        split holds that day's rows at most and drops a field from that day only.
         """
-        if not job.can_split_by_entity():
-            return await self._field_splitter.run(
-                log, job, model, account_id, job_desc,
-                put_row, metrics, error,
+        if job.can_split_by_entity():
+            children = await self._split_job(log, job, account_id)
+            return JobSplit(children=children)
+
+        if job.days() > 1:
+            children = date_split(job)
+            log.info(
+                f"Date split {job_desc}: {job.days()} days -> "
+                f"{children[0].days()} + {children[1].days()} "
+                f"(child_depth={job.depth + 1})"
             )
-        children = await self._split_job(log, job, account_id)
-        return JobSplit(children=children)
+            return JobSplit(children=children)
+
+        return await self._field_splitter.run(
+            log, job, model, account_id, job_desc,
+            put_row, metrics, error,
+        )
 
     async def _split_job(
         self,
@@ -323,4 +343,33 @@ def binary_split(
             depth=depth,
             parent_scope=parent_scope,
         ),
+    ]
+
+
+def date_split(job: InsightsJob) -> list[InsightsJob]:
+    """
+    Split a job that covers more than one day into two jobs for the same
+    entities. Every day of the job's range is in exactly one of them, and the
+    first gets the smaller half when the number of days is odd.
+    """
+    days = job.days()
+    assert days > 1, f"{job.describe()} covers one day, so its dates can't be split"
+
+    first_until = date.fromisoformat(job.time_range["since"]) + timedelta(days=days // 2 - 1)
+    halves: list[TimeRange] = [
+        {"since": job.time_range["since"], "until": first_until.isoformat()},
+        {
+            "since": (first_until + timedelta(days=1)).isoformat(),
+            "until": job.time_range["until"],
+        },
+    ]
+    return [
+        InsightsJob(
+            scope=job.scope,
+            time_range=half,
+            entity_ids=job.entity_ids,
+            depth=job.depth + 1,
+            parent_scope=job.scope,
+        )
+        for half in halves
     ]

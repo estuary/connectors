@@ -1,6 +1,7 @@
 """
-Recovers a single-ad insights job that keeps failing. The job can't be split
-by entity any further, so this splits its fields instead.
+Recovers a single-ad, single-day insights job that keeps failing. The job
+can't be split by entity or date any further, so this splits its fields
+instead.
 """
 
 import asyncio
@@ -68,7 +69,7 @@ class FieldSplitter:
         unfetched: list[str] = []
 
         log.info(
-            f"{job_desc} cannot be split by entity; splitting its "
+            f"{job_desc} cannot be split by entity or date; splitting its "
             f"{len(model.fields)} fields instead. Triggered by: {error}"
         )
 

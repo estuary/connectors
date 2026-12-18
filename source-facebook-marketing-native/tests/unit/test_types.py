@@ -1,4 +1,4 @@
-"""Unit tests for when an insights job can split."""
+"""Unit tests for when an insights job can split and how many days it covers."""
 
 from source_facebook_marketing_native.insights.types import (
     JobScope,
@@ -41,3 +41,12 @@ class TestInsightsJobCanSplit:
         """ADS scope with empty entity_ids cannot split."""
         job = InsightsJob(scope=JobScope.ADS, time_range=TIME_RANGE, entity_ids=[])
         assert job.can_split_by_entity() is False
+
+
+class TestInsightsJobDays:
+    """Tests for InsightsJob.days()."""
+
+    def test_until_is_inclusive(self):
+        """Facebook reads `until` as the end of that day, so since == until is one day."""
+        job = InsightsJob(scope=JobScope.ADS, time_range=TIME_RANGE, entity_ids=["1"])
+        assert job.days() == 1

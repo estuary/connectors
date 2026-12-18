@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from enum import StrEnum
 from typing import Any, Literal, TypeAlias, TypedDict
 
@@ -25,7 +26,7 @@ class JobScope(StrEnum):
     - ACCOUNT: No filtering, queries entire ad account
     - CAMPAIGNS: Filters by campaign.id IN [list]
     - ADSETS: Filters by adset.id IN [list]
-    - ADS: Filters by ad.id IN [list] (atomic level, cannot split further)
+    - ADS: Filters by ad.id IN [list] (atomic level, cannot split further by entity)
     """
 
     ACCOUNT = "account"
@@ -96,6 +97,7 @@ class InsightsJob:
     Jobs are defined by their scope (hierarchy level), their date range,
     and optionally a list of entity IDs to filter. When a job fails, it can
     be split into smaller jobs through binary splitting or hierarchy descent.
+    A job for a single ad splits its date range in half instead.
 
     Attributes:
         scope: Hierarchy level (ACCOUNT, CAMPAIGNS, ADSETS, ADS).
@@ -135,21 +137,34 @@ class InsightsJob:
 
         return False
 
+    def days(self) -> int:
+        """
+        The number of days the job's range covers. Facebook reads `until` as
+        the end of that day, so a range whose `since` and `until` are the
+        same date covers one day. Facebook's Ad Account Insights reference
+        (https://developers.facebook.com/docs/marketing-api/reference/ad-account/insights/)
+        defines `until` as "to the beginning midnight of the following day".
+        """
+        since = date.fromisoformat(self.time_range["since"])
+        until = date.fromisoformat(self.time_range["until"])
+        return (until - since).days + 1
+
     def describe(self) -> str:
         """
         Create human-readable job description for logging.
 
-        Format: "SCOPE job (N entities) [depth=D, from PARENT]"
+        Format: "SCOPE job (N entities) for SINCE to UNTIL [depth=D, from PARENT]"
         Examples:
-            - "ACCOUNT job [depth=0]"
-            - "campaigns job (2 entities) [depth=1, from ACCOUNT]"
-            - "adsets job (1 entities, ids=[123]) [depth=2, from campaigns]"
+            - "ACCOUNT job for 2024-01-01 to 2024-01-31 [depth=0]"
+            - "campaigns job (2 entities) for 2024-01-01 to 2024-01-31 [depth=1, from ACCOUNT]"
+            - "ads job (1 entities, ids=[123]) for 2024-01-01 to 2024-01-15 [depth=5, from ads]"
 
         Small jobs name their entities, since those are the ones that fail
         unsplittably and a bare count doesn't say which entity to go look at.
         """
+        dates = f"for {self.time_range['since']} to {self.time_range['until']}"
         if self.scope == JobScope.ACCOUNT:
-            return f"ACCOUNT job [depth={self.depth}]"
+            return f"ACCOUNT job {dates} [depth={self.depth}]"
 
         count = len(self.entity_ids) if self.entity_ids else 0
         ids_info = (
@@ -157,7 +172,7 @@ class InsightsJob:
         )
         parent_info = f", from {self.parent_scope.value}" if self.parent_scope else ""
         return (
-            f"{self.scope.value} job ({count} entities{ids_info}) "
+            f"{self.scope.value} job ({count} entities{ids_info}) {dates} "
             f"[depth={self.depth}{parent_info}]"
         )
 

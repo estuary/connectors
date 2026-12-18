@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-18
+
+### Changed
+- When Facebook keeps failing an insights job for a single ad, the connector
+  splits the job into shorter date ranges before it splits the job's fields.
+  This may reduce memory use on accounts with long incremental windows.
+
 ## 2026-12-16
 
 ### Changed
