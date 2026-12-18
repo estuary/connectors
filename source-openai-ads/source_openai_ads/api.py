@@ -323,6 +323,9 @@ class InsightsSettings:
     """The configuration every insights request depends on."""
 
     start_date: datetime
+    # Whether start_date was configured rather than defaulted. A defaulted one
+    # moves forward on every restart, so it doesn't bound incremental sweeps.
+    start_date_configured: bool
     lookback_days: int
     hourly_lookback_days: int
     attribution_window_days: int
@@ -342,6 +345,17 @@ class InsightsSettings:
 
 def _account_today(now: datetime, tz: ZoneInfo) -> date:
     return (now - CLOCK_SKEW_MARGIN).astimezone(tz).date()
+
+
+def _sweep_first_day(
+    settings: InsightsSettings, log_cursor: datetime, lookback: timedelta, tz: ZoneInfo
+) -> date:
+    """The first day an incremental sweep re-reads: the lookback behind the
+    cursor's day, but never before a configured start date."""
+    first_day = log_cursor.astimezone(tz).date() - lookback
+    if settings.start_date_configured:
+        first_day = max(first_day, settings.start_date.astimezone(tz).date())
+    return first_day
 
 
 def _local_midnight(day: date, tz: ZoneInfo) -> datetime:
@@ -529,7 +543,8 @@ async def fetch_insights(
                 │                  │               └─ still accruing; re-read
                 │                  │                  by every later sweep
                 │                  └─ already captured, re-read anyway
-                └─ clamped to start_date and the report's retention
+                └─ clamped to a configured start_date and the
+                   report's retention
 
     Both bounds are inclusive account-local days. Rows restate for weeks as
     conversions attribute and spend finalizes, so the cursor is the instant
@@ -550,10 +565,7 @@ async def fetch_insights(
         log,
         model,
         today,
-        max(
-            settings.start_date.astimezone(tz).date(),
-            log_cursor.astimezone(tz).date() - settings.lookback_for(model),
-        ),
+        _sweep_first_day(settings, log_cursor, settings.lookback_for(model), tz),
     )
 
     window_start = first_day
@@ -809,8 +821,8 @@ async def fetch_conversions(
                 │                  │               └─ still accruing; re-read
                 │                  │                  by every later sweep
                 │                  └─ already captured, re-read anyway
-                └─ clamped to start_date; lookback covers the click
-                   window (the longest) + processing + 1d margin
+                └─ clamped to a configured start_date; lookback
+                   covers the click window + processing + 1d margin
 
     Both bounds are inclusive account-local days. Conversions attribute to a
     day for as long as its click window stays open, so the cursor is the
@@ -831,10 +843,7 @@ async def fetch_conversions(
         log,
         model,
         today,
-        max(
-            settings.start_date.astimezone(tz).date(),
-            log_cursor.astimezone(tz).date() - settings.conversions_lookback(),
-        ),
+        _sweep_first_day(settings, log_cursor, settings.conversions_lookback(), tz),
     )
 
     cursor = log_cursor
