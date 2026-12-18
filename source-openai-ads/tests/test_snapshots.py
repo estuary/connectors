@@ -1,6 +1,9 @@
 import json
 import subprocess
 
+import pytest
+from pytest_insta import SnapshotFixture
+
 # Report rows reach the snapshot from whichever of a binding's backfill and
 # incremental tasks emits first, so their day differs between runs; the
 # account's review timestamp moves whenever OpenAI re-reviews it.
@@ -29,14 +32,14 @@ def redact(doc: dict, stream: str) -> dict:
     return doc
 
 
-def test_capture(request, snapshot):
+def test_capture(request: pytest.FixtureRequest, snapshot: SnapshotFixture):
     result = subprocess.run(
         [
             "flowctl",
             "raw",
             "preview-next",
             "--source",
-            request.fspath.dirname + "/../test.flow.yaml",
+            str(request.path.parent.parent / "test.flow.yaml"),
             "--sessions",
             "1",
             "--delay",
@@ -60,14 +63,14 @@ def test_capture(request, snapshot):
     assert snapshot("capture.stdout.json") == unique_stream_lines
 
 
-def test_discover(request, snapshot):
+def test_discover(request: pytest.FixtureRequest, snapshot: SnapshotFixture):
     result = subprocess.run(
         [
             "flowctl",
             "raw",
             "discover",
             "--source",
-            request.fspath.dirname + "/../test.flow.yaml",
+            str(request.path.parent.parent / "test.flow.yaml"),
             "-o",
             "json",
             "--emit-raw",
@@ -81,14 +84,14 @@ def test_discover(request, snapshot):
     assert snapshot("capture.stdout.json") == lines
 
 
-def test_spec(request, snapshot):
+def test_spec(request: pytest.FixtureRequest, snapshot: SnapshotFixture):
     result = subprocess.run(
         [
             "flowctl",
             "raw",
             "spec",
             "--source",
-            request.fspath.dirname + "/../test.flow.yaml",
+            str(request.path.parent.parent / "test.flow.yaml"),
         ],
         stdout=subprocess.PIPE,
         text=True,

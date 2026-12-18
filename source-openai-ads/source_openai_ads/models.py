@@ -4,7 +4,6 @@ from typing import Annotated, Any, ClassVar, Literal
 
 from estuary_cdk.capture.common import (
     BaseDocument,
-    ResourceConfig,
     ResourceState,
 )
 from estuary_cdk.capture.common import (

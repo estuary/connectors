@@ -12,12 +12,12 @@ from estuary_cdk.capture import (
     request,
     response,
 )
+from estuary_cdk.capture.common import ResourceConfig
 
 from .resources import all_resources, validate_credentials
 from .models import (
     ConnectorState,
     EndpointConfig,
-    ResourceConfig,
 )
 
 

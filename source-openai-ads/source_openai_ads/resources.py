@@ -157,7 +157,7 @@ def _snapshot_resource(
         binding_index: int,
         state: ResourceState,
         task: Task,
-        all_bindings,
+        all_bindings: object,
     ):
         open_binding(
             binding,
@@ -182,7 +182,7 @@ def _insights_resource(
         binding_index: int,
         state: ResourceState,
         task: Task,
-        all_bindings,
+        all_bindings: object,
     ):
         open_binding(
             binding,
@@ -215,6 +215,7 @@ def _insights_settings(config: EndpointConfig) -> InsightsSettings:
     advanced = config.advanced
     return InsightsSettings(
         start_date=config.start_date,
+        start_date_configured="start_date" in config.model_fields_set,
         lookback_days=advanced.insights_lookback_days,
         hourly_lookback_days=advanced.hourly_insights_lookback_days,
         attribution_window_days=advanced.attribution_window_days,
@@ -238,7 +239,7 @@ def _conversions_resource(
         binding_index: int,
         state: ResourceState,
         task: Task,
-        all_bindings,
+        all_bindings: object,
     ):
         open_binding(
             binding,
