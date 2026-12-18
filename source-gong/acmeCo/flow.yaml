@@ -15,10 +15,10 @@ collections:
     schema: scorecard_definitions.schema.yaml
     key:
     - /_meta/row_id
-  acmeCo/scorecards:
-    schema: scorecards.schema.yaml
+  acmeCo/answered_scorecards:
+    schema: answered_scorecards.schema.yaml
     key:
-    - /scorecardId
+    - /answeredScorecardId
   acmeCo/users:
     schema: users.schema.yaml
     key:

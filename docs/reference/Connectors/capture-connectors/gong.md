@@ -1,5 +1,5 @@
 ---
-description: Capture Gong revenue intelligence data with Estuary's connector, including calls, call transcripts, users, and scorecards, using API key authentication. Configure start date and call lookback windows.
+description: Capture Gong revenue intelligence data with Estuary's connector, including calls, call transcripts, users, and answered scorecards, using API key authentication. Configure start date and call lookback windows.
 ---
 
 # Gong
@@ -17,7 +17,7 @@ The following data resources are supported through the [Gong API](https://gong.a
 | [calls](https://gong.app.gong.io/settings/api/documentation#get-/v2/calls) | Incremental |
 | [call_transcripts](https://gong.app.gong.io/settings/api/documentation#post-/v2/calls/transcript) | Incremental |
 | [extensive_calls](https://gong.app.gong.io/settings/api/documentation#post-/v2/calls/extensive) | Incremental |
-| [scorecards](https://gong.app.gong.io/settings/api/documentation#post-/v2/stats/activity/scorecards) | Incremental |
+| [answered_scorecards](https://gong.app.gong.io/settings/api/documentation#post-/v2/stats/activity/scorecards) | Incremental |
 | [scorecard_definitions](https://gong.app.gong.io/settings/api/documentation#get-/v2/settings/scorecards) | Snapshot |
 | [users](https://gong.app.gong.io/settings/api/documentation#post-/v2/users/extensive) | Incremental |
 
@@ -80,8 +80,8 @@ captures:
           name: users
         target: ${PREFIX}/users
       - resource:
-          name: scorecards
-        target: ${PREFIX}/scorecards
+          name: answered_scorecards
+        target: ${PREFIX}/answered_scorecards
       - resource:
           name: scorecard_definitions
         target: ${PREFIX}/scorecard_definitions
