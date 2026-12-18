@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/extensions"
 	parquetfile "github.com/apache/arrow-go/v18/parquet/file"
 	"github.com/apache/iceberg-go"
@@ -314,6 +315,10 @@ func TestIntegration(t *testing.T) {
 		runNanosecondMigrateTest(t, cfg)
 	})
 
+	t.Run("wide-int-create", func(t *testing.T) {
+		runWideIntegerCreateTest(t, cfg)
+	})
+
 	t.Run("variant-create-v3", func(t *testing.T) {
 		runVariantCreateResourceTest(t, cfg)
 	})
@@ -425,6 +430,10 @@ func TestIntegrationGlue(t *testing.T) {
 		runNanosecondMigrateTest(t, cfg)
 	})
 
+	t.Run("wide-int-create", func(t *testing.T) {
+		runWideIntegerCreateTest(t, cfg)
+	})
+
 	t.Run("variant-create-v3", func(t *testing.T) {
 		runVariantCreateResourceTest(t, cfg)
 	})
@@ -528,6 +537,16 @@ func newRegressionTable(t *testing.T, ctx context.Context, cfg config, table str
 		}
 	})
 
+	return &regressionTable{
+		cfg:      cfg,
+		cat:      cat,
+		ident:    ident,
+		location: location,
+		s3client: testS3Client(cfg),
+	}
+}
+
+func testS3Client(cfg config) *s3.Client {
 	s3opts := s3.Options{
 		Region:      cfg.Region,
 		Credentials: credentials.NewStaticCredentialsProvider(cfg.Credentials.AWSAccessKeyID, cfg.Credentials.AWSSecretAccessKey, ""),
@@ -538,14 +557,7 @@ func newRegressionTable(t *testing.T, ctx context.Context, cfg config, table str
 		s3opts.BaseEndpoint = aws.String(cfg.S3Endpoint)
 		s3opts.UsePathStyle = true
 	}
-
-	return &regressionTable{
-		cfg:      cfg,
-		cat:      cat,
-		ident:    ident,
-		location: location,
-		s3client: s3.New(s3opts),
-	}
+	return s3.New(s3opts)
 }
 
 // uploadParquet is the single-column convenience form of uploadParquetRows,
@@ -1121,12 +1133,124 @@ func runNanosecondMigrateTest(t *testing.T, cfg config) {
 	require.ElementsMatch(t, []any{nil, nil}, scanColumn(t, ctx, rt, "ts"))
 }
 
+// runWideIntegerCreateTest exercises CreateResource, the path a backfill takes
+// when an integer string's inferred bounds have outgrown its column: the table
+// is re-created with each column sized by its current bounds. Values are
+// written through the connector's own parquet schema and MapType converters,
+// and read back through iceberg-go's scanner.
+func runWideIntegerCreateTest(t *testing.T, cfg config) {
+	boilerplate.SkipRuntimeV1(t)
+	t.Helper()
+	ctx := context.Background()
+
+	cat, err := newCatalog(ctx, cfg, NestedLocationStyle, false)
+	require.NoError(t, err)
+	ensureNamespace(t, cfg)
+
+	// Same per-run naming convention as newRegressionTable, so concurrent runs
+	// can't collide and leaked tables are swept by the boilerplate cleanup.
+	table := fmt.Sprintf("wide_int_create_flow_test_%d", time.Now().Unix())
+	ident := icebergtable.Identifier{cfg.Namespace, table}
+
+	var intString = func(field, min, max string) pf.Projection {
+		return pf.Projection{
+			Field: field,
+			Inference: pf.Inference{
+				Types:   []string{"string"},
+				String_: &pf.Inference_String{Format: "integer", StrMinimum: min, StrMaximum: max},
+			},
+		}
+	}
+	var huge = "1" + strings.Repeat("0", 38)
+
+	binding := &pf.MaterializationSpec_Binding{
+		ResourcePath: ident,
+		Collection: pf.CollectionSpec{
+			Name: "acmeCo/tests/wide-int-create",
+			// Sorted by field, as GetProjection expects. Row values below
+			// follow the same order.
+			Projections: []pf.Projection{
+				{Field: "id", Inference: pf.Inference{Types: []string{"string"}, String_: &pf.Inference_String{}}},
+				intString("u64", "1", "18446744073709551615"),
+				intString("unbounded", "", ""),
+				intString("wide", "-"+huge, huge),
+			},
+		},
+		FieldSelection: pf.FieldSelection{Values: []string{"id", "u64", "unbounded", "wide"}},
+	}
+
+	_, apply, err := cat.CreateResource(ctx, binding, binding.Collection, resource{})
+	require.NoError(t, err)
+	require.NoError(t, apply(ctx))
+	t.Cleanup(func() {
+		if err := cat.cat.DropTable(ctx, ident); err != nil {
+			t.Log("failed to drop table", ident, err)
+		}
+	})
+
+	tbl, err := cat.cat.LoadTable(ctx, ident)
+	require.NoError(t, err)
+	for field, want := range map[string]iceberg.Type{
+		"unbounded": iceberg.PrimitiveTypes.Int64,
+		"u64":       iceberg.DecimalTypeOf(38, 0),
+		"wide":      iceberg.PrimitiveTypes.String,
+	} {
+		f, ok := tbl.Schema().FindFieldByName(field)
+		require.True(t, ok, field)
+		require.True(t, f.Type.Equals(want), "%s: got %s, want %s", field, f.Type, want)
+	}
+
+	// Values pass through the converters MapType wires for each column, as
+	// they do in production. The decimal(38, 0) extremes check the 16-byte two's
+	// complement encoding at both ends.
+	var (
+		maxDecimal = strings.Repeat("9", 38)
+		minDecimal = "-" + maxDecimal
+		raw        = [][]any{
+			{"a", "18446744073709551615", "42", huge},
+			{"b", maxDecimal, "-42", "-" + huge},
+			{"c", minDecimal, "9223372036854775807", "0"},
+		}
+		d    = &materialization{cfg: cfg}
+		rows [][]any
+	)
+	var converters []mboilerplate.ElementConverter
+	for _, p := range binding.Collection.Projections {
+		_, conv := d.MapType(mboilerplate.Projection{Projection: p}, fieldConfig{})
+		converters = append(converters, conv)
+	}
+	for _, r := range raw {
+		var row []any
+		for i, v := range r {
+			if converters[i] != nil {
+				converted, err := converters[i](v)
+				require.NoError(t, err)
+				v = converted
+			}
+			row = append(row, v)
+		}
+		rows = append(rows, row)
+	}
+
+	pqSchema, err := parquetSchema(binding.FieldSelection.AllFields(), binding.Collection, nil, cfg)
+	require.NoError(t, err)
+
+	rt := &regressionTable{cfg: cfg, cat: cat, ident: ident, location: tbl.Location(), s3client: testS3Client(cfg)}
+	path, _ := rt.uploadParquetRows(t, ctx, pqSchema, rows...)
+	require.NoError(t, cat.appendFiles(ctx, "acmeCo/tests/wide-int-create", ident, []string{path}, "", "checkpoint-1"))
+
+	require.ElementsMatch(t, []any{int64(42), int64(-42), int64(math.MaxInt64)}, scanColumn(t, ctx, rt, "unbounded"))
+	require.ElementsMatch(t, []any{"18446744073709551615", maxDecimal, minDecimal}, scanColumn(t, ctx, rt, "u64"))
+	require.ElementsMatch(t, []any{huge, "-" + huge, "0"}, scanColumn(t, ctx, rt, "wide"))
+}
+
 // scanColumn reads the named column of every row through iceberg-go's scanner,
 // which applies the table's current schema and name mapping the same way
-// external query engines do. Values are returned as int64 epoch offsets in the
-// column's unit (timestamps), Go strings (strings), or compact JSON strings
-// (variants), with nil for nulls. Scan options allow time travel to a prior
-// snapshot, which reads under that snapshot's schema.
+// external query engines do. Values are returned as int64s (longs), int64
+// epoch offsets in the column's unit (timestamps), Go strings (strings),
+// decimal strings (decimals), or compact JSON strings (variants), with nil for
+// nulls. Scan options allow time travel to a prior snapshot, which reads under
+// that snapshot's schema.
 func scanColumn(t *testing.T, ctx context.Context, rt *regressionTable, name string, opts ...icebergtable.ScanOption) []any {
 	t.Helper()
 
@@ -1151,6 +1275,10 @@ func scanColumn(t *testing.T, ctx context.Context, rt *regressionTable, name str
 				out = append(out, int64(arr.Value(i)))
 			case *array.String:
 				out = append(out, arr.Value(i))
+			case *array.Int64:
+				out = append(out, arr.Value(i))
+			case *array.Decimal128:
+				out = append(out, arr.ValueStr(i))
 			case *extensions.VariantArray:
 				v, err := arr.Value(i)
 				require.NoError(t, err)
@@ -1376,6 +1504,98 @@ func TestMapTypeNanosecondWiring(t *testing.T) {
 	v, err = conv(probe)
 	require.NoError(t, err)
 	require.Equal(t, "2262-04-11T23:47:16.854775807Z", v)
+}
+
+// TestMapTypeWideIntegerString checks that an integer string whose inferred
+// bounds exceed int64 maps to decimal(38, 0) with a decimal128 converter, one
+// whose bounds exceed decimal(38, 0) maps to string, and one without bounds
+// keeps its long mapping. A single set bound is sized on its own.
+func TestMapTypeWideIntegerString(t *testing.T) {
+	var proj = func(min, max string) mboilerplate.Projection {
+		return mboilerplate.Projection{
+			Projection: pf.Projection{
+				Field: "n",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMinimum: min, StrMaximum: max},
+				},
+			},
+		}
+	}
+
+	var d = &materialization{}
+
+	mt, conv := d.MapType(proj("", ""), fieldConfig{})
+	require.Equal(t, "long", mt.String())
+	require.Nil(t, conv)
+
+	mt, conv = d.MapType(proj("1", "9223372036854775807"), fieldConfig{})
+	require.Equal(t, "long", mt.String())
+	require.Nil(t, conv)
+
+	mt, conv = d.MapType(proj("1", "18446744073709551615"), fieldConfig{})
+	require.Equal(t, "decimal(38, 0)", mt.String())
+	v, err := conv("18446744073709551615")
+	require.NoError(t, err)
+	require.Equal(t, decimal128.FromU64(math.MaxUint64), v)
+
+	mt, conv = d.MapType(proj("1", "1"+strings.Repeat("0", 38)), fieldConfig{})
+	require.Equal(t, "string", mt.String())
+	require.Nil(t, conv)
+
+	mt, conv = d.MapType(proj("1", ""), fieldConfig{})
+	require.Equal(t, "long", mt.String())
+	require.Nil(t, conv)
+
+	mt, conv = d.MapType(proj("", "18446744073709551615"), fieldConfig{})
+	require.Equal(t, "decimal(38, 0)", mt.String())
+	require.NotNil(t, conv)
+
+	mt, conv = d.MapType(proj("1", "18446744073709551615"), fieldConfig{IgnoreStringFormat: true})
+	require.Equal(t, "string", mt.String())
+	require.Nil(t, conv)
+}
+
+func TestToDecimal128(t *testing.T) {
+	var fromString = func(s string) decimal128.Num {
+		n, err := decimal128.FromString(s, 38, 0)
+		require.NoError(t, err)
+		return n
+	}
+
+	for _, tt := range []struct {
+		name    string
+		in      any
+		want    any
+		wantErr string
+	}{
+		{name: "nil", in: nil, want: nil},
+		{name: "int64", in: int64(-42), want: decimal128.FromI64(-42)},
+		{name: "uint64 max", in: uint64(math.MaxUint64), want: decimal128.FromU64(math.MaxUint64)},
+		{name: "float64", in: float64(1e20), want: fromString("100000000000000000000")},
+		{name: "string", in: "18446744073709551616", want: fromString("18446744073709551616")},
+		{name: "negative string", in: "-18446744073709551616", want: fromString("-18446744073709551616")},
+		{name: "string with zero fraction", in: "18446744073709551616.00", want: fromString("18446744073709551616")},
+		{name: "max", in: strings.Repeat("9", 38), want: fromString(strings.Repeat("9", 38))},
+		{name: "one past max", in: "1" + strings.Repeat("0", 38), wantErr: "does not fit in decimal(38, 0)"},
+		{name: "min", in: "-" + strings.Repeat("9", 38), want: fromString("-" + strings.Repeat("9", 38))},
+		{name: "one past min", in: "-1" + strings.Repeat("0", 38), wantErr: "does not fit in decimal(38, 0)"},
+		{name: "beyond 127 bits", in: "1" + strings.Repeat("0", 40), wantErr: "does not fit in decimal(38, 0)"},
+		{name: "float64 beyond 38 digits", in: float64(1e39), wantErr: "does not fit in decimal(38, 0)"},
+		{name: "not a number", in: "abc", wantErr: "unable to parse"},
+		{name: "unhandled type", in: true, wantErr: "unhandled type"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := toDecimal128(tt.in)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
 }
 
 // A user-supplied format-version conflict must name every enabled option that
@@ -2220,14 +2440,25 @@ func TestParquetSchemaVariantStringTypes(t *testing.T) {
 // timestamp pair in both directions, any non-variant type to variant (the
 // variant_columns flip, including column types that had previously evolved),
 // and variant back to string (disabling variant_columns or applying
-// castToString). Anything else must remain INCOMPATIBLE (backfill) rather
-// than silently migrating.
+// castToString). Anything else must remain INCOMPATIBLE (backfill) rather than
+// silently migrating. That includes an integer string widening as its bounds
+// grow: a migration would null the column's existing rows, while a backfill
+// re-creates the table with the wider type and rewrites them.
 func TestCanMigrate(t *testing.T) {
 	us := mappedType{icebergType: iceberg.PrimitiveTypes.TimestampTz}
 	ns := mappedType{icebergType: iceberg.PrimitiveTypes.TimestampTzNs}
 	str := mappedType{icebergType: iceberg.PrimitiveTypes.String}
 	vnt := mappedType{icebergType: iceberg.VariantType{}}
 	lng := mappedType{icebergType: iceberg.PrimitiveTypes.Int64}
+	dec := mappedType{icebergType: iceberg.DecimalTypeOf(38, 0)}
+
+	require.False(t, dec.CanMigrate(mboilerplate.ExistingField{Type: "long"}))
+	require.False(t, str.CanMigrate(mboilerplate.ExistingField{Type: "long"}))
+	require.False(t, str.CanMigrate(mboilerplate.ExistingField{Type: "decimal(38, 0)"}))
+	require.False(t, dec.CanMigrate(mboilerplate.ExistingField{Type: "string"}))
+	require.False(t, lng.CanMigrate(mboilerplate.ExistingField{Type: "decimal(38, 0)"}))
+	require.True(t, dec.Compatible(mboilerplate.ExistingField{Type: "decimal(38, 0)"}))
+	require.False(t, dec.Compatible(mboilerplate.ExistingField{Type: "long"}))
 
 	require.True(t, ns.CanMigrate(mboilerplate.ExistingField{Type: "timestamptz"}))
 	require.True(t, us.CanMigrate(mboilerplate.ExistingField{Type: "timestamptz_ns"}))
@@ -2235,7 +2466,6 @@ func TestCanMigrate(t *testing.T) {
 	require.False(t, ns.CanMigrate(mboilerplate.ExistingField{Type: "timestamptz_ns"}))
 	require.False(t, ns.CanMigrate(mboilerplate.ExistingField{Type: "string"}))
 	require.False(t, str.CanMigrate(mboilerplate.ExistingField{Type: "timestamptz"}))
-	require.False(t, str.CanMigrate(mboilerplate.ExistingField{Type: "long"}))
 
 	// Enabling variant_columns converts existing JSON-string columns, and any
 	// column type a JSON-shaped field had previously evolved to, into variant.
