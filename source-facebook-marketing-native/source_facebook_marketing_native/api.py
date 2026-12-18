@@ -17,6 +17,13 @@ from .models import (
     Images,
 )
 
+# An insights cursor more than this many days old is caught up this many days
+# per incremental call, and each call saves its progress. Smaller chunks mean
+# smaller jobs, and a restart repeats at most one chunk. The CDK lets a cursor
+# age up to the binding's `interval` between calls, so a binding whose
+# `interval` is at most this many days still gets the first pass of the day.
+INSIGHTS_CATCH_UP_DAYS = 7
+
 
 async def snapshot_resource(
     client: EdgeClient,
@@ -407,42 +414,85 @@ async def fetch_changes_insights(
     lookback_window: int = 28,
 ) -> AsyncGenerator[FacebookResource | LogCursor, None]:
     """
-    Fetch insights changes with lookback window handling.
+    Fetch the insights rows for the next dates `next_insights_window` picks.
 
-    Facebook freezes insight data 28 days after generation. To capture changes
-    this function fetches insights from the log_cursor to now. The full 28-day
-    lookback period is only processed once per day to reduce data volume and minimize duplication.
+    While the cursor is more than 7 days old, each call reads one catch-up
+    chunk, made of the 7 oldest days that the first pass of the day would read.
+
+             cursor − lookback   since + 6 days
+    ─────────────────┼──────────────────┼───────────────▶ days
+                     │                  │
+    since ───────────[══════════════════╪═══════════════▶
+    until ═══════════╪══════════════════]
+    read ────────────[══════════════════]
+                     │                  └─ 7 days, ending by
+                     │                     today − lookback − 2, so every
+                     │                     day it reads is past the lookback
+                     └─ every earlier day was read after it left
+                        the lookback
+
+    The chunk then saves a cursor 7 days later and returns. Once the cursor is
+    7 days old or newer, the first pass of the day reads from
+    `cursor − lookback` through today and saves now.
+
+             cursor − lookback               today
+    ─────────────────┼─────────────────────────┼────▶ days
+                     │                         │
+    since ───────────[═════════════════════════╪════▶
+    until ═══════════╪═════════════════════════]
+    read ────────────[═════════════════════════]
+                     │                         └─ later polls the same
+                     │                            day read today again
+                     └─ every earlier day was read after it left
+                        the lookback
+
+    Later polls the same day read today only. Facebook's `until` is inclusive.
+    Its Ad Account Insights reference
+    (https://developers.facebook.com/docs/marketing-api/reference/ad-account/insights/)
+    defines `until` as "to the beginning midnight of the following day".
     """
     assert isinstance(log_cursor, datetime), (
         f"Expected datetime log_cursor, got {type(log_cursor)}"
     )
 
-    now = datetime.now(UTC)
-    cursor_date = log_cursor.date()
-    today = now.date()
-
-    if cursor_date < today:
-        # Apply the lookback window only if the cursor is before today
-        lookback_start_date = log_cursor - timedelta(days=lookback_window)
-        start_date = min(lookback_start_date, log_cursor)
-        end_date = now
-    else:
-        # Same day - only fetch data from cursor forward to avoid redundant lookback fetches
-        start_date = log_cursor
-        end_date = now
-
-    date_range: TimeRange = {
-        "since": start_date.strftime("%Y-%m-%d"),
-        "until": end_date.strftime("%Y-%m-%d"),
-    }
+    time_range, next_cursor = next_insights_window(
+        log_cursor, datetime.now(UTC), lookback_window
+    )
 
     async for result in scheduler.fetch_insights(
         log=log,
         model=model,
         account_id=account_id,
-        time_range=date_range,
+        time_range=time_range,
     ):
         insight = model.model_validate(result)
         yield insight
 
-    yield end_date
+    yield next_cursor
+
+
+def next_insights_window(
+    log_cursor: datetime,
+    now: datetime,
+    lookback_window: int,
+) -> tuple[TimeRange, datetime]:
+    """
+    Return the dates `fetch_changes_insights` reads next, and the cursor it
+    saves after reading them.
+    """
+    today = now.date()
+    cursor_date = log_cursor.date()
+
+    if cursor_date >= today:
+        return {"since": today.isoformat(), "until": today.isoformat()}, now
+
+    since = cursor_date - timedelta(days=lookback_window)
+
+    if (today - cursor_date).days <= INSIGHTS_CATCH_UP_DAYS:
+        return {"since": since.isoformat(), "until": today.isoformat()}, now
+
+    until = since + timedelta(days=INSIGHTS_CATCH_UP_DAYS - 1)
+    return (
+        {"since": since.isoformat(), "until": until.isoformat()},
+        log_cursor + timedelta(days=INSIGHTS_CATCH_UP_DAYS),
+    )

@@ -6,6 +6,9 @@
 - When Facebook keeps failing an insights job for a single ad, the connector
   splits the job into shorter date ranges before it splits the job's fields.
   This may reduce memory use on accounts with long incremental windows.
+- Insights streams that are more than 7 days behind catch up 7 days at a time
+  and save their progress after each step. This may help insights streams that
+  keep restarting from the same date.
 
 ### Fixed
 - Insights jobs split right away when Facebook refuses to send their results

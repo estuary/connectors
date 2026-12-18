@@ -179,6 +179,13 @@ in `insights/job_client.py`.
   Facebook keeps updating a day's metrics for up to 28 days. It emits the whole
   range's documents before it moves the cursor, so a restart repeats the whole
   range.
+- When the incremental task's cursor is more than `INSIGHTS_CATCH_UP_DAYS` (7)
+  days old, it catches up before the first pass of the day. Each call reads the
+  7 oldest days the first pass would read, moves the cursor forward 7 days, and
+  returns. Each chunk starts the day after the previous one ended, and every
+  day a chunk reads is past the lookback, so the first pass won't read it
+  again. Once the cursor is 7 days old or newer, the first pass of the day
+  reads the rest.
 - The backfill task (`fetch_page_insights`) sends one day as `since` and the
   next day as `until`, then moves forward one day, from `start_date` up to the
   cutoff.
