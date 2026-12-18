@@ -6,6 +6,17 @@ description: Materialize data collections into Oracle Database with Estuary's co
 
 This connector materializes Estuary collections into tables in an Oracle database.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Standard and [delta](#delta-updates) updates | ✅ | Choose between merge or delta updates on a per-binding basis |
+| [SSH tunneling](/guides/connect-network) | ✅ | [Private and BYOC](/private-byoc) deployments can also support [reverse SSH](/guides/connect-network/#expose-ports-on-a-reverse-ssh-tunnel-bastion) |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Support for AWS PrivateLink, Azure Private Link, and GCP Private Service Connect |
+| [Hard deletes](/reference/deletions/#hard-deletes) | ✅ |  |
+
 ## Prerequisites
 
 To use this connector, you'll need:

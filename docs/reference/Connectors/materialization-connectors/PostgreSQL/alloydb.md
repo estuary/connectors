@@ -1,64 +1,78 @@
 ---
-description: Use the TimescaleDB connector to materialize data collections into tables or hypertables, with settings for delta updates, hard deletes, and additional creation SQL.
+description: Materialize data collections into AlloyDB with Estuary's connector. Supports IAM auth, SSH tunneling, custom create SQL, hard deletes, and delta updates.
+slug: /reference/Connectors/materialization-connectors/alloydb/
 ---
 
-# TimescaleDB
+# AlloyDB
 
-This connector materializes Estuary collections into tables in a TimescaleDB database.
-TimescaleDB provides managed PostgreSQL instances for real-time data.
-The connector is derived from the main [PostgreSQL](/reference/Connectors/materialization-connectors/PostgreSQL/) materialization connector
-and has the same configuration.
+This connector materializes Estuary collections into tables in an AlloyDB database.
 
-By default, the connector only materializes regular PostgreSQL tables in TimescaleDB.
-You can materialize an accompanying [Hypertable](https://docs.timescale.com/timescaledb/latest/how-to-guides/hypertables/) by [adding a SQL statement to a binding's configuration](#creating-timescaledb-hypertables).
+AlloyDB is a fully managed, PostgreSQL-compatible database available in the Google Cloud platform.
+This connector is derived from the [PostgreSQL materialization connector](/reference/Connectors/materialization-connectors/PostgreSQL/),
+so the same configuration applies, but the setup steps look somewhat different.
 
 ## Prerequisites
 
 To use this connector, you'll need:
 
-* A TimescaleDB database to which to materialize. Know your user credentials, and the host and port.
-  If using Timescale Cloud, this information is available on your console, on the **Connection info** pane.
+* An AlloyDB database to which to materialize, and user credentials.
+  The connector will create new tables in the database per your specification. Tables created manually in advance are not supported.
+* A virtual machine to connect securely to the instance via SSH tunneling. (AlloyDB doesn't support IP allowlisting.)
+Follow the instructions to create a [virtual machine for SSH tunneling](/guides/connect-network/#setup-for-google-cloud)
+in the same Google Cloud project as your instance.
 
-* At least one Estuary collection.
+## Authentication
+
+This connector supports user/password authentication as well as IAM authentication.
+This allows you to use an IAM role with your cloud provider to manage access.
+
+The connector will require [credentials](#credentials) based on your chosen authentication method, such as a password or GCP workload identity pool audience.
+
+See the [GCP IAM authentication guide](/guides/iam-auth/gcp) for additional setup details.
 
 ## Configuration
 
 To use this connector, begin with data in one or more Estuary collections.
-Use the below properties to configure a TimescaleDB materialization, which will direct one or more of your Estuary collections to your desired tables, or views, in the database.
-
-The connector will create new tables in the database per your specification. Tables created manually in advance are not supported.
+Use the below properties to configure an AlloyDB materialization, which will direct one or more of your Estuary collections to your desired tables, or views, in the database.
 
 ### Properties
 
 #### Endpoint
 
+The SSH config section is required for this connector.
+You'll fill in the database address with a localhost IP address,
+and specify your VM's IP address as the SSH address.
+See the table below and the [sample config](#sample).
+
 | Property        | Title    | Description                                     | Type    | Required/Default |
 |-----------------|----------|-------------------------------------------------|---------|------------------|
 | `/database`     | Database | Name of the logical database to materialize to. | string  |                  |
-| **`/address`**  | Address  | Host and port of the database                   | string  | Required         |
-| `/schema` | Database Schema | Database [schema](https://docs.timescale.com/timescaledb/latest/how-to-guides/schema-management/) to use for materialized tables (unless overridden within the binding resource configuration) as well as the [`flow_checkpoints_v1` metadata table](/concepts/materialization/#the-checkpoints-metadata-table) | string | `"public"` |
+| **`/address`**  | Address  | Host and port. Set to `127.0.0.1:5432` to enable SSH tunneling.                   | string  | Required         |
+| `/schema` | Database Schema | Database [schema](https://www.postgresql.org/docs/current/ddl-schemas.html) to use for materialized tables (unless overridden within the binding resource configuration) as well as the [`flow_checkpoints_v1` metadata table](/concepts/materialization/#the-checkpoints-metadata-table) | string | `"public"` |
 | **`/user`**     | User     | Database user to connect as.                    | string  | Required         |
 | `/hardDelete` | Hard Delete | If enabled, items deleted in the source will also be deleted from the destination. By default, deletions are tracked via `_meta/op` (soft delete). | boolean | `false` |
+| `/networkTunnel` | Network Tunnel | Connect to your system through an SSH server that acts as a bastion host for your network. | Object | |
+| `/networkTunnel/sshForwarding` | SSH Forwarding | | Object | |
+| `/networkTunnel/sshForwarding/sshEndpoint` | SSH Endpoint | Endpoint of the remote SSH server (in this case, your Google Cloud VM) that supports tunneling (in the form of ssh://user@address. | String | |
+| `/networkTunnel/sshForwarding/privateKey` | SSH Private Key | Private key to connect to the remote SSH server. | String | |
+| `/networkTunnel/sshForwarding/knownHosts` | SSH Known Hosts | Host keys of the SSH server in OpenSSH known_hosts format, one per line, as printed by `ssh-keyscan -p <port> <host>`. The connector only connects to an SSH server that presents one of these keys. Required unless `skipHostKeyVerification` is set. | String | |
+| `/networkTunnel/sshForwarding/skipHostKeyVerification` | Skip Host Key Verification | Connect without verifying the SSH server's host key. Set only when `knownHosts` is empty. | Boolean | `false` |
 
 ##### Credentials
 
 | Property | Title | Description | Type | Required/Default |
 | --- | --- | --- | --- | --- |
 | **`/credentials`** | Authentication | Authentication method and credentials that provide access to the database. | object | Required |
-| `/credentials/auth_type` | Auth Type | The authentication method to use. One of `UserPassword`, `AWSIAM`, `GCPIAM`, or `AzureIAM`. | string |  |
+| `/credentials/auth_type` | Auth Type | The authentication method to use. One of `UserPassword` or `GCPIAM`. | string |  |
 | `/credentials/password` | Password | Password for the specified database user. | string | Required for `UserPassword` auth |
-| `/credentials/aws_region` | AWS Region | AWS region of your resource. | string | Required for `AWSIAM` auth |
-| `/credentials/aws_role_arn` | AWS Role ARN | AWS role for Estuary to use that has access to the resource. | string | Required for `AWSIAM` auth |
 | `/credentials/gcp_service_account_to_impersonate` | GCP Service Account | GCP service account email for Cloud SQL IAM authentication. | string | Required for `GCPIAM` auth |
 | `/credentials/gcp_workload_identity_pool_audience` | Workload Identity Pool Audience | GCP workload identity pool audience. The format should be similar to: `//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/test-pool/providers/test-provider`. | string | Required for `GCPIAM` auth |
-| `/credentials/azure_client_id` | Azure Client ID | Azure App Registration Client ID for Azure Active Directory authentication. | string | Required for `AzureIAM` auth |
-| `/credentials/azure_tenant_id` | Azure Tenant ID | Azure Tenant ID for Azure Active Directory authentication. | string | Required for `AzureIAM` auth |
 
 #### Bindings
 
 | Property | Title | Description | Type | Required/Default |
 |---|---|---|---|---|
-| `/additional_table_create_sql` | Additional Table Create SQL | Additional SQL statement(s) to be run in the same transaction that creates the table. Useful for creating [Hypertables](#creating-timescaledb-hypertables). | string |  |
+| `/additional_table_create_sql` | Additional Table Create SQL | Additional SQL statement(s) to be run in the same transaction that creates the table. See [Additional Table Create SQL](./PostgreSQL.md#additional-table-create-sql) for usage examples. | string |  |
 | `/delta_updates` | Delta Update | Should updates to this table be done via delta updates. | boolean | `false` |
 | `/schema` | Alternative Schema | Alternative schema for this table (optional). Overrides schema set in endpoint configuration. | string |  |
 | **`/table`** | Table | Table name to materialize to. It will be created by the connector, unless the connector has previously created it. | string | Required |
@@ -70,55 +84,42 @@ materializations:
   ${PREFIX}/${mat_name}:
     endpoint:
       connector:
-        image: ghcr.io/estuary/materialize-timescaledb:v5
+        image: ghcr.io/estuary/materialize-alloydb:v5
         config:
-          database: flow
-          address: xxxxxxxxxx.xxxxxxxxxx.tsdb.cloud.timescale.com:01234
+          database: postgres
+          address: host:port
           user: flow
           credentials:
             auth_type: UserPassword
             password: <secret>
+          networkTunnel:
+            sshForwarding:
+              sshEndpoint: ssh://sshUser@<vm-ip-address>
+              privateKey: |2
+              -----BEGIN RSA PRIVATE KEY-----
+              MIICXAIBAAKBgQCJO7G6R+kv2MMS8Suw21sk2twHg8Vog0fjimEWJEwyAfFM/Toi
+              EJ6r5RTaSvN++/+MPWUll7sUdOOBZr6ErLKLHEt7uXxusAzOjMxFKZpEARMcjwHY
+              v/tN1A2OYU0qay1DOwknEE0i+/Bvf8lMS7VDjHmwRaBtRed/+iAQHf128QIDAQAB
+              AoGAGoOUBP+byAjDN8esv1DCPU6jsDf/Tf//RbEYrOR6bDb/3fYW4zn+zgtGih5t
+              CR268+dwwWCdXohu5DNrn8qV/Awk7hWp18mlcNyO0skT84zvippe+juQMK4hDQNi
+              ywp8mDvKQwpOuzw6wNEitcGDuACx5U/1JEGGmuIRGx2ST5kCQQDsstfWDcYqbdhr
+              5KemOPpu80OtBYzlgpN0iVP/6XW1e5FCRp2ofQKZYXVwu5txKIakjYRruUiiZTza
+              QeXRPbp3AkEAlGx6wMe1l9UtAAlkgCFYbuxM+eRD4Gg5qLYFpKNsoINXTnlfDry5
+              +1NkuyiQDjzOSPiLZ4Abpf+a+myjOuNL1wJBAOwkdM6aCVT1J9BkW5mrCLY+PgtV
+              GT80KTY/d6091fBMKhxL5SheJ4SsRYVFtguL2eA7S5xJSpyxkadRzR0Wj3sCQAvA
+              bxO2fE1SRqbbF4cBnOPjd9DNXwZ0miQejWHUwrQO0inXeExNaxhYKQCcnJNUAy1J
+              6JfAT/AbxeSQF3iBKK8CQAt5r/LLEM1/8ekGOvBh8MAQpWBW771QzHUN84SiUd/q
+              xR9mfItngPwYJ9d/pTO7u9ZUPHEoat8Ave4waB08DsI=
+              -----END RSA PRIVATE KEY-----
     bindings:
       - resource:
           table: ${TABLE_NAME}
         source: ${PREFIX}/${COLLECTION_NAME}
 ```
 
-## Creating TimescaleDB hypertables
-
-[Hypertables](https://docs.timescale.com/timescaledb/latest/how-to-guides/hypertables/) are PostgreSQL tables in TimescaleDB optimized for time-series data.
-They exist alongside regular PostgreSQL tables.
-
-You can add Hypertables to your materialization on a per-binding basis by adding the optional `/additional_table_create_sql` field to each [binding configuration](#bindings).
-
-Your SQL statement should take the following format:
-
-```sql
-SELECT create_hypertable('table', 'timestamp_column');
-```
-
-Where 'table' matches the value for the field `/table` in that binding, and
-'timestamp_column' is the name of the table column containing its time values.
-
-For example, materializing the Estuary collection `acmeCo/my_time_series` would produce a table called 'my_time_series'.
-Assuming its timestamp value is in the field 'time', the binding configuration would look like:
-
-```yaml
-bindings:
-  - resource:
-      additional_table_create_sql: 'SELECT create_hypertable('my_time_series', 'time');'
-      table: my_time_series
-    source: acmeCo/my_time_series
-```
-
-## Delta updates
-
-This connector supports both standard (merge) and [delta updates](/concepts/materialization/#delta-updates).
-The default is to use standard updates.
-
 ## Reserved words
 
-PostgreSQL (and thus TimescaleDB) has a list of reserved words that must be quoted in order to be used as an identifier.
+PostgreSQL has a list of reserved words that must be quoted in order to be used as an identifier.
 Estuary considers all the reserved words that are marked as "reserved" in any of the columns in the official [PostgreSQL documentation](https://www.postgresql.org/docs/current/sql-keywords-appendix.html).
 
 These reserved words are listed in the table below. Estuary automatically quotes fields that are in this list.
@@ -219,23 +220,3 @@ These reserved words are listed in the table below. Estuary automatically quotes
 |current_schema|	immediate|	open|	sql|	xmltext|
 |current_time|	import|	option|	sqlcode|	xmlvalidate|
 |current_timestamp|	in|	or|	sqlerror|	year|
-
-## Changelog
-
-The changelog includes a list of breaking changes made to this connector. Backwards-compatible changes are not listed.
-
-**Proceed with caution when editing materializations created with previous versions of this connector;
-editing always upgrades your materialization to the latest connector version.**
-
-#### V4: 2022-11-30
-
-This version includes breaking changes to materialized table columns.
-These  provide more consistent column names and types, but tables created from previous versions of the connector may
-not be compatible with this version.
-
-* Capitalization is now preserved when fields in Estuary are converted to Postgres (TimescaleDB) column names.
-  Previously, fields containing uppercase letters were converted to lowercase.
-
-* Field names and values of types `date`, `duration`, `ipv4`, `ipv6`, `macaddr`, `macaddr8`, and `time` are now converted into
-  their corresponding Postgres (TimescaleDB) types.
-  Previously, only `date-time` was converted, and all others were materialized as strings.

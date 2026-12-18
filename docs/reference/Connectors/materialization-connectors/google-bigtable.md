@@ -6,6 +6,16 @@ description: Use Estuary's Bigtable connector to materialize collections into ta
 
 This connector materializes Estuary collections into tables in a Google Cloud Bigtable instance.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| [IAM authentication](/guides/iam-auth/gcp) | ✅ | GCP IAM support |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Support for GCP Private Service Connect |
+| [Hard deletes](/reference/deletions/#hard-deletes) | ✅ |  |
+
 ## Prerequisites
 
 To use this connector, you'll need:

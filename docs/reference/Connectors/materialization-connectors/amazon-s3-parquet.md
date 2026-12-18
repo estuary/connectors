@@ -11,6 +11,15 @@ The delta updates are batched within Estuary, converted to Parquet files, and th
 at a time interval that you set. Files are limited to a configurable maximum size. Each materialized
 Estuary collection will produce many separate files.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| [IAM authentication](/guides/iam-auth/aws) | ✅ | AWS IAM support |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Support for AWS PrivateLink |
+
 ## Prerequisites
 
 To use this connector, you'll need:
