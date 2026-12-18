@@ -1,0 +1,84 @@
+info:
+  name: "view time fields gated"
+  type: http
+  seq: 36
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=ad&time_granularity=daily&time_ranges[]={\"type\":\"date_range\",\"since\":\"2026-12-01\",\"until\":\"2026-12-16\"}&fields[]=metadata.readable_time&fields[]=metadata.timezone&fields[]=ad_account.id&fields[]=campaign.id&fields[]=ad_group.id&fields[]=ad.id&fields[]=ad.avg_measured_ad_view_time_seconds&fields[]=ad.ad_view_time_status&limit=2000"
+  params:
+    - name: "aggregation_level"
+      value: "ad"
+      type: query
+    - name: "time_granularity"
+      value: "daily"
+      type: query
+    - name: "time_ranges[]"
+      value: "{\"type\":\"date_range\",\"since\":\"2026-12-01\",\"until\":\"2026-12-16\"}"
+      type: query
+    - name: "fields[]"
+      value: "metadata.readable_time"
+      type: query
+    - name: "fields[]"
+      value: "metadata.timezone"
+      type: query
+    - name: "fields[]"
+      value: "ad_account.id"
+      type: query
+    - name: "fields[]"
+      value: "campaign.id"
+      type: query
+    - name: "fields[]"
+      value: "ad_group.id"
+      type: query
+    - name: "fields[]"
+      value: "ad.id"
+      type: query
+    - name: "fields[]"
+      value: "ad.avg_measured_ad_view_time_seconds"
+      type: query
+    - name: "fields[]"
+      value: "ad.ad_view_time_status"
+      type: query
+    - name: "limit"
+      value: "2000"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account_insights
+
+  **WHY:** The ad-view-time fields are in the daily allow-list; are they usable?
+
+  **LIMITATION (VERIFIED (2026-12-17)):** 403 `Viewer-time reporting is not enabled for this ad
+  account.` A feature-gated field fails the whole request, so the connector never
+  requests view-time fields. They're also absent from the hourly allow-list.
+
+examples:
+  - name: "403 - Viewer-time reporting is not enabled for this ad account."
+    request:
+      url: "https://api.ads.openai.com/v1/ad_account/insights?aggregation_level=ad&time_granularity=daily&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222026-12-01%22%2C%22until%22%3A%222026-12-16%22%7D&fields%5B%5D=metadata.readable_time&fields%5B%5D=metadata.timezone&fields%5B%5D=ad_account.id&fields%5B%5D=campaign.id&fields%5B%5D=ad_group.id&fields%5B%5D=ad.id&fields%5B%5D=ad.avg_measured_ad_view_time_seconds&fields%5B%5D=ad.ad_view_time_status&limit=2000"
+      method: GET
+    response:
+      status: 403
+      statusText: Forbidden
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "error": {
+              "message": "403: Viewer-time reporting is not enabled for this ad account.",
+              "type": "server_error",
+              "param": null,
+              "code": null
+            }
+          }

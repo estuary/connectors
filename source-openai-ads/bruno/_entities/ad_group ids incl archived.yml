@@ -1,0 +1,92 @@
+info:
+  name: ad_group ids incl archived
+  type: http
+  seq: 6
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=ad_group&time_granularity=none&time_ranges[]={\"type\":\"date_range\",\"since\":\"2026-12-17\",\"until\":\"2026-12-17\"}&includes[]=zero_impression_items&limit=2000&fields[]=ad_group.id&fields[]=ad_group.status&fields[]=ad_group.impressions"
+  params:
+    - name: aggregation_level
+      value: ad_group
+      type: query
+    - name: time_granularity
+      value: none
+      type: query
+    - name: time_ranges[]
+      value: '{"type":"date_range","since":"2026-12-17","until":"2026-12-17"}'
+      type: query
+    - name: includes[]
+      value: zero_impression_items
+      type: query
+    - name: limit
+      value: "2000"
+      type: query
+    - name: fields[]
+      value: ad_group.id
+      type: query
+    - name: fields[]
+      value: ad_group.status
+      type: query
+    - name: fields[]
+      value: ad_group.impressions
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account_insights
+
+  **WHY:** Does the reporting layer still know an archived entity? `Seeding / Archive Ad Group`
+  archived `adgrp_a445…`, and `_entities / ad_groups` no longer lists it. With
+  `zero_impression_items`, every ad group the report covers appears, so this request shows
+  whether archived ad groups remain reportable.
+
+  **VERIFIED (2026-12-17):** Yes. Both ad groups are reported, the archived seed with
+  `ad_group_status: archived`. Rows flatten `ad_group.id` to `ad_group_id`. The archived entity
+  is invisible to `_entities / ad_groups` but still present here. With `time_granularity=none`,
+  each row spans the requested range (`start_time` and `end_time` are account-local
+  midnights).
+
+examples:
+  - name: "200 - archived ad group still reported (opaque row ids elided)"
+    request:
+      url: "{{base_url}}/ad_account/insights?aggregation_level=ad_group&time_granularity=none&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222026-12-17%22%2C%22until%22%3A%222026-12-17%22%7D&includes%5B%5D=zero_impression_items&limit=2000&fields%5B%5D=ad_group.id&fields%5B%5D=ad_group.status&fields%5B%5D=ad_group.impressions"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "count": 2,
+            "data": [
+              {
+                "ad_group_id": "adgrp_9af3c2c3b0b48194bc5914370dcd0e1c",
+                "ad_group_status": "paused",
+                "end_time": 1797570000,
+                "impressions": 0,
+                "start_time": 1797483600
+              },
+              {
+                "ad_group_id": "adgrp_a445d39c99f481a0930fc8fd2b222ae1",
+                "ad_group_status": "archived",
+                "end_time": 1797570000,
+                "impressions": 0,
+                "start_time": 1797483600
+              }
+            ],
+            "first_id": "OPAQUE_ROW_ID",
+            "has_more": false,
+            "last_id": "OPAQUE_ROW_ID"
+          }

@@ -1,0 +1,44 @@
+info:
+  name: unknown entity id
+  type: http
+  seq: 3
+
+http:
+  method: POST
+  url: "{{base_url}}/conversions/insights"
+  body:
+    type: json
+    data: |-
+      {
+        "aggregation_level": "ad",
+        "time_granularity": "daily",
+        "time_ranges": ["{\"type\":\"date_range\",\"since\":\"2026-12-15\",\"until\":\"2026-12-16\"}"],
+        "entity_ids": ["ad_00000000000000000000000000000000"],
+        "attribution_time_basis": "ad_event_time",
+        "attribution_window_days": 30,
+        "view_through_attribution_window_days": 1
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/conversions/methods/post_conversion_insights
+
+  **WHY:** The connector batches many entity ids per request. If one id in a batch is
+  unknown (deleted, or listed and then removed), does the whole request fail with a 4xx,
+  or does the API skip or zero-fill it? This decides whether batches must be resilient to
+  stale ids. It also exercises `aggregation_level: ad`, since no ad could be seeded
+  without an image upload.
+
+  **PENDING:** Not run. The repo's Bruno gate classifies every non-GET as a mutation
+  (`.claude/hooks/bru-gate.js`, `writes()`), and this read-only report query is not under
+  `Seeding/`. To close it, let the gate pass read-only REST POSTs (e.g. allowlist
+  `POST /conversions/insights`), then run `bru run Conversions --env OpenAIAds --sandbox developer`
+  and save the examples.
+
+  Docs are silent on unknown ids. The plan assumes a 4xx and isolates the bad id by bisecting the batch.

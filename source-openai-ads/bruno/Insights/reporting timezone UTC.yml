@@ -1,0 +1,64 @@
+info:
+  name: "reporting timezone UTC"
+  type: http
+  seq: 37
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=ad_account&time_granularity=daily&reporting_timezone=UTC&time_ranges[]={\"type\":\"date_range\",\"since\":\"2026-12-10\",\"until\":\"2026-12-16\"}&limit=2000"
+  params:
+    - name: "aggregation_level"
+      value: "ad_account"
+      type: query
+    - name: "time_granularity"
+      value: "daily"
+      type: query
+    - name: "reporting_timezone"
+      value: "UTC"
+      type: query
+    - name: "time_ranges[]"
+      value: "{\"type\":\"date_range\",\"since\":\"2026-12-10\",\"until\":\"2026-12-16\"}"
+      type: query
+    - name: "limit"
+      value: "2000"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account_insights
+
+  **WHY:** UTC reporting is the alternative to account-local days.
+
+  **VERIFIED (2026-12-17):** 200 (empty). With `includes[]=zero_impression_items` the same request
+  returned a Cloudflare 502 on two consecutive tries, so UTC bucket bounds couldn't
+  be observed. The plan uses the account timezone (the default; no param sent),
+  matching Fivetran and Airbyte.
+
+examples:
+  - name: "200 - empty list"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_account/insights?aggregation_level=ad_account&time_granularity=daily&reporting_timezone=UTC&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222026-12-10%22%2C%22until%22%3A%222026-12-16%22%7D&limit=2000"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "count": 0,
+            "data": [],
+            "first_id": null,
+            "has_more": false,
+            "last_id": null
+          }

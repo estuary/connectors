@@ -1,0 +1,74 @@
+info:
+  name: Create Feed
+  type: http
+  seq: 4
+
+http:
+  method: POST
+  url: "{{base_url}}/feeds"
+  headers:
+    - name: Idempotency-Key
+      value: "estuary-seed-entities-feed-001"
+    - name: Content-Type
+      value: application/json
+  body:
+    type: json
+    data: |-
+      {
+        "name": "estuary-seed entities feed",
+        "countries": [
+          "US"
+        ]
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        const b = res.getBody();
+        if (b && b.feed_id) bru.setVar('seed_feed_id', b.feed_id);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/feeds/methods/create_product_feed
+
+  SEEDING REQUEST — run by the assistant under `seeding: assistant`, or by the user.
+  Creates a clearly-labelled `estuary-seed entities …` test object; nothing is activated
+  and no spend can occur. The `Idempotency-Key` header makes a re-run return the original
+  object instead of creating a duplicate.
+
+  **WHY:** `Feeds / bare` was empty. One empty product feed shows the item shape (string
+  `created_at` / `updated_at`, `feed_id` key). Captures `feed_id` into `seed_feed_id`.
+
+  Outcome: ran 2026-12-17 by the assistant (`seeding: assistant`); created `fd_8579f6ff…`; finding VERIFIED in `Feeds / bare`.
+
+examples:
+  - name: "200 - product feed created"
+    request:
+      url: "https://api.ads.openai.com/v1/feeds"
+      method: POST
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "created_at": "2026-12-17T22:29:37.640478Z",
+            "countries": [
+              "US"
+            ],
+            "currencies": [],
+            "feed_id": "fd_8579f6ff92253adc2b6a4d01c8aa54c3",
+            "name": "estuary-seed entities feed",
+            "updated_at": "2026-12-17T22:29:39.107420Z"
+          }

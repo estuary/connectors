@@ -1,0 +1,103 @@
+info:
+  name: bare
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/campaigns?limit=500"
+  params:
+    - name: limit
+      value: "500"
+      type: query
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        const d = res.getBody()?.data;
+        if (Array.isArray(d) && d.length) bru.setVar('campaign_id', d[0].id);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/campaigns/methods/list_campaigns
+
+  **WHY:** Backs the `campaigns` snapshot stream and is the parent list for `ad_groups`.
+  Confirms the list envelope, the item shape (nested targeting / conversion event setting
+  ids that Fivetran splits into child tables), and whether archived campaigns are returned
+  (the endpoint has no status filter). Captures the first campaign id into the
+  `campaign_id` runtime var for `Ad Groups / by campaign`.
+
+  **VERIFIED (2026-12-17):** envelope `{object:"list", data, first_id, last_id, has_more}` plus an undocumented
+  `review_resume_confirmation_supported: true`. Default order is newest first
+  (`created_at` descending). Items carry `targeting` as nested JSON —
+  `targeting.locations.include[]` holds `{id, type:"country", country_code, name,
+  region_code}` entries (Fivetran's campaign_targeting_country / _geo_location child
+  tables), `{}` when untargeted — plus `conversion_event_setting_ids[]`, `budget`, and an
+  undocumented `user_external_id` that echoes the `Idempotency-Key` sent at creation.
+  `created_at` / `updated_at` are unix-second ints. `serving_issues` is absent (it needs
+  `include=serving_issues`, **DOCUMENTED (2026-12-17):** list_campaigns reference).
+
+  **LIMITATION (VERIFIED 2026-12-17):** archived campaigns are **not listed**. After
+  `Seeding / Archive Campaign`, `cmpn_9653…` vanished from this list while
+  `Campaigns / get archived by id` still returns it with `status: "archived"`; neither
+  `Campaigns / status archived probe` nor `Campaigns / include_archived probe` brings it
+  back. A snapshot therefore sees an archive as a deletion.
+
+examples:
+  - name: "200 - 2 non-archived campaigns (2 item(s); full shape, 1 of 2 shown)"
+    request:
+      url: "https://api.ads.openai.com/v1/campaigns?limit=500"
+      method: GET
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "data": [
+              {
+                "id": "cmpn_6b2462e5ccc0819889ad1984ac832ee5",
+                "created_at": 1797546725,
+                "status": "paused",
+                "agent_destination_id": null,
+                "agent_destination_source": null,
+                "bidding_type": "impressions",
+                "billing_event_type": "impression",
+                "budget": {
+                  "lifetime_spend_limit_micros": 1000000
+                },
+                "business_agent_id": null,
+                "conversion_event_setting_ids": [],
+                "conversion_event_settings_automatically_attached": false,
+                "description": null,
+                "end_time": null,
+                "landing_page_configuration": null,
+                "mode": null,
+                "name": "estuary insights seed campaign",
+                "objective": "reach",
+                "pause_context": null,
+                "product_feed_id": null,
+                "review_resume_confirmation": null,
+                "scheduled_restart": null,
+                "start_time": 1797546725,
+                "targeting": {},
+                "updated_at": 1797546726
+              }
+            ],
+            "first_id": "cmpn_6b2462e5ccc0819889ad1984ac832ee5",
+            "has_more": false,
+            "last_id": "cmpn_000a5cabbe2881a0839e95247546820a",
+            "review_resume_confirmation_supported": true
+          }

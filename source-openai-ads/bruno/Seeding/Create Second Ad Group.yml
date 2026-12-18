@@ -1,0 +1,59 @@
+info:
+  name: Create Second Ad Group
+  type: http
+  seq: 10
+
+http:
+  method: POST
+  url: "{{base_url}}/ad_groups"
+  headers:
+    - name: Idempotency-Key
+      value: "estuary-seed-entities-ad-group-002"
+    - name: Content-Type
+      value: application/json
+  body:
+    type: json
+    data: |-
+      {
+        "campaign_id": "{{seed_campaign_id}}",
+        "name": "estuary-seed entities ad group 2",
+        "status": "paused",
+        "bidding_config": {
+          "billing_event_type": "click"
+        }
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        {
+          const pinned = bru.getEnvVar('seed_campaign_id');
+          if (!bru.getVar('seed_campaign_id') && (!pinned || pinned.startsWith('PIN_'))) await bru.runRequest('Seeding/Create Campaign');
+        }
+    - type: after-response
+      code: |-
+        const b = res.getBody();
+        if (b && b.id) bru.setVar('seed_ad_group_2_id', b.id);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_groups/methods/create_ad_group
+
+  SEEDING REQUEST — run by the assistant under `seeding: assistant`, or by the user.
+  Creates a clearly-labelled `estuary-seed entities …` test object; nothing is activated
+  and no spend can occur. The `Idempotency-Key` header makes a re-run return the original
+  object instead of creating a duplicate.
+
+  **WHY:** Every entity list held a single item after the first seeding pass (archived
+  objects drop out of the lists), so no `limit=1` walk could span two pages. A second
+  ad group gives `Ad Groups / limit 1 page` → `Ad Groups / after page` two pages.
+  Prerequisite: `Seeding / Create Campaign` (chained; that campaign is archived by then).
+
+  Outcome: ran 2026-12-17 by the assistant (`seeding: assistant`); created `adgrp_bc5a0e53…` under the archived campaign; two-page walk VERIFIED in `Ad Groups / limit 1 page` and `Ad Groups / after page`.

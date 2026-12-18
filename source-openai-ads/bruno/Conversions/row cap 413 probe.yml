@@ -1,0 +1,44 @@
+info:
+  name: row cap 413 probe
+  type: http
+  seq: 4
+
+http:
+  method: POST
+  url: "{{base_url}}/conversions/insights"
+  body:
+    type: json
+    data: |-
+      {
+        "aggregation_level": "campaign",
+        "time_granularity": "daily",
+        "time_ranges": ["{\"type\":\"date_range\",\"since\":\"2025-12-18\",\"until\":\"2026-12-16\"}"],
+        "entity_ids": ["{{campaign_id}}", "{{campaign_id}}", "{{campaign_id}}", "{{campaign_id}}", "{{campaign_id}}", "{{campaign_id}}"],
+        "attribution_time_basis": "ad_event_time",
+        "attribution_window_days": 30,
+        "view_through_attribution_window_days": 1
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/conversions/methods/post_conversion_insights
+
+  **WHY:** The documented cap is 2,000 summary rows, enforced by HTTP 413. Six copies of one
+  campaign id over 365 days would be 2,190 rows if duplicates are not collapsed. This
+  checks the over-cap enforcement mode (413 versus silent truncation) and whether
+  duplicate ids are collapsed. Only one real campaign exists, so duplicates are the only
+  clean way to exceed the cap.
+
+  **PENDING:** Not run. The repo's Bruno gate classifies every non-GET as a mutation
+  (`.claude/hooks/bru-gate.js`, `writes()`), and this read-only report query is not under
+  `Seeding/`. To close it, let the gate pass read-only REST POSTs (e.g. allowlist
+  `POST /conversions/insights`), then run `bru run Conversions --env OpenAIAds --sandbox developer`
+  and save the examples.
+
+  Expected per docs (DOCUMENTED 2026-12-17): HTTP 413 if duplicates are not collapsed; 365 rows if they are.

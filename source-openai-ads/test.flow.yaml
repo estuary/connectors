@@ -1,10 +1,173 @@
+import:
+- acmeCo/flow.yaml
 captures:
   acmeCo/source-openai-ads:
     endpoint:
       local:
         command:
-          - python
-          - "-m"
-          - source_openai_ads
+        - python
+        - -m
+        - source_openai_ads
         config: config.yaml
-    bindings: []
+    bindings:
+    - resource:
+        _meta:
+          path:
+          - ad_account
+        interval: PT1H
+        name: ad_account
+      target: acmeCo/ad_account
+    - resource:
+        _meta:
+          path:
+          - campaigns
+        interval: PT1H
+        name: campaigns
+      target: acmeCo/campaigns
+    - resource:
+        _meta:
+          path:
+          - ad_groups
+        interval: PT1H
+        name: ad_groups
+      target: acmeCo/ad_groups
+    - resource:
+        _meta:
+          path:
+          - ads
+        interval: PT1H
+        name: ads
+      target: acmeCo/ads
+    - resource:
+        _meta:
+          path:
+          - custom_audiences
+        interval: PT1H
+        name: custom_audiences
+      target: acmeCo/custom_audiences
+    - resource:
+        _meta:
+          path:
+          - conversion_pixels
+        interval: PT1H
+        name: conversion_pixels
+      target: acmeCo/conversion_pixels
+    - resource:
+        _meta:
+          path:
+          - conversion_event_settings
+        interval: PT1H
+        name: conversion_event_settings
+      target: acmeCo/conversion_event_settings
+    - resource:
+        _meta:
+          path:
+          - feeds
+        interval: PT1H
+        name: feeds
+      target: acmeCo/feeds
+    - resource:
+        _meta:
+          path:
+          - ad_account_insights_daily
+        interval: PT1H
+        name: ad_account_insights_daily
+      target: acmeCo/ad_account_insights_daily
+    - resource:
+        _meta:
+          path:
+          - campaign_insights_daily
+        interval: PT1H
+        name: campaign_insights_daily
+      target: acmeCo/campaign_insights_daily
+    - resource:
+        _meta:
+          path:
+          - ad_group_insights_daily
+        interval: PT1H
+        name: ad_group_insights_daily
+      target: acmeCo/ad_group_insights_daily
+    - resource:
+        _meta:
+          path:
+          - ad_insights_daily
+        interval: PT1H
+        name: ad_insights_daily
+      target: acmeCo/ad_insights_daily
+    - resource:
+        _meta:
+          path:
+          - ad_account_insights_hourly
+        interval: PT1H
+        name: ad_account_insights_hourly
+      target: acmeCo/ad_account_insights_hourly
+    - resource:
+        _meta:
+          path:
+          - campaign_insights_hourly
+        interval: PT1H
+        name: campaign_insights_hourly
+      target: acmeCo/campaign_insights_hourly
+    - resource:
+        _meta:
+          path:
+          - ad_group_insights_hourly
+        interval: PT1H
+        name: ad_group_insights_hourly
+      target: acmeCo/ad_group_insights_hourly
+    - resource:
+        _meta:
+          path:
+          - ad_insights_hourly
+        interval: PT1H
+        name: ad_insights_hourly
+      target: acmeCo/ad_insights_hourly
+    - resource:
+        _meta:
+          path:
+          - ad_insights_by_country
+        interval: PT1H
+        name: ad_insights_by_country
+      target: acmeCo/ad_insights_by_country
+    - resource:
+        _meta:
+          path:
+          - ad_insights_by_device
+        interval: PT1H
+        name: ad_insights_by_device
+      target: acmeCo/ad_insights_by_device
+    - resource:
+        _meta:
+          path:
+          - ad_insights_by_platform
+        interval: PT1H
+        name: ad_insights_by_platform
+      target: acmeCo/ad_insights_by_platform
+    - resource:
+        _meta:
+          path:
+          - ad_insights_by_product
+        interval: PT1H
+        name: ad_insights_by_product
+      target: acmeCo/ad_insights_by_product
+    - resource:
+        _meta:
+          path:
+          - campaign_conversions
+        interval: PT6H
+        name: campaign_conversions
+      target: acmeCo/campaign_conversions
+    - resource:
+        _meta:
+          path:
+          - ad_group_conversions
+        interval: PT6H
+        name: ad_group_conversions
+      target: acmeCo/ad_group_conversions
+    - resource:
+        _meta:
+          path:
+          - ad_conversions
+        interval: PT6H
+        name: ad_conversions
+      target: acmeCo/ad_conversions

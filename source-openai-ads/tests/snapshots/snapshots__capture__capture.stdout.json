@@ -1,0 +1,274 @@
+[
+  [
+    "acmeCo/ad_account",
+    {
+      "_meta": {
+        "op": "c",
+        "row_id": 0,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "account_integrity_review": {
+        "details": {
+          "decision": "allowed",
+          "status_updated_at": "redacted"
+        },
+        "review": {
+          "status": "approved"
+        }
+      },
+      "account_name": "redacted",
+      "brand_name": "redacted",
+      "creative_optimization_opt_in": true,
+      "currency_code": "USD",
+      "geographic_serving_country_code": "US",
+      "geographic_serving_scope": "global",
+      "id": "adacct_6b245eb4b7fc8199a79007e015f294d0",
+      "legal_name": "redacted",
+      "name": "redacted",
+      "origin_country_code": null,
+      "preview_url": null,
+      "review": {
+        "reason": "missing_favicon",
+        "status": "rejected"
+      },
+      "status": "active",
+      "timezone": "America/New_York",
+      "url": "redacted"
+    }
+  ],
+  [
+    "acmeCo/campaigns",
+    {
+      "_meta": {
+        "op": "c",
+        "row_id": 0,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "agent_destination_id": null,
+      "agent_destination_source": null,
+      "bidding_type": "clicks",
+      "billing_event_type": "click",
+      "budget": {
+        "lifetime_spend_limit_micros": 1000000
+      },
+      "business_agent_id": null,
+      "conversion_event_setting_ids": [],
+      "conversion_event_settings_automatically_attached": false,
+      "created_at": 1797546380,
+      "description": "Estuary connector test seed; paused, never activated.",
+      "end_time": "redacted",
+      "id": "cmpn_000a5cabbe2881a0839e95247546820a",
+      "landing_page_configuration": null,
+      "mode": null,
+      "name": "estuary-seed conversions campaign",
+      "objective": "clicks",
+      "pause_context": null,
+      "product_feed_id": null,
+      "review_resume_confirmation": null,
+      "scheduled_restart": null,
+      "start_time": "redacted",
+      "status": "paused",
+      "targeting": {},
+      "updated_at": 1797546380,
+      "user_external_id": "estuary-seed-conversions-campaign-001"
+    }
+  ],
+  [
+    "acmeCo/ad_groups",
+    {
+      "_meta": {
+        "op": "c",
+        "row_id": 0,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "agent_destination_id": null,
+      "bidding_config": {
+        "billing_event_type": "click",
+        "strategy": "maximize_clicks"
+      },
+      "campaign_id": "cmpn_9653d4c778908194b8a3bc89a007eb75",
+      "context_hints": [
+        "estuary connector test"
+      ],
+      "created_at": 1797546582,
+      "description": null,
+      "hide_product_prices": false,
+      "hide_product_sale_prices": false,
+      "id": "adgrp_9af3c2c3b0b48194bc5914370dcd0e1c",
+      "landing_page_configuration": null,
+      "name": "estuary-seed entities ad group",
+      "product_set": null,
+      "status": "paused",
+      "updated_at": 1797546584,
+      "user_external_id": "estuary-seed-entities-ad-group-001"
+    }
+  ],
+  [
+    "acmeCo/ads",
+    {
+      "_meta": {
+        "op": "c",
+        "row_id": 0,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "ad_group_id": "adgrp_9af3c2c3b0b48194bc5914370dcd0e1c",
+      "created_at": 1797546634,
+      "creative": {
+        "body": "Test seed; paused, never activated.",
+        "file_id": "file_00000000d27c81f6888bbc5bba116f21",
+        "image_crop": {
+          "height": 1,
+          "width": 1,
+          "x": 0,
+          "y": 0
+        },
+        "target_url": "https://estuary.dev",
+        "title": "Estuary connector test",
+        "type": "chat_card"
+      },
+      "id": "ad_f65aef17a16c81999238b59e6a9cb710",
+      "landing_page_configuration": null,
+      "name": "estuary-seed entities ad",
+      "review": {
+        "status": "approved"
+      },
+      "review_status": "approved",
+      "status": "paused",
+      "updated_at": 1797546694,
+      "user_external_id": "estuary-seed-entities-ad-001"
+    }
+  ],
+  [
+    "acmeCo/custom_audiences",
+    {
+      "_meta": {
+        "op": "c",
+        "row_id": 0,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "created_at": 1797546576,
+      "description": "Estuary connector test seed; empty audience.",
+      "hash_spec_version": "custom_audience_join_hash_v1",
+      "id": "caud_6b24625067488199bad7707ca7bb140e",
+      "invalid_identifier_count_range": "none",
+      "matched_identifier_count_range": "under_25k",
+      "matched_user_count_range": "under_25k",
+      "membership_revision": 0,
+      "name": "estuary-seed entities audience",
+      "status": "ready",
+      "updated_at": 1797546594,
+      "uploaded_identifier_count_range": "none"
+    }
+  ],
+  [
+    "acmeCo/conversion_pixels",
+    {
+      "_meta": {
+        "op": "c",
+        "row_id": 0,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "automatic_advanced_matching_enabled": true,
+      "client_type": "web",
+      "id": "cds_6b24624d5b308199b8e398e8624690d7",
+      "name": "estuary-seed entities pixel",
+      "pixel_id": "94ALPwsGGZa9BTsHHPq3b9"
+    }
+  ],
+  [
+    "acmeCo/conversion_event_settings",
+    {
+      "_meta": {
+        "op": "c",
+        "row_id": 0,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "ad_account_id": "adacct_6b245eb4b7fc8199a79007e015f294d0",
+      "archived": false,
+      "attribution_window_days": 30,
+      "campaigns": [],
+      "custom_event_name": null,
+      "event_type": "order_created",
+      "id": "6b24624e8d788199bdf0ffede1577f3c",
+      "is_shopify_managed": false,
+      "name": "estuary-seed entities purchases",
+      "source_ids": [
+        "cds_6b24624d5b308199b8e398e8624690d7"
+      ],
+      "sources": [
+        {
+          "id": "cds_6b24624d5b308199b8e398e8624690d7",
+          "name": "estuary-seed entities pixel"
+        }
+      ],
+      "version": 1,
+      "view_through_attribution_window_days": 0
+    }
+  ],
+  [
+    "acmeCo/feeds",
+    {
+      "_meta": {
+        "op": "c",
+        "row_id": 0,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "countries": [
+        "US"
+      ],
+      "created_at": "2026-12-17T22:29:37.640478Z",
+      "currencies": [],
+      "feed_id": "fd_8579f6ff92253adc2b6a4d01c8aa54c3",
+      "hosted_url_configured": false,
+      "inventory_type": "product",
+      "name": "estuary-seed entities feed",
+      "sftp_configured": true,
+      "updated_at": "2026-12-17T22:29:39.107420Z"
+    }
+  ],
+  [
+    "acmeCo/campaign_conversions",
+    {
+      "_meta": {
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "click_through_conversions": 0,
+      "conversions": 0,
+      "date": "redacted",
+      "entity_id": "cmpn_000a5cabbe2881a0839e95247546820a",
+      "order_created_attributed_sales": "0",
+      "order_created_attributed_sales_currency": "USD",
+      "view_through_conversions": 0
+    }
+  ],
+  [
+    "acmeCo/ad_group_conversions",
+    {
+      "_meta": {
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "click_through_conversions": 0,
+      "conversions": 0,
+      "date": "redacted",
+      "entity_id": "adgrp_7e35001189b081a0b0d3cd2e03e23dac",
+      "order_created_attributed_sales": "0",
+      "order_created_attributed_sales_currency": "USD",
+      "view_through_conversions": 0
+    }
+  ],
+  [
+    "acmeCo/ad_conversions",
+    {
+      "_meta": {
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "click_through_conversions": 0,
+      "conversions": 0,
+      "date": "redacted",
+      "entity_id": "ad_0e759ae499308197a719af7318dc2b56",
+      "order_created_attributed_sales": "0",
+      "order_created_attributed_sales_currency": "USD",
+      "view_through_conversions": 0
+    }
+  ]
+]

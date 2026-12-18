@@ -1,0 +1,73 @@
+info:
+  name: bare
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/custom_audiences?limit=500"
+  params:
+    - name: limit
+      value: "500"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/custom_audiences/methods/list_custom_audiences
+
+  **WHY:** Backs `custom_audiences`. `intended_use` has no documented default — checks
+  the bare list returns audiences without it.
+
+  **VERIFIED (2026-12-17):** without `intended_use` the seeded audience is listed. Envelope adds
+  `policy_revision` (a 64-char hash). Items: unix-second `created_at` / `updated_at`,
+  `status` (`rockset_ingest_pending` → `ready` within ~20 s of creation, bumping
+  `updated_at`), `*_count_range` strings, `membership_revision`. The audience create
+  produced no `Audit Logs / bare` entry.
+
+  **DOCUMENTED (2026-12-17):** the docs are silent on whether archived audiences are listed; not probed, so the
+  seeded audience stays in the capture snapshot. The snapshot design captures either
+  outcome.
+
+examples:
+  - name: "200 - 1 audience (1 item(s); full shape)"
+    request:
+      url: "https://api.ads.openai.com/v1/custom_audiences?limit=500"
+      method: GET
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "data": [
+              {
+                "id": "caud_6b24625067488199bad7707ca7bb140e",
+                "created_at": 1797546576,
+                "status": "ready",
+                "description": "Estuary connector test seed; empty audience.",
+                "hash_spec_version": "custom_audience_join_hash_v1",
+                "invalid_identifier_count_range": "none",
+                "matched_identifier_count_range": "under_25k",
+                "matched_user_count_range": "under_25k",
+                "membership_revision": 0,
+                "name": "estuary-seed entities audience",
+                "updated_at": 1797546594,
+                "uploaded_identifier_count_range": "none"
+              }
+            ],
+            "first_id": "caud_6b24625067488199bad7707ca7bb140e",
+            "has_more": false,
+            "last_id": "caud_6b24625067488199bad7707ca7bb140e",
+            "policy_revision": "e6402d6aab3341da9cfa2e42c81bcbc5460f3bcfd89f70625c37aced758a4868"
+          }

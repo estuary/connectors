@@ -1,0 +1,77 @@
+info:
+  name: bare
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/conversions/event_settings?limit=500"
+  params:
+    - name: limit
+      value: "500"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/conversions/methods/list_conversion_event_settings
+
+  **WHY:** Backs `conversion_event_settings`. Items carry an `archived` flag.
+
+  **VERIFIED (2026-12-17):** standard envelope. Items: `id` (bare hex, no prefix), `name`, `event_type`,
+  `custom_event_name`, `attribution_window_days`, `view_through_attribution_window_days`,
+  `ad_account_id`, `source_ids[]`, `sources[]` (`{id, name}`), `campaigns[]`,
+  `archived`, `version`, undocumented `is_shopify_managed`. No timestamps.
+
+  **DOCUMENTED (2026-12-17):** whether archived settings are listed is not stated; the `archived` field suggests
+  they are. The snapshot design captures either outcome.
+
+examples:
+  - name: "200 - 1 setting (1 item(s); full shape)"
+    request:
+      url: "https://api.ads.openai.com/v1/conversions/event_settings?limit=500"
+      method: GET
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "data": [
+              {
+                "id": "6b24624e8d788199bdf0ffede1577f3c",
+                "ad_account_id": "adacct_6b245eb4b7fc8199a79007e015f294d0",
+                "archived": false,
+                "attribution_window_days": 30,
+                "campaigns": [],
+                "custom_event_name": null,
+                "event_type": "order_created",
+                "is_shopify_managed": false,
+                "name": "estuary-seed entities purchases",
+                "source_ids": [
+                  "cds_6b24624d5b308199b8e398e8624690d7"
+                ],
+                "sources": [
+                  {
+                    "id": "cds_6b24624d5b308199b8e398e8624690d7",
+                    "name": "estuary-seed entities pixel"
+                  }
+                ],
+                "version": 1,
+                "view_through_attribution_window_days": 0
+              }
+            ],
+            "first_id": "6b24624e8d788199bdf0ffede1577f3c",
+            "has_more": false,
+            "last_id": "6b24624e8d788199bdf0ffede1577f3c"
+          }

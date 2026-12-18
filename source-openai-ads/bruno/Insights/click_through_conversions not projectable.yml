@@ -1,0 +1,90 @@
+info:
+  name: "click_through_conversions not projectable"
+  type: http
+  seq: 35
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=ad&time_granularity=daily&time_ranges[]={\"type\":\"date_range\",\"since\":\"2026-12-01\",\"until\":\"2026-12-16\"}&attribution_window_days=30&view_through_attribution_window_days=1&attribution_time_basis=ad_event_time&fields[]=metadata.readable_time&fields[]=metadata.timezone&fields[]=ad_account.id&fields[]=campaign.id&fields[]=ad_group.id&fields[]=ad.id&fields[]=click_through_conversions&limit=2000"
+  params:
+    - name: "aggregation_level"
+      value: "ad"
+      type: query
+    - name: "time_granularity"
+      value: "daily"
+      type: query
+    - name: "time_ranges[]"
+      value: "{\"type\":\"date_range\",\"since\":\"2026-12-01\",\"until\":\"2026-12-16\"}"
+      type: query
+    - name: "attribution_window_days"
+      value: "30"
+      type: query
+    - name: "view_through_attribution_window_days"
+      value: "1"
+      type: query
+    - name: "attribution_time_basis"
+      value: "ad_event_time"
+      type: query
+    - name: "fields[]"
+      value: "metadata.readable_time"
+      type: query
+    - name: "fields[]"
+      value: "metadata.timezone"
+      type: query
+    - name: "fields[]"
+      value: "ad_account.id"
+      type: query
+    - name: "fields[]"
+      value: "campaign.id"
+      type: query
+    - name: "fields[]"
+      value: "ad_group.id"
+      type: query
+    - name: "fields[]"
+      value: "ad.id"
+      type: query
+    - name: "fields[]"
+      value: "click_through_conversions"
+      type: query
+    - name: "limit"
+      value: "2000"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account_insights
+
+  **WHY:** `click_through_conversions` / `view_through_conversions` are in the
+  spec's `InsightItemBody` but not in the documented selector list.
+
+  **LIMITATION (VERIFIED (2026-12-17)):** 400 with the full allow-list; neither name is projectable
+  on GET insights (both are on `POST /conversions/insights`, out of this cluster).
+
+examples:
+  - name: "400 - Each value in fields must be one of: ad.ad_view_time_status,"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_account/insights?aggregation_level=ad&time_granularity=daily&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222026-12-01%22%2C%22until%22%3A%222026-12-16%22%7D&attribution_window_days=30&view_through_attribution_window_days=1&attribution_time_basis=ad_event_time&fields%5B%5D=metadata.readable_time&fields%5B%5D=metadata.timezone&fields%5B%5D=ad_account.id&fields%5B%5D=campaign.id&fields%5B%5D=ad_group.id&fields%5B%5D=ad.id&fields%5B%5D=click_through_conversions&limit=2000"
+      method: GET
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "error": {
+              "message": "400: Each value in fields must be one of: ad.ad_view_time_status, ad.avg_measured_ad_view_time_seconds, ad.clicks, ad.copy, ad.cpc, ad.cpm, ad.ctr, ad.id, ad.impressions, ad.link, ad.name, ad.review_status, ad.spend, ad.spend_micros, ad.status, ad.title, ad_account.budget.daily, ad_account.budget.lifetime, ad_account.id, ad_account.name, ad_account.url, ad_group.description, ad_group.id, ad_group.name, ad_group.status, campaign.budget.daily, campaign.budget.lifetime, campaign.description, campaign.end_time, campaign.id, campaign.name, campaign.start_time, campaign.status, country.name, device.type, geo_country, market, metadata.readable_time, metadata.timezone, postal_code",
+              "type": "server_error",
+              "param": null,
+              "code": null
+            }
+          }

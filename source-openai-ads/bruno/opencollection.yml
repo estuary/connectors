@@ -1,0 +1,153 @@
+opencollection: 1.0.0
+
+info:
+  name: OpenAI Ads
+
+request:
+  scripts:
+    - type: before-request
+      code: |-
+        // OpenAI Ads auth via the connector's sops-encrypted config.yaml. The key is
+        // re-derived from sops on every request and lives only on `req` — it is never
+        // persisted to a var or env file. Requires the developer JS sandbox:
+        //   CLI: `bru run <request>.yml --env OpenAIAds --sandbox developer`
+        //   GUI: jsSandboxMode "developer" in ~/.config/bruno/collection-security.json
+        const { execFileSync } = require('child_process');
+        const path = require('path');
+        const configured = bru.getEnvVar('config_path');
+        if (!configured) throw new Error('config_path env var is not set');
+        // Resolve relative to the collection root, not the process cwd — the GUI's
+        // cwd is wherever Bruno was launched from, only the CLI runs from bruno/.
+        const configPath = path.isAbsolute(configured)
+          ? configured
+          : path.resolve(bru.cwd(), configured);
+        const decrypted = execFileSync(
+          'sops', ['-d', '--output-type=json', configPath], { encoding: 'utf8' },
+        );
+        // Raw `sops -d` keeps the `_sops` encrypted-suffix on key names (the platform
+        // strips it at runtime, sops itself does not) — accept both spellings.
+        // The path mirrors models.py `ApiKey`: credentials.access_token.
+        const creds = JSON.parse(decrypted)?.credentials;
+        const apiKey = creds?.access_token ?? creds?.access_token_sops;
+        if (!apiKey) {
+          throw new Error('credentials.access_token(_sops) missing from decrypted config');
+        }
+        req.setHeader('Authorization', `Bearer ${apiKey}`);
+        req.setHeader('Accept', 'application/json');
+    - type: after-response
+      code: |-
+        // Redact the user's PII so any Response Example saved from a run is already
+        // clean. PII_FIELDS are the ad account's legal/brand identity and URLs,
+        // redacted only on the ad-account object (campaigns etc. also carry `name`,
+        // which is advertiser test data, not PII, and verification needs it).
+        // FIELDS_TO_REDACT is the flattened ad-account identity on insights rows,
+        // redacted everywhere. tests/test_snapshots.py redacts report dates for
+        // snapshot stability only; they stay here, where they are evidence.
+        const FIELDS_TO_REDACT = ['ad_account_name', 'ad_account_url'];
+        const PII_FIELDS = ['legal_name', 'name', 'account_name', 'brand_name', 'url', 'preview_url'];
+        const isAdAccount = (o) => typeof o.id === 'string' && 'currency_code' in o && 'timezone' in o;
+        function redact(v) {
+          if (Array.isArray(v)) return v.map(redact);
+          if (v && typeof v === 'object') {
+            const acct = isAdAccount(v);
+            const o = {};
+            for (const k of Object.keys(v)) {
+              if (FIELDS_TO_REDACT.includes(k)) o[k] = 'REDACTED';
+              else if (acct && PII_FIELDS.includes(k) && v[k] !== null) o[k] = 'REDACTED';
+              else if (typeof v[k] === 'string' && v[k].startsWith('key_')) o[k] = 'REDACTED';
+              else o[k] = redact(v[k]);
+            }
+            return o;
+          }
+          return v;
+        }
+        const body = res.getBody();
+        // Only touch JSON object/array bodies; leave throttle errors and empty bodies alone.
+        if (body && typeof body === 'object') res.setBody(redact(body));
+
+docs:
+  content: |-
+    ## API constraints (account-wide)
+
+    - **Base URL:** `https://api.ads.openai.com/v1`; `Authorization: Bearer <Advertiser API key>`.
+      One key = one ad account; every endpoint is implicitly scoped to it.
+    - **Rate limits:** 600 req/min per endpoint, 1,200 req/min overall, per ad account
+      and per IP.
+    - **Throttling:** HTTP 429; `Retry-After` is not in the OpenAPI spec — use the CDK's
+      standard backoff. 503 "Authentication backend failure" has been reported
+      transient → retryable.
+    - **Entity list envelope:** `{object:"list", data, first_id, last_id, has_more}`;
+      paginate with `after=<last_id>`, `limit` 1..500. No `updated_since` filter on any
+      list; `/audit_logs` is the only time-filterable change feed.
+
+    ## Docs conventions
+
+    Request docs follow the `bruno-probe-endpoint` skill: a `**REFERENCE:**` line, a
+    `**WHY:**` opener, and dated evidence markers (definitions in
+    `.claude/shared/evidence-markers.md`). Enumerate with
+    `grep -rl '\*\*PENDING' . | grep -v opencollection.yml` (likewise for the others).
+
+    ### Per-endpoint limitations
+
+    - `Campaigns / bare`: archived campaigns are not listed (readable by id only;
+      no status filter brings them back).
+    - `Ad Groups / bare`: archived ad groups are not listed, and items carry no
+      `campaign_id`. Non-archived ad groups under an archived campaign are still listed;
+      their parent is recoverable from `Audit Logs / by ad group` (likewise ads via
+      `Audit Logs / by ad`), subject to undocumented audit-log retention.
+    - `Ads / bare`: items carry no `ad_group_id`.
+    - `Feeds / hotel inventory`: an account without Hotel feed API access gets 404.
+    - `Spend Limit Windows / bare`: a non-postpaid account gets 403.
+    - `_list / limit 501`: `limit` above 500 (100 on audit_logs) is rejected with 400.
+    - `Insights / limit 2001`: insights `limit` above 2000 is rejected (400), not clamped.
+    - `Insights / until tomorrow`: a `date_range.until` past the account-local today is
+      rejected (400). Compute "today" in the account timezone.
+    - `Insights / zero impression items campaign`: row `id` embeds a `plan=` hash that
+      changes with `fields[]` (not a stable key); row `timezone` reads `UTC` though
+      buckets are account-local days.
+    - `Insights / hourly segment rejected`, `Insights / hourly conversions rejected`:
+      segments and conversion metrics reject hourly granularity.
+    - `Insights / segment sales fields rejected`: country/device take `conversions` only;
+      platform/product take no conversion metrics.
+    - `Insights / click_through_conversions not projectable`: click/view-through splits
+      are only available from `POST /conversions/insights`.
+    - `Insights / view time fields gated`: ad-view-time fields 403 unless the account has
+      viewer-time reporting.
+
+    ## Probing read-only POSTs
+
+    `POST /conversions/insights` only reads, but the repo's Bruno gate treats every
+    non-GET as a mutation and refuses it outside `Seeding/`. The `Conversions/` probes are
+    authored and stay PENDING; the connector's live preview exercises that endpoint.
+
+    ## Seeding
+
+    `Seeding/` holds the mutations run for this collection, each labelled
+    `estuary-seed entities …`, paused, and never activated. Every request sends a fixed
+    `Idempotency-Key`, which the API echoes back as `user_external_id`. A folder-level
+    `bru run Seeding` replays them in seq order; chained runtime vars carry ids.
+    The conversions and insights collections seeded their own campaign / ad group
+    (`estuary-seed conversions …`, `estuary insights seed campaign`), which appear in
+    these responses too. Their seed requests carry a `(conversions)` suffix where names
+    collided on merge.
+
+    ## Format
+
+    OpenCollection YAML (Bruno / bru CLI >= 3.0.0). Run requests with:
+    `bru run "<Folder>/<request>.yml" --env OpenAIAds --sandbox developer`
+    (the developer sandbox is required by the sops pre-request script above).
+
+    ## Redaction
+
+    The after-response script redacts the ad account's identity and contact fields
+    (`legal_name`, `name`, `account_name`, `brand_name`, `url`, `preview_url`) from
+    the ad-account object, and the flattened `ad_account_name` / `ad_account_url` from
+    every response, along with API key ids (`key_…`, e.g. an audit-log `obj_id`), so
+    saved examples come out clean.
+  type: text/markdown
+bundled: false
+extensions:
+  bruno:
+    ignore:
+      - node_modules
+      - .git

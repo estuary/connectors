@@ -1,0 +1,106 @@
+info:
+  name: campaign conversion fields
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=campaign&time_granularity=daily&time_ranges[]={\"type\":\"date_range\",\"since\":\"2026-12-10\",\"until\":\"2026-12-16\"}&attribution_time_basis=ad_event_time&attribution_window_days=30&view_through_attribution_window_days=1&includes[]=zero_impression_items&limit=2000&fields[]=campaign.id&fields[]=metadata.readable_time&fields[]=campaign.conversions&fields[]=campaign.click_through_conversions&fields[]=campaign.view_through_conversions&fields[]=campaign.order_created_attributed_sales"
+  params:
+    - name: aggregation_level
+      value: campaign
+      type: query
+    - name: time_granularity
+      value: daily
+      type: query
+    - name: time_ranges[]
+      value: '{"type":"date_range","since":"2026-12-10","until":"2026-12-16"}'
+      type: query
+    - name: attribution_time_basis
+      value: ad_event_time
+      type: query
+    - name: attribution_window_days
+      value: "30"
+      type: query
+    - name: view_through_attribution_window_days
+      value: "1"
+      type: query
+    - name: includes[]
+      value: zero_impression_items
+      type: query
+    - name: limit
+      value: "2000"
+      type: query
+    - name: fields[]
+      value: campaign.id
+      type: query
+    - name: fields[]
+      value: metadata.readable_time
+      type: query
+    - name: fields[]
+      value: campaign.conversions
+      type: query
+    - name: fields[]
+      value: campaign.click_through_conversions
+      type: query
+    - name: fields[]
+      value: campaign.view_through_conversions
+      type: query
+    - name: fields[]
+      value: campaign.order_created_attributed_sales
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account_insights
+
+  **WHY:** Redundancy test for this cluster. If GET insights accepts click-through and
+  view-through conversion fields at daily campaign grain, it carries every summary metric
+  that `POST /conversions/insights` does. It also pages with `after` and needs no entity
+  list, so the conversions streams would add only zero-filled rows and the optional
+  `attributed_events` detail.
+
+  **LIMITATION (VERIFIED 2026-12-17):** On this account GET insights rejects every conversion
+  field with HTTP 400. The allowlist in the error names only delivery metrics (impressions,
+  clicks, spend, spend_micros, ctr, cpc, cpm), ad-view-time metrics and metadata; there is
+  no `conversions`, `click_through_conversions`, `view_through_conversions`,
+  `order_created_attributed_sales`, `cpa` or `roas`. The docs and response schema list
+  them, so conversion fields on GET insights are account-gated. The account has no
+  conversion event settings and no pixel, which is the likely gate.
+  `POST /conversions/insights` is therefore the only conversions source the connector can
+  rely on, and the conversions streams are not redundant with the insights cluster.
+
+  **UNOBSERVABLE:** Whether an account with conversion tracking configured gets these fields
+  on GET insights. This account cannot be enabled for tracking without a pixel on a real
+  site. If such an account does expose them, the conversions streams still add
+  click/view-through counts per entity and day under fixed attribution settings, which is
+  what Airbyte parity asks for.
+
+examples:
+  - name: 400 - no conversion field is an allowed fields[] value
+    request:
+      url: "{{base_url}}/ad_account/insights?aggregation_level=campaign&time_granularity=daily&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222026-12-10%22%2C%22until%22%3A%222026-12-16%22%7D&attribution_time_basis=ad_event_time&attribution_window_days=30&view_through_attribution_window_days=1&includes%5B%5D=zero_impression_items&limit=2000&fields%5B%5D=campaign.id&fields%5B%5D=metadata.readable_time&fields%5B%5D=campaign.conversions&fields%5B%5D=campaign.click_through_conversions&fields%5B%5D=campaign.view_through_conversions&fields%5B%5D=campaign.order_created_attributed_sales"
+      method: GET
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "error": {
+              "message": "400: Each value in fields must be one of: ad_account.budget.daily, ad_account.budget.lifetime, ad_account.id, ad_account.name, ad_account.url, campaign.ad_view_time_status, campaign.avg_measured_ad_view_time_seconds, campaign.budget.daily, campaign.budget.lifetime, campaign.clicks, campaign.cpc, campaign.cpm, campaign.ctr, campaign.description, campaign.end_time, campaign.id, campaign.impressions, campaign.name, campaign.spend, campaign.spend_micros, campaign.start_time, campaign.status, country.name, device.type, geo_country, market, metadata.readable_time, metadata.timezone, postal_code",
+              "type": "server_error",
+              "param": null,
+              "code": null
+            }
+          }

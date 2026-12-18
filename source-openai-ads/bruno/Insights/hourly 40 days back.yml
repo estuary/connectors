@@ -1,0 +1,115 @@
+info:
+  name: "hourly 40 days back"
+  type: http
+  seq: 27
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=ad&time_granularity=hourly&time_ranges[]={\"type\":\"date_range\",\"since\":\"2026-11-07\",\"until\":\"2026-11-08\"}&fields[]=metadata.readable_time&fields[]=metadata.timezone&fields[]=ad_account.id&fields[]=campaign.id&fields[]=ad_group.id&fields[]=ad.id&fields[]=ad.name&fields[]=ad.title&fields[]=ad.copy&fields[]=ad.link&fields[]=ad.status&fields[]=ad.review_status&fields[]=ad.impressions&fields[]=ad.clicks&fields[]=ad.spend&fields[]=ad.spend_micros&fields[]=ad.ctr&fields[]=ad.cpc&fields[]=ad.cpm&limit=2000"
+  params:
+    - name: "aggregation_level"
+      value: "ad"
+      type: query
+    - name: "time_granularity"
+      value: "hourly"
+      type: query
+    - name: "time_ranges[]"
+      value: "{\"type\":\"date_range\",\"since\":\"2026-11-07\",\"until\":\"2026-11-08\"}"
+      type: query
+    - name: "fields[]"
+      value: "metadata.readable_time"
+      type: query
+    - name: "fields[]"
+      value: "metadata.timezone"
+      type: query
+    - name: "fields[]"
+      value: "ad_account.id"
+      type: query
+    - name: "fields[]"
+      value: "campaign.id"
+      type: query
+    - name: "fields[]"
+      value: "ad_group.id"
+      type: query
+    - name: "fields[]"
+      value: "ad.id"
+      type: query
+    - name: "fields[]"
+      value: "ad.name"
+      type: query
+    - name: "fields[]"
+      value: "ad.title"
+      type: query
+    - name: "fields[]"
+      value: "ad.copy"
+      type: query
+    - name: "fields[]"
+      value: "ad.link"
+      type: query
+    - name: "fields[]"
+      value: "ad.status"
+      type: query
+    - name: "fields[]"
+      value: "ad.review_status"
+      type: query
+    - name: "fields[]"
+      value: "ad.impressions"
+      type: query
+    - name: "fields[]"
+      value: "ad.clicks"
+      type: query
+    - name: "fields[]"
+      value: "ad.spend"
+      type: query
+    - name: "fields[]"
+      value: "ad.spend_micros"
+      type: query
+    - name: "fields[]"
+      value: "ad.ctr"
+      type: query
+    - name: "fields[]"
+      value: "ad.cpc"
+      type: query
+    - name: "fields[]"
+      value: "ad.cpm"
+      type: query
+    - name: "limit"
+      value: "2000"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account_insights
+
+  **WHY:** Hourly retention (~30 days, DOCUMENTED https://developers.openai.com/ads/reporting).
+
+  **VERIFIED (2026-12-17):** 200 empty, not an error.
+
+examples:
+  - name: "200 - empty list"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_account/insights?aggregation_level=ad&time_granularity=hourly&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222026-11-07%22%2C%22until%22%3A%222026-11-08%22%7D&fields%5B%5D=metadata.readable_time&fields%5B%5D=metadata.timezone&fields%5B%5D=ad_account.id&fields%5B%5D=campaign.id&fields%5B%5D=ad_group.id&fields%5B%5D=ad.id&fields%5B%5D=ad.name&fields%5B%5D=ad.title&fields%5B%5D=ad.copy&fields%5B%5D=ad.link&fields%5B%5D=ad.status&fields%5B%5D=ad.review_status&fields%5B%5D=ad.impressions&fields%5B%5D=ad.clicks&fields%5B%5D=ad.spend&fields%5B%5D=ad.spend_micros&fields%5B%5D=ad.ctr&fields%5B%5D=ad.cpc&fields%5B%5D=ad.cpm&limit=2000"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "count": 0,
+            "data": [],
+            "first_id": null,
+            "has_more": false,
+            "last_id": null
+          }
