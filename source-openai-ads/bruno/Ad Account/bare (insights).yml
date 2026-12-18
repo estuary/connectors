@@ -1,0 +1,69 @@
+info:
+  name: bare (insights)
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account"
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account
+
+  **WHY:** The credential probe `validate_credentials` uses, and the source of the
+  account `timezone` the insights cluster reports in (account-local days).
+
+  **VERIFIED (2026-12-17):** 200 with top-level `timezone` (`America/New_York`) and
+  `currency_code` (`USD`). The insights windows read `timezone` from here to compute
+  the account-local today (`Insights / until tomorrow`).
+
+examples:
+  - name: "200 - ad account"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_account"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "id": "adacct_6b245eb4b7fc8199a79007e015f294d0",
+            "status": "active",
+            "account_integrity_review": {
+              "details": {
+                "decision": "allowed",
+                "status_updated_at": "2026-12-17T22:15:06.452847+00:00"
+              },
+              "review": {
+                "status": "approved"
+              }
+            },
+            "account_name": "REDACTED",
+            "brand_name": "REDACTED",
+            "creative_optimization_opt_in": true,
+            "currency_code": "USD",
+            "geographic_serving_country_code": "US",
+            "geographic_serving_scope": "global",
+            "legal_name": "REDACTED",
+            "name": "REDACTED",
+            "origin_country_code": null,
+            "preview_url": null,
+            "review": {
+              "status": "rejected",
+              "reason": "missing_favicon"
+            },
+            "timezone": "America/New_York",
+            "url": "REDACTED"
+          }

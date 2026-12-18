@@ -1,0 +1,22 @@
+[project]
+name = "source-openai-ads"
+version = "0.1.0"
+description = ""
+authors = [
+    { name = "Jonathan Wihl", email = "jonathan@estuary.dev" },
+]
+requires-python = ">=3.14"
+dependencies = [
+    "async-lru>=2.0.5,<3.0.0",
+    "estuary-cdk",
+    "pydantic>=2,<3",
+]
+
+# The dependency is declared in [project.dependencies] above; this is where
+# uv finds it.
+[tool.uv.sources]
+estuary-cdk = { workspace = true }
+
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"

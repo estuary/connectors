@@ -1,0 +1,105 @@
+info:
+  name: start_time filter
+  type: http
+  seq: 2
+
+http:
+  method: GET
+  url: "{{base_url}}/audit_logs?limit=100&start_time={{audit_start_time}}"
+  params:
+    - name: limit
+      value: "100"
+      type: query
+    - name: start_time
+      value: "{{audit_start_time}}"
+      type: query
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const pinned = bru.getEnvVar('audit_start_time');
+        if (!bru.getVar('audit_start_time') && (!pinned || pinned.startsWith('PIN_'))) {
+          bru.setVar('audit_start_time', String(Math.floor(Date.now() / 1000) - 3600));
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/audit_logs/methods/list_audit_logs
+
+  **WHY:** Confirms `start_time` (inclusive unix seconds) narrows the audit log — the only
+  time filter in the entity API. Uses the pinned `audit_start_time` (1797546580), else one
+  hour ago.
+
+  **VERIFIED (2026-12-17):** narrows from 14 to 7 entries, all with `ts >= 1797546580`.
+
+examples:
+  - name: "200 - start_time narrows (7 item(s); projection: ids/status/timestamps)"
+    request:
+      url: "https://api.ads.openai.com/v1/audit_logs?limit=100&start_time=1797546580"
+      method: GET
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "data": [
+              {
+                "id": "6b2463225b34819a92aee2cbb7d8cb5b",
+                "ts": 1797546786,
+                "audit_log_type": "create_ad_group",
+                "obj_id": "adgrp_bc5a0e53fc3c81949a5bdefd0b2822ed"
+              },
+              {
+                "id": "6b2462e6ca08819493b4f2988ebfc559",
+                "ts": 1797546726,
+                "audit_log_type": "create_campaign",
+                "obj_id": "cmpn_6b2462e5ccc0819889ad1984ac832ee5"
+              },
+              {
+                "id": "6b24628ac954819dbc548388317a6654",
+                "ts": 1797546634,
+                "audit_log_type": "create_ad",
+                "obj_id": "ad_f65aef17a16c81999238b59e6a9cb710"
+              },
+              {
+                "id": "6b246267e78c819385f39d9eb4728727",
+                "ts": 1797546599,
+                "audit_log_type": "archive_ad_group",
+                "obj_id": "adgrp_a445d39c99f481a0930fc8fd2b222ae1"
+              },
+              {
+                "id": "6b24625a4ad48192891cdb30e3ddad62",
+                "ts": 1797546586,
+                "audit_log_type": "archive_campaign",
+                "obj_id": "cmpn_9653d4c778908194b8a3bc89a007eb75"
+              },
+              {
+                "id": "6b246258261c81918b9558aec9134cfc",
+                "ts": 1797546584,
+                "audit_log_type": "create_ad_group",
+                "obj_id": "adgrp_9af3c2c3b0b48194bc5914370dcd0e1c"
+              },
+              {
+                "id": "6b24625537c4819787bc92b569547927",
+                "ts": 1797546581,
+                "audit_log_type": "create_campaign",
+                "obj_id": "cmpn_9653d4c778908194b8a3bc89a007eb75"
+              }
+            ],
+            "first_id": "6b2463225b34819a92aee2cbb7d8cb5b",
+            "has_more": false,
+            "last_id": "6b24625537c4819787bc92b569547927"
+          }

@@ -1,0 +1,86 @@
+info:
+  name: "zero impression items campaign page 2"
+  type: http
+  seq: 22
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=campaign&time_granularity=daily&time_ranges[]={\"type\":\"date_range\",\"since\":\"2026-12-15\",\"until\":\"2026-12-17\"}&includes[]=zero_impression_items&fields[]=metadata.readable_time&fields[]=campaign.id&limit=1&after={{insights_after}}"
+  params:
+    - name: "aggregation_level"
+      value: "campaign"
+      type: query
+    - name: "time_granularity"
+      value: "daily"
+      type: query
+    - name: "time_ranges[]"
+      value: "{\"type\":\"date_range\",\"since\":\"2026-12-15\",\"until\":\"2026-12-17\"}"
+      type: query
+    - name: "includes[]"
+      value: "zero_impression_items"
+      type: query
+    - name: "fields[]"
+      value: "metadata.readable_time"
+      type: query
+    - name: "fields[]"
+      value: "campaign.id"
+      type: query
+    - name: "limit"
+      value: "1"
+      type: query
+    - name: "after"
+      value: "{{insights_after}}"
+      type: query
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        if (!bru.getVar('insights_after')) await bru.runRequest('Insights/zero impression items campaign page size 1');
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account_insights
+
+  **WHY:** The `after=<last_id>` walk with every reporting parameter unchanged.
+
+  **VERIFIED (2026-12-17):** Returns the next row (a different campaign, same day), `has_more: true`.
+  The walk neither repeats nor skips. `after` is used only inside one window and is
+  never checkpointed, so its lifetime doesn't matter to the connector.
+
+examples:
+  - name: "200 - rows"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_account/insights?aggregation_level=campaign&time_granularity=daily&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222026-12-15%22%2C%22until%22%3A%222026-12-17%22%7D&includes%5B%5D=zero_impression_items&fields%5B%5D=metadata.readable_time&fields%5B%5D=campaign.id&limit=1&after=start%3D1797483600%3Aend%3D1797570000%3Aentity_id%3Dcmpn_000a5cabbe2881a0839e95247546820a%3Aplan%3Dz1_eNpdkN1uhCAQhd9lrrXhR1zd5-jdasiAuJIibgDdbpq-e9FNf1JumAxnvjOHD1ADnC8X2KicljW4h9SLG2RMGBIUwAirS0pLSl4Jgb74K5yW9E_HSip-dHwnOaOTXXxWdIBDLM17MsGj6-ClA70qU-5d66O9TimWeKhj-XTIVyo33sEvcPVJ4obWobLOpkcGU-j7AkYF5xRWk6sbnMG0LWeiJaIVnGimKhypaZAzjUqphitkROEoaCuQ1o2iuUPqpjnpoRk51Zk7hsyZbYzWX2VOPWTXh7xjDjBjeMsKu31_3fEGBT21J05JQ8hRihPJpxjRRbPvOGfgRvNgnmMF3OfnOJPBJLTeDHIMy3xg6rbiNSF77ptD7_cd9DLfnElGpiks63V6-omqyn59__kFW1aPHA"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "count": 1,
+            "data": [
+              {
+                "id": "start=1797483600:end=1797570000:entity_id=cmpn_6b2462e5ccc0819889ad1984ac832ee5:plan=z1_eNpdkN1uhCAQhd9lrrXhR1zd5-jdasiAuJIibgDdbpq-e9FNf1JumAxnvjOHD1ADnC8X2KicljW4h9SLG2RMGBIUwAirS0pLSl4Jgb74K5yW9E_HSip-dHwnOaOTXXxWdIBDLM17MsGj6-ClA70qU-5d66O9TimWeKhj-XTIVyo33sEvcPVJ4obWobLOpkcGU-j7AkYF5xRWk6sbnMG0LWeiJaIVnGimKhypaZAzjUqphitkROEoaCuQ1o2iuUPqpjnpoRk51Zk7hsyZbYzWX2VOPWTXh7xjDjBjeMsKu31_3fEGBT21J05JQ8hRihPJpxjRRbPvOGfgRvNgnmMF3OfnOJPBJLTeDHIMy3xg6rbiNSF77ptD7_cd9DLfnElGpiks63V6-omqyn59__kFW1aPHA",
+                "campaign_id": "cmpn_6b2462e5ccc0819889ad1984ac832ee5",
+                "end_time": 1797570000,
+                "readable_time": "2026-12-17",
+                "start_time": 1797483600
+              }
+            ],
+            "first_id": "start=1797483600:end=1797570000:entity_id=cmpn_6b2462e5ccc0819889ad1984ac832ee5:plan=z1_eNpdkN1uhCAQhd9lrrXhR1zd5-jdasiAuJIibgDdbpq-e9FNf1JumAxnvjOHD1ADnC8X2KicljW4h9SLG2RMGBIUwAirS0pLSl4Jgb74K5yW9E_HSip-dHwnOaOTXXxWdIBDLM17MsGj6-ClA70qU-5d66O9TimWeKhj-XTIVyo33sEvcPVJ4obWobLOpkcGU-j7AkYF5xRWk6sbnMG0LWeiJaIVnGimKhypaZAzjUqphitkROEoaCuQ1o2iuUPqpjnpoRk51Zk7hsyZbYzWX2VOPWTXh7xjDjBjeMsKu31_3fEGBT21J05JQ8hRihPJpxjRRbPvOGfgRvNgnmMF3OfnOJPBJLTeDHIMy3xg6rbiNSF77ptD7_cd9DLfnElGpiks63V6-omqyn59__kFW1aPHA",
+            "has_more": true,
+            "last_id": "start=1797483600:end=1797570000:entity_id=cmpn_6b2462e5ccc0819889ad1984ac832ee5:plan=z1_eNpdkN1uhCAQhd9lrrXhR1zd5-jdasiAuJIibgDdbpq-e9FNf1JumAxnvjOHD1ADnC8X2KicljW4h9SLG2RMGBIUwAirS0pLSl4Jgb74K5yW9E_HSip-dHwnOaOTXXxWdIBDLM17MsGj6-ClA70qU-5d66O9TimWeKhj-XTIVyo33sEvcPVJ4obWobLOpkcGU-j7AkYF5xRWk6sbnMG0LWeiJaIVnGimKhypaZAzjUqphitkROEoaCuQ1o2iuUPqpjnpoRk51Zk7hsyZbYzWX2VOPWTXh7xjDjBjeMsKu31_3fEGBT21J05JQ8hRihPJpxjRRbPvOGfgRvNgnmMF3OfnOJPBJLTeDHIMy3xg6rbiNSF77ptD7_cd9DLfnElGpiks63V6-omqyn59__kFW1aPHA"
+          }

@@ -1,0 +1,95 @@
+info:
+  name: "platform conversions rejected"
+  type: http
+  seq: 33
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=ad&time_granularity=daily&segments[]=platform&time_ranges[]={\"type\":\"date_range\",\"since\":\"2026-11-18\",\"until\":\"2026-12-16\"}&attribution_window_days=30&view_through_attribution_window_days=1&attribution_time_basis=ad_event_time&fields[]=metadata.readable_time&fields[]=metadata.timezone&fields[]=ad_account.id&fields[]=campaign.id&fields[]=ad_group.id&fields[]=ad.id&fields[]=platform&fields[]=conversions&limit=2000"
+  params:
+    - name: "aggregation_level"
+      value: "ad"
+      type: query
+    - name: "time_granularity"
+      value: "daily"
+      type: query
+    - name: "segments[]"
+      value: "platform"
+      type: query
+    - name: "time_ranges[]"
+      value: "{\"type\":\"date_range\",\"since\":\"2026-11-18\",\"until\":\"2026-12-16\"}"
+      type: query
+    - name: "attribution_window_days"
+      value: "30"
+      type: query
+    - name: "view_through_attribution_window_days"
+      value: "1"
+      type: query
+    - name: "attribution_time_basis"
+      value: "ad_event_time"
+      type: query
+    - name: "fields[]"
+      value: "metadata.readable_time"
+      type: query
+    - name: "fields[]"
+      value: "metadata.timezone"
+      type: query
+    - name: "fields[]"
+      value: "ad_account.id"
+      type: query
+    - name: "fields[]"
+      value: "campaign.id"
+      type: query
+    - name: "fields[]"
+      value: "ad_group.id"
+      type: query
+    - name: "fields[]"
+      value: "ad.id"
+      type: query
+    - name: "fields[]"
+      value: "platform"
+      type: query
+    - name: "fields[]"
+      value: "conversions"
+      type: query
+    - name: "limit"
+      value: "2000"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/api-reference/insights#platform-breakdown
+
+  **WHY:** Docs say platform supports delivery metrics only.
+
+  **LIMITATION (VERIFIED (2026-12-17)):** 400 `Conversions are not supported for
+  platform-segmented insights.`
+
+examples:
+  - name: "400 - Conversions are not supported for platform-segmented insight"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_account/insights?aggregation_level=ad&time_granularity=daily&segments%5B%5D=platform&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222026-11-18%22%2C%22until%22%3A%222026-12-16%22%7D&attribution_window_days=30&view_through_attribution_window_days=1&attribution_time_basis=ad_event_time&fields%5B%5D=metadata.readable_time&fields%5B%5D=metadata.timezone&fields%5B%5D=ad_account.id&fields%5B%5D=campaign.id&fields%5B%5D=ad_group.id&fields%5B%5D=ad.id&fields%5B%5D=platform&fields%5B%5D=conversions&limit=2000"
+      method: GET
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "error": {
+              "message": "400: Conversions are not supported for platform-segmented insights.",
+              "type": "server_error",
+              "param": null,
+              "code": null
+            }
+          }

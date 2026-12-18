@@ -73,6 +73,7 @@ members = [
     "source-navan",
     "source-notion",
     "source-okta",
+    "source-openai-ads",
     "source-outreach",
     "source-pendo",
     "source-posthog",

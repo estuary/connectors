@@ -1,0 +1,108 @@
+info:
+  name: Archive Campaign
+  type: http
+  seq: 9
+
+http:
+  method: POST
+  url: "{{base_url}}/campaigns/{{seed_campaign_id}}/archive"
+  headers:
+    - name: Idempotency-Key
+      value: "estuary-seed-entities-campaign-archive-001"
+    - name: Content-Type
+      value: application/json
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        {
+          const pinned = bru.getEnvVar('seed_campaign_id');
+          if (!bru.getVar('seed_campaign_id') && (!pinned || pinned.startsWith('PIN_'))) await bru.runRequest('Seeding/Create Campaign');
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/campaigns/methods/archive_campaign
+
+  SEEDING REQUEST — run by the assistant under `seeding: assistant`, or by the user.
+  Creates a clearly-labelled `estuary-seed entities …` test object; nothing is activated
+  and no spend can occur. The `Idempotency-Key` header makes a re-run return the original
+  object instead of creating a duplicate.
+
+  **WHY:** "Archiving is irreversible" (DOCUMENTED 2026-12-17). Archives the seeded
+  campaign so `Campaigns / bare`, `Ad Groups / by campaign` and `Ads / by ad group` show
+  whether archived campaigns — and the ad groups and ads under them — are still listed
+  with no status filter (the list endpoints have none). Also the cleanup for
+  `Seeding / Create Campaign`. Prerequisite: `Seeding / Create Campaign` (chained).
+
+  Outcome: ran 2026-12-17 by the assistant (`seeding: assistant`); archived `cmpn_9653d4c7…`; finding VERIFIED in `Campaigns / bare` (no longer listed) and `Campaigns / get archived by id`.
+
+examples:
+  - name: "200 - campaign archived"
+    request:
+      url: "https://api.ads.openai.com/v1/campaigns/cmpn_9653d4c778908194b8a3bc89a007eb75/archive"
+      method: POST
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "id": "cmpn_9653d4c778908194b8a3bc89a007eb75",
+            "created_at": 1797546580,
+            "status": "archived",
+            "agent_destination_id": null,
+            "agent_destination_source": null,
+            "bidding_type": "clicks",
+            "billing_event_type": "click",
+            "budget": {
+              "lifetime_spend_limit_micros": 1000000
+            },
+            "business_agent_id": null,
+            "conversion_event_setting_ids": [],
+            "conversion_event_settings_automatically_attached": false,
+            "description": "Estuary connector test seed; paused, then archived.",
+            "end_time": null,
+            "landing_page_configuration": null,
+            "mode": null,
+            "name": "estuary-seed entities campaign",
+            "objective": "clicks",
+            "pause_context": null,
+            "product_feed_id": null,
+            "review_resume_confirmation": null,
+            "scheduled_restart": null,
+            "start_time": 1797546580,
+            "targeting": {
+              "locations": {
+                "include": [
+                  {
+                    "id": "1000232",
+                    "type": "country",
+                    "country_code": "US",
+                    "name": "United States",
+                    "region_code": null
+                  },
+                  {
+                    "id": "1000037",
+                    "type": "country",
+                    "country_code": "CA",
+                    "name": "Canada",
+                    "region_code": null
+                  }
+                ]
+              }
+            },
+            "updated_at": 1797546586,
+            "user_external_id": "estuary-seed-entities-campaign-001"
+          }

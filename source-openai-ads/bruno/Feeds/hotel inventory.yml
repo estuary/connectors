@@ -1,0 +1,61 @@
+info:
+  name: hotel inventory
+  type: http
+  seq: 2
+
+http:
+  method: GET
+  url: "{{base_url}}/feeds?limit=500&inventory_type=hotel"
+  params:
+    - name: limit
+      value: "500"
+      type: query
+    - name: inventory_type
+      value: "hotel"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/feeds/methods/list_product_feeds
+
+  **WHY:** "Defaults to product inventory; hotel inventory requires Hotel feed API access"
+  (**DOCUMENTED (2026-12-17):** list_product_feeds reference) — a default filter that hides a partition. Probes
+  the hotel partition.
+
+  **LIMITATION (VERIFIED 2026-12-17):** without Hotel feed API access the response is
+  **404** `{"error": {"message": "Invalid URL (GET /v1/feeds)", "type":
+  "invalid_request_error"}}` — a misleading message, but the status is stable. The
+  connector sweeps `product` then `hotel` and treats a 404 on the hotel sweep as "no hotel
+  access".
+
+  **UNOBSERVABLE:** a populated hotel response — needs Hotel feed API access, granted by
+  OpenAI. The spec gives the same `ListProductFeedBody` items for both inventories.
+
+examples:
+  - name: "404 - no Hotel feed API access"
+    request:
+      url: "https://api.ads.openai.com/v1/feeds?limit=500&inventory_type=hotel"
+      method: GET
+    response:
+      status: 404
+      statusText: "Not Found"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "error": {
+              "message": "Invalid URL (GET /v1/feeds)",
+              "type": "invalid_request_error",
+              "param": null,
+              "code": null
+            }
+          }

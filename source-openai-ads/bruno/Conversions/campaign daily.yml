@@ -1,0 +1,46 @@
+info:
+  name: campaign daily
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{base_url}}/conversions/insights"
+  body:
+    type: json
+    data: |-
+      {
+        "aggregation_level": "campaign",
+        "time_granularity": "daily",
+        "time_ranges": ["{\"type\":\"date_range\",\"since\":\"2026-11-15\",\"until\":\"2026-12-16\"}"],
+        "entity_ids": ["{{campaign_id}}"],
+        "attribution_time_basis": "ad_event_time",
+        "attribution_window_days": 30,
+        "view_through_attribution_window_days": 1
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/conversions/methods/post_conversion_insights
+
+  **WHY:** The bare shape for `campaign_conversions`: one campaign over a 32-day
+  `date_range` at daily granularity, with attribution settings sent explicitly. It
+  checks the envelope (`object`, `data`, `count`, `account_currency`), the row key set,
+  the `date` format, and whether a day with no delivery yields a zero-filled row.
+
+  **PENDING:** Not run. The repo's Bruno gate classifies every non-GET as a mutation
+  (`.claude/hooks/bru-gate.js`, `writes()`), and this read-only report query is not under
+  `Seeding/`. To close it, let the gate pass read-only REST POSTs (e.g. allowlist
+  `POST /conversions/insights`), then run `bru run Conversions --env OpenAIAds --sandbox developer`
+  and save the examples.
+
+  Expected per docs (DOCUMENTED 2026-12-17, REFERENCE above): 32 rows, one per day, all zero,
+  each with `entity_id`, `date`, `conversions`, `click_through_conversions`,
+  `view_through_conversions`, `order_created_attributed_sales` (string or null) and
+  `order_created_attributed_sales_currency`; `count` = 32; `account_currency` = USD.

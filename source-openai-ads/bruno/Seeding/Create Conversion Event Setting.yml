@@ -1,0 +1,91 @@
+info:
+  name: Create Conversion Event Setting
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: "{{base_url}}/conversions/event_settings"
+  headers:
+    - name: Idempotency-Key
+      value: "estuary-seed-entities-event-setting-001"
+    - name: Content-Type
+      value: application/json
+  body:
+    type: json
+    data: |-
+      {
+        "name": "estuary-seed entities purchases",
+        "event_type": "order_created",
+        "attribution_window_days": 30,
+        "source_ids": [
+          "{{seed_source_id}}"
+        ]
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        {
+          const pinned = bru.getEnvVar('seed_source_id');
+          if (!bru.getVar('seed_source_id') && (!pinned || pinned.startsWith('PIN_'))) await bru.runRequest('Seeding/Create Pixel');
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/conversions/methods/create_conversion_event_setting
+
+  SEEDING REQUEST — run by the assistant under `seeding: assistant`, or by the user.
+  Creates a clearly-labelled `estuary-seed entities …` test object; nothing is activated
+  and no spend can occur. The `Idempotency-Key` header makes a re-run return the original
+  object instead of creating a duplicate.
+
+  **WHY:** `Conversion Event Settings / bare` was empty. One setting shows the item shape
+  (`sources`, `campaigns`, `archived`, `version`). Prerequisite: `Seeding / Create Pixel`
+  (chained).
+
+  Outcome: ran 2026-12-17 by the assistant (`seeding: assistant`); created `6b24624e8d78…`; finding VERIFIED in `Conversion Event Settings / bare`.
+
+examples:
+  - name: "200 - setting created"
+    request:
+      url: "https://api.ads.openai.com/v1/conversions/event_settings"
+      method: POST
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "id": "6b24624e8d788199bdf0ffede1577f3c",
+            "ad_account_id": "adacct_6b245eb4b7fc8199a79007e015f294d0",
+            "archived": false,
+            "attribution_window_days": 30,
+            "campaigns": [],
+            "custom_event_name": null,
+            "event_type": "order_created",
+            "is_shopify_managed": false,
+            "name": "estuary-seed entities purchases",
+            "source_ids": [
+              "cds_6b24624d5b308199b8e398e8624690d7"
+            ],
+            "sources": [
+              {
+                "id": "cds_6b24624d5b308199b8e398e8624690d7",
+                "name": "estuary-seed entities pixel"
+              }
+            ],
+            "version": 1,
+            "view_through_attribution_window_days": 0
+          }

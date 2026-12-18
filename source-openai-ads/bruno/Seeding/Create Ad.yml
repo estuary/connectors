@@ -1,0 +1,129 @@
+info:
+  name: Create Ad
+  type: http
+  seq: 8
+
+http:
+  method: POST
+  url: "{{base_url}}/ads"
+  headers:
+    - name: Idempotency-Key
+      value: "estuary-seed-entities-ad-001"
+    - name: Content-Type
+      value: application/json
+  body:
+    type: json
+    data: |-
+      {
+        "ad_group_id": "{{seed_ad_group_id}}",
+        "name": "estuary-seed entities ad",
+        "status": "paused",
+        "creative": {
+          "type": "chat_card",
+          "title": "Estuary connector test",
+          "body": "Test seed; paused, never activated.",
+          "target_url": "https://estuary.dev",
+          "file_id": "{{seed_file_id}}"
+        }
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        {
+          const pinned = bru.getEnvVar('seed_ad_group_id');
+          if (!bru.getVar('seed_ad_group_id') && (!pinned || pinned.startsWith('PIN_'))) await bru.runRequest('Seeding/Create Ad Group');
+        }
+        {
+          const pinned = bru.getEnvVar('seed_file_id');
+          if (!bru.getVar('seed_file_id') && (!pinned || pinned.startsWith('PIN_'))) await bru.runRequest('Seeding/Upload Image');
+        }
+    - type: after-response
+      code: |-
+        const b = res.getBody();
+        if (b && b.id) bru.setVar('seed_ad_id', b.id);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ads/methods/create_ad
+
+  SEEDING REQUEST — run by the assistant under `seeding: assistant`, or by the user.
+  Creates a clearly-labelled `estuary-seed entities …` test object; nothing is activated
+  and no spend can occur. The `Idempotency-Key` header makes a re-run return the original
+  object instead of creating a duplicate.
+
+  **WHY:** `Ads / bare` was empty. One ad shows the item shape and whether it carries
+  `ad_group_id`, and proves `Ads / by ad group` narrows. Prerequisites:
+  `Seeding / Create Ad Group` and `Seeding / Upload Image` (chained). Captures `id` into
+  `seed_ad_id`.
+
+  Outcome: ran 2026-12-17 by the assistant (`seeding: assistant`); the first attempt, before `Seeding / Upload Image` existed, was rejected (400 example below); the rerun created `ad_f65aef17…`. Finding VERIFIED in `Ads / bare`. The ad was created inside an ad group whose campaign was already archived, which the API accepts.
+
+examples:
+  - name: "400 - creative.file_id required"
+    request:
+      url: "https://api.ads.openai.com/v1/ads"
+      method: POST
+    response:
+      status: 400
+      statusText: "Bad Request"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "error": {
+              "message": "400: creative.file_id is required unless the campaign is product_feed or creative.type is product_ad_template.",
+              "type": "server_error",
+              "param": null,
+              "code": null
+            }
+          }
+  - name: "200 - paused ad created"
+    request:
+      url: "https://api.ads.openai.com/v1/ads"
+      method: POST
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "id": "ad_f65aef17a16c81999238b59e6a9cb710",
+            "created_at": 1797546634,
+            "status": "paused",
+            "creative": {
+              "type": "chat_card",
+              "body": "Test seed; paused, never activated.",
+              "file_id": "file_00000000d27c81f6888bbc5bba116f21",
+              "image_crop": {
+                "height": 1,
+                "width": 1,
+                "x": 0,
+                "y": 0
+              },
+              "target_url": "https://estuary.dev",
+              "title": "Estuary connector test"
+            },
+            "landing_page_configuration": null,
+            "name": "estuary-seed entities ad",
+            "review": {
+              "status": "in_review"
+            },
+            "review_status": "in_review",
+            "updated_at": 1797546634,
+            "user_external_id": "estuary-seed-entities-ad-001"
+          }

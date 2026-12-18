@@ -1,0 +1,128 @@
+info:
+  name: Create Campaign
+  type: http
+  seq: 5
+
+http:
+  method: POST
+  url: "{{base_url}}/campaigns"
+  headers:
+    - name: Idempotency-Key
+      value: "estuary-seed-entities-campaign-001"
+    - name: Content-Type
+      value: application/json
+  body:
+    type: json
+    data: |-
+      {
+        "name": "estuary-seed entities campaign",
+        "description": "Estuary connector test seed; paused, then archived.",
+        "status": "paused",
+        "budget": {
+          "lifetime_spend_limit_micros": 1000000
+        },
+        "bidding_type": "clicks",
+        "objective": "clicks",
+        "billing_event_type": "click",
+        "targeting": {
+          "locations": {
+            "countries": [
+              "US",
+              "CA"
+            ]
+          }
+        }
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        const b = res.getBody();
+        if (b && b.id) bru.setVar('seed_campaign_id', b.id);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/campaigns/methods/create_campaign
+
+  SEEDING REQUEST — run by the assistant under `seeding: assistant`, or by the user.
+  Creates a clearly-labelled `estuary-seed entities …` test object; nothing is activated
+  and no spend can occur. The `Idempotency-Key` header makes a re-run return the original
+  object instead of creating a duplicate.
+
+  **WHY:** A second campaign makes the `limit=1` pagination walk span two pages
+  (`Campaigns / limit 1 page` → `Campaigns / after page`), and its non-empty `targeting`
+  shows the nested country targeting. It is archived
+  by `Seeding / Archive Campaign` to observe whether archived campaigns (and their
+  children) stay listed. Captures `id` into `seed_campaign_id`.
+
+  Outcome: ran 2026-12-17 by the assistant (`seeding: assistant`); created `cmpn_9653d4c7…` (since archived); targeting finding VERIFIED in `Campaigns / get archived by id`.
+
+examples:
+  - name: "200 - paused campaign created"
+    request:
+      url: "https://api.ads.openai.com/v1/campaigns"
+      method: POST
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "id": "cmpn_9653d4c778908194b8a3bc89a007eb75",
+            "created_at": 1797546580,
+            "status": "paused",
+            "agent_destination_id": null,
+            "agent_destination_source": null,
+            "bidding_type": "clicks",
+            "billing_event_type": "click",
+            "budget": {
+              "lifetime_spend_limit_micros": 1000000
+            },
+            "business_agent_id": null,
+            "conversion_event_setting_ids": [],
+            "conversion_event_settings_automatically_attached": false,
+            "description": "Estuary connector test seed; paused, then archived.",
+            "end_time": null,
+            "landing_page_configuration": null,
+            "mode": null,
+            "name": "estuary-seed entities campaign",
+            "objective": "clicks",
+            "pause_context": null,
+            "product_feed_id": null,
+            "review_resume_confirmation": null,
+            "scheduled_restart": null,
+            "start_time": 1797546580,
+            "targeting": {
+              "locations": {
+                "include": [
+                  {
+                    "id": "1000232",
+                    "type": "country",
+                    "country_code": "US",
+                    "name": "United States",
+                    "region_code": null
+                  },
+                  {
+                    "id": "1000037",
+                    "type": "country",
+                    "country_code": "CA",
+                    "name": "Canada",
+                    "region_code": null
+                  }
+                ]
+              }
+            },
+            "updated_at": 1797546580,
+            "user_external_id": "estuary-seed-entities-campaign-001"
+          }

@@ -1,0 +1,61 @@
+info:
+  name: "until tomorrow"
+  type: http
+  seq: 25
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=ad_account&time_granularity=daily&time_ranges[]={\"type\":\"date_range\",\"since\":\"2026-12-10\",\"until\":\"2026-12-18\"}&limit=2000"
+  params:
+    - name: "aggregation_level"
+      value: "ad_account"
+      type: query
+    - name: "time_granularity"
+      value: "daily"
+      type: query
+    - name: "time_ranges[]"
+      value: "{\"type\":\"date_range\",\"since\":\"2026-12-10\",\"until\":\"2026-12-18\"}"
+      type: query
+    - name: "limit"
+      value: "2000"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account_insights
+
+  **WHY:** Docs say bounds must not be in the future.
+
+  **LIMITATION (VERIFIED (2026-12-17)):** 400 `time_ranges.end cannot be in the future.` when
+  `until` is tomorrow in the account timezone (the run was 17:3x America/New_York).
+  The connector must compute "today" in the account timezone from `GET /ad_account`:
+  a UTC date runs a day ahead every evening in the Americas.
+
+examples:
+  - name: "400 - time_ranges.end cannot be in the future."
+    request:
+      url: "https://api.ads.openai.com/v1/ad_account/insights?aggregation_level=ad_account&time_granularity=daily&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222026-12-10%22%2C%22until%22%3A%222026-12-18%22%7D&limit=2000"
+      method: GET
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "error": {
+              "message": "400: time_ranges.end cannot be in the future.",
+              "type": "server_error",
+              "param": null,
+              "code": null
+            }
+          }

@@ -1,0 +1,48 @@
+info:
+  name: Upload Image
+  type: http
+  seq: 7
+
+http:
+  method: POST
+  url: "{{base_url}}/upload"
+  headers:
+    - name: Idempotency-Key
+      value: "estuary-seed-entities-image-001"
+    - name: Content-Type
+      value: application/json
+  body:
+    type: json
+    data: |-
+      {
+        "image_url": "https://picsum.photos/id/10/800/800.jpg"
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        const b = res.getBody();
+        if (b && b.file_id) bru.setVar('seed_file_id', b.file_id);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/upload/methods/upload_image
+
+  SEEDING REQUEST — run by the assistant under `seeding: assistant`, or by the user.
+  Creates a clearly-labelled `estuary-seed entities …` test object; nothing is activated
+  and no spend can occur. The `Idempotency-Key` header makes a re-run return the original
+  object instead of creating a duplicate.
+
+  **WHY:** `POST /ads` rejects a chat-card creative without one: "creative.file_id is
+  required unless the campaign is product_feed or creative.type is product_ad_template"
+  (VERIFIED 2026-12-17, first `Seeding / Create Ad` attempt). Uploads an 800x800 public
+  stock image by URL. Captures `file_id` into `seed_file_id`.
+
+  Outcome: ran 2026-12-17 by the assistant (`seeding: assistant`); run as the chained prerequisite of `Seeding / Create Ad`, so its response is absent from the reporter output (nested `bru.runRequest`); the `file_id` it returned appears in the `Seeding / Create Ad` example.

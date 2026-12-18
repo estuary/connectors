@@ -1,0 +1,51 @@
+info:
+  name: ad account
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account"
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account
+
+  **WHY:** The conversions streams report in account-timezone days. This request reads the
+  account's `timezone` and `currency`, which decide where the connector's day boundary falls
+  and what the `account_currency` envelope field should equal.
+
+  **VERIFIED (2026-12-17):** `timezone: America/New_York`, `currency_code: USD`. The account
+  `review.status` is `rejected` (`missing_favicon`), so nothing in it can serve. Every
+  conversions report from this account is therefore zero-valued.
+
+examples:
+  - name: "200 - account (projection of id, status, currency_code, timezone, review)"
+    request:
+      url: "{{base_url}}/ad_account"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "id": "adacct_6b245eb4b7fc8199a79007e015f294d0",
+            "status": "active",
+            "currency_code": "USD",
+            "timezone": "America/New_York",
+            "review": {
+              "status": "rejected",
+              "reason": "missing_favicon"
+            }
+          }

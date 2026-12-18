@@ -1,0 +1,84 @@
+info:
+  name: Create Ad (conversions)
+  type: http
+  seq: 3
+
+http:
+  method: POST
+  url: "{{base_url}}/ads"
+  headers:
+    - name: Idempotency-Key
+      value: estuary-seed-conversions-ad-001
+  body:
+    type: json
+    data: |-
+      {
+        "ad_group_id": "{{seed_ad_group_id}}",
+        "name": "estuary-seed conversions ad",
+        "status": "paused",
+        "creative": {
+          "type": "chat_card",
+          "title": "Estuary test ad",
+          "body": "Connector test seed. Never activated.",
+          "target_url": "https://estuary.dev"
+        }
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const pinned = bru.getEnvVar('seed_ad_group_id');
+        if (!bru.getVar('seed_ad_group_id') && (!pinned || pinned.startsWith('PIN_'))) {
+          await bru.runRequest('Seeding/Create Ad Group');
+        }
+    - type: after-response
+      code: |-
+        const id = res.getBody()?.id;
+        if (id) bru.setVar('seed_ad_id', id);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ads/methods/create_ad
+
+  **WHY:** Provides an ad entity id for `Conversions / ad daily`. Chains to
+  `Seeding / Create Ad Group` for its parent. Sent without `file_id` to avoid a multipart
+  image upload; if the API rejects that, the ad level is left to the shared code path.
+
+  Prerequisites: `seeding: assistant`. Paused; creating an ad submits it for review but
+  it cannot serve while paused.
+
+  Outcome: ran 2026-12-17 and got 400 `creative.file_id is required unless the campaign is
+  product_feed or creative.type is product_ad_template`. No ad was created. Seeding one needs
+  `POST /upload` (multipart, image of at least 640x640) followed by this request with
+  `file_id`. It was not pursued, because the ad level differs from campaign and ad group
+  only in `aggregation_level`.
+
+examples:
+  - name: 400 - creative.file_id required
+    request:
+      url: "{{base_url}}/ads"
+      method: POST
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "error": {
+              "message": "400: creative.file_id is required unless the campaign is product_feed or creative.type is product_ad_template.",
+              "type": "server_error",
+              "param": null,
+              "code": null
+            }
+          }

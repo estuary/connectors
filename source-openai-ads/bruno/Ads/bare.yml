@@ -1,0 +1,85 @@
+info:
+  name: bare
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/ads?limit=500"
+  params:
+    - name: limit
+      value: "500"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ads/methods/list_ads
+
+  **WHY:** Account-wide ads list: do items carry `ad_group_id` (the spec says no)?
+
+  **VERIFIED (2026-12-17):** items carry **no** `ad_group_id`; the parent must be stamped from a per-ad-group
+  listing. Shape: `creative` (nested, incl. `file_id`, `image_crop`, `target_url`),
+  `review` / `review_status`, `landing_page_configuration`, undocumented
+  `user_external_id`. Unix-second `created_at` / `updated_at`.
+  `review_status` changes server-side without user action (`in_review` → `approved`
+  within a minute of creation) and bumps `updated_at`; that change has **no**
+  `Audit Logs / bare` entry. An ad under an archived campaign (but non-archived ad group)
+  is listed.
+
+  **DOCUMENTED (2026-12-17):** the docs are silent on whether archived ads are listed; not probed, to keep the
+  seeded ad in the capture snapshot. The snapshot design captures either outcome.
+
+examples:
+  - name: "200 - 1 ad, no ad_group_id (1 item(s); full shape)"
+    request:
+      url: "https://api.ads.openai.com/v1/ads?limit=500"
+      method: GET
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "data": [
+              {
+                "id": "ad_f65aef17a16c81999238b59e6a9cb710",
+                "created_at": 1797546634,
+                "status": "paused",
+                "creative": {
+                  "type": "chat_card",
+                  "body": "Test seed; paused, never activated.",
+                  "file_id": "file_00000000d27c81f6888bbc5bba116f21",
+                  "image_crop": {
+                    "height": 1,
+                    "width": 1,
+                    "x": 0,
+                    "y": 0
+                  },
+                  "target_url": "https://estuary.dev",
+                  "title": "Estuary connector test"
+                },
+                "landing_page_configuration": null,
+                "name": "estuary-seed entities ad",
+                "review": {
+                  "status": "approved"
+                },
+                "review_status": "approved",
+                "updated_at": 1797546694,
+                "user_external_id": "estuary-seed-entities-ad-001"
+              }
+            ],
+            "first_id": "ad_f65aef17a16c81999238b59e6a9cb710",
+            "has_more": false,
+            "last_id": "ad_f65aef17a16c81999238b59e6a9cb710"
+          }

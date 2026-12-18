@@ -1,0 +1,69 @@
+info:
+  name: after page
+  type: http
+  seq: 3
+
+http:
+  method: GET
+  url: "{{base_url}}/campaigns?limit=1&after={{campaigns_after}}"
+  params:
+    - name: limit
+      value: "1"
+      type: query
+    - name: after
+      value: "{{campaigns_after}}"
+      type: query
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const pinned = bru.getEnvVar('campaigns_after');
+        if (!bru.getVar('campaigns_after') && (!pinned || pinned.startsWith('PIN_'))) await bru.runRequest('Campaigns/limit 1 page');
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/campaigns/methods/list_campaigns
+
+  **WHY:** Second half of the pagination walk: the contract the shared paginated-list
+  fetcher relies on.
+
+  **VERIFIED (2026-12-17):** `after=<last_id>` returns the second (older) campaign with `has_more: false`; the
+  two pages together equal `Campaigns / bare` in the same order, with no gap or overlap.
+  An `after` past the last item returns `data: []`, `first_id`/`last_id: null`,
+  `has_more: false`.
+
+examples:
+  - name: "200 - page 2 of 2, has_more false (1 item(s); projection: ids/status/timestamps)"
+    request:
+      url: "https://api.ads.openai.com/v1/campaigns?limit=1&after=cmpn_6b2462e5ccc0819889ad1984ac832ee5"
+      method: GET
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "data": [
+              {
+                "id": "cmpn_000a5cabbe2881a0839e95247546820a",
+                "status": "paused",
+                "created_at": 1797546380
+              }
+            ],
+            "first_id": "cmpn_000a5cabbe2881a0839e95247546820a",
+            "has_more": false,
+            "last_id": "cmpn_000a5cabbe2881a0839e95247546820a",
+            "review_resume_confirmation_supported": true
+          }

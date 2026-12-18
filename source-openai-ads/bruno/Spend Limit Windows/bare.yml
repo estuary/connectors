@@ -1,0 +1,54 @@
+info:
+  name: bare
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/spend_limit_windows"
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account_spend_limit_windows
+
+  **WHY:** Backs `spend_limit_windows`. Unpaginated (no `has_more`). "Account spending
+  limits are available only for ad accounts on postpaid invoice billing" and "Reads
+  require billing-read access or a permitted account-bound service key" (**DOCUMENTED (2026-12-17):**).
+
+  **LIMITATION (VERIFIED 2026-12-17):** this (prepaid) account gets **403**
+  `{"error": {"message": "403: User does not have access to the Ad Account.", "type":
+  "server_error"}}` — the generic access message, not a billing-specific one. The
+  connector gates the stream at discovery on this request's status.
+
+  **UNOBSERVABLE:** the populated shape — needs a postpaid-billing account. Per the spec,
+  `data[]` holds date-range windows keyed by `window_id`, and `daily_limits[]` (outside
+  `data`) holds daily rules, also carrying `window_id`.
+
+examples:
+  - name: "403 - non-postpaid account"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_account/spend_limit_windows"
+      method: GET
+    response:
+      status: 403
+      statusText: "Forbidden"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "error": {
+              "message": "403: User does not have access to the Ad Account.",
+              "type": "server_error",
+              "param": null,
+              "code": null
+            }
+          }
