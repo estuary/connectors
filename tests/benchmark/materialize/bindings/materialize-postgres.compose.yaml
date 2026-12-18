@@ -1,0 +1,30 @@
+# Sizes materialize-postgres's integration-test database for binding-limit
+# runs: 4 CPUs and 16 GiB, a pinned major version, and a lock table whose
+# size PG_MAX_LOCKS sets. Statements slower than 500 ms are logged.
+services:
+  postgres:
+    image: "postgres:${PG_VERSION:-17}"
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=4GB"
+      - "-c"
+      - "effective_cache_size=12GB"
+      - "-c"
+      - "work_mem=64MB"
+      - "-c"
+      - "maintenance_work_mem=1GB"
+      - "-c"
+      - "max_wal_size=8GB"
+      - "-c"
+      - "synchronous_commit=off"
+      - "-c"
+      - "max_locks_per_transaction=${PG_MAX_LOCKS:-64}"
+      - "-c"
+      - "log_min_duration_statement=500"
+    shm_size: 8g
+    deploy:
+      resources:
+        limits:
+          cpus: "4"
+          memory: 16g
