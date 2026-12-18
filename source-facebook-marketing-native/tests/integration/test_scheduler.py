@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 from estuary_cdk.http import HTTPError
 
+from source_facebook_marketing_native.edge_client import MAX_500_ERROR_RETRY_ATTEMPTS
 from source_facebook_marketing_native.insights import InsightsScheduler
 from source_facebook_marketing_native.insights.errors import CannotSplitFurtherError
 from source_facebook_marketing_native.models import (
@@ -33,6 +34,7 @@ from source_facebook_marketing_native.insights.field_split import MAX_FIELD_LEAF
 from source_facebook_marketing_native.insights.job_client import INSIGHTS_PAGE_SIZE
 from source_facebook_marketing_native.insights.runner import MAX_RETRIES
 from source_facebook_marketing_native.insights.scheduler import RESULT_QUEUE_MAX_SIZE
+from source_facebook_marketing_native.insights.types import TimeRange
 
 from tests.factories import (
     MockHTTPSession,
@@ -42,6 +44,7 @@ from tests.factories import (
     create_discovery_response,
     create_data_limit_http_error,
     create_facebook_api_http_error,
+    create_reduce_data_http_error,
 )
 
 
@@ -265,6 +268,173 @@ class TestDataLimitError:
         assert call_count["account_submits"] == 1, "Data limit should not retry"
         assert call_count["campaign_submits"] >= 1, "Should have split to campaigns"
         assert len(results) >= 1
+
+
+# =============================================================================
+# TestRefusedDownloads - Downloads Facebook Refuses as Too Much Data
+# =============================================================================
+
+
+class TestRefusedDownloads:
+    """A download Facebook refuses as too much data splits the job right away."""
+
+    @pytest.mark.asyncio
+    async def test_refused_download_splits_the_job_right_away(
+        self,
+        scheduler: InsightsScheduler,
+        mock_http: MockHTTPSession,
+        mock_log: logging.Logger,
+        mock_model: type[FacebookInsightsResource],
+        time_range: TimeRange,
+        mock_sleep: MagicMock,
+    ):
+        """The refused job is submitted and downloaded once, then split by campaign."""
+        submits = {"account": 0, "campaign": 0}
+        downloads: Counter[str] = Counter()
+
+        def handle_submit(request: dict[str, Any]) -> dict[str, Any]:
+            if "filtering" in request["params"]:
+                submits["campaign"] += 1
+                return create_job_submission_response(f"campaign_job_{submits['campaign']}")
+            submits["account"] += 1
+            return create_job_submission_response(f"account_job_{submits['account']}")
+
+        def handle_results(request: dict[str, Any]) -> dict[str, Any] | Exception:
+            job_id = request["url"].split("/")[-2]
+            downloads[job_id] += 1
+            # Only the first request is refused, so a retried download would
+            # get rows instead of splitting the job.
+            if job_id.startswith("account_job") and downloads[job_id] == 1:
+                return create_reduce_data_http_error()
+            return create_insights_response([{"impressions": 50}])
+
+        mock_http.add_handler(r"/act_[^/]+/insights$", handle_submit, method="POST")
+        mock_http.add_handler(
+            r"/act_[^/]+/insights$",
+            lambda _: create_discovery_response(["c1", "c2"], "campaign_id"),
+            method="GET",
+        )
+        mock_http.add_handler(
+            r"_job_\d+$",
+            lambda request: create_job_status_response(
+                request["url"].split("/")[-1], "Job Completed"
+            ),
+            method="GET",
+        )
+        mock_http.add_handler(r"_job_\d+/insights", handle_results, method="GET")
+
+        results = []
+        async for record in scheduler.fetch_insights(
+            mock_log, mock_model, "act_123", time_range
+        ):
+            results.append(record)
+
+        assert submits == {"account": 1, "campaign": 2}
+        assert downloads["account_job_1"] == 1
+        assert len(results) == 2
+
+    @pytest.mark.asyncio
+    async def test_other_server_errors_are_retried_without_a_limit(
+        self,
+        scheduler: InsightsScheduler,
+        mock_http: MockHTTPSession,
+        mock_log: logging.Logger,
+        mock_model: type[FacebookInsightsResource],
+        time_range: TimeRange,
+        mock_sleep: MagicMock,
+    ):
+        """A download keeps retrying other server errors past `EdgeClient`'s limit."""
+        failures = MAX_500_ERROR_RETRY_ATTEMPTS + 5
+        body = json.dumps(
+            {"error": {"code": 2, "message": "Service temporarily unavailable"}}
+        )
+        submits = {"count": 0}
+        downloads = {"count": 0}
+
+        def handle_submit(request: dict[str, Any]) -> dict[str, Any]:
+            submits["count"] += 1
+            return create_job_submission_response("job_456")
+
+        def handle_results(request: dict[str, Any]) -> dict[str, Any] | Exception:
+            downloads["count"] += 1
+            if downloads["count"] <= failures:
+                return HTTPError(message="Encountered HTTP error status 500.", code=500, body=body.encode())
+            return create_insights_response([{"impressions": 50}])
+
+        mock_http.add_handler(r"/act_[^/]+/insights$", handle_submit, method="POST")
+        mock_http.add_handler(
+            r"/job_456$",
+            lambda _: create_job_status_response("job_456", "Job Completed"),
+            method="GET",
+        )
+        mock_http.add_handler(r"/job_456/insights", handle_results, method="GET")
+
+        results = []
+        async for record in scheduler.fetch_insights(
+            mock_log, mock_model, "act_123", time_range
+        ):
+            results.append(record)
+
+        assert [r["impressions"] for r in results] == [50]
+        assert submits["count"] == 1
+        assert downloads["count"] == failures + 1
+
+    @pytest.mark.asyncio
+    async def test_refused_one_ad_one_day_job_splits_its_fields(
+        self,
+        scheduler: InsightsScheduler,
+        mock_http: MockHTTPSession,
+        mock_log: logging.Logger,
+        mock_model: type[FacebookInsightsResource],
+        time_range: TimeRange,
+        mock_sleep: MagicMock,
+    ):
+        """Every field arrives when Facebook only refuses jobs that ask for all of them."""
+        all_fields = set(mock_model.fields)
+        fields_by_job: dict[str, set[str]] = {}
+        downloads: Counter[str] = Counter()
+
+        def handle_submit(request: dict[str, Any]) -> dict[str, Any]:
+            job_id = f"job_{len(fields_by_job) + 1}"
+            fields_by_job[job_id] = set(request["params"]["fields"].split(","))
+            return create_job_submission_response(job_id)
+
+        def handle_results(request: dict[str, Any]) -> dict[str, Any] | Exception:
+            job_id = request["url"].split("/")[-2]
+            fields = fields_by_job[job_id]
+            downloads[job_id] += 1
+            # Only the first request is refused, so a retried download would
+            # get rows instead of splitting the job's fields.
+            if fields == all_fields and downloads[job_id] == 1:
+                return create_reduce_data_http_error()
+            row: dict[str, Any] = {"ad_id": "single_ad", "date_start": "2024-01-01"}
+            for name in fields - {"account_id", "ad_id", "date_start"}:
+                row[name] = f"{name}_value"
+            return create_insights_response([row])
+
+        mock_http.add_handler(r"/act_[^/]+/insights$", handle_submit, method="POST")
+        mock_http.add_handler(
+            r"/act_[^/]+/insights$", descend_to_single_ad, method="GET"
+        )
+        mock_http.add_handler(
+            r"job_\d+$",
+            lambda request: create_job_status_response(
+                request["url"].split("/")[-1], "Job Completed"
+            ),
+            method="GET",
+        )
+        mock_http.add_handler(r"job_\d+/insights", handle_results, method="GET")
+
+        results = []
+        async for record in scheduler.fetch_insights(
+            mock_log, mock_model, "act_123", time_range
+        ):
+            results.append(record)
+
+        assert len(results) == 1
+        assert results[0]["impressions"] == "impressions_value"
+        assert results[0]["clicks"] == "clicks_value"
+        assert any(fields != all_fields for fields in fields_by_job.values())
 
 
 # =============================================================================

@@ -98,7 +98,11 @@ and retries failed requests. The connector adds two layers on top:
   requests. It allows up to 15 retries, and it halves the request's `limit`
   (down to 1) when Facebook's message suggests the page was too large. The
   callback reads the error's body itself instead of using
-  `parse_facebook_error`.
+  `parse_facebook_error`. Insights results downloads pass a callback that stops
+  retrying when Facebook refuses the download as too much data, so the job can
+  split (see [When a job fails](#when-a-job-fails)). It retries any other
+  server error without a limit. Other insights requests pass no callback, so
+  the CDK retries their server errors without a limit too.
 
 Each task sends one edge request at a time, and nothing else limits how many
 edge requests run at once.
@@ -159,6 +163,9 @@ requests depends on what its edge supports:
 Facebook computes an insights report as an async job. The connector submits the
 request (`POST /act_{account}/insights`), polls the job's status every 30 s
 until Facebook finishes it, and then downloads the results in pages of 100 rows.
+Facebook sometimes refuses to send a finished job's results with an HTTP 500
+saying "Please reduce the amount of data you're asking for", even for a page of
+1 row. The download stops at the first refusal, and the job splits right away.
 Every request asks for one row per day (`time_increment=1`). A job that hasn't
 finished after an hour counts as failed. The poll interval, the timeout, the
 page sizes, the lookup window, and the retries of a failed status check are set
@@ -245,7 +252,7 @@ sequenceDiagram
 | Failure | What the job runner does |
 |---|---|
 | Rate limited (code 613) | Nothing. `GraphAPIClient` waits it out before the runner sees it. |
-| Data-limit error (code 100, subcode 1487534) | Splits the job right away. |
+| Data-limit error (code 100, subcode 1487534), or code 1 with "Please reduce the amount of data you're asking for" | Splits the job right away. |
 | Another Facebook error, a failed or skipped job, or a timeout | Submits the job again, up to `MAX_RETRIES` (3) attempts in all, then splits it. |
 | An `HTTPError` without a Facebook error in it | Raises, which fails the capture, so a network problem is never mistaken for Facebook refusing a request. |
 

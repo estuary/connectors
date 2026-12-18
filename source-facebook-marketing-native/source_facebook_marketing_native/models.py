@@ -447,7 +447,9 @@ class FacebookErrorEnvelope(BaseModel):
 
 class FacebookError(BaseModel):
     message: str
-    type: str
+    # Facebook leaves `type` out of some errors, such as the code 1 "Please
+    # reduce the amount of data you're asking for" error.
+    type: str | None = None
     code: int
     error_subcode: int | None = None
     fbtrace_id: str | None = None

@@ -8,6 +8,9 @@ import re
 from collections import deque
 from typing import Any, Awaitable, Callable
 
+from estuary_cdk.http import HTTPError, ShouldRetryProtocol
+from multidict import CIMultiDict, CIMultiDictProxy
+
 HandlerResponse = dict[str, Any] | bytes | Exception
 Handler = Callable[[dict[str, Any]], HandlerResponse | Awaitable[HandlerResponse]]
 
@@ -84,6 +87,7 @@ class MockHTTPSession:
         url: str,
         method: str = "GET",
         params: dict[str, Any] | None = None,
+        should_retry: ShouldRetryProtocol | None = None,
         **kwargs: Any,
     ) -> bytes:
         """Mock request with URL routing and concurrency tracking.
@@ -93,6 +97,10 @@ class MockHTTPSession:
             url: Request URL
             method: HTTP method
             params: Query parameters
+            should_retry: Called the way the CDK calls it when a handler fails
+                the request with a 5xx HTTPError. The request is sent again
+                while it returns True. Without it, the error is raised right
+                away, where the CDK would retry forever.
             **kwargs: Additional arguments (ignored)
 
         Returns:
@@ -102,6 +110,24 @@ class MockHTTPSession:
             Exception: If handler returns an Exception
             RuntimeError: If no handler matches and fallback queue is empty
         """
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                return await self._request_once(url, method, params)
+            except HTTPError as e:
+                if (
+                    should_retry is None
+                    or not 500 <= e.code < 600
+                    or not should_retry(
+                        e.code, CIMultiDictProxy(CIMultiDict()), e.body or b"", attempt
+                    )
+                ):
+                    raise
+
+    async def _request_once(
+        self, url: str, method: str, params: dict[str, Any] | None
+    ) -> bytes:
         request_info = {"url": url, "method": method, "params": params}
         self.requests.append(request_info)
 
