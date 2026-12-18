@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-18
+
+### Changed
+- `BalanceTransactions`, `Files`, `FilesLink`, `Accounts`, `ValueLists` and `ValueListItems` now capture new records about 1 minute after they are created.
+
+### Fixed
+- `BalanceTransactions`, `Files`, `FilesLink`, `Accounts`, `ValueLists` and `ValueListItems` no longer miss records that Stripe lists shortly after creating them.
+
 ## 2026-12-17
 
 ### Fixed
