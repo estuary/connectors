@@ -1,0 +1,50 @@
+collections:
+  factory/materialize-weaviate/articles:
+    schema:
+      type: object
+      required: [doc_key]
+      properties:
+        doc_key: {type: integer}
+        title: {type: string}
+        canary: {type: string}
+        note: {type: string}
+        active: {type: boolean}
+        details:
+          type: object
+          properties:
+            city: {type: string}
+            rank: {type: integer}
+          additionalProperties: false
+    key: [/doc_key]
+
+  factory/materialize-weaviate/embeddings:
+    schema:
+      type: object
+      required: [region, seq]
+      properties:
+        region: {type: string}
+        seq: {type: integer}
+        canary: {type: string}
+        note: {type: string}
+        embedding:
+          type: array
+          items: {type: number}
+          minItems: 3
+          maxItems: 3
+    key: [/region, /seq]
+
+materializations:
+  factory/materialize-weaviate/materialize:
+    endpoint:
+      local:
+        command: [go, run, .]
+        protobuf: true
+        config: config.local.yaml
+    bindings:
+      - resource:
+          collection: FactoryArticles
+        source: factory/materialize-weaviate/articles
+      - resource:
+          collection: FactoryEmbeddings
+          vectorField: /embedding
+        source: factory/materialize-weaviate/embeddings

@@ -1,0 +1,39 @@
+services:
+  db:
+    image: cr.weaviate.io/semitechnologies/weaviate:1.40.7
+    environment:
+      # Made-up credentials for the isolated integration fixture.
+      AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: "false"
+      AUTHENTICATION_APIKEY_ENABLED: "true"
+      AUTHENTICATION_APIKEY_ALLOWED_KEYS: "factory-weaviate-made-up-key"
+      AUTHENTICATION_APIKEY_USERS: "factory-user"
+      AUTHORIZATION_RBAC_ENABLED: "true"
+      AUTHORIZATION_RBAC_ROOT_USERS: "factory-user"
+      DEFAULT_VECTORIZER_MODULE: "none"
+      ENABLE_MODULES: ""
+      AUTOSCHEMA_ENABLED: "true"
+      DISABLE_TELEMETRY: "true"
+      PERSISTENCE_DATA_PATH: "/var/lib/weaviate"
+      CLUSTER_HOSTNAME: "factory-weaviate"
+      RAFT_BOOTSTRAP_EXPECT: "1"
+      RAFT_JOIN: "factory-weaviate"
+    volumes:
+      - data:/var/lib/weaviate
+    ports:
+      - "8089:8080"
+    networks:
+      - flow-test
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--output-document=-", "--header=Authorization: Bearer factory-weaviate-made-up-key", "http://localhost:8080/v1/.well-known/ready"]
+      interval: 2s
+      timeout: 5s
+      start_period: 20s
+      retries: 60
+
+volumes:
+  data:
+
+networks:
+  flow-test:
+    name: flow-test
+    external: true

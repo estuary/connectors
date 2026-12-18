@@ -1,0 +1,6 @@
+{"class":"FactoryArticles","uuid":"facebf40-14f9-55fa-ac1b-97a2b3ed8427","value":{"active":true,"canary":"wv-a1","details":{"city":"Zürich","rank":2},"doc_key":1,"note":"replace-me","title":"Copper kite"},"vector":[]}
+{"class":"FactoryArticles","uuid":"983e811d-6084-515f-8f06-4f21e280003d","value":{"canary":"wv-a2-delete","doc_key":2,"title":"Paper moon"},"vector":[]}
+{"class":"FactoryArticles","uuid":"5be34aba-0421-557e-8e46-1202b5e5c71c","value":{"canary":"wv-a3-keep","details":{"city":"Oslo","rank":3},"doc_key":3,"title":"Glass fern"},"vector":[]}
+{"class":"FactoryEmbeddings","uuid":"003f9948-7618-5a62-9f0a-1e9f91a10b67","value":{"canary":"wv-eu7-keep","embedding":[0.125,0.25,0.5],"region":"eu","seq":7},"vector":[0.125,0.25,0.5]}
+{"class":"FactoryEmbeddings","uuid":"158841b7-3ca8-510c-8ecf-29a9934340fe","value":{"canary":"wv-us7","embedding":[0.25,0.5,0.75],"note":"replace-me","region":"us","seq":7},"vector":[0.25,0.5,0.75]}
+{"class":"FactoryEmbeddings","uuid":"be5fef0d-438d-5443-8ed1-10ac969eb69d","value":{"canary":"wv-us8-delete","embedding":[0.5,0.25,0.125],"region":"us","seq":8},"vector":[0.5,0.25,0.125]}
