@@ -129,6 +129,12 @@ def utc_now() -> datetime:
     return datetime.now(tz=UTC)
 
 
+# An RFC 3339 date-time: a date, a time and a UTC offset.
+START_DATE_PATTERN = (
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?([Zz]|[+-][0-9]{2}:[0-9]{2})$"
+)
+
+
 def default_start_date():
     return utc_now() - timedelta(days=DEFAULT_START_DATE_DAYS_AGO)
 
@@ -249,6 +255,10 @@ class EndpointConfig(BaseModel):
         title="Start Date",
         default_factory=default_start_date,
         ge=EPOCH,
+        # The web app's form doesn't check `format`, but it does check
+        # `pattern`. Without one, a date with no time gets past the form
+        # and fails at save with an error that doesn't name the field.
+        json_schema_extra={"pattern": START_DATE_PATTERN},
     )
     account_ids: list[AccountId] = Field(
         default=[],

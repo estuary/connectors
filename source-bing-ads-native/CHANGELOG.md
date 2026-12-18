@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-18
+
+### Fixed
+- The web app now flags a start date without a time, instead of failing to save the capture.
+
 ## 2026-12-09
 
 ### Fixed
