@@ -143,6 +143,7 @@ Integrations with streaming systems, queue services, and webhooks.
 - [Greenhouse](./greenhouse-native.md)
 - [HiBob](./hibob.md)
 - [Microsoft Dynamics 365 Finance and Operations](./dynamics-365-finance-and-operations.md)
+- [Rillet](./rillet.md)
 - [Sage Intacct](./sage-intacct.md)
 
 #### Workflow and incidents
