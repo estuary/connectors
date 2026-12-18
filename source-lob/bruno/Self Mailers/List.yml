@@ -1,0 +1,30 @@
+info:
+  name: List Self Mailers
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/self_mailers?limit=1&date_created={{created_window}}&sort_by={{created_sort}}"
+  params:
+    - name: limit
+      value: "1"
+      type: query
+    - name: date_created
+      value: "{{created_window}}"
+      type: query
+    - name: sort_by
+      value: "{{created_sort}}"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  followRedirects: false
+
+docs: |-
+  **REFERENCE:** https://docs.lob.com/#tag/Self-Mailers/operation/self_mailers_list
+
+  **DOCUMENTED (2026-12-15):** https://docs.lob.com/#tag/Self-Mailers/operation/self_mailers_list The list operation accepts limit, date_created and sort_by.
+
+  **PENDING:** With two or more test records in the window, check that the JSON filters include the lower bound, exclude the upper bound and keep ascending creation order across next_url pages.

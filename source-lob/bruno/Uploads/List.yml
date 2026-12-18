@@ -1,0 +1,20 @@
+info:
+  name: List Uploads
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/uploads"
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  followRedirects: false
+
+docs: |-
+  **REFERENCE:** https://docs.lob.com/#tag/Uploads/operation/uploads_list
+
+  **DOCUMENTED (2026-12-15):** https://docs.lob.com/#tag/Uploads/operation/uploads_list The list operation accepts an optional campaignId.
+
+  **PENDING:** Send this plain GET with a test upload present and check that the response is a bare array with dateCreated and dateModified.

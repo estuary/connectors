@@ -1,0 +1,22 @@
+info:
+  name: List Addresses
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/addresses?limit=1"
+  params:
+    - name: limit
+      value: "1"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  followRedirects: false
+
+docs: |-
+  **REFERENCE:** https://docs.lob.com/#tag/Addresses/operation/addresses_list
+
+  **DOCUMENTED (2026-12-15):** https://docs.lob.com/#tag/Addresses/operation/addresses_list The list operation accepts limit and after.
