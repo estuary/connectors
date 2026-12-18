@@ -1,0 +1,60 @@
+info:
+  name: get archived by id
+  type: http
+  seq: 4
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_groups/{{archived_ad_group_id}}"
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_groups/methods/get_ad_group
+
+  **WHY:** Checks whether an archived ad group is still readable by id (pinned
+  `archived_ad_group_id`, archived by the sibling conversions session at ts 1797546599 per
+  `Audit Logs / bare`).
+
+  **VERIFIED (2026-12-17):** 200 with `status: "archived"`; like campaigns, only the list hides archived ad
+  groups.
+
+examples:
+  - name: "200 - archived ad group still readable by id"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_groups/adgrp_a445d39c99f481a0930fc8fd2b222ae1"
+      method: GET
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "id": "adgrp_a445d39c99f481a0930fc8fd2b222ae1",
+            "created_at": 1797546383,
+            "status": "archived",
+            "agent_destination_id": null,
+            "bidding_config": {
+              "billing_event_type": "click",
+              "target_micros": 1000000,
+              "target_strategy": "target_cpc"
+            },
+            "context_hints": [],
+            "description": null,
+            "hide_product_prices": false,
+            "hide_product_sale_prices": false,
+            "landing_page_configuration": null,
+            "name": "estuary-seed conversions ad group",
+            "product_set": null,
+            "updated_at": 1797546599,
+            "user_external_id": "estuary-seed-conversions-ad-group-001"
+          }

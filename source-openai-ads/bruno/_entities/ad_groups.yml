@@ -1,0 +1,123 @@
+info:
+  name: ad_groups
+  type: http
+  seq: 3
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_groups?limit=500"
+  params:
+    - name: limit
+      value: "500"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_groups/methods/list_ad_groups
+
+  **WHY:** `ad_group_conversions` needs every ad-group id. `campaign_id` is an optional
+  filter. Does the bare list return ad groups account-wide, which would avoid a fan-out over
+  campaigns just to collect ids?
+
+  **VERIFIED (2026-12-17):** Yes. The bare list returned the seeded ad group with no
+  `campaign_id` filter. The item has no `campaign_id` field, which the conversions streams
+  don't need. Envelope: `object`, `data`, `first_id`, `last_id`, `has_more`.
+
+  **LIMITATION (VERIFIED 2026-12-17):** Archived ad groups drop out of the bare list. Once
+  `Seeding / Archive Ad Group` ran, the seed disappeared and only the entities cluster's ad group
+  remained. A list taken within a second of the archive still showed the seed as `paused`, so
+  the list is eventually consistent. List endpoints are therefore not a complete `entity_ids`
+  source for reports: they miss entities archived after they delivered. See
+  `_entities / ad_group ids incl archived` for the reporting-layer alternative. Assumed to hold
+  for `/campaigns` and `/ads` too, since the three lists share one contract.
+
+examples:
+  - name: 200 - 1 seeded ad group listed without campaign_id, full shape
+    request:
+      url: "{{base_url}}/ad_groups?limit=500"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "data": [
+              {
+                "id": "adgrp_a445d39c99f481a0930fc8fd2b222ae1",
+                "created_at": 1797546383,
+                "status": "paused",
+                "agent_destination_id": null,
+                "bidding_config": {
+                  "billing_event_type": "click",
+                  "target_micros": 1000000,
+                  "target_strategy": "target_cpc"
+                },
+                "context_hints": [],
+                "description": null,
+                "hide_product_prices": false,
+                "hide_product_sale_prices": false,
+                "landing_page_configuration": null,
+                "name": "REDACTED",
+                "product_set": null,
+                "updated_at": 1797546384,
+                "user_external_id": "estuary-seed-conversions-ad-group-001"
+              }
+            ],
+            "first_id": "adgrp_a445d39c99f481a0930fc8fd2b222ae1",
+            "has_more": false,
+            "last_id": "adgrp_a445d39c99f481a0930fc8fd2b222ae1"
+          }
+  - name: "200 - after archiving the seed, only the entities-cluster ad group is listed"
+    request:
+      url: "{{base_url}}/ad_groups?limit=500"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "data": [
+              {
+                "id": "adgrp_9af3c2c3b0b48194bc5914370dcd0e1c",
+                "created_at": 1797546582,
+                "status": "paused",
+                "agent_destination_id": null,
+                "bidding_config": {
+                  "billing_event_type": "click",
+                  "strategy": "maximize_clicks"
+                },
+                "context_hints": [
+                  "estuary connector test"
+                ],
+                "description": null,
+                "hide_product_prices": false,
+                "hide_product_sale_prices": false,
+                "landing_page_configuration": null,
+                "name": "REDACTED",
+                "product_set": null,
+                "updated_at": 1797546584,
+                "user_external_id": "estuary-seed-entities-ad-group-001"
+              }
+            ],
+            "first_id": "adgrp_9af3c2c3b0b48194bc5914370dcd0e1c",
+            "has_more": false,
+            "last_id": "adgrp_9af3c2c3b0b48194bc5914370dcd0e1c"
+          }

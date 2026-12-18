@@ -1,0 +1,113 @@
+collections:
+  acmeCo/ad_account:
+    schema: ad_account.schema.yaml
+    key:
+    - /_meta/row_id
+  acmeCo/ad_account_insights_daily:
+    schema: ad_account_insights_daily.schema.yaml
+    key:
+    - /ad_account_id
+    - /readable_time
+  acmeCo/ad_account_insights_hourly:
+    schema: ad_account_insights_hourly.schema.yaml
+    key:
+    - /ad_account_id
+    - /start_time
+  acmeCo/ad_conversions:
+    schema: ad_conversions.schema.yaml
+    key:
+    - /entity_id
+    - /date
+  acmeCo/ad_group_conversions:
+    schema: ad_group_conversions.schema.yaml
+    key:
+    - /entity_id
+    - /date
+  acmeCo/ad_group_insights_daily:
+    schema: ad_group_insights_daily.schema.yaml
+    key:
+    - /ad_group_id
+    - /readable_time
+  acmeCo/ad_group_insights_hourly:
+    schema: ad_group_insights_hourly.schema.yaml
+    key:
+    - /ad_group_id
+    - /start_time
+  acmeCo/ad_groups:
+    schema: ad_groups.schema.yaml
+    key:
+    - /_meta/row_id
+  acmeCo/ad_insights_by_country:
+    schema: ad_insights_by_country.schema.yaml
+    key:
+    - /ad_id
+    - /readable_time
+    - /country_name
+  acmeCo/ad_insights_by_device:
+    schema: ad_insights_by_device.schema.yaml
+    key:
+    - /ad_id
+    - /readable_time
+    - /device_type
+  acmeCo/ad_insights_by_platform:
+    schema: ad_insights_by_platform.schema.yaml
+    key:
+    - /ad_id
+    - /readable_time
+    - /platform
+  acmeCo/ad_insights_by_product:
+    schema: ad_insights_by_product.schema.yaml
+    key:
+    - /ad_id
+    - /readable_time
+    - /product_feed_id
+    - /item_id
+  acmeCo/ad_insights_daily:
+    schema: ad_insights_daily.schema.yaml
+    key:
+    - /ad_id
+    - /readable_time
+  acmeCo/ad_insights_hourly:
+    schema: ad_insights_hourly.schema.yaml
+    key:
+    - /ad_id
+    - /start_time
+  acmeCo/ads:
+    schema: ads.schema.yaml
+    key:
+    - /_meta/row_id
+  acmeCo/campaign_conversions:
+    schema: campaign_conversions.schema.yaml
+    key:
+    - /entity_id
+    - /date
+  acmeCo/campaign_insights_daily:
+    schema: campaign_insights_daily.schema.yaml
+    key:
+    - /campaign_id
+    - /readable_time
+  acmeCo/campaign_insights_hourly:
+    schema: campaign_insights_hourly.schema.yaml
+    key:
+    - /campaign_id
+    - /start_time
+  acmeCo/campaigns:
+    schema: campaigns.schema.yaml
+    key:
+    - /_meta/row_id
+  acmeCo/conversion_event_settings:
+    schema: conversion_event_settings.schema.yaml
+    key:
+    - /_meta/row_id
+  acmeCo/conversion_pixels:
+    schema: conversion_pixels.schema.yaml
+    key:
+    - /_meta/row_id
+  acmeCo/custom_audiences:
+    schema: custom_audiences.schema.yaml
+    key:
+    - /_meta/row_id
+  acmeCo/feeds:
+    schema: feeds.schema.yaml
+    key:
+    - /_meta/row_id

@@ -1,0 +1,77 @@
+info:
+  name: "range over 365 days"
+  type: http
+  seq: 29
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=ad_account&time_granularity=daily&time_ranges[]={\"type\":\"date_range\",\"since\":\"2025-12-01\",\"until\":\"2026-12-16\"}&attribution_window_days=30&view_through_attribution_window_days=1&attribution_time_basis=ad_event_time&fields[]=metadata.readable_time&fields[]=ad_account.id&fields[]=conversions&limit=2000"
+  params:
+    - name: "aggregation_level"
+      value: "ad_account"
+      type: query
+    - name: "time_granularity"
+      value: "daily"
+      type: query
+    - name: "time_ranges[]"
+      value: "{\"type\":\"date_range\",\"since\":\"2025-12-01\",\"until\":\"2026-12-16\"}"
+      type: query
+    - name: "attribution_window_days"
+      value: "30"
+      type: query
+    - name: "view_through_attribution_window_days"
+      value: "1"
+      type: query
+    - name: "attribution_time_basis"
+      value: "ad_event_time"
+      type: query
+    - name: "fields[]"
+      value: "metadata.readable_time"
+      type: query
+    - name: "fields[]"
+      value: "ad_account.id"
+      type: query
+    - name: "fields[]"
+      value: "conversions"
+      type: query
+    - name: "limit"
+      value: "2000"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account_insights
+
+  **WHY:** Conversion metrics are documented to span at most 365 days per request.
+
+  **VERIFIED (2026-12-17):** A 381-day range with `conversions` returned 200 on the empty account. The
+  limit is not enforced up front; the connector's windows stay far below it anyway.
+
+examples:
+  - name: "200 - empty list"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_account/insights?aggregation_level=ad_account&time_granularity=daily&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222025-12-01%22%2C%22until%22%3A%222026-12-16%22%7D&attribution_window_days=30&view_through_attribution_window_days=1&attribution_time_basis=ad_event_time&fields%5B%5D=metadata.readable_time&fields%5B%5D=ad_account.id&fields%5B%5D=conversions&limit=2000"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "count": 0,
+            "data": [],
+            "first_id": null,
+            "has_more": false,
+            "last_id": null
+          }

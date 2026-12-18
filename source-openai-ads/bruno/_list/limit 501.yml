@@ -1,0 +1,76 @@
+info:
+  name: limit 501
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/{{resource}}?limit=501"
+  params:
+    - name: limit
+      value: "501"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/campaigns/methods/list_campaigns
+
+  **WHY:** The documented `limit` maximum is 500 on every entity list. Pushes one past it
+  to learn the enforcement mode. Set `resource` (env) to the list path.
+
+  **LIMITATION (VERIFIED 2026-12-17):** **rejected** with 400 `integer_above_max_value`
+  ("Expected a value <= 500") on campaigns, ad_groups, ads, custom_audiences,
+  conversions/event_settings, conversions/pixels and feeds; `audit_logs` rejects above
+  100. The connector sends `limit=500`, never more. Clamp vs. truncation at the cap is not
+  observable without >500 rows; the `has_more` / `after` walk recovers every row either
+  way.
+
+examples:
+  - name: "400 - campaigns limit 501 rejected"
+    request:
+      url: "https://api.ads.openai.com/v1/campaigns?limit=501"
+      method: GET
+    response:
+      status: 400
+      statusText: "Bad Request"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "error": {
+              "message": "Invalid 'limit': integer above maximum value. Expected a value <= 500, but got 501 instead.",
+              "type": "invalid_request_error",
+              "param": "limit",
+              "code": "integer_above_max_value"
+            }
+          }
+  - name: "400 - audit_logs limit 501 rejected (max 100)"
+    request:
+      url: "https://api.ads.openai.com/v1/audit_logs?limit=501"
+      method: GET
+    response:
+      status: 400
+      statusText: "Bad Request"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "error": {
+              "message": "Invalid 'limit': integer above maximum value. Expected a value <= 100, but got 501 instead.",
+              "type": "invalid_request_error",
+              "param": "limit",
+              "code": "integer_above_max_value"
+            }
+          }

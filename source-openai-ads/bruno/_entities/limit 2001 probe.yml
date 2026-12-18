@@ -1,0 +1,66 @@
+info:
+  name: limit 2001 probe
+  type: http
+  seq: 7
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=ad_group&time_granularity=none&time_ranges[]={\"type\":\"date_range\",\"since\":\"2026-12-17\",\"until\":\"2026-12-17\"}&includes[]=zero_impression_items&limit=2001&fields[]=ad_group.id"
+  params:
+    - name: aggregation_level
+      value: ad_group
+      type: query
+    - name: time_granularity
+      value: none
+      type: query
+    - name: time_ranges[]
+      value: '{"type":"date_range","since":"2026-12-17","until":"2026-12-17"}'
+      type: query
+    - name: includes[]
+      value: zero_impression_items
+      type: query
+    - name: limit
+      value: "2001"
+      type: query
+    - name: fields[]
+      value: ad_group.id
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account_insights
+
+  **WHY:** The conversions streams' id lookup pages GET insights at `limit=2000`, the documented
+  maximum. This request sends one past it to learn the enforcement mode (reject or clamp).
+
+  **VERIFIED (2026-12-17):** Rejected with 400 `integer_above_max_value` ("Expected a value <= 2000").
+  The connector must send `limit` <= 2000 itself; there is no silent clamp to rely on.
+
+examples:
+  - name: "400 - limit 2001 rejected"
+    request:
+      url: "{{base_url}}/ad_account/insights?aggregation_level=ad_group&time_granularity=none&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222026-12-17%22%2C%22until%22%3A%222026-12-17%22%7D&includes%5B%5D=zero_impression_items&limit=2001&fields%5B%5D=ad_group.id"
+      method: GET
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "error": {
+              "message": "Invalid 'limit': integer above maximum value. Expected a value <= 2000, but got 2001 instead.",
+              "type": "invalid_request_error",
+              "param": "limit",
+              "code": "integer_above_max_value"
+            }
+          }

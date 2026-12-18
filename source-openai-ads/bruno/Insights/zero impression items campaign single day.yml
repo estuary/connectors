@@ -1,0 +1,83 @@
+info:
+  name: "zero impression items campaign single day"
+  type: http
+  seq: 20
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=campaign&time_granularity=daily&time_ranges[]={\"type\":\"date_range\",\"since\":\"2026-12-16\",\"until\":\"2026-12-16\"}&includes[]=zero_impression_items&fields[]=metadata.readable_time&fields[]=campaign.id&limit=2000"
+  params:
+    - name: "aggregation_level"
+      value: "campaign"
+      type: query
+    - name: "time_granularity"
+      value: "daily"
+      type: query
+    - name: "time_ranges[]"
+      value: "{\"type\":\"date_range\",\"since\":\"2026-12-16\",\"until\":\"2026-12-16\"}"
+      type: query
+    - name: "includes[]"
+      value: "zero_impression_items"
+      type: query
+    - name: "fields[]"
+      value: "metadata.readable_time"
+      type: query
+    - name: "fields[]"
+      value: "campaign.id"
+      type: query
+    - name: "limit"
+      value: "2000"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account_insights
+
+  **WHY:** `date_range` bound semantics, which the window builder relies on.
+
+  **VERIFIED (2026-12-17):** `since == until == 2026-12-16` returned exactly that day's rows: `until` is
+  inclusive (matches the docs).
+
+examples:
+  - name: "200 - rows (first 2 of 3 rows shown)"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_account/insights?aggregation_level=campaign&time_granularity=daily&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222026-12-16%22%2C%22until%22%3A%222026-12-16%22%7D&includes%5B%5D=zero_impression_items&fields%5B%5D=metadata.readable_time&fields%5B%5D=campaign.id&limit=2000"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "count": 3,
+            "data": [
+              {
+                "id": "start=1797397200:end=1797483600:entity_id=cmpn_000a5cabbe2881a0839e95247546820a:plan=z1_eNpdkN1ugzAMhd_F1zDlD2j6HLsrKDIklGghVEmgq6a9-wLVfrSrWPE5n338Ab2G8-UCG1XTsgb3UMPitIoJQ4ICGGF1SWlJySsh0BV_hdOS_ulYSasfHd9JzgzJLj4rWkAdS_OeTPDoWnhpYVh7U-6_1kd7nVIs8VDH8jkhP6nceAu_wNUnhRtah711Nj0ymELXFTD2cE5hNbm6wRmQsNOJkJ4b3ciTNFUtNJe6aUYc-CAMk2OFFImQWkuuK2RD1YiRsz53OZWZO4bMmW2M1l9VTq3z1Ie6Yw4wY3jLCrt9n-7oQUEb2XDZMEKOUpx4ncsRXTT7jnMGbjQbs48VcJ-fdqaCSWi90WoMy3xgail275775tD7fYdhmW_OJKPSFJb1Oj3nVULkoF33-QU4M47t",
+                "campaign_id": "cmpn_000a5cabbe2881a0839e95247546820a",
+                "end_time": 1797483600,
+                "readable_time": "2026-12-16",
+                "start_time": 1797397200
+              },
+              {
+                "id": "start=1797397200:end=1797483600:entity_id=cmpn_6b2462e5ccc0819889ad1984ac832ee5:plan=z1_eNpdkN1ugzAMhd_F1zDlD2j6HLsrKDIklGghVEmgq6a9-wLVfrSrWPE5n338Ab2G8-UCG1XTsgb3UMPitIoJQ4ICGGF1SWlJySsh0BV_hdOS_ulYSasfHd9JzgzJLj4rWkAdS_OeTPDoWnhpYVh7U-6_1kd7nVIs8VDH8jkhP6nceAu_wNUnhRtah711Nj0ymELXFTD2cE5hNbm6wRmQsNOJkJ4b3ciTNFUtNJe6aUYc-CAMk2OFFImQWkuuK2RD1YiRsz53OZWZO4bMmW2M1l9VTq3z1Ie6Yw4wY3jLCrt9n-7oQUEb2XDZMEKOUpx4ncsRXTT7jnMGbjQbs48VcJ-fdqaCSWi90WoMy3xgail275775tD7fYdhmW_OJKPSFJb1Oj3nVULkoF33-QU4M47t",
+                "campaign_id": "cmpn_6b2462e5ccc0819889ad1984ac832ee5",
+                "end_time": 1797483600,
+                "readable_time": "2026-12-16",
+                "start_time": 1797397200
+              }
+            ],
+            "first_id": "start=1797397200:end=1797483600:entity_id=cmpn_000a5cabbe2881a0839e95247546820a:plan=z1_eNpdkN1ugzAMhd_F1zDlD2j6HLsrKDIklGghVEmgq6a9-wLVfrSrWPE5n338Ab2G8-UCG1XTsgb3UMPitIoJQ4ICGGF1SWlJySsh0BV_hdOS_ulYSasfHd9JzgzJLj4rWkAdS_OeTPDoWnhpYVh7U-6_1kd7nVIs8VDH8jkhP6nceAu_wNUnhRtah711Nj0ymELXFTD2cE5hNbm6wRmQsNOJkJ4b3ciTNFUtNJe6aUYc-CAMk2OFFImQWkuuK2RD1YiRsz53OZWZO4bMmW2M1l9VTq3z1Ie6Yw4wY3jLCrt9n-7oQUEb2XDZMEKOUpx4ncsRXTT7jnMGbjQbs48VcJ-fdqaCSWi90WoMy3xgail275775tD7fYdhmW_OJKPSFJb1Oj3nVULkoF33-QU4M47t",
+            "has_more": false,
+            "last_id": "start=1797397200:end=1797483600:entity_id=cmpn_9653d4c778908194b8a3bc89a007eb75:plan=z1_eNpdkN1ugzAMhd_F1zDlD2j6HLsrKDIklGghVEmgq6a9-wLVfrSrWPE5n338Ab2G8-UCG1XTsgb3UMPitIoJQ4ICGGF1SWlJySsh0BV_hdOS_ulYSasfHd9JzgzJLj4rWkAdS_OeTPDoWnhpYVh7U-6_1kd7nVIs8VDH8jkhP6nceAu_wNUnhRtah711Nj0ymELXFTD2cE5hNbm6wRmQsNOJkJ4b3ciTNFUtNJe6aUYc-CAMk2OFFImQWkuuK2RD1YiRsz53OZWZO4bMmW2M1l9VTq3z1Ie6Yw4wY3jLCrt9n-7oQUEb2XDZMEKOUpx4ncsRXTT7jnMGbjQbs48VcJ-fdqaCSWi90WoMy3xgail275775tD7fYdhmW_OJKPSFJb1Oj3nVULkoF33-QU4M47t"
+          }

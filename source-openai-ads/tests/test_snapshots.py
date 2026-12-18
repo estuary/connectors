@@ -1,6 +1,33 @@
 import json
 import subprocess
 
+# Report rows reach the snapshot from whichever of a binding's backfill and
+# incremental tasks emits first, so their day differs between runs; the
+# account's review timestamp moves whenever OpenAI re-reviews it.
+FIELDS_TO_REDACT = ["date", "readable_time", "start_time", "end_time"]
+NESTED_FIELDS_TO_REDACT = [("account_integrity_review", "details", "status_updated_at")]
+
+# The ad account's identity, kept out of the snapshot like the Bruno examples.
+# Only the ad account carries it; other entities' `name` is seeded test data.
+AD_ACCOUNT_IDENTITY_FIELDS = ["account_name", "brand_name", "legal_name", "name", "url"]
+
+
+def redact(doc: dict, stream: str) -> dict:
+    for field in FIELDS_TO_REDACT:
+        if field in doc:
+            doc[field] = "redacted"
+    if stream.endswith("/ad_account"):
+        for field in AD_ACCOUNT_IDENTITY_FIELDS:
+            if doc.get(field) is not None:
+                doc[field] = "redacted"
+    for path in NESTED_FIELDS_TO_REDACT:
+        parent = doc
+        for key in path[:-1]:
+            parent = parent.get(key) or {}
+        if path[-1] in parent:
+            parent[path[-1]] = "redacted"
+    return doc
+
 
 def test_capture(request, snapshot):
     result = subprocess.run(
@@ -27,7 +54,7 @@ def test_capture(request, snapshot):
     for line in lines:
         stream = line[0]
         if stream not in seen:
-            unique_stream_lines.append(line)
+            unique_stream_lines.append([stream, redact(line[1], stream)])
             seen.add(stream)
 
     assert snapshot("capture.stdout.json") == unique_stream_lines

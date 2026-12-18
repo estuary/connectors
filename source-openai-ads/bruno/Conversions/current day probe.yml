@@ -1,0 +1,43 @@
+info:
+  name: current day probe
+  type: http
+  seq: 5
+
+http:
+  method: POST
+  url: "{{base_url}}/conversions/insights"
+  body:
+    type: json
+    data: |-
+      {
+        "aggregation_level": "campaign",
+        "time_granularity": "daily",
+        "time_ranges": ["{\"type\":\"date_range\",\"since\":\"2026-12-16\",\"until\":\"2026-12-17\"}"],
+        "entity_ids": ["{{campaign_id}}"],
+        "attribution_time_basis": "ad_event_time",
+        "attribution_window_days": 30,
+        "view_through_attribution_window_days": 1
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/conversions/methods/post_conversion_insights
+
+  **WHY:** Run on 2026-12-17, the current account-local day (America/New_York). Can the
+  incremental sweep's window end on today, which is still accruing, or does it have to
+  stop at yesterday? This decides the sweep horizon.
+
+  **PENDING:** Not run. The repo's Bruno gate classifies every non-GET as a mutation
+  (`.claude/hooks/bru-gate.js`, `writes()`), and this read-only report query is not under
+  `Seeding/`. To close it, let the gate pass read-only REST POSTs (e.g. allowlist
+  `POST /conversions/insights`), then run `bru run Conversions --env OpenAIAds --sandbox developer`
+  and save the examples.
+
+  Docs: ranges must span "full days" and GET insights bounds must not be in the future. Plan
+  assumes today is accepted as a full calendar day (Criteo-style); if 400, horizon becomes yesterday.

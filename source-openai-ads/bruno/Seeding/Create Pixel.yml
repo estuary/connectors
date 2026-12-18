@@ -1,0 +1,70 @@
+info:
+  name: Create Pixel
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{base_url}}/conversions/pixels"
+  headers:
+    - name: Idempotency-Key
+      value: "estuary-seed-entities-pixel-001"
+    - name: Content-Type
+      value: application/json
+  body:
+    type: json
+    data: |-
+      {
+        "name": "estuary-seed entities pixel",
+        "client_type": "web"
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        const b = res.getBody();
+        if (b && b.id) bru.setVar('seed_source_id', b.id);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/conversions/methods/create_conversion_source
+
+  SEEDING REQUEST — run by the assistant under `seeding: assistant`, or by the user.
+  Creates a clearly-labelled `estuary-seed entities …` test object; nothing is activated
+  and no spend can occur. The `Idempotency-Key` header makes a re-run return the original
+  object instead of creating a duplicate.
+
+  **WHY:** `Conversion Pixels / bare` was empty. One web pixel shows the item shape, and
+  its id is the conversion source `Seeding / Create Conversion Event Setting` needs.
+  Captures `id` into `seed_source_id`. Cleanup: none available (no delete endpoint);
+  an unused pixel has no effect.
+
+  Outcome: ran 2026-12-17 by the assistant (`seeding: assistant`); created `cds_6b24624d…`; finding VERIFIED in `Conversion Pixels / bare`.
+
+examples:
+  - name: "200 - web pixel created"
+    request:
+      url: "https://api.ads.openai.com/v1/conversions/pixels"
+      method: POST
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "id": "cds_6b24624d5b308199b8e398e8624690d7",
+            "client_type": "web",
+            "name": "estuary-seed entities pixel",
+            "pixel_id": "94ALPwsGGZa9BTsHHPq3b9"
+          }

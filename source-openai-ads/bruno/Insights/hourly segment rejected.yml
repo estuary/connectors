@@ -1,0 +1,86 @@
+info:
+  name: "hourly segment rejected"
+  type: http
+  seq: 30
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=ad&time_granularity=hourly&segments[]=country&time_ranges[]={\"type\":\"date_range\",\"since\":\"2026-12-15\",\"until\":\"2026-12-15\"}&fields[]=metadata.readable_time&fields[]=metadata.timezone&fields[]=ad_account.id&fields[]=campaign.id&fields[]=ad_group.id&fields[]=ad.id&fields[]=country.name&fields[]=country.impressions&limit=2000"
+  params:
+    - name: "aggregation_level"
+      value: "ad"
+      type: query
+    - name: "time_granularity"
+      value: "hourly"
+      type: query
+    - name: "segments[]"
+      value: "country"
+      type: query
+    - name: "time_ranges[]"
+      value: "{\"type\":\"date_range\",\"since\":\"2026-12-15\",\"until\":\"2026-12-15\"}"
+      type: query
+    - name: "fields[]"
+      value: "metadata.readable_time"
+      type: query
+    - name: "fields[]"
+      value: "metadata.timezone"
+      type: query
+    - name: "fields[]"
+      value: "ad_account.id"
+      type: query
+    - name: "fields[]"
+      value: "campaign.id"
+      type: query
+    - name: "fields[]"
+      value: "ad_group.id"
+      type: query
+    - name: "fields[]"
+      value: "ad.id"
+      type: query
+    - name: "fields[]"
+      value: "country.name"
+      type: query
+    - name: "fields[]"
+      value: "country.impressions"
+      type: query
+    - name: "limit"
+      value: "2000"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/api-reference/insights#segments
+
+  **WHY:** Docs say segments support only none/daily/monthly.
+
+  **LIMITATION (VERIFIED (2026-12-17)):** 400 `segments[]=country only supports none, daily, and
+  monthly time granularity.` No hourly segment streams are planned.
+
+examples:
+  - name: "400 - segments[]=country only supports none, daily, and monthly ti"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_account/insights?aggregation_level=ad&time_granularity=hourly&segments%5B%5D=country&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222026-12-15%22%2C%22until%22%3A%222026-12-15%22%7D&fields%5B%5D=metadata.readable_time&fields%5B%5D=metadata.timezone&fields%5B%5D=ad_account.id&fields%5B%5D=campaign.id&fields%5B%5D=ad_group.id&fields%5B%5D=ad.id&fields%5B%5D=country.name&fields%5B%5D=country.impressions&limit=2000"
+      method: GET
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "error": {
+              "message": "400: segments[]=country only supports none, daily, and monthly time granularity.",
+              "type": "server_error",
+              "param": null,
+              "code": null
+            }
+          }

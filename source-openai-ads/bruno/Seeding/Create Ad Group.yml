@@ -1,0 +1,98 @@
+info:
+  name: Create Ad Group
+  type: http
+  seq: 6
+
+http:
+  method: POST
+  url: "{{base_url}}/ad_groups"
+  headers:
+    - name: Idempotency-Key
+      value: "estuary-seed-entities-ad-group-001"
+    - name: Content-Type
+      value: application/json
+  body:
+    type: json
+    data: |-
+      {
+        "campaign_id": "{{seed_campaign_id}}",
+        "name": "estuary-seed entities ad group",
+        "status": "paused",
+        "context_hints": [
+          "estuary connector test"
+        ],
+        "bidding_config": {
+          "billing_event_type": "click"
+        }
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        {
+          const pinned = bru.getEnvVar('seed_campaign_id');
+          if (!bru.getVar('seed_campaign_id') && (!pinned || pinned.startsWith('PIN_'))) await bru.runRequest('Seeding/Create Campaign');
+        }
+    - type: after-response
+      code: |-
+        const b = res.getBody();
+        if (b && b.id) bru.setVar('seed_ad_group_id', b.id);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_groups/methods/create_ad_group
+
+  SEEDING REQUEST — run by the assistant under `seeding: assistant`, or by the user.
+  Creates a clearly-labelled `estuary-seed entities …` test object; nothing is activated
+  and no spend can occur. The `Idempotency-Key` header makes a re-run return the original
+  object instead of creating a duplicate.
+
+  **WHY:** A second ad group under a different campaign proves `Ad Groups / by campaign`
+  narrows (the account-wide list then holds two), and `context_hints` shows the nested
+  array. Prerequisite: `Seeding / Create Campaign`
+  (chained). Captures `id` into `seed_ad_group_id`.
+
+  Outcome: ran 2026-12-17 by the assistant (`seeding: assistant`); created `adgrp_9af3c2c3…`; findings VERIFIED in `Ad Groups / bare` and `Ad Groups / by archived campaign`.
+
+examples:
+  - name: "200 - paused ad group created"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_groups"
+      method: POST
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "id": "adgrp_9af3c2c3b0b48194bc5914370dcd0e1c",
+            "created_at": 1797546582,
+            "status": "paused",
+            "agent_destination_id": null,
+            "bidding_config": {
+              "billing_event_type": "click",
+              "strategy": "maximize_clicks"
+            },
+            "context_hints": [
+              "estuary connector test"
+            ],
+            "description": null,
+            "hide_product_prices": false,
+            "hide_product_sale_prices": false,
+            "landing_page_configuration": null,
+            "name": "estuary-seed entities ad group",
+            "product_set": null,
+            "updated_at": 1797546582,
+            "user_external_id": "estuary-seed-entities-ad-group-001"
+          }

@@ -1,0 +1,69 @@
+info:
+  name: order asc page
+  type: http
+  seq: 7
+
+http:
+  method: GET
+  url: "{{base_url}}/campaigns?order=asc&limit=1"
+  params:
+    - name: order
+      value: "asc"
+      type: query
+    - name: limit
+      value: "1"
+      type: query
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        const b = res.getBody();
+        if (b && b.last_id) bru.setVar('campaigns_asc_after', b.last_id);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/campaigns/methods/list_campaigns
+
+  **WHY:** The connector lists every entity with `order=asc` (oldest first), so a new row
+  lands at the end of a snapshot instead of shifting every positional `/_meta/row_id`.
+  First half of an ascending two-page walk; captures `last_id` into
+  `campaigns_asc_after` for `Campaigns / order asc after page`.
+
+  **VERIFIED (2026-12-18):** `order=asc` reverses the default: the oldest listed campaign
+  (`cmpn_000a…`, created 1797546380) comes first, `has_more: true`, `last_id` = its id.
+
+examples:
+  - name: "200 - oldest first, has_more true (1 item(s); projection: ids/status/timestamps)"
+    request:
+      url: "https://api.ads.openai.com/v1/campaigns?order=asc&limit=1"
+      method: GET
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "data": [
+              {
+                "id": "cmpn_000a5cabbe2881a0839e95247546820a",
+                "status": "paused",
+                "created_at": 1797546380
+              }
+            ],
+            "first_id": "cmpn_000a5cabbe2881a0839e95247546820a",
+            "has_more": true,
+            "last_id": "cmpn_000a5cabbe2881a0839e95247546820a",
+            "review_resume_confirmation_supported": true
+          }

@@ -1,0 +1,60 @@
+info:
+  name: by campaign
+  type: http
+  seq: 2
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_groups?limit=500&campaign_id={{campaign_id}}"
+  params:
+    - name: limit
+      value: "500"
+      type: query
+    - name: campaign_id
+      value: "{{campaign_id}}"
+      type: query
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const pinned = bru.getEnvVar('campaign_id');
+        if (!bru.getVar('campaign_id') && (!pinned || pinned.startsWith('PIN_'))) await bru.runRequest('Campaigns/bare');
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_groups/methods/list_ad_groups
+
+  **WHY:** The parent-iterating fetch the connector uses for `ad_groups`: list per
+  `campaign_id` and stamp the parent id onto each document. Confirms the filter narrows.
+
+  **VERIFIED (2026-12-17):** narrows: the newest campaign (`campaign_id` captured from `Campaigns / bare`) has no
+  ad groups and returns `data: []`, while the account-wide list holds two.
+
+examples:
+  - name: "200 - filter narrows to 0 (0 item(s); projection: ids/status/timestamps)"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_groups?limit=500&campaign_id=cmpn_6b2462e5ccc0819889ad1984ac832ee5"
+      method: GET
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "data": [],
+            "first_id": null,
+            "has_more": false,
+            "last_id": null
+          }

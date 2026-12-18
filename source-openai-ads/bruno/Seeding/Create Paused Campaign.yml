@@ -1,0 +1,46 @@
+info:
+  name: Create Paused Campaign
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{base_url}}/campaigns"
+  body:
+    type: json
+    data: |-
+      {
+        "name": "estuary insights seed campaign",
+        "status": "paused",
+        "budget": { "lifetime_spend_limit_micros": 1000000 }
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        if (res.getStatus() < 300 && res.getBody()?.id) bru.setVar('seed_campaign_id', res.getBody().id);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/campaigns/methods/create_campaign
+
+  **WHY:** The account held no entities, so insight requests return empty lists and
+  row shape cannot be observed. A paused campaign gives
+  `Insights / zero impression items campaign` an entity to expand a zero row over,
+  showing the row `id` format and flattened key names.
+
+  **Prerequisites:** none. Paused, $1 lifetime cap; the account's brand review is
+  `rejected: missing_favicon`, so it cannot serve or spend. Cleanup: archive or
+  delete the campaign named `estuary insights seed campaign` in Ads Manager.
+
+  **Outcome:** ran 2026-12-17, created `cmpn_6b2462e5ccc0819889ad1984ac832ee5` (paused);
+  finding VERIFIED in `Insights / zero impression items campaign`. Sibling sessions
+  seeded further campaigns, ad groups and an ad in the same account, which the
+  zero-impression probes also observe.

@@ -1,0 +1,43 @@
+info:
+  name: old range probe
+  type: http
+  seq: 8
+
+http:
+  method: POST
+  url: "{{base_url}}/conversions/insights"
+  body:
+    type: json
+    data: |-
+      {
+        "aggregation_level": "campaign",
+        "time_granularity": "daily",
+        "time_ranges": ["{\"type\":\"date_range\",\"since\":\"2024-01-01\",\"until\":\"2024-01-31\"}"],
+        "entity_ids": ["{{campaign_id}}"],
+        "attribution_time_basis": "ad_event_time",
+        "attribution_window_days": 30,
+        "view_through_attribution_window_days": 1
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/conversions/methods/post_conversion_insights
+
+  **WHY:** Retention. Docs give daily insights ~365 days of retention, and GET insights bounds
+  "must be within the past five years". This endpoint documents neither. Does a window
+  older than 365 days return 400, empty rows, or zero-filled rows? That decides whether
+  the backfill clamps `start_date` to the retained range.
+
+  **PENDING:** Not run. The repo's Bruno gate classifies every non-GET as a mutation
+  (`.claude/hooks/bru-gate.js`, `writes()`), and this read-only report query is not under
+  `Seeding/`. To close it, let the gate pass read-only REST POSTs, then run
+  `bru run Conversions --env OpenAIAds --sandbox developer` and save the examples.
+
+  Plan assumption: a 400 here means the backfill clamps its first day to `today − 364`
+  (account-local) with a warning, as `clamp_to_retention` does in source-criteo.

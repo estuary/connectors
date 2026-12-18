@@ -1,0 +1,42 @@
+info:
+  name: ad_group daily
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: "{{base_url}}/conversions/insights"
+  body:
+    type: json
+    data: |-
+      {
+        "aggregation_level": "ad_group",
+        "time_granularity": "daily",
+        "time_ranges": ["{\"type\":\"date_range\",\"since\":\"2026-12-10\",\"until\":\"2026-12-16\"}"],
+        "entity_ids": ["{{ad_group_id}}"],
+        "attribution_time_basis": "ad_event_time",
+        "attribution_window_days": 30,
+        "view_through_attribution_window_days": 1
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/conversions/methods/post_conversion_insights
+
+  **WHY:** Proves that `ad_group_conversions` uses the same request and row shape as the
+  campaign level, with only `aggregation_level` changed. That is the polymorphism
+  hypothesis.
+
+  **PENDING:** Not run. The repo's Bruno gate classifies every non-GET as a mutation
+  (`.claude/hooks/bru-gate.js`, `writes()`), and this read-only report query is not under
+  `Seeding/`. To close it, let the gate pass read-only REST POSTs (e.g. allowlist
+  `POST /conversions/insights`), then run `bru run Conversions --env OpenAIAds --sandbox developer`
+  and save the examples.
+
+  Expected per docs (DOCUMENTED 2026-12-17): 7 rows with the same keys as `Conversions / campaign daily`.

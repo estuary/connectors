@@ -1,0 +1,29 @@
+variables:
+  - name: base_url
+    value: https://api.ads.openai.com/v1
+  - name: config_path
+    value: ../config.yaml
+  - name: resource
+    value: campaigns
+  - name: archived_campaign_id
+    value: cmpn_9653d4c778908194b8a3bc89a007eb75
+  - name: archived_ad_group_id
+    value: adgrp_a445d39c99f481a0930fc8fd2b222ae1
+  - name: audit_start_time
+    value: "1797546580"
+  - name: live_campaign_id
+    value: cmpn_000a5cabbe2881a0839e95247546820a
+  - name: live_ad_group_id
+    value: adgrp_7e35001189b081a0b0d3cd2e03e23dac
+  - name: orphan_ad_group_id
+    value: adgrp_9af3c2c3b0b48194bc5914370dcd0e1c
+  - name: orphan_ad_id
+    value: ad_f65aef17a16c81999238b59e6a9cb710
+  - name: seed_campaign_id
+    value: cmpn_6b2462e5ccc0819889ad1984ac832ee5
+  - name: campaign_id
+    value: cmpn_000a5cabbe2881a0839e95247546820a
+  - name: ad_group_id
+    value: adgrp_a445d39c99f481a0930fc8fd2b222ae1
+  - name: seed_ad_group_id
+    value: adgrp_a445d39c99f481a0930fc8fd2b222ae1

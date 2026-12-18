@@ -1,0 +1,118 @@
+info:
+  name: "ad_group hourly"
+  type: http
+  seq: 8
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=ad_group&time_granularity=hourly&time_ranges[]={\"type\":\"date_range\",\"since\":\"2026-12-15\",\"until\":\"2026-12-16\"}&attribution_window_days=30&view_through_attribution_window_days=1&attribution_time_basis=ad_event_time&fields[]=metadata.readable_time&fields[]=metadata.timezone&fields[]=ad_account.id&fields[]=campaign.id&fields[]=ad_group.id&fields[]=ad_group.name&fields[]=ad_group.description&fields[]=ad_group.status&fields[]=ad_group.impressions&fields[]=ad_group.clicks&fields[]=ad_group.spend&fields[]=ad_group.spend_micros&fields[]=ad_group.ctr&fields[]=ad_group.cpc&fields[]=ad_group.cpm&limit=2000"
+  params:
+    - name: "aggregation_level"
+      value: "ad_group"
+      type: query
+    - name: "time_granularity"
+      value: "hourly"
+      type: query
+    - name: "time_ranges[]"
+      value: "{\"type\":\"date_range\",\"since\":\"2026-12-15\",\"until\":\"2026-12-16\"}"
+      type: query
+    - name: "attribution_window_days"
+      value: "30"
+      type: query
+    - name: "view_through_attribution_window_days"
+      value: "1"
+      type: query
+    - name: "attribution_time_basis"
+      value: "ad_event_time"
+      type: query
+    - name: "fields[]"
+      value: "metadata.readable_time"
+      type: query
+    - name: "fields[]"
+      value: "metadata.timezone"
+      type: query
+    - name: "fields[]"
+      value: "ad_account.id"
+      type: query
+    - name: "fields[]"
+      value: "campaign.id"
+      type: query
+    - name: "fields[]"
+      value: "ad_group.id"
+      type: query
+    - name: "fields[]"
+      value: "ad_group.name"
+      type: query
+    - name: "fields[]"
+      value: "ad_group.description"
+      type: query
+    - name: "fields[]"
+      value: "ad_group.status"
+      type: query
+    - name: "fields[]"
+      value: "ad_group.impressions"
+      type: query
+    - name: "fields[]"
+      value: "ad_group.clicks"
+      type: query
+    - name: "fields[]"
+      value: "ad_group.spend"
+      type: query
+    - name: "fields[]"
+      value: "ad_group.spend_micros"
+      type: query
+    - name: "fields[]"
+      value: "ad_group.ctr"
+      type: query
+    - name: "fields[]"
+      value: "ad_group.cpc"
+      type: query
+    - name: "fields[]"
+      value: "ad_group.cpm"
+      type: query
+    - name: "limit"
+      value: "2000"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account_insights
+
+  **WHY:** The exact request `ad_group_insights_hourly` sends: delivery metrics only,
+  over a whole-day `date_range`, with attribution params present (they are inert
+  without conversion fields but keep one request builder for every stream).
+
+  **VERIFIED (2026-12-17):** 200: hourly accepts a `date_range` and the attribution params.
+  Conversion metrics are rejected hourly; see `Insights / hourly conversions rejected`.
+  Response is an empty list: the account has never served, so delivery rows
+  can't exist (brand review `rejected: missing_favicon`). Row shape is proven by
+  `Insights / zero impression items <level>`.
+
+examples:
+  - name: "200 - empty list"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_account/insights?aggregation_level=ad_group&time_granularity=hourly&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222026-12-15%22%2C%22until%22%3A%222026-12-16%22%7D&attribution_window_days=30&view_through_attribution_window_days=1&attribution_time_basis=ad_event_time&fields%5B%5D=metadata.readable_time&fields%5B%5D=metadata.timezone&fields%5B%5D=ad_account.id&fields%5B%5D=campaign.id&fields%5B%5D=ad_group.id&fields%5B%5D=ad_group.name&fields%5B%5D=ad_group.description&fields%5B%5D=ad_group.status&fields%5B%5D=ad_group.impressions&fields%5B%5D=ad_group.clicks&fields%5B%5D=ad_group.spend&fields%5B%5D=ad_group.spend_micros&fields%5B%5D=ad_group.ctr&fields%5B%5D=ad_group.cpc&fields%5B%5D=ad_group.cpm&limit=2000"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "count": 0,
+            "data": [],
+            "first_id": null,
+            "has_more": false,
+            "last_id": null
+          }
