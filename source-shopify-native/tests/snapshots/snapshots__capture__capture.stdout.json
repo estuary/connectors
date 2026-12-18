@@ -5802,6 +5802,70 @@
     }
   ],
   [
+    "acmeCo/disputes",
+    {
+      "_meta": {
+        "store": "estuary-alex-testing",
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "amount": {
+        "amount": "885.95",
+        "currencyCode": "USD"
+      },
+      "evidenceDueBy": "2026-12-25T18:00:00-05:00",
+      "evidenceSentOn": null,
+      "finalizedOn": null,
+      "id": "gid://shopify/ShopifyPaymentsDispute/10919936045",
+      "initiatedAt": "2026-12-18T14:47:03Z",
+      "legacyResourceId": "10919936045",
+      "order": {
+        "id": "gid://shopify/Order/19033264881709",
+        "legacyResourceId": "19033264881709"
+      },
+      "reasonDetails": {
+        "networkReasonCode": "10.4",
+        "reason": "FRAUDULENT"
+      },
+      "status": "ACCEPTED",
+      "type": "CHARGEBACK"
+    }
+  ],
+  [
+    "acmeCo/balance_transactions",
+    {
+      "_meta": {
+        "store": "estuary-alex-testing",
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "adjustmentReason": null,
+      "amount": {
+        "amount": "-885.95",
+        "currencyCode": "USD"
+      },
+      "associatedOrder": {
+        "id": "gid://shopify/Order/19033264881709"
+      },
+      "associatedPayout": {
+        "id": null
+      },
+      "fee": {
+        "amount": "15.0",
+        "currencyCode": "USD"
+      },
+      "id": "gid://shopify/ShopifyPaymentsBalanceTransaction/3889438392365",
+      "net": {
+        "amount": "-900.95",
+        "currencyCode": "USD"
+      },
+      "sourceId": "10919936045",
+      "sourceOrderTransactionId": "20960649314349",
+      "sourceType": "DISPUTE",
+      "test": true,
+      "transactionDate": "2026-12-18T14:47:03Z",
+      "type": "DISPUTE_WITHDRAWAL"
+    }
+  ],
+  [
     "acmeCo/markets",
     {
       "_meta": {
