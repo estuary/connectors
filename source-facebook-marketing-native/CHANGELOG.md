@@ -7,6 +7,10 @@
   splits the job into shorter date ranges before it splits the job's fields.
   This may reduce memory use on accounts with long incremental windows.
 
+### Fixed
+- Insights jobs split right away when Facebook refuses to send their results
+  and asks for less data. This may let stuck insights backfills make progress.
+
 ## 2026-12-16
 
 ### Changed

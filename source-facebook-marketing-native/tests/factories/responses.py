@@ -119,6 +119,27 @@ def create_data_limit_http_error() -> HTTPError:
     )
 
 
+def create_reduce_data_http_error() -> HTTPError:
+    """Create the HTTP 500 Facebook sends when it refuses a request as too much data.
+
+    The CDK retries it as a server error unless a `should_retry` callback
+    says not to.
+    """
+    body = (
+        '{"error": {"code": 1, "message": "Please reduce the amount of data '
+        'you\'re asking for, then retry your request"}}'
+    )
+    return HTTPError(
+        message=(
+            "Encountered HTTP error status 500.\n"
+            "URL: https://graph.facebook.com/v21.0/job_123/insights\n"
+            f"Response:\n{body}"
+        ),
+        code=500,
+        body=body.encode(),
+    )
+
+
 def create_facebook_api_http_error(
     code: int = 190,
     error_subcode: int | None = None,

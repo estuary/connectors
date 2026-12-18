@@ -7,6 +7,9 @@ from dateutil.relativedelta import relativedelta
 from logging import Logger
 from typing import AsyncGenerator, Any
 
+from estuary_cdk.http import Headers, ShouldRetryProtocol
+from pydantic import ValidationError
+
 from ..enums import ActionBreakdown, ApiLevel, AsyncJobStatus, AttributionWindow, Breakdown
 from ..graph_api_client import FacebookAPIError, GraphAPIClient
 from ..models import (
@@ -14,9 +17,11 @@ from ..models import (
     AsyncJobStatusResponse,
     AsyncJobSubmissionResponse,
     FacebookError,
+    FacebookErrorResponse,
     FacebookPaginatedInsightsResponse,
 )
 
+from .errors import is_reduce_data_error
 from .types import (
     InsightRecord,
     InsightsFilter,
@@ -240,7 +245,9 @@ class InsightsJobClient:
 
         try:
             log.debug(f"Fetching results for job: {job_id}")
-            async for item in self._fetch_rows(log, url, params, f"job {job_id}"):
+            async for item in self._fetch_rows(
+                log, url, params, f"job {job_id}", should_retry=_should_retry_download
+            ):
                 if isinstance(item, dict):
                     item["account_id"] = account_id
                     item["level"] = level
@@ -323,15 +330,23 @@ class InsightsJobClient:
         return list(entity_ids)
 
     async def _fetch_rows(
-        self, log: Logger, url: str, params: dict[str, Any], desc: str
+        self,
+        log: Logger,
+        url: str,
+        params: dict[str, Any],
+        desc: str,
+        should_retry: ShouldRetryProtocol | None = None,
     ) -> AsyncGenerator[InsightRecord, None]:
         """
         Read every page of an insights response by following `paging.next`.
         `desc` names what's being read in debug logs, such as "job 123".
+        `should_retry` is passed to every page's request.
         """
         while True:
             response = FacebookPaginatedInsightsResponse.model_validate_json(
-                await self._graph_api.request(log, url, params=params)
+                await self._graph_api.request(
+                    log, url, params=params, should_retry=should_retry
+                )
             )
 
             if response.error:
@@ -355,3 +370,20 @@ class InsightsJobClient:
 
             url = next_url
             params = {}
+
+
+def _should_retry_download(
+    status: int, headers: Headers, body: bytes, attempt: int
+) -> bool:
+    """
+    A `should_retry` callback for results pages. It stops retrying once
+    Facebook refuses a page as too much data, so the job splits instead of
+    sending the same request again. It retries any other server error, as the
+    CDK does when a request has no callback.
+    """
+    try:
+        response = FacebookErrorResponse.model_validate_json(body)
+    except ValidationError:
+        return True
+
+    return response.error is None or not is_reduce_data_error(response.error)
