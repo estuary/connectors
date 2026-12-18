@@ -24,6 +24,7 @@ members = [
     "source-commercetools",
     "source-criteo",
     "source-datadog",
+    "source-dealhub",
     "source-dynamics-365-finance-and-operations",
     "source-estuary",
     "source-facebook-marketing-native",
@@ -1949,6 +1950,21 @@ requires-dist = [
 name = "source-datadog"
 version = "0.1.0"
 source = { editable = "source-datadog" }
+dependencies = [
+    { name = "estuary-cdk" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "estuary-cdk", editable = "estuary-cdk" },
+    { name = "pydantic", specifier = ">=2,<3" },
+]
+
+[[package]]
+name = "source-dealhub"
+version = "0.1.0"
+source = { editable = "source-dealhub" }
 dependencies = [
     { name = "estuary-cdk" },
     { name = "pydantic" },
