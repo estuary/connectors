@@ -67,6 +67,7 @@ members = [
     "source-qualtrics",
     "source-quickbooks",
     "source-recharge",
+    "source-rillet",
     "source-ringcentral",
     "source-sage-intacct",
     "source-salesforce-native",
@@ -2657,6 +2658,21 @@ requires-dist = [
     { name = "estuary-cdk", editable = "estuary-cdk" },
     { name = "estuary-cdk-airbyte-shim", editable = "estuary-cdk/vendor" },
     { name = "types-requests", specifier = ">=2.31,<3.0" },
+]
+
+[[package]]
+name = "source-rillet"
+version = "0.1.0"
+source = { editable = "source-rillet" }
+dependencies = [
+    { name = "estuary-cdk" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "estuary-cdk", editable = "estuary-cdk" },
+    { name = "pydantic", specifier = ">=2,<3" },
 ]
 
 [[package]]
