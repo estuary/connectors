@@ -13,6 +13,13 @@
   `dev.estuary.acmeco.prod.orders` for `acmeCo/prod/orders`. Older
   materializations keep the name `root`, and any binding can set
   `avro_record_name` to `root` to keep it too.
+- New `subject_name_strategy` setting, on the schema registry or a binding.
+  `TopicNameStrategy` registers schemas under `<topic>-key` and
+  `<topic>-value`, and builds each new version from the subject's latest so
+  that it passes `BACKWARD` compatibility. The default, `Unique`, keeps
+  registering each schema under its own subject.
+- Materializations created on or after 2027-01-01 fail to publish when a
+  binding's collection key changes.
 ### Changed
 - Messages larger than 1 MB are no longer rejected unless they exceed the
   topic's own `max.message.bytes` limit.

@@ -15,6 +15,7 @@ use validate::do_validate;
 pub mod apply;
 pub mod binding_info;
 pub mod configuration;
+pub mod evolve;
 pub mod transactor;
 pub mod validate;
 
