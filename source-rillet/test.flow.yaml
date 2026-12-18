@@ -1,0 +1,10 @@
+captures:
+  acmeCo/source-rillet:
+    endpoint:
+      local:
+        command:
+          - python
+          - -m
+          - source_rillet
+        config: config.yaml
+    bindings: []

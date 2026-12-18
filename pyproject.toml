@@ -80,6 +80,7 @@ members = [
     "source-qualtrics",
     "source-quickbooks",
     "source-recharge",
+    "source-rillet",
     "source-ringcentral",
     "source-sage-intacct",
     "source-salesforce-native",
