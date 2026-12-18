@@ -25,7 +25,6 @@ from .types import (
     InsightsJob,
     JobOutcome,
     JobSuccess,
-    TimeRange,
 )
 
 
@@ -51,7 +50,6 @@ class FieldSplitter:
         job: InsightsJob,
         model: type[FacebookInsightsResource],
         account_id: str,
-        time_range: TimeRange,
         job_desc: str,
         put_row: Callable[[InsightRecord], Awaitable[None]],
         metrics: JobMetrics,
@@ -75,7 +73,7 @@ class FieldSplitter:
         )
 
         parts = await self._bisect_fields(
-            log, job, model, account_id, time_range, job_desc,
+            log, job, model, account_id, job_desc,
             list(model.fields), pk_fields, unfetched, depth=0,
         )
 
@@ -117,7 +115,6 @@ class FieldSplitter:
         job: InsightsJob,
         model: type[FacebookInsightsResource],
         account_id: str,
-        time_range: TimeRange,
         job_desc: str,
         fields: list[str],
         pk_fields: list[str],
@@ -142,7 +139,7 @@ class FieldSplitter:
                     FieldSplitPart(
                         fields=fields,
                         records=await self._run_with_fields(
-                            log, job, model, account_id, time_range, fields, part_desc
+                            log, job, model, account_id, fields, part_desc
                         ),
                     )
                 ]
@@ -177,8 +174,8 @@ class FieldSplitter:
                 extra={
                     "unfetched_field": dropped,
                     "entity_ids": job.entity_ids,
-                    "since": time_range["since"],
-                    "until": time_range["until"],
+                    "since": job.time_range["since"],
+                    "until": job.time_range["until"],
                 },
             )
             unfetched.append(dropped)
@@ -195,7 +192,7 @@ class FieldSplitter:
         for half in halves:
             results.extend(
                 await self._bisect_fields(
-                    log, job, model, account_id, time_range, job_desc,
+                    log, job, model, account_id, job_desc,
                     half, pk_fields, unfetched, depth + 1,
                 )
             )
@@ -207,7 +204,6 @@ class FieldSplitter:
         job: InsightsJob,
         model: type[FacebookInsightsResource],
         account_id: str,
-        time_range: TimeRange,
         fields: list[str],
         job_desc: str,
     ) -> list[InsightRecord]:
@@ -217,7 +213,7 @@ class FieldSplitter:
             account_id=account_id,
             level=model.level,
             fields=fields,
-            time_range=time_range,
+            time_range=job.time_range,
             breakdowns=model.breakdowns,
             action_breakdowns=model.action_breakdowns,
             action_attribution_windows=model.action_attribution_windows,

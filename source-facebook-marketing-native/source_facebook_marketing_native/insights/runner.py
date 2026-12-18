@@ -53,7 +53,6 @@ class JobRunner:
         job: InsightsJob,
         model: type[FacebookInsightsResource],
         account_id: str,
-        time_range: TimeRange,
         put_row: Callable[[InsightRecord], Awaitable[None]],
         metrics: JobMetrics,
     ) -> JobOutcome:
@@ -77,7 +76,7 @@ class JobRunner:
                     account_id=account_id,
                     level=model.level,
                     fields=model.fields,
-                    time_range=time_range,
+                    time_range=job.time_range,
                     breakdowns=model.breakdowns,
                     action_breakdowns=model.action_breakdowns,
                     action_attribution_windows=model.action_attribution_windows,
@@ -109,7 +108,7 @@ class JobRunner:
                 if isinstance(converted, DataLimitExceededError):
                     log.info(f"{job_desc} hit data limits, splitting immediately")
                     return await self._split_or_degrade(
-                        log, job, model, account_id, time_range, job_desc,
+                        log, job, model, account_id, job_desc,
                         put_row, metrics, converted,
                     )
                 last_error = converted
@@ -118,7 +117,7 @@ class JobRunner:
             except DataLimitExceededError as e:
                 log.info(f"{job_desc} hit data limits, splitting immediately")
                 return await self._split_or_degrade(
-                    log, job, model, account_id, time_range, job_desc,
+                    log, job, model, account_id, job_desc,
                     put_row, metrics, e,
                 )
 
@@ -129,7 +128,7 @@ class JobRunner:
         # All retries exhausted
         log.warning(f"{job_desc} failed after {MAX_RETRIES} attempts: {last_error}")
         return await self._split_or_degrade(
-            log, job, model, account_id, time_range, job_desc,
+            log, job, model, account_id, job_desc,
             put_row, metrics, last_error,
         )
 
@@ -139,7 +138,6 @@ class JobRunner:
         job: InsightsJob,
         model: type[FacebookInsightsResource],
         account_id: str,
-        time_range: TimeRange,
         job_desc: str,
         put_row: Callable[[InsightRecord], Awaitable[None]],
         metrics: JobMetrics,
@@ -154,12 +152,12 @@ class JobRunner:
         will fail no matter how few ads are asked for. Splitting the field set
         recovers everything except the offending field.
         """
-        if not job.can_split():
+        if not job.can_split_by_entity():
             return await self._field_splitter.run(
-                log, job, model, account_id, time_range, job_desc,
+                log, job, model, account_id, job_desc,
                 put_row, metrics, error,
             )
-        children = await self._split_job(log, job, account_id, time_range)
+        children = await self._split_job(log, job, account_id)
         return JobSplit(children=children)
 
     async def _split_job(
@@ -167,7 +165,6 @@ class JobRunner:
         log: Logger,
         failed_job: InsightsJob,
         account_id: str,
-        time_range: TimeRange,
     ) -> list[InsightsJob]:
         """
         Split a failed job into smaller jobs using logarithmic bisection.
@@ -188,7 +185,6 @@ class JobRunner:
             log: Logger for debugging.
             failed_job: The job that failed and needs splitting.
             account_id: Facebook ad account ID.
-            time_range: Original time range for the insights query.
 
         Returns:
             List of child jobs to execute. May be empty if no data exists.
@@ -198,6 +194,7 @@ class JobRunner:
         """
         child_depth = failed_job.depth + 1
         job_desc = failed_job.describe()
+        time_range = failed_job.time_range
 
         # Case 1: Account scope - discover campaigns
         if failed_job.scope == JobScope.ACCOUNT:
@@ -205,7 +202,8 @@ class JobRunner:
                 log, account_id, ApiLevel.CAMPAIGN, "campaign_id", time_range
             )
             children = binary_split(
-                campaign_ids, JobScope.CAMPAIGNS, child_depth, JobScope.ACCOUNT
+                campaign_ids, JobScope.CAMPAIGNS, child_depth, JobScope.ACCOUNT,
+                time_range,
             )
             log.info(
                 f"Split {job_desc} -> {len(children)} CAMPAIGNS jobs "
@@ -216,7 +214,8 @@ class JobRunner:
         # Case 2: Multiple entities - binary split at current level
         if failed_job.entity_ids and len(failed_job.entity_ids) > 1:
             children = binary_split(
-                failed_job.entity_ids, failed_job.scope, child_depth, failed_job.scope
+                failed_job.entity_ids, failed_job.scope, child_depth, failed_job.scope,
+                time_range,
             )
             # children always have entity_ids set since we created them from binary_split
             first_count = len(children[0].entity_ids) if children[0].entity_ids else 0
@@ -237,7 +236,8 @@ class JobRunner:
                 log, account_id, ApiLevel.ADSET, "adset_id", time_range, parent_filter
             )
             children = binary_split(
-                adset_ids, JobScope.ADSETS, child_depth, JobScope.CAMPAIGNS
+                adset_ids, JobScope.ADSETS, child_depth, JobScope.CAMPAIGNS,
+                time_range,
             )
             log.info(
                 f"Split {job_desc} -> {len(children)} ADSETS jobs "
@@ -254,7 +254,8 @@ class JobRunner:
                 log, account_id, ApiLevel.AD, "ad_id", time_range, parent_filter
             )
             children = binary_split(
-                ad_ids, JobScope.ADS, child_depth, JobScope.ADSETS
+                ad_ids, JobScope.ADS, child_depth, JobScope.ADSETS,
+                time_range,
             )
             log.info(
                 f"Split {job_desc} -> {len(children)} ADS jobs "
@@ -274,6 +275,7 @@ def binary_split(
     scope: JobScope,
     depth: int,
     parent_scope: JobScope,
+    time_range: TimeRange,
 ) -> list[InsightsJob]:
     """
     Split a list of entity IDs into at most 2 jobs.
@@ -288,6 +290,7 @@ def binary_split(
         scope: The JobScope for the resulting jobs.
         depth: Split depth for the child jobs.
         parent_scope: Parent job's scope for logging context.
+        time_range: The parent job's dates, which each child requests too.
 
     Returns:
         List of InsightsJob instances (0, 1, or 2 jobs).
@@ -298,6 +301,7 @@ def binary_split(
     if len(entity_ids) == 1:
         return [InsightsJob(
             scope=scope,
+            time_range=time_range,
             entity_ids=entity_ids,
             depth=depth,
             parent_scope=parent_scope,
@@ -307,12 +311,14 @@ def binary_split(
     return [
         InsightsJob(
             scope=scope,
+            time_range=time_range,
             entity_ids=entity_ids[:mid],
             depth=depth,
             parent_scope=parent_scope,
         ),
         InsightsJob(
             scope=scope,
+            time_range=time_range,
             entity_ids=entity_ids[mid:],
             depth=depth,
             parent_scope=parent_scope,

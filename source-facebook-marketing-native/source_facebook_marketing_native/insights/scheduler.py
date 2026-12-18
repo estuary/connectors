@@ -92,7 +92,9 @@ class InsightsScheduler:
         Manages a job queue and executes jobs concurrently. Rows are yielded
         as jobs download them, not when a job finishes.
         """
-        queue: deque[InsightsJob] = deque([InsightsJob(scope=JobScope.ACCOUNT, depth=0)])
+        queue: deque[InsightsJob] = deque(
+            [InsightsJob(scope=JobScope.ACCOUNT, time_range=time_range, depth=0)]
+        )
         # Jobs put their rows here and then a message saying how they ended, so
         # the loop below only has to wait on this queue.
         results: asyncio.Queue[InsightRecord | JobFinished | JobFailed] = asyncio.Queue(
@@ -112,7 +114,7 @@ class InsightsScheduler:
             try:
                 async with semaphore:
                     outcome = await self._runner.run(
-                        log, job, model, account_id, time_range, results.put, metrics
+                        log, job, model, account_id, results.put, metrics
                     )
             except Exception as e:
                 await results.put(JobFailed(job, e))
