@@ -93,25 +93,27 @@ class InsightsJob:
     """
     Represents a single insights job in the processing queue.
 
-    Jobs are defined by their scope (hierarchy level) and optionally
-    a list of entity IDs to filter. When a job fails, it can be split
-    into smaller jobs through binary splitting or hierarchy descent.
+    Jobs are defined by their scope (hierarchy level), their date range,
+    and optionally a list of entity IDs to filter. When a job fails, it can
+    be split into smaller jobs through binary splitting or hierarchy descent.
 
     Attributes:
         scope: Hierarchy level (ACCOUNT, CAMPAIGNS, ADSETS, ADS).
+        time_range: The dates the job requests.
         entity_ids: Optional list of entity IDs to filter by.
         depth: Number of splits from root ACCOUNT job (0 = root).
         parent_scope: Scope of the parent job that created this one.
     """
 
     scope: JobScope
+    time_range: TimeRange
     entity_ids: list[str] | None = None
     depth: int = 0
     parent_scope: JobScope | None = None
 
-    def can_split(self) -> bool:
+    def can_split_by_entity(self) -> bool:
         """
-        Determine if this job can be subdivided into smaller jobs.
+        Determine if this job can be subdivided into jobs for fewer entities.
 
         Split logic:
         - ACCOUNT scope: Can always split (discover campaigns)
@@ -120,7 +122,7 @@ class InsightsJob:
         - Single entity at ADS: Cannot split (atomic level)
 
         Returns:
-            True if the job can be split further, False otherwise.
+            True if the job can be split by entity, False otherwise.
         """
         if self.scope == JobScope.ACCOUNT:
             return True
