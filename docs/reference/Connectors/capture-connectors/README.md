@@ -140,6 +140,7 @@ Integrations with streaming systems, queue services, and webhooks.
 
 - [Ashby](./ashby.md)
 - [AWS Cost Explorer](./aws-cost-explorer.md)
+- [Fleetio](./fleetio.md)
 - [Greenhouse](./greenhouse-native.md)
 - [HiBob](./hibob.md)
 - [Microsoft Dynamics 365 Finance and Operations](./dynamics-365-finance-and-operations.md)

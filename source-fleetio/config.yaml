@@ -1,0 +1,6 @@
+account_token: placeholder-account-token
+credentials:
+  credentials_title: Private App Credentials
+  access_token: placeholder-access-token
+start_date: "2010-01-01T00:00:00Z"
+api_base_url: https://secure.fleetio.com/api

@@ -27,6 +27,7 @@ members = [
     "source-dynamics-365-finance-and-operations",
     "source-estuary",
     "source-facebook-marketing-native",
+    "source-fleetio",
     "source-front",
     "source-gainsight-nxt",
     "source-genesys",
@@ -2007,6 +2008,21 @@ requires-dist = [
     { name = "estuary-cdk", editable = "estuary-cdk" },
     { name = "pydantic", specifier = ">=2,<3" },
     { name = "python-dateutil", specifier = ">=2.9,<3" },
+]
+
+[[package]]
+name = "source-fleetio"
+version = "0.1.0"
+source = { editable = "source-fleetio" }
+dependencies = [
+    { name = "estuary-cdk" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "estuary-cdk", editable = "estuary-cdk" },
+    { name = "pydantic", specifier = ">=2,<3" },
 ]
 
 [[package]]
