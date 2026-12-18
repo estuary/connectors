@@ -24,6 +24,10 @@ var schemaOptions = []writer.ParquetSchemaOption{
 	writer.WithParquetTimeAsString(),
 	// Many commonly used versions of Spark also can't read Iceberg tables with "UUID" column types.
 	writer.WithParquetUUIDAsString(),
+	// Integer strings whose inferred bounds exceed int64 become decimal(38, 0), and string beyond
+	// that. Iceberg can't promote long to either, so an existing column whose bounds grow is
+	// incompatible, and a backfill re-creates the table with the wider type.
+	writer.WithParquetIntegerStringsSizedByBounds(),
 }
 
 type fieldConfig struct {
@@ -120,6 +124,8 @@ func parquetTypeToIcebergType(pqt writer.ParquetDataType) iceberg.Type {
 		return iceberg.PrimitiveTypes.UUID
 	case writer.LogicalTypeVariant:
 		return iceberg.VariantType{}
+	case writer.LogicalTypeDecimal:
+		return iceberg.DecimalTypeOf(38, 0)
 	default:
 		panic(fmt.Sprintf("unhandled parquet data type: %T (%#v)", pqt, pqt))
 	}

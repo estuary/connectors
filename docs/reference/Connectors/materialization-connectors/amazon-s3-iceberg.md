@@ -138,7 +138,7 @@ for these Estuary collection fields:
 | **string** with `{contentEncoding: base64}` | **binary**                                   |
 | **string** with `{format: date-time}`       | **timestamptz** (with microsecond precision) |
 | **string** with `{format: date}`            | **date**                                     |
-| **string** with `{format: integer}`         | **long**                                     |
+| **string** with `{format: integer}`         | **long**, **decimal(38, 0)**, or **string**  |
 | **string** with `{format: number}`          | **double**                                   |
 | **string** (all others)                     | **string**                                   |
 
@@ -146,6 +146,12 @@ Estuary collection fields with `{type: string, format: time}` and `{type: string
 materialized as **string** columns rather than **time** and **uuid** columns for compatibility with
 Apache Spark. **[Nested types](https://iceberg.apache.org/spec/#nested-types)** are not currently
 supported.
+
+A `{format: integer}` string field is sized by its range of values. It is materialized as **long**
+when that range fits in a 64-bit integer, as **decimal(38, 0)** when it fits in 38 digits, and as
+**string** beyond that. Iceberg can't promote a **long** column to either wider type, so when a
+field's range outgrows its existing column, backfill the binding to re-create the table with the
+wider column.
 
 With the advanced option `nanosecond_timestamps` enabled, fields with `{format: date-time}` are
 instead materialized as **timestamptz_ns** columns with nanosecond precision, and tables are created

@@ -1,7 +1,9 @@
 package materialize
 
 import (
+	"math/big"
 	"slices"
+	"strings"
 
 	pf "github.com/estuary/flow/go/protocols/flow"
 )
@@ -36,4 +38,19 @@ func AsFormattedNumeric(projection *pf.Projection) (StringWithNumericFormat, boo
 
 	// Not a formatted numeric field.
 	return "", false
+}
+
+// ParseStringFormatInteger parses s, a `format: integer` string, as an
+// integer. It reports false if s doesn't parse.
+func ParseStringFormatInteger(s string) (*big.Int, bool) {
+	// Strings ending in a 0 decimal part like "1.0" or "3.00" are considered
+	// valid as integers per JSON specification so we must handle this
+	// possibility here. Anything after the decimal is discarded on the
+	// assumption that Estuary has validated the data and verified that the
+	// decimal component is all 0's.
+	if idx := strings.Index(s, "."); idx != -1 {
+		s = s[:idx]
+	}
+
+	return new(big.Int).SetString(s, 10)
 }
