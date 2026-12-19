@@ -6,6 +6,11 @@ restart (session 2's start through its first commit) takes longer than
 N whose steady commit latency exceeds --latency-factor times the first run's,
 though that does not stop the sweep.
 
+With --bisect LO HI, where a run at LO passed and a run at HI failed or
+degraded, it instead runs --steps midpoints between them, rounded to
+--granularity, and the summary names the last N that passed and the first
+that did not.
+
 Every argument after `--` passes through to run.py. Each run writes to
 <out-dir>/n<N>/, and the sweep writes summary.json and summary.md to
 <out-dir>.
@@ -98,15 +103,14 @@ def main() -> int:
     p.add_argument("--restart-limit", type=float, default=600)
     p.add_argument("--latency-factor", type=float, default=10)
     p.add_argument("--label", default="")
+    p.add_argument("--bisect", type=int, nargs=2, metavar=("LO", "HI"))
+    p.add_argument("--steps", type=int, default=4)
+    p.add_argument("--granularity", type=int, default=25)
     args = p.parse_args(argv)
 
     os.makedirs(args.out_dir, exist_ok=True)
-    rows: list[dict] = []
-    base_latency = None
-    latency_degraded = None
-    verdict = f"No limit found up to N={args.max}."
-    n = args.start
-    while n <= args.max:
+
+    def run_one(n: int) -> dict:
         out = os.path.join(args.out_dir, f"n{n}")
         print(f"N={n}: running", file=sys.stderr, flush=True)
         with open(os.path.join(args.out_dir, f"n{n}.log"), "w") as log:
@@ -121,8 +125,39 @@ def main() -> int:
         except (OSError, json.JSONDecodeError):
             r = {"errors": [f"run.py wrote no results; see n{n}.log"]}
         rw = row(n, r)
-        rows.append(rw)
         print(f"N={n}: {json.dumps(rw)}", file=sys.stderr, flush=True)
+        return rw
+
+    def passed(rw: dict) -> bool:
+        return rw["ok"] and not (rw["restart_s"] is not None and rw["restart_s"] > args.restart_limit)
+
+    if args.bisect:
+        lo, hi = args.bisect
+        rows = []
+        for _ in range(args.steps):
+            mid = round((lo + hi) / 2 / args.granularity) * args.granularity
+            if mid <= lo or mid >= hi:
+                break
+            rw = run_one(mid)
+            rows.append(rw)
+            lo, hi = (mid, hi) if passed(rw) else (lo, mid)
+        rows.sort(key=lambda r: r["n"])
+        verdict = f"Last passed at N={lo}; failed or degraded at N={hi}."
+        with open(os.path.join(args.out_dir, "bisect.json"), "w") as f:
+            json.dump({"label": args.label, "run_args": passthrough, "verdict": verdict, "rows": rows}, f, indent=2)
+        with open(os.path.join(args.out_dir, "bisect.md"), "w") as f:
+            f.write(markdown(rows, verdict))
+        print(verdict)
+        return 0
+
+    rows: list[dict] = []
+    base_latency = None
+    latency_degraded = None
+    verdict = f"No limit found up to N={args.max}."
+    n = args.start
+    while n <= args.max:
+        rw = run_one(n)
+        rows.append(rw)
 
         if base_latency is None:
             base_latency = rw["steady_median_s"]
