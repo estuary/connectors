@@ -530,7 +530,7 @@
         "timings": null,
         "typeAwareCastSimplification": null,
         "useMaterializedViews": true,
-        "useNewEventsSchema": true,
+        "useNewEventsSchema": "redacted",
         "usePreaggregatedIntermediateResults": null,
         "usePreaggregatedTableTransforms": null,
         "useWebAnalyticsPreAggregatedTables": null,

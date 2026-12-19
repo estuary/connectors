@@ -21,6 +21,9 @@ FIELDS_TO_REDACT = [
     "max_inserted_at",
     "pending_version",
     "updated_at",
+    # A default query setting that PostHog controls. It changes without any
+    # change to the connector.
+    "useNewEventsSchema",
     "version",
 ]
 
