@@ -24,7 +24,7 @@ This connector and its variants support the following features:
 
 To use this connector, you'll need:
 
-- A Postgres database to which to materialize, and user credentials.
+- A Postgres database, version 11 or later, to which to materialize, and user credentials.
   The connector will create new tables in the database per your specification. Tables created manually in advance are not supported.
 - At least one Estuary collection
 
