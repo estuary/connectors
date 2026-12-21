@@ -175,6 +175,9 @@ func TestIntegration(t *testing.T) {
 		var timeout string
 		require.NoError(t, txn.QueryRow(ctx, "SHOW statement_timeout;").Scan(&timeout))
 		require.Equal(t, "0", timeout)
+		var jit string
+		require.NoError(t, txn.QueryRow(ctx, "SHOW jit;").Scan(&jit))
+		require.Equal(t, "off", jit)
 		require.NoError(t, txn.Commit(ctx))
 	})
 }

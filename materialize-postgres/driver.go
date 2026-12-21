@@ -246,6 +246,9 @@ func (c config) ToURI(ctx context.Context) (string, error) {
 	params.Set("tcp_keepalives_idle", "120")
 	params.Set("tcp_keepalives_interval", "30")
 	params.Set("tcp_keepalives_count", "6")
+
+	// JIT-compiling the load query can take far longer than running it.
+	params.Set("jit", "off")
 	uri.RawQuery = params.Encode()
 
 	return uri.String(), nil
