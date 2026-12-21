@@ -12,20 +12,24 @@ from unittest.mock import MagicMock
 import pytest
 from estuary_cdk.capture.common import (
     BaseDocument,
+    ResourceState,
     _binding_snapshot_task,  # pyright: ignore[reportPrivateUsage]
 )
 from estuary_cdk.capture.task import Task
 from estuary_cdk.capture.transactor import Transactor
 from estuary_cdk.flow import CaptureBinding, CollectionSpec
-from estuary_cdk.http import HTTPError
 
 from source_dealhub import api
 from source_dealhub.models import ResourceConfig
+from source_dealhub.resources import (
+    _with_had_rows,  # pyright: ignore[reportPrivateUsage]
+)
 
 from .test_api import (
     BASE,
     DETAILS_UNAVAILABLE,
     FakeHTTP,
+    collect,
     needs_upgrade,
     page,
     quote_row,
@@ -182,3 +186,58 @@ async def test_unchanged_account_commits_no_documents():
     output = io.BytesIO()
     await sync(api.snapshot_line_items, [account({1: ["a"]}) for _ in range(3)], output)
     assert [len(commit) for commit in commits(output)] == [1, 1, 0]
+
+
+@pytest.mark.parametrize("snapshot", ["snapshot_quotes", "snapshot_line_items"])
+@pytest.mark.asyncio
+async def test_empty_quote_list_after_rows_deletes_nothing(snapshot: str):
+    current: list[FakeHTTP] = []
+    guarded = _with_had_rows(
+        lambda log, had_rows: getattr(api, snapshot)(
+            current[-1], BASE, log, had_rows=had_rows
+        ),
+        ResourceState(),
+    )
+
+    def next_account(http: FakeHTTP, _: str, log: logging.Logger):
+        current.append(http)
+        return guarded(log)
+
+    output = io.BytesIO()
+    with pytest.raises(RuntimeError, match="empty quote list"):
+        await sync(next_account, [account({1: ["a"], 2: ["b"]}), account({})], output)
+    assert len(stored(output)) == 2
+
+
+@pytest.mark.parametrize("last_count, fails", [(2, True), (0, False), (None, False)])
+@pytest.mark.asyncio
+async def test_empty_quote_list_is_judged_by_the_checkpointed_count(
+    last_count: int | None, fails: bool
+):
+    # After a restart, the only record of the last snapshot is the checkpoint.
+    state = ResourceState.model_validate(
+        {}
+        if last_count is None
+        else {
+            "snapshot": {
+                "updated_at": "2026-12-21T00:00:00Z",
+                "last_count": last_count,
+                "last_digest": "x",
+            }
+        }
+    )
+    fetch = _with_had_rows(
+        lambda log, had_rows: api.snapshot_quotes(
+            account({}),  # type: ignore[arg-type]
+            BASE,
+            log,
+            had_rows=had_rows,
+        ),
+        state,
+    )
+    docs = collect(fetch(logging.getLogger(__name__)))
+    if fails:
+        with pytest.raises(RuntimeError, match="empty quote list"):
+            await docs
+    else:
+        assert await docs == []

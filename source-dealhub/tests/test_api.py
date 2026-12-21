@@ -225,7 +225,7 @@ async def test_refusal_for_every_quote_fails_instead_of_emptying_snapshot(
     snapshot: str,
 ):
     count = api.MIN_QUOTES_TO_FAIL_ON_REFUSAL
-    with pytest.raises(RuntimeError, match=f"all {count} listed quotes"):
+    with pytest.raises(RuntimeError, match=f"{count} of {count} listed quotes"):
         await collect(getattr(api, snapshot)(all_refused(count), BASE, LOG))
 
 
@@ -243,7 +243,78 @@ async def test_refusal_for_every_quote_of_a_small_account_only_warns(
     assert len(out) == docs
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
-    assert "all 3 listed quotes" in warnings[0].getMessage()
+    assert "3 of 3 listed quotes" in warnings[0].getMessage()
+
+
+def partly_refused(refused: int, answered: int, needs_upgrade: bool) -> FakeHTTP:
+    rows = [
+        {**quote_row(i), "quote_upgrade_required": needs_upgrade and i < refused}
+        for i in range(refused + answered)
+    ]
+    responses: dict[tuple[str, int | None], Any] = {
+        (api.QUOTES_PATH, 0): page("quotes", rows, 0, 50, False)
+    }
+    for i, row in enumerate(rows):
+        responses[(f"/api/v2/quote/{row['dealhub_quote_id']}", None)] = (
+            DETAILS_UNAVAILABLE
+            if i < refused
+            else {**row, "summary": {}, "line_items": [{"sku": "a"}]}
+        )
+    return FakeHTTP(responses)
+
+
+@pytest.mark.parametrize("snapshot", ["snapshot_quotes", "snapshot_line_items"])
+@pytest.mark.parametrize(
+    "refused, answered, needs_upgrade, fails",
+    [
+        pytest.param(11, 9, False, True, id="over half"),
+        pytest.param(10, 10, False, False, id="half"),
+        # DealHub's list already says why it refuses these.
+        pytest.param(11, 9, True, False, id="over half need an upgrade"),
+        pytest.param(5, 4, False, False, id="small account"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_refusals_for_most_quotes_fail_unless_explained(
+    snapshot: str, refused: int, answered: int, needs_upgrade: bool, fails: bool
+):
+    http = partly_refused(refused, answered, needs_upgrade)
+    docs = collect(getattr(api, snapshot)(http, BASE, LOG))
+    if fails:
+        with pytest.raises(RuntimeError, match="11 of 20 listed quotes"):
+            await docs
+    else:
+        await docs
+
+
+class FlakyHTTP(FakeHTTP):
+    """Refuses the first `failures` detail requests, then answers normally."""
+
+    def __init__(self, responses: dict[tuple[str, int | None], Any], failures: int):
+        super().__init__(responses)
+        self.failures = failures
+
+    async def request(
+        self, log: logging.Logger, url: str, params: dict[str, Any] | None = None
+    ):
+        body = await super().request(log, url, params)
+        if "/api/v2/quote/" in url and self.failures:
+            self.failures -= 1
+            raise DETAILS_UNAVAILABLE
+        return body
+
+
+@pytest.mark.parametrize(
+    "failures, available",
+    [(api.DETAILS_ATTEMPTS - 1, True), (api.DETAILS_ATTEMPTS, False)],
+)
+@pytest.mark.asyncio
+async def test_refused_details_are_retried(failures: int, available: bool):
+    http = FlakyHTTP(partly_refused(0, 1, False).responses, failures)
+    quotes = await collect(api.snapshot_quotes(http, BASE, LOG))  # type: ignore[arg-type]
+    assert [q.details_available for q in quotes] == [available]
+    # One list request, then the detail attempts.
+    assert len(http.calls) == 1 + api.DETAILS_ATTEMPTS
 
 
 @pytest.mark.parametrize("snapshot", ["snapshot_quotes", "snapshot_line_items"])
@@ -260,7 +331,7 @@ async def test_not_found_for_every_quote_fails_instead_of_emptying_snapshot(
     }
     for row in rows:
         responses[(f"/api/v2/quote/{row['dealhub_quote_id']}", None)] = not_found(row)
-    with pytest.raises(RuntimeError, match=f"all {count} listed quotes"):
+    with pytest.raises(RuntimeError, match=f"{count} of {count} listed quotes"):
         await collect(getattr(api, snapshot)(FakeHTTP(responses), BASE, LOG))
 
 

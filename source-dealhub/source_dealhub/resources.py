@@ -1,10 +1,10 @@
 import functools
+from collections.abc import AsyncGenerator, Callable
 from logging import Logger
 
 from estuary_cdk.capture import Task, common
 from estuary_cdk.capture.common import (
     BaseDocument,
-    FetchSnapshotFn,
     ResourceState,
     SnapshotResource,
     open_binding,  # pyright: ignore[reportUnknownVariableType]
@@ -52,10 +52,14 @@ def all_resources(
 
     return [
         _snapshot_resource(
-            "quotes", functools.partial(snapshot_quotes, http, base_url)
+            "quotes",
+            functools.partial(snapshot_quotes, http, base_url),
+            reads_quote_list=True,
         ),
         _snapshot_resource(
-            "line_items", functools.partial(snapshot_line_items, http, base_url)
+            "line_items",
+            functools.partial(snapshot_line_items, http, base_url),
+            reads_quote_list=True,
         ),
         _snapshot_resource("users", functools.partial(snapshot_users, http, base_url)),
         _snapshot_resource(
@@ -67,8 +71,31 @@ def all_resources(
     ]
 
 
+def _with_had_rows(
+    fetch: Callable[..., AsyncGenerator[BaseDocument, None]], state: ResourceState
+) -> Callable[[Logger], AsyncGenerator[BaseDocument, None]]:
+    """Tell each snapshot whether the one before it had rows, starting from the
+    checkpointed count, so an unexpected empty quote list can be refused."""
+    had_rows = (
+        isinstance(state.snapshot, ResourceState.Snapshot)
+        and state.snapshot.last_count > 0
+    )
+
+    async def fetch_snapshot(log: Logger) -> AsyncGenerator[BaseDocument, None]:
+        nonlocal had_rows
+        rows = 0
+        async for doc in fetch(log, had_rows=had_rows):
+            rows += 1
+            yield doc
+        had_rows = rows > 0
+
+    return fetch_snapshot
+
+
 def _snapshot_resource(
-    name: str, fetch: FetchSnapshotFn[BaseDocument]
+    name: str,
+    fetch: Callable[..., AsyncGenerator[BaseDocument, None]],
+    reads_quote_list: bool = False,
 ) -> common.Resource:
     def open(
         binding: CaptureBinding[ResourceConfig],
@@ -82,7 +109,7 @@ def _snapshot_resource(
             binding_index,
             state,
             task,
-            fetch_snapshot=fetch,
+            fetch_snapshot=_with_had_rows(fetch, state) if reads_quote_list else fetch,
         )
 
     # The collection schema stays SnapshotResource's default: a typed model would

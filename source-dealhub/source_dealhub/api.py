@@ -42,8 +42,12 @@ DETAILS_CONCURRENCY = 5
 QUOTE_FEATURES = ["summary", "approvals", "answers", "deal_room_info"]
 LINE_ITEMS_FEATURE = "line_items"
 # Seen live from the v2 quote detail endpoint (Dec 2026) for some quotes,
-# drafts among them.
+# drafts among them. Its message is only "Something went wrong. Try again or
+# contact DealHub support.", so it can also be a temporary failure: it is
+# retried before the quote counts as refused.
 DETAILS_UNAVAILABLE_ERROR_CODE = 10
+DETAILS_ATTEMPTS = 3
+DETAILS_RETRY_DELAY_SECONDS = 1
 # The detail endpoint's plain-text 400 body for a quote that no longer exists.
 QUOTE_NOT_FOUND = re.compile(r"Entity \(ID = [^)]*\) not found\.")
 # Below this many quotes, refusals for all of them are more likely a few
@@ -65,25 +69,29 @@ async def validate_credentials(log: Logger, http: HTTPSession, base_url: str) ->
 
 
 async def snapshot_quotes(
-    http: HTTPSession, base_url: str, log: Logger
+    http: HTTPSession, base_url: str, log: Logger, *, had_rows: bool = False
 ) -> AsyncGenerator[Quote, None]:
-    """Every quote, each with its details where DealHub returns them."""
-    quotes_not_gone = refused_quotes = gone = 0
-    async for batch in _quote_batches(http, base_url, log):
+    """Every quote, each with its details where DealHub returns them.
+
+    `had_rows` says whether the last snapshot had any (see _quote_batches)."""
+    quotes_not_gone = refused_quotes = unexplained = gone = 0
+    async for batch in _quote_batches(http, base_url, log, had_rows):
         quotes = await asyncio.gather(
             *(_fetch_quote_details(log, http, base_url, item) for item in batch)
         )
-        for doc in quotes:
+        for item, doc in zip(batch, quotes, strict=True):
             if doc == "gone":
                 gone += 1
                 continue
             quotes_not_gone += 1
-            refused_quotes += not doc.details_available
+            if not doc.details_available:
+                refused_quotes += 1
+                unexplained += not _needs_upgrade(item)
             yield doc
 
     _log_gone(log, gone)
     _check_quote_snapshot_outcome(
-        log, quotes_not_gone + gone, refused_quotes, gone, "details"
+        log, quotes_not_gone + gone, refused_quotes, unexplained, gone, "details"
     )
     if refused_quotes and refused_quotes < quotes_not_gone:
         log.warning(
@@ -93,28 +101,31 @@ async def snapshot_quotes(
 
 
 async def snapshot_line_items(
-    http: HTTPSession, base_url: str, log: Logger
+    http: HTTPSession, base_url: str, log: Logger, *, had_rows: bool = False
 ) -> AsyncGenerator[LineItem, None]:
-    """One document per product line on every quote, tagged with its quote."""
-    quotes_not_gone = refused_quotes = gone = 0
-    async for batch in _quote_batches(http, base_url, log):
+    """One document per product line on every quote, tagged with its quote.
+
+    `had_rows` says whether the last snapshot had any (see _quote_batches)."""
+    quotes_not_gone = refused_quotes = unexplained = gone = 0
+    async for batch in _quote_batches(http, base_url, log, had_rows):
         per_quote = await asyncio.gather(
             *(_fetch_line_items(log, http, base_url, item) for item in batch)
         )
-        for line_items in per_quote:
+        for item, line_items in zip(batch, per_quote, strict=True):
             if line_items == "gone":
                 gone += 1
                 continue
             quotes_not_gone += 1
             if line_items == "refused":
                 refused_quotes += 1
+                unexplained += not _needs_upgrade(item)
                 continue
             for line_item in line_items:
                 yield line_item
 
     _log_gone(log, gone)
     _check_quote_snapshot_outcome(
-        log, quotes_not_gone + gone, refused_quotes, gone, "line items"
+        log, quotes_not_gone + gone, refused_quotes, unexplained, gone, "line items"
     )
     if refused_quotes and refused_quotes < quotes_not_gone:
         log.warning(
@@ -175,7 +186,7 @@ async def _fetch_versions(
 
 
 async def _quote_batches(
-    http: HTTPSession, base_url: str, log: Logger
+    http: HTTPSession, base_url: str, log: Logger, had_rows: bool
 ) -> AsyncGenerator[list[QuoteListItem], None]:
     """Every quote, in batches of DETAILS_CONCURRENCY for per-quote reads.
 
@@ -185,6 +196,9 @@ async def _quote_batches(
     twice is kept once, and one skipped is picked up by the next snapshot.
     The list is read without `feature`: one quote whose details DealHub
     refuses makes a whole featured page fail.
+
+    An empty list is only accepted when the last snapshot had no rows either.
+    Otherwise it would delete every stored row on the word of one response.
 
     Both callers use gather, which keeps list order within a batch: row IDs
     are positions, so they must not depend on which request finishes first.
@@ -213,13 +227,41 @@ async def _quote_batches(
                 "The quotes snapshot can't be completed."
             )
 
+    if had_rows and not quotes:
+        raise RuntimeError(
+            "DealHub returned an empty quote list, but the last snapshot had rows. "
+            "Check the API token's permissions with a DealHub CPQ administrator. "
+            "If every quote really was deleted, backfill this binding to accept the empty list."
+        )
+
     items = list(quotes.values())
     for start in range(0, len(items), DETAILS_CONCURRENCY):
         yield items[start : start + DETAILS_CONCURRENCY]
 
 
-def _quote_detail_url(base_url: str, item: QuoteListItem) -> str:
-    return f"{base_url}/api/v2/quote/{url_quote(item.dealhub_quote_id, safe='')}"
+def _needs_upgrade(item: QuoteListItem) -> bool:
+    return (item.model_extra or {}).get("quote_upgrade_required") is True
+
+
+async def _request_quote_details(
+    log: Logger,
+    http: HTTPSession,
+    base_url: str,
+    item: QuoteListItem,
+    features: str | list[str],
+) -> bytes:
+    """The quote's detail response, retrying DETAILS_UNAVAILABLE_ERROR_CODE."""
+    url = f"{base_url}/api/v2/quote/{url_quote(item.dealhub_quote_id, safe='')}"
+    attempt = 1
+    while True:
+        try:
+            # A list value is sent as a repeated `feature` parameter.
+            return await http.request(log, url, params={"feature": features})
+        except HTTPError as err:
+            if attempt == DETAILS_ATTEMPTS or not _is_details_unavailable(err):
+                raise
+        await asyncio.sleep(DETAILS_RETRY_DELAY_SECONDS * attempt)
+        attempt += 1
 
 
 async def _fetch_quote_details(
@@ -227,10 +269,8 @@ async def _fetch_quote_details(
 ) -> Quote | Literal["gone"]:
     """The quote with its details, or "gone" when it was deleted after the
     list was read."""
-    url = _quote_detail_url(base_url, item)
     try:
-        # A list value is sent as a repeated `feature` parameter.
-        body = await http.request(log, url, params={"feature": QUOTE_FEATURES})
+        body = await _request_quote_details(log, http, base_url, item, QUOTE_FEATURES)
     except HTTPError as err:
         if _is_quote_gone(err):
             return "gone"
@@ -255,9 +295,10 @@ async def _fetch_line_items(
 ) -> list[LineItem] | Literal["refused", "gone"]:
     """The quote's line items, "refused" when DealHub refuses its details or
     leaves them out, or "gone" when it was deleted after the list was read."""
-    url = _quote_detail_url(base_url, item)
     try:
-        body = await http.request(log, url, params={"feature": LINE_ITEMS_FEATURE})
+        body = await _request_quote_details(
+            log, http, base_url, item, LINE_ITEMS_FEATURE
+        )
     except HTTPError as err:
         if _is_quote_gone(err):
             return "gone"
@@ -298,22 +339,30 @@ def _next_offset(info: PageInfo, offset: int, rows: int) -> int | None:
 
 
 def _check_quote_snapshot_outcome(
-    log: Logger, listed: int, refused: int, gone: int, what: str
+    log: Logger, listed: int, refused: int, unexplained: int, gone: int, what: str
 ) -> None:
-    """Refusals or "not found" answers for every listed quote point at the
-    token, plan or host, not at single quotes. Committing that snapshot would
-    replace every stored row, so fail before the CDK commits it. A small
+    """Fail before the CDK commits a snapshot that would wrongly replace or
+    delete most stored rows.
+
+    Refusals or "not found" answers for every listed quote point at the token,
+    plan or host, not at single quotes. So do `unexplained` refusals, those of
+    quotes not marked as needing an upgrade, for more than half of them: that
+    looks like a DealHub outage. (The highest share seen live is 30%.) A small
     account may only hold refused drafts, so below
     MIN_QUOTES_TO_FAIL_ON_REFUSAL quotes refusals only warn. "Not found" for
     every listed quote always fails: the list was just read, so the quotes
     can't all be gone."""
-    if not listed or refused + gone < listed:
+    all_failed = listed > 0 and refused + gone == listed
+    if not all_failed and unexplained * 2 <= listed:
         return
     message = (
-        f"DealHub refused or could not find the {what} for all {listed} listed quotes."
+        f"DealHub refused or could not find the {what} for "
+        f"{refused + gone} of {listed} listed quotes."
     )
     if gone < listed and listed < MIN_QUOTES_TO_FAIL_ON_REFUSAL:
-        log.warning(message, {"quotes": listed})
+        # The callers already warn when only some quotes were refused.
+        if all_failed:
+            log.warning(message, {"quotes": listed})
         return
     raise RuntimeError(
         message
