@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	stdsql "database/sql"
 	"fmt"
 	"strings"
 	"text/template"
@@ -202,25 +203,26 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 
 	defer t.loadFiles.CleanupCurrentTransaction(ctx)
 
-	t.be.StartedEvaluatingLoads()
 	db, err := t.cfg.db()
 	if err != nil {
 		return fmt.Errorf("creating db: %w", err)
 	}
 	defer db.Close()
 
-	txn, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("load BeginTx: %w", err)
-	}
-	defer txn.Rollback()
-
-	var unionQueries []string
-	var dropQueries []string
-	for idx, b := range t.bindings {
-		if !t.loadFiles.Started(idx) {
-			continue
+	var loads []int
+	for idx := range t.bindings {
+		if t.loadFiles.Started(idx) {
+			loads = append(loads, idx)
 		}
+	}
+	// Each binding loads in a transaction of its own.
+	if err := m.EvaluateLoadsConcurrently(it, t.be, maxConcurrentLoads, loads, loaded, func(ctx context.Context, idx int, loaded func(int, json.RawMessage) error) error {
+		var b = t.bindings[idx]
+		txn, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("load BeginTx: %w", err)
+		}
+		defer txn.Rollback()
 
 		uris, err := t.loadFiles.Flush(idx)
 		if err != nil {
@@ -256,17 +258,29 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		if err := loadTemplate.Execute(&loadQuery, params); err != nil {
 			return fmt.Errorf("rendering load query: %w", err)
 		}
-		unionQueries = append(unionQueries, loadQuery.String())
 
 		dropQuery, err := sql.RenderTableTemplate(b.target, t.templates.dropLoadTable)
 		if err != nil {
 			return fmt.Errorf("rendering drop load table: %w", err)
 		}
-		dropQueries = append(dropQueries, dropQuery)
+		return t.loadDocuments(ctx, txn, profile, idx, loadQuery.String(), dropQuery, loaded)
+	}); err != nil {
+		return err
+	} else if err := db.Close(); err != nil {
+		return fmt.Errorf("closing db: %w", err)
+	} else if err := t.loadFiles.CleanupCurrentTransaction(ctx); err != nil {
+		return fmt.Errorf("cleaning up temporary object files: %w", err)
 	}
+	return nil
+}
 
-	q := strings.Join(unionQueries, "\nUNION ALL\n")
-	var _, trace = profile.TraceAll(ctx, "load")
+// maxConcurrentLoads is how many bindings' load queries run at once.
+const maxConcurrentLoads = 4
+
+// loadDocuments passes the documents matching the binding's load keys to
+// loaded, drops its load table and commits txn.
+func (t *transactor) loadDocuments(ctx context.Context, txn *stdsql.Tx, profile *boilerplate.QueryProfile, idx int, q string, dropQuery string, loaded func(int, json.RawMessage) error) (returnErr error) {
+	var _, trace = profile.Trace(ctx, idx, "load")
 	defer func() { trace.Finish(returnErr) }()
 	rows, err := txn.QueryContext(ctx, labelQuery(trace, q))
 	if err != nil {
@@ -275,7 +289,6 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 	}
 	defer rows.Close()
 	trace.Executed()
-	t.be.FinishedEvaluatingLoads()
 
 	for rows.Next() {
 		var binding int
@@ -300,19 +313,13 @@ func (t *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 		return fmt.Errorf("querying Loads: %w", err)
 	}
 
-	for _, q := range dropQueries {
-		if _, err := txn.ExecContext(ctx, q); err != nil {
-			log.WithField("query", q).Error("drop load table query failed")
-			return fmt.Errorf("dropping load table: %w", err)
-		}
+	if _, err := txn.ExecContext(ctx, dropQuery); err != nil {
+		log.WithField("query", dropQuery).Error("drop load table query failed")
+		return fmt.Errorf("dropping load table: %w", err)
 	}
 
 	if err := txn.Commit(); err != nil {
 		return fmt.Errorf("closing connection: %w", err)
-	} else if err := db.Close(); err != nil {
-		return fmt.Errorf("closing db: %w", err)
-	} else if err := t.loadFiles.CleanupCurrentTransaction(ctx); err != nil {
-		return fmt.Errorf("cleaning up temporary object files: %w", err)
 	}
 
 	return nil
