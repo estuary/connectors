@@ -398,23 +398,11 @@ func newTransactor(
 
 	// Establish connections.
 	var err error
-	var uri string
-	if uri, err = cfg.ToURI(ctx); err != nil {
-		return nil, fmt.Errorf("building connection URI: %w", err)
+	if d.load.conn, err = connect(ctx, cfg); err != nil {
+		return nil, fmt.Errorf("load connection: %w", err)
 	}
-	if d.load.conn, err = pgx.Connect(ctx, uri); err != nil {
-		return nil, fmt.Errorf("load pgx.Connect: %w", err)
-	}
-	if d.store.conn, err = pgx.Connect(ctx, uri); err != nil {
-		return nil, fmt.Errorf("store pgx.Connect: %w", err)
-	}
-
-	// Override statement_timeout with a session-level setting to never timeout
-	// statements.
-	if _, err := d.load.conn.Exec(ctx, "set statement_timeout = 0;"); err != nil {
-		return nil, fmt.Errorf("load set statement_timeout: %w", err)
-	} else if _, err := d.store.conn.Exec(ctx, "set statement_timeout = 0;"); err != nil {
-		return nil, fmt.Errorf("store set statement_timeout: %w", err)
+	if d.store.conn, err = connect(ctx, cfg); err != nil {
+		return nil, fmt.Errorf("store connection: %w", err)
 	}
 
 	for _, binding := range bindings {
@@ -844,6 +832,30 @@ func fenceUpdateArgs(fence sql.Fence) []any {
 	}
 }
 
+// connect opens a connection and overrides the server's session defaults.
+func connect(ctx context.Context, cfg config) (*pgx.Conn, error) {
+	// The URI is built for each connection because IAM tokens expire.
+	uri, err := cfg.ToURI(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("building connection URI: %w", err)
+	}
+	conn, err := pgx.Connect(ctx, uri)
+	if err != nil {
+		return nil, fmt.Errorf("pgx.Connect: %w", err)
+	}
+	// Never time out statements.
+	if _, err := conn.Exec(ctx, "set statement_timeout = 0;"); err != nil {
+		conn.Close(ctx)
+		return nil, fmt.Errorf("set statement_timeout: %w", err)
+	}
+	// JIT-compiling the load query can take far longer than running it. An
+	// error is only logged because Postgres 10 and older have no such setting.
+	if _, err := conn.Exec(ctx, "set jit = off;"); err != nil {
+		log.WithError(err).Info("could not turn off JIT")
+	}
+	return conn, nil
+}
+
 // reconnect replaces *conn when the server no longer answers on it, and runs
 // setup on the new connection.
 func (d *transactor) reconnect(ctx context.Context, conn **pgx.Conn, setup ...string) error {
@@ -853,16 +865,11 @@ func (d *transactor) reconnect(ctx context.Context, conn **pgx.Conn, setup ...st
 	}
 	log.WithError(pingErr).Info("reconnecting because the connection to the database was lost")
 
-	// The URI is built anew because IAM tokens expire.
-	uri, err := d.cfg.ToURI(ctx)
-	if err != nil {
-		return fmt.Errorf("building connection URI: %w", err)
-	}
-	newConn, err := pgx.Connect(ctx, uri)
+	newConn, err := connect(ctx, d.cfg)
 	if err != nil {
 		return fmt.Errorf("reconnecting after %q: %w", pingErr, err)
 	}
-	for _, stmt := range append([]string{"set statement_timeout = 0;"}, setup...) {
+	for _, stmt := range setup {
 		if _, err := newConn.Exec(ctx, stmt); err != nil {
 			newConn.Close(ctx)
 			return fmt.Errorf("Exec(%s): %w", stmt, err)
