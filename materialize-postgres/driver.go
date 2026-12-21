@@ -353,7 +353,9 @@ type transactor struct {
 
 	// Variables exclusively used by Load.
 	load struct {
-		conn     *pgx.Conn
+		// Each connection has every binding's temporary table.
+		conns    []*pgx.Conn
+		connOf   []int // The connection that each binding loads on.
 		unionSQL string
 		tableSQL []string // Creates each binding's temporary table.
 	}
@@ -402,8 +404,16 @@ func newTransactor(
 	if uri, err = cfg.ToURI(ctx); err != nil {
 		return nil, fmt.Errorf("building connection URI: %w", err)
 	}
-	if d.load.conn, err = pgx.Connect(ctx, uri); err != nil {
-		return nil, fmt.Errorf("load pgx.Connect: %w", err)
+	var loadConns int
+	loadConns, d.load.connOf = sql.LoadConnections(bindings, maxConcurrentLoads)
+	for range loadConns {
+		conn, err := pgx.Connect(ctx, uri)
+		if err != nil {
+			return nil, fmt.Errorf("load pgx.Connect: %w", err)
+		} else if _, err := conn.Exec(ctx, "set statement_timeout = 0;"); err != nil {
+			return nil, fmt.Errorf("load set statement_timeout: %w", err)
+		}
+		d.load.conns = append(d.load.conns, conn)
 	}
 	if d.store.conn, err = pgx.Connect(ctx, uri); err != nil {
 		return nil, fmt.Errorf("store pgx.Connect: %w", err)
@@ -411,9 +421,7 @@ func newTransactor(
 
 	// Override statement_timeout with a session-level setting to never timeout
 	// statements.
-	if _, err := d.load.conn.Exec(ctx, "set statement_timeout = 0;"); err != nil {
-		return nil, fmt.Errorf("load set statement_timeout: %w", err)
-	} else if _, err := d.store.conn.Exec(ctx, "set statement_timeout = 0;"); err != nil {
+	if _, err := d.store.conn.Exec(ctx, "set statement_timeout = 0;"); err != nil {
 		return nil, fmt.Errorf("store set statement_timeout: %w", err)
 	}
 
@@ -496,8 +504,11 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boile
 	var w strings.Builder
 	if err := t.templates.createLoadTable.Execute(&w, &input); err != nil {
 		return fmt.Errorf("executing createLoadTable template: %w", err)
-	} else if _, err := t.load.conn.Exec(ctx, w.String()); err != nil {
-		return fmt.Errorf("Exec(%s): %w", w.String(), err)
+	}
+	for _, conn := range t.load.conns {
+		if _, err := conn.Exec(ctx, w.String()); err != nil {
+			return fmt.Errorf("Exec(%s): %w", w.String(), err)
+		}
 	}
 	t.load.tableSQL = append(t.load.tableSQL, w.String())
 
@@ -566,68 +577,78 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 
 	// A postgres transaction is not initialized unless there are keys to load
 	// for this Flow transaction.
-	var txn pgx.Tx
-	var batch pgx.Batch
-	batchBytes := 0
+	var txns = make([]pgx.Tx, len(d.load.conns))
+	var batches = make([]pgx.Batch, len(d.load.conns))
+	var batchBytes = make([]int, len(d.load.conns))
 	for it.Next() {
-		if txn == nil {
+		var i = d.load.connOf[it.Binding]
+		if txns[i] == nil {
 			// Use a read-only "load" transaction, which will automatically
 			// truncate the temporary key staging tables on commit.
-			if err := d.reconnect(ctx, &d.load.conn, d.load.tableSQL...); err != nil {
+			if err := d.reconnect(ctx, &d.load.conns[i], d.load.tableSQL...); err != nil {
 				return err
 			}
 			var err error
-			txn, err = d.load.conn.BeginTx(ctx, pgx.TxOptions{})
+			txns[i], err = d.load.conns[i].BeginTx(ctx, pgx.TxOptions{})
 			if err != nil {
 				return fmt.Errorf("DB.BeginTx: %w", err)
 			}
-			defer txn.Rollback(ctx)
+			defer txns[i].Rollback(ctx)
 		}
 
 		// This assumes that the length of the packed key is at least proportional to the amount of
 		// memory it will occupy when populated buffered in a pgx.Batch.
-		batchBytes += len(it.PackedKey)
+		batchBytes[i] += len(it.PackedKey)
 
 		var b = d.bindings[it.Binding]
 
 		if converted, err := b.target.ConvertKey(it.Key); err != nil {
 			return fmt.Errorf("converting Load key: %w", err)
 		} else {
-			batch.Queue(b.loadInsertSQL, converted...)
+			batches[i].Queue(b.loadInsertSQL, converted...)
 		}
 
-		if batchBytes >= batchBytesLimit || batch.Len() > batchSizeLimit {
-			if _, err := sendBatch(ctx, txn, &batch); err != nil {
+		if batchBytes[i] >= batchBytesLimit || batches[i].Len() > batchSizeLimit {
+			if _, err := sendBatch(ctx, txns[i], &batches[i]); err != nil {
 				return fmt.Errorf("sending load batch: %w", err)
 			}
-			batchBytes = 0
+			batchBytes[i] = 0
 		}
 	}
 	if it.Err() != nil {
 		return it.Err()
-	} else if txn == nil {
-		return nil // no keys to load
 	}
 
 	// Send any remaining keys for this load.
-	if batch.Len() > 0 {
-		if _, err := sendBatch(ctx, txn, &batch); err != nil {
+	var loads []pgx.Tx
+	for i, txn := range txns {
+		if txn == nil {
+			continue // no keys to load
+		} else if _, err := sendBatch(ctx, txn, &batches[i]); err != nil {
 			return fmt.Errorf("sending final load batch: %w", err)
 		}
+		loads = append(loads, txn)
 	}
 
+	return m.EvaluateLoadsConcurrently(it, d.be, maxConcurrentLoads, loads, loaded, d.loadDocuments)
+}
+
+// maxConcurrentLoads is how many connections evaluate loads at once.
+const maxConcurrentLoads = 4
+
+// loadDocuments passes the documents matching the load keys staged in txn to
+// loaded.
+func (d *transactor) loadDocuments(ctx context.Context, txn pgx.Tx, loaded func(int, json.RawMessage) error) error {
 	// Issue a union join of the target tables and their (now staged) load keys,
 	// and send results to the |loaded| callback.
 	loadCtx, touch, cancel := ctxWithIdleQueryTimeout(ctx, queryTimeout)
 	defer cancel()
 
-	d.be.StartedEvaluatingLoads()
 	rows, err := txn.Query(loadCtx, d.load.unionSQL)
 	if err != nil {
 		return fmt.Errorf("querying Load documents: %w", errors.Join(err, context.Cause(loadCtx)))
 	}
 	defer rows.Close()
-	d.be.FinishedEvaluatingLoads()
 
 	for rows.Next() {
 		touch()
@@ -871,7 +892,9 @@ func (d *transactor) reconnect(ctx context.Context, conn **pgx.Conn, setup ...st
 }
 
 func (d *transactor) Destroy() {
-	d.load.conn.Close(context.Background())
+	for _, conn := range d.load.conns {
+		conn.Close(context.Background())
+	}
 	d.store.conn.Close(context.Background())
 }
 
