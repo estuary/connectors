@@ -28,6 +28,7 @@ from .models import (
     CreateReportResponse,
     GetReportsResponse,
     ProcessingStatus,
+    Region,
     Report,
     ReportDocument,
     SalesAndTrafficByDate,
@@ -55,10 +56,11 @@ CHARSET_SUPERSETS = {
     "utf-8": "utf-8-sig",
 }
 
-# The encoding of a document that names no charset. Amazon's sample code
-# expects every document to name one; whether every document does is
-# unverified.
+# The first encoding tried for a document that names no charset. Amazon's
+# sample code expects every document to name one; whether every document does
+# is unverified. For flat files, see _undeclared_encodings.
 DEFAULT_ENCODING = "utf-8-sig"
+JAPAN_MARKETPLACE_ID = "A1VC38T7YXB528"
 
 # All Listings rows with the wrong width are skipped, up to this many, or
 # this share of data rows if larger. More suggests the file, not a few
@@ -66,8 +68,8 @@ DEFAULT_ENCODING = "utf-8-sig"
 MAX_SKIPPED_LISTING_ROWS = 10
 MAX_SKIPPED_LISTING_SHARE = 0.01
 
-# How many bytes of a buffered All Listings document each chunk replays.
-LISTING_CHUNK_SIZE = 64 * 1024
+# How many bytes of a buffered document each chunk replays.
+BUFFERED_CHUNK_SIZE = 64 * 1024
 
 # How long a requested report is waited on before the capture fails. The
 # restart that follows waits on the same report again if it asks for a
@@ -134,6 +136,10 @@ class ReportDocumentTruncated(RuntimeError):
 
 class ReportEncodingError(RuntimeError):
     """A report document isn't text in the encoding it was read with."""
+
+
+class ReportColumnsMissing(RuntimeError):
+    """A report's header lacks columns the stream reads."""
 
 
 class ReportTimedOut(RuntimeError):
@@ -636,12 +642,24 @@ def _done_document_id(report: Report) -> str:
     return report.reportDocumentId
 
 
+def _undeclared_encodings(client: SPAPIClient, report: Report) -> tuple[str, ...]:
+    """The encodings to try, in order, for a flat file that names no charset."""
+    # cp1252 accepts much Japanese text and garbles it, so cp932 goes first
+    # wherever a report may be Japan's.
+    if report.marketplaceIds:
+        japanese = JAPAN_MARKETPLACE_ID in report.marketplaceIds
+    else:
+        japanese = client.base_url == Region.FAR_EAST.host(sandbox=False)
+    return (DEFAULT_ENCODING, "cp932", "cp1252") if japanese else (DEFAULT_ENCODING, "cp1252")
+
+
 @asynccontextmanager
-async def _listing_document(
-    stream: AsyncIterator[bytes],
+async def _detect_encoding(
+    stream: AsyncIterator[bytes], encodings: tuple[str, ...]
 ) -> AsyncGenerator[tuple[str, AsyncGenerator[bytes, None]], None]:
+    """Buffers a document on disk and gives the first of `encodings` it is valid in, with its bytes."""
     # Validate before yielding rows so a late decode failure cannot replay rows.
-    decoders = {name: codecs.getincrementaldecoder(name)() for name in (DEFAULT_ENCODING, "cp1252")}
+    decoders = {name: codecs.getincrementaldecoder(name)() for name in encodings}
     with TemporaryFile() as buffered:
         async for chunk in stream:
             buffered.write(chunk)
@@ -655,13 +673,12 @@ async def _listing_document(
                 decoder.decode(b"", final=True)
             except UnicodeDecodeError:
                 del decoders[name]
-        # latin-1 decodes any byte, so it is the last resort when neither
-        # UTF-8 nor cp1252 fits.
+        # latin-1 decodes any byte, so it is the last resort when none fits.
         encoding = next(iter(decoders), "latin-1")
         buffered.seek(0)
 
         async def chunks() -> AsyncGenerator[bytes, None]:
-            while chunk := buffered.read(LISTING_CHUNK_SIZE):
+            while chunk := buffered.read(BUFFERED_CHUNK_SIZE):
                 yield chunk
 
         yield encoding, chunks()
@@ -680,13 +697,14 @@ async def read_report(
     order, as its column values exactly as the file holds them, alongside the
     document's metadata. The document is never held whole in memory.
 
-    The document is decoded with the charset its Content-Type names, or as
-    UTF-8 if it names none. A report without a document, or a document that
-    can't be fetched, ends early or isn't text in that encoding, fails
-    rather than reading as empty, short or garbled. A document with no data
-    rows is logged, as a warning unless `empty_is_routine`. All Listings
-    documents without a charset use the first valid encoding among UTF-8,
-    cp1252 and latin-1. All Listings rows with a different width are skipped,
+    The document is decoded with the charset its Content-Type names, and
+    fails if it isn't text in that encoding. One that names none is read in
+    the first encoding that fits (see _undeclared_encodings), with a warning
+    if that isn't UTF-8: failing would stop the capture at the same report on
+    every restart. A report without a document, or a document that can't be
+    fetched or ends early, fails rather than reading as empty or short. A
+    document with no data rows is logged, as a warning unless
+    `empty_is_routine`. All Listings rows with a different width are skipped,
     up to MAX_SKIPPED_LISTING_ROWS or MAX_SKIPPED_LISTING_SHARE of data rows.
     """
     document, headers, stream = await _download_document(
@@ -701,12 +719,15 @@ async def read_report(
     async with AsyncExitStack() as stack:
         encoding = charset_encoding(headers.get("Content-Type"))
         is_listing = report.reportType == CatalogItem.REPORT_TYPE
-        fallback = is_listing and encoding is None
-        if fallback:
-            encoding, stream = await stack.enter_async_context(_listing_document(stream))
-        elif encoding is None:
-            log.warning("report document names no charset, reading it as UTF-8", log_fields)
-            encoding = DEFAULT_ENCODING
+        if encoding is None:
+            encoding, stream = await stack.enter_async_context(
+                _detect_encoding(stream, _undeclared_encodings(client, report))
+            )
+            if encoding != DEFAULT_ENCODING:
+                log.warning(
+                    "report document names no charset and isn't UTF-8, so its encoding is a guess",
+                    {**log_fields, "encoding": encoding},
+                )
         skipped = 0
 
         # Flat files are tab-separated without quoting: a quote is an ordinary
@@ -724,7 +745,7 @@ async def read_report(
             processor = IncrementalCSVRowProcessor(stream, config=config)
             columns = await anext(processor, [])
             if not set(required_columns).issubset(columns):
-                raise RuntimeError(
+                raise ReportColumnsMissing(
                     f"Report {report.reportId} ({report.reportType}) is missing required "
                     f"column(s) {required_columns}; columns seen: {columns}. "
                     "The report may have cached localized headers despite the requested en_US locale."
@@ -752,9 +773,9 @@ async def read_report(
 
         if is_listing:
             _check_listing_skips(report, skipped, count)
-        if is_listing and ((fallback and encoding != DEFAULT_ENCODING) or skipped):
+        if skipped:
             log.warning(
-                "read All Listings report with fallback or skipped rows",
+                "read All Listings report with skipped rows",
                 {**log_fields, "rows_skipped": skipped, "encoding": encoding},
             )
         elif count == 0 and empty_is_routine:

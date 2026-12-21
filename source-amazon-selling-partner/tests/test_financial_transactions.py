@@ -140,7 +140,7 @@ async def test_rejected_tokens_shrink_transactions_window_until_floor(backfill: 
         ]
 
     with caplog.at_level(logging.WARNING, logger=LOG.name):
-        with pytest.raises(PaginationTokenRejected, match="retries with smaller windows down to one hour") as exc:
+        with pytest.raises(PaginationTokenRejected, match="fails if a one-hour window is still rejected") as exc:
             if backfill:
                 await collect(backfill_financial_transactions(client_for(fake), start, span, LOG, None, NOW - timedelta(hours=1)))
             else:
@@ -580,6 +580,8 @@ async def test_open_wires_each_pass_to_its_lag(monkeypatch: pytest.MonkeyPatch):
     for name, lag in [
         (resources.REALTIME, api.TRANSACTIONS_REALTIME_LAG),
         (resources.LATE, api.TRANSACTIONS_LATE_LAG),
+        ("release_14d", timedelta(days=14)),
+        ("release_30d", timedelta(days=30)),
         (resources.LOOKBACK, timedelta(days=45)),
     ]:
         fake.requests.clear()
@@ -714,6 +716,51 @@ async def test_raising_the_lookback_rereads_the_newly_covered_time(monkeypatch: 
         cursor = cursors(out)[-1]
     assert emitted == ["released-at-60-days"]
     assert cursor == later - timedelta(days=180)
+
+
+# Guards that a transaction released two weeks after posting is read as released well
+# before the final lookback, and that no pass reads later than a shorter lookback.
+@pytest.mark.parametrize("lookback, read_after_days", [("P90D", [3, 14, 30, 90]), ("P10D", [3, 10, 10, 10])])
+def test_released_deferrals_are_read_before_the_lookback(monkeypatch: pytest.MonkeyPatch, lookback: str, read_after_days: list[int]):
+    monkeypatch.setattr(resources, "datetime", FrozenDatetime(NOW))
+    config = make_config(["ATVPDKIKX0DER"], start_date="2025-01-01T00:00:00Z", advanced={"financial_transactions_lookback": lookback})
+    state = resources.financial_transactions(LOG, client_for(FakeAmazon(now=NOW, orders=[])), config).initial_state
+    passes = [resources.LATE, "release_14d", "release_30d", resources.LOOKBACK]
+    assert [inc_cursor(state, name) for name in passes] == [NOW - timedelta(days=d) for d in read_after_days]
+
+
+# Guards that a scheduled backfill, which the CDK ends at the oldest cursor (the lookback
+# pass's), reads up to the realtime pass instead, and that a manual one is left alone.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scheduled", [True, False])
+async def test_scheduled_backfill_reads_recent_transactions(monkeypatch: pytest.MonkeyPatch, scheduled: bool):
+    async def no_sleep(_: float):
+        pass
+
+    recorded: dict = {}
+    monkeypatch.setattr(resources, "open_binding", lambda *args, **kwargs: recorded.update(kwargs))
+    monkeypatch.setattr(resources, "datetime", FrozenDatetime(NOW - timedelta(hours=1)))
+    monkeypatch.setattr(api.asyncio, "sleep", no_sleep)
+    fake = FakeAmazon(
+        now=NOW, orders=[], page_size=10,
+        transactions=[transaction("recent", NOW - timedelta(days=20), status="DEFERRED_RELEASED")],
+    )
+    config = make_config(["ATVPDKIKX0DER"], start_date=api.to_iso(NOW - timedelta(days=30)))
+    resource = resources.financial_transactions(LOG, client_for(fake), config)
+    state = resource.initial_state.model_copy(deep=True)
+    oldest = min(inc_cursor(state, name) for name in state.inc)
+    state.is_connector_initiated = scheduled
+    state.backfill.cutoff = oldest
+    await resource.open(_Binding(), 0, state, _CheckpointingTask(state), [])  # type: ignore[arg-type,misc]
+
+    assert state.backfill.cutoff == (inc_cursor(state, resources.REALTIME) if scheduled else oldest)
+    page, emitted = state.backfill.next_page, []
+    while out := await collect(recorded["fetch_page"](LOG, page, state.backfill.cutoff)):
+        emitted += ids(out)
+        if not cursors(out):
+            break
+        page = cursors(out)[-1]
+    assert emitted == (["recent"] if scheduled else [])
 
 
 # Guards that open rewinds the lookback cursor only to the horizon or start_date, and saves it.

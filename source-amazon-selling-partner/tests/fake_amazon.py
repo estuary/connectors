@@ -189,7 +189,10 @@ class FakeAmazon:
         self.requests.append(params)
 
         if url.endswith("/sellers/v1/marketplaceParticipations"):
-            return self._respond({"payload": [{"marketplace": {"id": "ATVPDKIKX0DER"}}]})
+            return self._respond({"payload": [
+                {"marketplace": {"id": "ATVPDKIKX0DER"}, "participation": {"isParticipating": True}},
+                {"marketplace": {"id": "A2EUQ1WTGCTBG2"}, "participation": {"isParticipating": False}},
+            ]})
 
         if url.endswith(FinancialTransaction.PATH):
             return self._list_transactions(dict(params))

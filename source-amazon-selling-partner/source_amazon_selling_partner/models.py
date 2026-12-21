@@ -1,6 +1,6 @@
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import (
     AwareDatetime,
@@ -24,38 +24,16 @@ from estuary_cdk.flow import BaseOAuth2Credentials, OAuth2Spec
 # requests carry in the `x-amz-access-token` header.
 LWA_TOKEN_URL = "https://api.amazon.com/auth/o2/token"
 
-# Set once Amazon approves the app and the dashboard handles spapi_oauth_code
-# and the Seller Central log-in hop. Remove version=beta once published.
-APPLICATION_ID: str | None = None
-
 OAUTH2_SPEC = OAuth2Spec(
     provider="amazon-selling-partner",
     accessTokenUrlTemplate=LWA_TOKEN_URL,
-    authUrlTemplate=(
-        "https://sellercentral.amazon.com/apps/authorize/consent?"
-        "application_id={application_id}"
-        r"&state={{#urlencode}}{{{ state }}}{{/urlencode}}"
-        r"&redirect_uri={{#urlencode}}{{{ redirect_uri }}}{{/urlencode}}"
-        "&version=beta"
-    ),
-    accessTokenBody=(
-        "grant_type=authorization_code"
-        r"&code={{#urlencode}}{{{ code }}}{{/urlencode}}"
-        r"&redirect_uri={{#urlencode}}{{{ redirect_uri }}}{{/urlencode}}"
-        r"&client_id={{#urlencode}}{{{ client_id }}}{{/urlencode}}"
-        r"&client_secret={{#urlencode}}{{{ client_secret }}}{{/urlencode}}"
-    ),
-    accessTokenHeaders={"content-type": "application/x-www-form-urlencoded"},
-    accessTokenResponseMap={"refresh_token": "/refresh_token"},
+    # Signing in through the dashboard is not offered, so only the token
+    # refresh uses this spec.
+    authUrlTemplate="",
+    accessTokenBody="",
+    accessTokenHeaders={},
+    accessTokenResponseMap={},
 )
-
-if TYPE_CHECKING:
-    OAuth2Credentials = BaseOAuth2Credentials
-else:
-    class OAuth2Credentials(BaseOAuth2Credentials.for_provider(OAUTH2_SPEC.provider)):
-        """Managed OAuth for North America sellers."""
-
-        model_config = {"title": "Managed OAuth (North America sellers)"}
 
 
 class Region(StrEnum):
@@ -104,11 +82,7 @@ class _LWARefreshCredentials(BaseOAuth2Credentials):
     def _you_must_build_oauth2_credentials_for_a_provider(self) -> None: ...
 
 
-def lwa_credentials(
-    credentials: OAuth2Credentials | LoginWithAmazonCredentials,
-) -> BaseOAuth2Credentials:
-    if isinstance(credentials, BaseOAuth2Credentials):
-        return credentials
+def lwa_credentials(credentials: LoginWithAmazonCredentials) -> BaseOAuth2Credentials:
     return _LWARefreshCredentials(
         client_id=credentials.client_id,
         client_secret=credentials.client_secret,
@@ -126,7 +100,7 @@ class EndpointConfig(BaseModel):
         title="Region",
     )
     marketplace_ids: list[str] = Field(
-        description="Amazon marketplace IDs to capture, such as ATVPDKIKX0DER for Amazon.com. All must belong to the selected region.",
+        description="Amazon marketplace IDs to capture, such as ATVPDKIKX0DER for Amazon.com. All must belong to the selected region. Financial transactions and settlement reports cover the whole region regardless.",
         title="Marketplace IDs",
         min_length=1,
         max_length=50,
@@ -144,7 +118,7 @@ class EndpointConfig(BaseModel):
             default=False,
         )
         window_size: Annotated[timedelta, Field(
-            description="Size of the date windows orders and financial transactions are requested in, in ISO 8601 format. E.g. P1D means 1 day, PT6H means 6 hours. The daily orders sweep uses these windows too. Orders backfill doubles windows with at most half a page of orders up to 30 days and retains smaller windows after rejected pagination tokens. Each order window must be paged through within 24 hours, so busy accounts may need smaller windows.",
+            description="Size of the date windows orders and financial transactions are requested in, in ISO 8601 format. E.g. P1D means 1 day, PT6H means 6 hours. The daily orders sweep uses these windows too. The orders backfill widens its windows, up to 30 days, while orders are sparse. Order windows that take too long to read are shrunk automatically, down to one hour. The capture fails if one hour of orders takes over 20 hours to read.",
             title="Window Size",
             default_factory=lambda: timedelta(days=1),
             ge=timedelta(hours=1),
@@ -164,7 +138,7 @@ class EndpointConfig(BaseModel):
             ge=timedelta(hours=1),
         )]
         financial_transactions_lookback: Annotated[timedelta, Field(
-            description="How far behind the present financial transactions are read a final time, to catch deferred transactions Amazon has since released, in ISO 8601 format. Deferred transactions, such as invoiced (B2B) orders, are released on their maturity date, so set this past the longest deferral the account sees. Changes to a transaction after this point are not captured. Raising it re-reads the newly covered time.",
+            description="How far behind the present financial transactions are read a final time, to catch deferred transactions Amazon has since released, in ISO 8601 format. Deferred transactions, such as invoiced (B2B) orders and orders held until after delivery, are released on their maturity date, so set this past the longest deferral the account sees. Changes to a transaction after this point are not captured. Transactions are also read again at 14 and 30 days, so a released transaction can show as deferred until the next of these reads. Raising this setting re-reads the newly covered time, back to Start Date. If Start Date is blank that is only 30 days, so set an earlier Start Date first.",
             title="Financial Transactions Lookback",
             default_factory=lambda: timedelta(days=90),
             # Transactions are already re-read at 72 hours for late postings,
@@ -194,39 +168,10 @@ class EndpointConfig(BaseModel):
         return self
 
 
-_LWAEndpointConfig = EndpointConfig
-
-
-class _OAuthEndpointConfig(_LWAEndpointConfig):
-    credentials: Annotated[  # pyright: ignore[reportIncompatibleVariableOverride]
-        LoginWithAmazonCredentials | OAuth2Credentials,
-        Field(discriminator="credentials_title", title="Authentication"),
-    ]
-
-
-_OAuthEndpointConfig.__name__ = _OAuthEndpointConfig.__qualname__ = "EndpointConfig"
-
-
-def build_config_and_oauth(application_id: str | None) -> tuple[type[EndpointConfig], OAuth2Spec | None]:
-    """Build the dormant or enabled authentication shape from the same models."""
-    if application_id is None:
-        return _LWAEndpointConfig, None
-    config_model = _OAuthEndpointConfig
-    oauth = OAUTH2_SPEC.model_copy(update={
-        "authUrlTemplate": OAUTH2_SPEC.authUrlTemplate.replace("{application_id}", application_id),
-    })
-    return config_model, oauth
-
-
-EndpointConfig, MANAGED_OAUTH2_SPEC = build_config_and_oauth(APPLICATION_ID)
-
-
 ConnectorState = GenericConnectorState[ResourceState]
 
 
-# Configures every binding, not just orders. It is named for the first stream;
-# the class name is the title in the spec output, so it stays.
-class OrdersResourceConfig(ResourceConfigWithSchedule):
+class AmazonResourceConfig(ResourceConfigWithSchedule):
     PATH_POINTERS: ClassVar[list[str]] = ["/name"]
 
     # Discovery sets a longer interval on the report bindings.
@@ -314,7 +259,11 @@ class MarketplaceParticipationsResponse(BaseModel, extra="allow"):
         class Marketplace(BaseModel, extra="allow"):
             id: str
 
+        class Status(BaseModel, extra="allow"):
+            isParticipating: bool
+
         marketplace: Marketplace
+        participation: Status
 
     payload: list[Participation] = []
 

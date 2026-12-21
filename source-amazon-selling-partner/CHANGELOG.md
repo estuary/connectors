@@ -1,5 +1,26 @@
 # Changelog
 
+## 2026-12-21
+
+### Added
+
+- `financial_transactions` reads each transaction again 14 and 30 days after it
+  posts, so released deferred transactions show sooner than the final lookback.
+
+### Fixed
+
+- `orders` captures orders updated shortly before the capture started that Amazon
+  made searchable only after the backfill had read them.
+- `orders` windows share their edge second, so no order falls between two windows.
+- A scheduled backfill of `financial_transactions` reads recent transactions
+  instead of ending at the lookback.
+- A report file that names no text encoding and isn't UTF-8 no longer stops the
+  capture. It is read in the likeliest encoding, with a warning.
+- `catalog_items` requests a new listings report when a reused one has translated
+  headers, instead of failing until Amazon's copy expires.
+- The connection test rejects marketplaces the account is listed in but doesn't
+  sell in.
+
 ## 2026-11-13
 
 ### Added

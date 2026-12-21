@@ -33,7 +33,7 @@ async def test_finished_windows_log_progress_at_info(monkeypatch: pytest.MonkeyP
         if stream == "orders":
             await collect(api.backfill_orders(client, MARKETPLACES, start, size, LOG, None, start + size))
             message = "backfilled orders window"
-            bounds = [(start, start + size - api.TICK)]
+            bounds = [(start, start + size)]
         elif stream == "finance":
             await collect(api.backfill_financial_transactions(client, start, size, LOG, None, start + size))
             message = "backfilled financial transactions window"
@@ -41,7 +41,7 @@ async def test_finished_windows_log_progress_at_info(monkeypatch: pytest.MonkeyP
         else:
             await collect(api.fetch_orders_sweep(client, MARKETPLACES, timedelta(days=2), size, LOG, start))
             message = "swept orders window"
-            bounds = [(start + api.TICK, start + size), (start + size + api.TICK, start + size * 2)]
+            bounds = [(start, start + size), (start + size, start + size * 2)]
     records = [r for r in caplog.records if r.levelno == logging.INFO]
     assert [r.msg for r in records] == [message] * len(bounds)
     elapsed = [cast(dict[str, float], record.args)["elapsed_seconds"] for record in records]
@@ -107,7 +107,7 @@ async def test_backfill_progress_excludes_freshness_wait_and_has_actual_window_s
     with caplog.at_level(logging.INFO, logger=LOG.name):
         if stream == "orders":
             await collect(api.backfill_orders(client, MARKETPLACES, start, timedelta(days=1), LOG, None, NOW))
-            wait = (api.SEARCH_LAG - api.TICK).total_seconds()
+            wait = api.SEARCH_LAG.total_seconds()
         else:
             await collect(api.backfill_financial_transactions(client, start, timedelta(days=1), LOG, None, NOW))
             wait = api.TRANSACTIONS_REALTIME_LAG.total_seconds()

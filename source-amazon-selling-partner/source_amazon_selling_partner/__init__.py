@@ -11,35 +11,35 @@ from estuary_cdk.capture import (
 )
 from estuary_cdk.flow import ConnectorSpec
 
-from .models import MANAGED_OAUTH2_SPEC, ConnectorState, EndpointConfig, OrdersResourceConfig
+from .models import AmazonResourceConfig, ConnectorState, EndpointConfig
 from .resources import all_resources, validate_bindings, validate_credentials
 
 
 class Connector(
-    BaseCaptureConnector[EndpointConfig, OrdersResourceConfig, ConnectorState],
+    BaseCaptureConnector[EndpointConfig, AmazonResourceConfig, ConnectorState],
 ):
     def request_class(self):
-        return Request[EndpointConfig, OrdersResourceConfig, ConnectorState]
+        return Request[EndpointConfig, AmazonResourceConfig, ConnectorState]
 
     async def spec(self, log: Logger, _: request.Spec) -> ConnectorSpec:
         return ConnectorSpec(
             configSchema=EndpointConfig.model_json_schema(),
-            oauth2=MANAGED_OAUTH2_SPEC,
+            oauth2=None,
             documentationUrl="https://go.estuary.dev/source-amazon-selling-partner",
-            resourceConfigSchema=OrdersResourceConfig.model_json_schema(),
-            resourcePathPointers=OrdersResourceConfig.PATH_POINTERS,
+            resourceConfigSchema=AmazonResourceConfig.model_json_schema(),
+            resourcePathPointers=AmazonResourceConfig.PATH_POINTERS,
         )
 
     async def discover(
         self, log: Logger, discover: request.Discover[EndpointConfig]
-    ) -> response.Discovered[OrdersResourceConfig]:
+    ) -> response.Discovered[AmazonResourceConfig]:
         resources = await all_resources(log, self, discover.config)
         return common.discovered(resources)
 
     async def validate(
         self,
         log: Logger,
-        validate: request.Validate[EndpointConfig, OrdersResourceConfig],
+        validate: request.Validate[EndpointConfig, AmazonResourceConfig],
     ) -> response.Validated:
         await validate_credentials(log, self, validate.config)
         resources = await all_resources(log, self, validate.config)
@@ -50,7 +50,7 @@ class Connector(
     async def open(
         self,
         log: Logger,
-        open: request.Open[EndpointConfig, OrdersResourceConfig, ConnectorState],
+        open: request.Open[EndpointConfig, AmazonResourceConfig, ConnectorState],
     ) -> tuple[response.Opened, Callable[[Task], Awaitable[None]]]:
         resources = await all_resources(log, self, open.capture.config)
         resolved = common.resolve_bindings(open.capture.bindings, resources)

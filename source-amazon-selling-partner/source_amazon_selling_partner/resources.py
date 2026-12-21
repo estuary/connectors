@@ -18,6 +18,7 @@ from .api import (
     TICK,
     TRANSACTIONS_LATE_LAG,
     TRANSACTIONS_REALTIME_LAG,
+    TRANSACTIONS_RELEASE_LAGS,
     backfill_all_orders,
     backfill_financial_transactions,
     backfill_orders,
@@ -39,15 +40,13 @@ from .client import SPAPIClient
 from .models import (
     OAUTH2_SPEC,
     AllOrdersRow,
+    AmazonResourceConfig,
     CatalogItem,
     ConnectorState,
     EndpointConfig,
     FinancialTransaction,
-    OAuth2Credentials,
     Order,
-    OrdersResourceConfig,
     ResourceState,
-    Region,
     SalesAndTrafficByDate,
     SettlementReportRow,
     lwa_credentials,
@@ -61,9 +60,9 @@ ACCESS_TOKEN_HEADER = "x-amz-access-token"
 
 # Subtasks of the financial transactions stream. The realtime pass reads
 # transactions soon after they post; the late pass reads the same time again
-# for transactions Amazon posts late (it says up to 48 hours); the lookback
-# pass reads it a final time, a configured distance behind (longer than the
-# late lag), for deferred transactions Amazon has since released.
+# for transactions Amazon posts late (it says up to 48 hours); the release
+# passes (TRANSACTIONS_RELEASE_LAGS) and the lookback pass, a final read a
+# configured distance behind, find deferred transactions Amazon has released.
 REALTIME = "realtime"
 LATE = "late"
 LOOKBACK = "lookback"
@@ -84,10 +83,6 @@ def _client(http: HTTPMixin, config: EndpointConfig) -> SPAPIClient:
 
 
 async def validate_credentials(log: Logger, http: HTTPMixin, config: EndpointConfig):
-    if isinstance(config.credentials, OAuth2Credentials) and config.region != Region.NORTH_AMERICA:
-        raise ValidationError([
-            "Managed OAuth is for North America sellers; use Login with Amazon credentials for this region."
-        ])
     client = _client(http, config)
 
     try:
@@ -97,19 +92,11 @@ async def validate_credentials(log: Logger, http: HTTPMixin, config: EndpointCon
         # with 400 or 401; SP-API rejects an unauthorized application with 403.
         if err.code not in (400, 401, 403):
             raise
-        if isinstance(config.credentials, OAuth2Credentials):
-            guidance = (
-                "Please re-authenticate with Amazon and confirm the selling account "
-                "authorized the Estuary application in the selected region."
-            )
-        else:
-            guidance = (
-                "Please confirm the client ID, client secret and refresh token are correct, "
-                "and that the selling account authorized this application in the selected region."
-            )
         raise ValidationError(
             [
-                f"Invalid credentials. {guidance}\n\n{err.message}"
+                "Invalid credentials. Please confirm the client ID, client secret and refresh token "
+                "are correct, and that the selling account authorized this application in the "
+                f"selected region.\n\n{err.message}"
             ]
         )
 
@@ -117,7 +104,10 @@ async def validate_credentials(log: Logger, http: HTTPMixin, config: EndpointCon
         log.warning("sandbox mode: skipping the marketplace participation check")
         return
 
-    participating = {p.marketplace.id for p in participations.payload}
+    # Amazon also lists marketplaces the account could sell in but doesn't.
+    participating = {
+        p.marketplace.id for p in participations.payload if p.participation.isParticipating
+    }
     missing = [m for m in config.marketplace_ids if m not in participating]
     if missing:
         raise ValidationError(
@@ -130,11 +120,11 @@ async def validate_credentials(log: Logger, http: HTTPMixin, config: EndpointCon
 
 def orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Resource:
     def open(
-        binding: CaptureBinding[OrdersResourceConfig],
+        binding: CaptureBinding[AmazonResourceConfig],
         binding_index: int,
         state: ResourceState,
         task: Task,
-        all_bindings: list[tuple[CaptureBinding[OrdersResourceConfig], Resource]],
+        all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
     ):
         open_binding(
             binding,
@@ -173,6 +163,14 @@ def orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Resource
     # inside the first window would otherwise skip the days it moved past.
     # createdTime has whole seconds, so the first one counted is start_date's
     # second, rounded up.
+    #
+    # The sweep starts its lookback before the cutoff, for orders updated just
+    # before the capture started that Amazon made searchable after the backfill
+    # had read them. Never before start_date.
+    sweep_start = max(
+        cutoff - config.advanced.orders_lookback,
+        min(floor_to_tick(config.start_date), cutoff),
+    )
     return Resource(
         name="orders",
         key=["/orderId"],
@@ -181,13 +179,13 @@ def orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Resource
         initial_state=ResourceState(
             inc={
                 REALTIME: ResourceState.Incremental(cursor=cutoff - TICK),
-                SWEEP: ResourceState.Incremental(cursor=cutoff - TICK),
+                SWEEP: ResourceState.Incremental(cursor=sweep_start - TICK),
             },
             backfill=ResourceState.Backfill(
                 next_page=ceil_to_tick(config.start_date).isoformat(), cutoff=cutoff
             ),
         ),
-        initial_config=OrdersResourceConfig(
+        initial_config=AmazonResourceConfig(
             name="orders", interval=timedelta(minutes=15)
         ),
         schema_inference=True,
@@ -198,39 +196,36 @@ def financial_transactions(
     log: Logger, client: SPAPIClient, config: EndpointConfig
 ) -> Resource:
     lookback = config.advanced.financial_transactions_lookback
+    lags = {
+        REALTIME: TRANSACTIONS_REALTIME_LAG,
+        LATE: TRANSACTIONS_LATE_LAG,
+        # The lookback is the final read, so no other pass reads after it.
+        **{name: min(lag, lookback) for name, lag in TRANSACTIONS_RELEASE_LAGS.items()},
+        LOOKBACK: lookback,
+    }
 
     async def open(
-        binding: CaptureBinding[OrdersResourceConfig],
+        binding: CaptureBinding[AmazonResourceConfig],
         binding_index: int,
         state: ResourceState,
         task: Task,
-        all_bindings: list[tuple[CaptureBinding[OrdersResourceConfig], Resource]],
+        all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
     ):
         await _rewind_lookback(log, task, binding, state, lookback, config.start_date)
+        _extend_scheduled_backfill(state)
         open_binding(
             binding,
             binding_index,
             state,
             task,
             fetch_changes={
-                REALTIME: functools.partial(
+                name: functools.partial(
                     fetch_financial_transactions,
                     client,
-                    TRANSACTIONS_REALTIME_LAG,
+                    lag,
                     config.advanced.window_size,
-                ),
-                LATE: functools.partial(
-                    fetch_financial_transactions,
-                    client,
-                    TRANSACTIONS_LATE_LAG,
-                    config.advanced.window_size,
-                ),
-                LOOKBACK: functools.partial(
-                    fetch_financial_transactions,
-                    client,
-                    lookback,
-                    config.advanced.window_size,
-                ),
+                )
+                for name, lag in lags.items()
             },
             fetch_page=functools.partial(
                 backfill_financial_transactions,
@@ -258,17 +253,16 @@ def financial_transactions(
         open=open,
         initial_state=ResourceState(
             inc={
-                REALTIME: ResourceState.Incremental(cursor=cutoff),
-                LATE: ResourceState.Incremental(
-                    cursor=rereading_cursor(TRANSACTIONS_LATE_LAG)
-                ),
-                LOOKBACK: ResourceState.Incremental(cursor=rereading_cursor(lookback)),
+                name: ResourceState.Incremental(
+                    cursor=cutoff if name == REALTIME else rereading_cursor(lag)
+                )
+                for name, lag in lags.items()
             },
             backfill=ResourceState.Backfill(
                 next_page=floor_to_tick(config.start_date).isoformat(), cutoff=cutoff
             ),
         ),
-        initial_config=OrdersResourceConfig(
+        initial_config=AmazonResourceConfig(
             name="financial_transactions", interval=timedelta(minutes=15)
         ),
         schema_inference=True,
@@ -278,7 +272,7 @@ def financial_transactions(
 async def _rewind_lookback(
     log: Logger,
     task: Task,
-    binding: CaptureBinding[OrdersResourceConfig],
+    binding: CaptureBinding[AmazonResourceConfig],
     state: ResourceState,
     lookback: timedelta,
     start_date: datetime,
@@ -313,15 +307,30 @@ async def _rewind_lookback(
         )
 
 
+def _extend_scheduled_backfill(state: ResourceState) -> None:
+    """
+    Ends a scheduled backfill where the realtime pass has reached. The CDK
+    ends it at the oldest incremental cursor, which here is the lookback
+    pass's, so it would skip exactly the recent transactions it was scheduled
+    to refresh. Re-reading them is safe: they are keyed by transactionId.
+    """
+    if state.is_connector_initiated and isinstance(state.backfill, ResourceState.Backfill):
+        assert isinstance(state.inc, dict)
+        realtime = state.inc[REALTIME]
+        assert realtime is not None
+        # Applied at every open, so it needs no checkpoint of its own.
+        state.backfill.cutoff = realtime.cursor
+
+
 def settlement_reports(
     log: Logger, client: SPAPIClient, config: EndpointConfig
 ) -> Resource:
     def open(
-        binding: CaptureBinding[OrdersResourceConfig],
+        binding: CaptureBinding[AmazonResourceConfig],
         binding_index: int,
         state: ResourceState,
         task: Task,
-        all_bindings: list[tuple[CaptureBinding[OrdersResourceConfig], Resource]],
+        all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
     ):
         # Shared by both tasks, so a report either has read is not
         # downloaded again by the other.
@@ -372,7 +381,7 @@ def settlement_reports(
                 cutoff=cutoff,
             ),
         ),
-        initial_config=OrdersResourceConfig(
+        initial_config=AmazonResourceConfig(
             name="settlement_reports", interval=timedelta(hours=1)
         ),
         schema_inference=True,
@@ -381,11 +390,11 @@ def settlement_reports(
 
 def all_orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Resource:
     def open(
-        binding: CaptureBinding[OrdersResourceConfig],
+        binding: CaptureBinding[AmazonResourceConfig],
         binding_index: int,
         state: ResourceState,
         task: Task,
-        all_bindings: list[tuple[CaptureBinding[OrdersResourceConfig], Resource]],
+        all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
     ):
         open_binding(
             binding,
@@ -422,7 +431,7 @@ def all_orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Reso
                 next_page=floor_to_tick(config.start_date).isoformat(), cutoff=cutoff
             ),
         ),
-        initial_config=OrdersResourceConfig(
+        initial_config=AmazonResourceConfig(
             name="all_orders", interval=timedelta(days=1)
         ),
         schema_inference=True,
@@ -431,11 +440,11 @@ def all_orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Reso
 
 def catalog_items(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Resource:
     def open(
-        binding: CaptureBinding[OrdersResourceConfig],
+        binding: CaptureBinding[AmazonResourceConfig],
         binding_index: int,
         state: ResourceState,
         task: Task,
-        all_bindings: list[tuple[CaptureBinding[OrdersResourceConfig], Resource]],
+        all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
     ):
         open_binding(
             binding,
@@ -458,7 +467,7 @@ def catalog_items(log: Logger, client: SPAPIClient, config: EndpointConfig) -> R
         initial_state=ResourceState(
             inc=ResourceState.Incremental(cursor=CATALOG_INITIAL_CURSOR),
         ),
-        initial_config=OrdersResourceConfig(
+        initial_config=AmazonResourceConfig(
             name="catalog_items", interval=timedelta(days=1)
         ),
         schema_inference=True,
@@ -469,11 +478,11 @@ def sales_and_traffic_by_date(
     log: Logger, client: SPAPIClient, config: EndpointConfig
 ) -> Resource:
     def open(
-        binding: CaptureBinding[OrdersResourceConfig],
+        binding: CaptureBinding[AmazonResourceConfig],
         binding_index: int,
         state: ResourceState,
         task: Task,
-        all_bindings: list[tuple[CaptureBinding[OrdersResourceConfig], Resource]],
+        all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
     ):
         open_binding(
             binding,
@@ -510,7 +519,7 @@ def sales_and_traffic_by_date(
                 next_page=floor_to_day(config.start_date).isoformat(), cutoff=cutoff
             ),
         ),
-        initial_config=OrdersResourceConfig(
+        initial_config=AmazonResourceConfig(
             name="sales_and_traffic_by_date", interval=timedelta(days=1)
         ),
         schema_inference=True,

@@ -23,7 +23,7 @@ from source_amazon_selling_partner.client import DEFAULT_LIMITS, Operation, Prio
 from source_amazon_selling_partner.models import (
     AllOrdersRow,
     EndpointConfig,
-    OrdersResourceConfig,
+    AmazonResourceConfig,
     ReportDocument,
     default_start_date,
 )
@@ -966,14 +966,14 @@ async def test_every_column_is_kept_including_the_buyer_taxpayer_number():
     }
 
 
-async def validate(monkeypatch: pytest.MonkeyPatch, marketplaces: list[str], *bindings: OrdersResourceConfig):
+async def validate(monkeypatch: pytest.MonkeyPatch, marketplaces: list[str], *bindings: AmazonResourceConfig):
     async def no_check(*_):
         pass
 
     monkeypatch.setattr(source_amazon_selling_partner, "validate_credentials", no_check)
     return await Connector().validate(
         LOG,
-        request.Validate[EndpointConfig, OrdersResourceConfig](
+        request.Validate[EndpointConfig, AmazonResourceConfig](
             name="test/capture",
             connectorType="IMAGE",
             config=make_config(marketplaces),
@@ -994,24 +994,24 @@ async def test_all_orders_refuses_more_marketplaces_than_create_report_takes(mon
     marketplaces = [f"MARKETPLACE{i}" for i in range(26)]
 
     with pytest.raises(ValidationError, match="at most 25 marketplace IDs; 26 are configured"):
-        await validate(monkeypatch, marketplaces, OrdersResourceConfig(name="all_orders", interval=DAY))
+        await validate(monkeypatch, marketplaces, AmazonResourceConfig(name="all_orders", interval=DAY))
 
     # Without all_orders, the same marketplaces are accepted.
-    await validate(monkeypatch, marketplaces, OrdersResourceConfig(name="orders"))
+    await validate(monkeypatch, marketplaces, AmazonResourceConfig(name="orders"))
 
 
 @pytest.mark.asyncio
 async def test_all_orders_refuses_a_backfill_schedule(monkeypatch: pytest.MonkeyPatch):
     with pytest.raises(ValidationError, match="cannot be re-backfilled on a schedule"):
-        await validate(monkeypatch, MARKETPLACES, OrdersResourceConfig(name="all_orders", interval=DAY, schedule="0 0 * * 0"))
+        await validate(monkeypatch, MARKETPLACES, AmazonResourceConfig(name="all_orders", interval=DAY, schedule="0 0 * * 0"))
 
 
 @pytest.mark.asyncio
 async def test_all_orders_refuses_an_interval_under_an_hour(monkeypatch: pytest.MonkeyPatch):
     with pytest.raises(ValidationError, match="all_orders needs an interval of at least 1:00:00"):
-        await validate(monkeypatch, MARKETPLACES, OrdersResourceConfig(name="all_orders", interval=timedelta(minutes=5)))
+        await validate(monkeypatch, MARKETPLACES, AmazonResourceConfig(name="all_orders", interval=timedelta(minutes=5)))
 
-    await validate(monkeypatch, MARKETPLACES, OrdersResourceConfig(name="all_orders", interval=DAY))
+    await validate(monkeypatch, MARKETPLACES, AmazonResourceConfig(name="all_orders", interval=DAY))
 
 
 # Guards echo checks: only a created report may echo a wider range, kept at the request's bounds.

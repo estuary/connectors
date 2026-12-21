@@ -59,8 +59,8 @@ async def test_sweep_ranges_chain_when_runs_are_late_and_slow(monkeypatch: pytes
             ranges.append((datetime.fromisoformat(request["lastUpdatedAfter"]),
                            datetime.fromisoformat(request["lastUpdatedBefore"])))
         covered = out[-1]
-    assert ranges[0][0] == first + api.TICK
-    assert all(lo == previous_hi + api.TICK for (_, previous_hi), (lo, _) in zip(ranges, ranges[1:]))
+    assert ranges[0][0] == first
+    assert all(lo == previous_hi for (_, previous_hi), (lo, _) in zip(ranges, ranges[1:]))
     assert ranges[-1][1] == covered
 
 
@@ -95,13 +95,13 @@ async def test_sweep_includes_window_seams_and_range_end(monkeypatch: pytest.Mon
     out = await collect(api.fetch_orders_sweep(
         client_for(fake), MARKETPLACES, LOOKBACK, timedelta(days=1), LOG, covered
     ))
-    assert [o.orderId for o in out if isinstance(o, Order)] == ["seam", "after-seam", "end"]
+    assert [o.orderId for o in out if isinstance(o, Order)] == ["seam", "seam", "after-seam", "end"]
     assert [item for item in out if isinstance(item, datetime)] == [seam, end]
-    assert fake.requests[1]["lastUpdatedAfter"] == api.to_iso(seam + api.TICK)
+    assert fake.requests[1]["lastUpdatedAfter"] == api.to_iso(seam)
     assert fake.requests[-1]["lastUpdatedBefore"] == api.to_iso(end)
 
 
-# Guards that a restart resumes the sweep one tick after the last checkpointed window.
+# Guards that a restart resumes the sweep at the end of the last checkpointed window.
 @pytest.mark.asyncio
 async def test_restart_resumes_after_last_complete_window(monkeypatch: pytest.MonkeyPatch):
     start = NOW - LOOKBACK - timedelta(days=3)
@@ -127,7 +127,7 @@ async def test_restart_resumes_after_last_complete_window(monkeypatch: pytest.Mo
         client, MARKETPLACES, LOOKBACK, timedelta(days=1), LOG, saved
     ))
     assert [o.orderId for o in resumed if isinstance(o, Order)] == ["1", "2"]
-    assert fake.requests[before]["lastUpdatedAfter"] == api.to_iso(saved + api.TICK)
+    assert fake.requests[before]["lastUpdatedAfter"] == api.to_iso(saved)
     assert resumed[-1] == fake.now - LOOKBACK
 
 
@@ -176,8 +176,41 @@ async def test_sweep_reuses_token_halving_and_backfill_priority(monkeypatch: pyt
     assert out[-1] == NOW - LOOKBACK
 
 
-# Guards that the sweep's first cursor is one tick before the backfill cutoff.
-def test_initial_sweep_cursor_starts_at_cutoff(monkeypatch: pytest.MonkeyPatch):
+# Guards that the first sweep reads updates from before the capture started that Amazon
+# made searchable only after the backfill had read their creation window.
+@pytest.mark.asyncio
+async def test_first_sweep_reads_updates_indexed_after_the_backfill(monkeypatch: pytest.MonkeyPatch):
+    cutoff = NOW
+    updated = cutoff - timedelta(hours=1)
+    fake = FakeAmazon(now=NOW, orders=[order("late", updated, updated)], order_index_delays={"late": timedelta(hours=3)})
+    monkeypatch.setattr(resources, "datetime", FrozenDatetime(cutoff))
+    monkeypatch.setattr(api, "now", lambda: fake.now)
+    client = client_for(fake)
+    state = resources.orders(LOG, client, make_config(MARKETPLACES, start_date="2026-01-01T00:00:00Z")).initial_state
+
+    fake.now = cutoff + timedelta(minutes=5)
+    first = await collect(api.backfill_orders(
+        client, MARKETPLACES, cutoff - timedelta(days=1), timedelta(days=1), LOG,
+        api.to_iso(cutoff - timedelta(days=1)), cutoff,
+    ))
+    assert [o for o in first if isinstance(o, Order)] == []
+
+    fake.now = cutoff + LOOKBACK
+    swept = await collect(api.fetch_orders_sweep(
+        client, MARKETPLACES, LOOKBACK, timedelta(days=1), LOG, state.inc[resources.SWEEP].cursor
+    ))
+    assert [o.orderId for o in swept if isinstance(o, Order)] == ["late"]
+
+
+# Guards that the first sweep starts its lookback before the cutoff, but never before start_date.
+@pytest.mark.parametrize("start_offset, sweep_offset", [
+    (timedelta(days=-30), -LOOKBACK),
+    (timedelta(hours=-6), timedelta(hours=-6)),
+    (timedelta(days=2), timedelta()),
+])
+def test_initial_sweep_cursor(monkeypatch: pytest.MonkeyPatch, start_offset: timedelta, sweep_offset: timedelta):
     monkeypatch.setattr(resources, "datetime", FrozenDatetime(NOW))
-    state = resources.orders(LOG, client_for(FakeAmazon(now=NOW, orders=[])), make_config(MARKETPLACES)).initial_state
-    assert state.inc[resources.SWEEP].cursor == state.backfill.cutoff - api.TICK
+    config = make_config(MARKETPLACES, start_date=api.to_iso(NOW + start_offset))
+    state = resources.orders(LOG, client_for(FakeAmazon(now=NOW, orders=[])), config).initial_state
+    assert state.inc[resources.SWEEP].cursor == NOW + sweep_offset - api.TICK
+    assert state.inc[resources.REALTIME].cursor == NOW - api.TICK

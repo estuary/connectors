@@ -54,7 +54,7 @@ async def test_fetch_orders_pages_through_window_and_advances_cursor():
     assert len(fake.requests) == 2  # page size 2, four orders
 
     first = fake.requests[0]
-    assert first["lastUpdatedAfter"] == "2026-03-01T10:50:01Z"
+    assert first["lastUpdatedAfter"] == "2026-03-01T10:50:00Z"
     assert first["lastUpdatedBefore"] == "2026-03-01T11:57:30Z"
     assert first["marketplaceIds"] == "ATVPDKIKX0DER"
     assert "BUYER" not in first["includedData"]
@@ -114,8 +114,8 @@ async def test_seam_between_backfill_and_incremental_misses_nothing(monkeypatch:
 
     seen = {o.orderId for o in backfilled + incremental if isinstance(o, Order)}
     assert seen == {"before", "at", "after"}
-    # The backfill covers creation up to cutoff−1s, incremental updates from cutoff.
-    assert [o.orderId for o in backfilled if isinstance(o, Order)] == ["before"]
+    # The backfill covers creation up to the cutoff, and incremental updates from just before it.
+    assert [o.orderId for o in backfilled if isinstance(o, Order)] == ["before", "at"]
 
 
 @pytest.mark.asyncio
@@ -144,9 +144,9 @@ async def test_backfill_walks_windows_with_inclusive_bounds():
         now=NOW,
         orders=[
             order("d1-start", start, start),
-            order("d1-end", start + timedelta(days=1) - timedelta(seconds=1), NOW - timedelta(hours=3)),
+            order("d1-end", start + timedelta(days=1) - timedelta(milliseconds=500), NOW - timedelta(hours=3)),
             order("d2-start", start + timedelta(days=1), start + timedelta(days=1)),
-            order("past-cutoff", cutoff, cutoff),
+            order("past-cutoff", cutoff + timedelta(seconds=1), cutoff),
         ],
         page_size=10,
     )
@@ -164,11 +164,14 @@ async def test_backfill_walks_windows_with_inclusive_bounds():
         page = cursors[-1]
         pages.append(page)
 
-    assert emitted == ["d1-start", "d1-end", "d2-start"]
+    # Windows share their edge second, so an order in it is read twice, and one
+    # in the last fraction of a second before it is not lost.
+    assert emitted == ["d1-start", "d1-end", "d2-start", "d2-start"]
     assert pages == ["2026-01-02T00:00:00Z|172800.0|86400.0"]
     assert fake.requests[0]["createdAfter"] == "2026-01-01T00:00:00Z"
-    assert fake.requests[0]["createdBefore"] == "2026-01-01T23:59:59Z"
-    assert fake.requests[-1]["createdBefore"] == "2026-01-03T11:59:59Z"
+    assert fake.requests[0]["createdBefore"] == "2026-01-02T00:00:00Z"
+    assert fake.requests[-1]["createdAfter"] == "2026-01-02T00:00:00Z"
+    assert fake.requests[-1]["createdBefore"] == "2026-01-03T12:00:00Z"
 
 
 # Guards that backfill sleeps until its last window's end is SEARCH_LAG old before reading it.
@@ -185,7 +188,7 @@ async def test_backfill_waits_out_a_recent_cutoff(monkeypatch: pytest.MonkeyPatc
     fake = FakeAmazon(now=NOW + timedelta(minutes=5), orders=[])
 
     await collect(backfill_orders(client_for(fake), MARKETPLACES, cutoff - timedelta(hours=1), timedelta(days=1), LOG, None, cutoff))
-    assert slept and slept[0] == pytest.approx((cutoff - timedelta(seconds=1) + api.SEARCH_LAG - NOW).total_seconds())
+    assert slept and slept[0] == pytest.approx((cutoff + api.SEARCH_LAG - NOW).total_seconds())
 
 
 # Guards that a rejected page token reruns the window halved (not under an hour), with one warning.
@@ -194,12 +197,8 @@ async def test_backfill_waits_out_a_recent_cutoff(monkeypatch: pytest.MonkeyPatc
 @pytest.mark.asyncio
 async def test_rejected_token_retries_halved_orders_window(backfill: bool, span: timedelta, caplog: pytest.LogCaptureFixture):
     start = NOW - timedelta(days=3)
-    window_size = span + api.TICK if backfill and span == timedelta(minutes=90) else span
-    end = start + window_size - (api.TICK if backfill else timedelta())
-    smaller_end = start + (
-        timedelta(hours=1) if span == timedelta(minutes=90)
-        else timedelta(days=1) - (api.TICK if backfill else timedelta())
-    )
+    end = start + span
+    smaller_end = start + max(span / 2, timedelta(hours=1))
     fake = FakeAmazon(
         now=NOW,
         orders=[order(str(i), start + timedelta(minutes=i), start + timedelta(minutes=i)) for i in range(1, 4)],
@@ -208,12 +207,12 @@ async def test_rejected_token_retries_halved_orders_window(backfill: bool, span:
 
     with caplog.at_level(logging.WARNING, logger=LOG.name):
         if backfill:
-            out = await collect(backfill_orders(client_for(fake), MARKETPLACES, start, window_size, LOG, None, NOW - timedelta(hours=1)))
+            out = await collect(backfill_orders(client_for(fake), MARKETPLACES, start, span, LOG, None, NOW - timedelta(hours=1)))
         else:
             out = await collect(fetch_orders(client_for(fake), MARKETPLACES, span, timedelta(minutes=10), LOG, start))
 
     assert [o.orderId for o in out if isinstance(o, Order)] == ["1", "2", "1", "2", "3"]
-    assert out[-1] == (f"{api.to_iso(smaller_end + api.TICK)}|{(smaller_end + api.TICK - start).total_seconds()}|{window_size.total_seconds()}" if backfill else smaller_end)
+    assert out[-1] == (f"{api.to_iso(smaller_end)}|{(smaller_end - start).total_seconds()}|{span.total_seconds()}" if backfill else smaller_end)
     assert len(fake.requests) == 4
     lower, upper = ("createdAfter", "createdBefore") if backfill else ("lastUpdatedAfter", "lastUpdatedBefore")
     assert fake.requests[0][upper] == api.to_iso(end)
@@ -249,9 +248,9 @@ async def test_rejected_tokens_shrink_orders_window_until_floor(backfill: bool, 
         ]
 
     with caplog.at_level(logging.WARNING, logger=LOG.name):
-        with pytest.raises(PaginationTokenRejected, match="retries with smaller windows down to one hour"):
+        with pytest.raises(PaginationTokenRejected, match="fails if a one-hour window is still rejected"):
             if backfill:
-                await collect(backfill_orders(client_for(fake), MARKETPLACES, start, span + api.TICK, LOG, None, NOW - timedelta(hours=1)))
+                await collect(backfill_orders(client_for(fake), MARKETPLACES, start, span, LOG, None, NOW - timedelta(hours=1)))
             else:
                 await collect(fetch_orders(client_for(fake), MARKETPLACES, span, timedelta(), LOG, start))
 
@@ -266,7 +265,7 @@ async def test_rejected_tokens_shrink_orders_window_until_floor(backfill: bool, 
 async def test_backfill_rejected_token_in_final_window_resumes_to_cutoff():
     cutoff = NOW - timedelta(hours=1)
     start = cutoff - timedelta(hours=4)
-    smaller_end = start + timedelta(hours=2) - api.TICK
+    smaller_end = start + timedelta(hours=2)
     fake = FakeAmazon(
         now=NOW,
         orders=[
@@ -274,8 +273,8 @@ async def test_backfill_rejected_token_in_final_window_resumes_to_cutoff():
             order("2", start + timedelta(minutes=2), start),
             order("3", smaller_end, start),
             order("rest-start", smaller_end + api.TICK, start),
-            order("rest-end", cutoff - api.TICK, start),
-            order("at-cutoff", cutoff, cutoff),
+            order("rest-end", cutoff, start),
+            order("past-cutoff", cutoff + api.TICK, start),
         ],
         expire_token_once=True,
     )
@@ -285,9 +284,9 @@ async def test_backfill_rejected_token_in_final_window_resumes_to_cutoff():
     out = await collect(backfill_orders(client, MARKETPLACES, start, window_size, LOG, None, cutoff))
 
     assert [o.orderId for o in out if isinstance(o, Order)] == ["1", "2", "1", "2", "3"]
-    assert [o for o in out if not isinstance(o, Order)] == [f"{api.to_iso(smaller_end + api.TICK)}|7200.0|86400.0"]
+    assert [o for o in out if not isinstance(o, Order)] == [f"{api.to_iso(smaller_end)}|7200.0|86400.0"]
     assert len(fake.requests) == 4
-    assert fake.requests[0]["createdBefore"] == api.to_iso(cutoff - api.TICK)
+    assert fake.requests[0]["createdBefore"] == api.to_iso(cutoff)
     assert "paginationToken" in fake.requests[1]
     assert "paginationToken" not in fake.requests[2]
     assert fake.requests[2]["createdAfter"] == api.to_iso(start)
@@ -295,24 +294,11 @@ async def test_backfill_rejected_token_in_final_window_resumes_to_cutoff():
 
     rest = await collect(backfill_orders(client, MARKETPLACES, start, window_size, LOG, out[-1], cutoff))
 
-    assert [o.orderId for o in rest if isinstance(o, Order)] == ["rest-start", "rest-end"]
+    assert [o.orderId for o in rest if isinstance(o, Order)] == ["3", "rest-start", "rest-end"]
     assert [o for o in rest if not isinstance(o, Order)] == []
-    assert len(fake.requests) == 5
-    assert fake.requests[4]["createdAfter"] == api.to_iso(smaller_end + api.TICK)
-    assert fake.requests[4]["createdBefore"] == api.to_iso(cutoff - api.TICK)
-
-
-# Guards that the token rejection error points at the Window Size setting.
-@pytest.mark.asyncio
-async def test_expired_pagination_token_raises_clear_error():
-    cursor = NOW - timedelta(hours=1)
-    fake = FakeAmazon(
-        now=NOW,
-        orders=[order(str(i), cursor, cursor + timedelta(minutes=i)) for i in range(1, 4)],
-        expired_tokens=True,
-    )
-    with pytest.raises(PaginationTokenRejected, match="Window Size"):
-        await collect(fetch_orders(client_for(fake), MARKETPLACES, timedelta(days=1), timedelta(), LOG, cursor))
+    assert len(fake.requests) == 6  # three orders, two to a page
+    assert fake.requests[4]["createdAfter"] == api.to_iso(smaller_end)
+    assert fake.requests[4]["createdBefore"] == api.to_iso(cutoff)
 
 
 # Guards that an access token failure mid-paging is not reported as a rejected page token.
@@ -360,8 +346,8 @@ async def test_a_search_amazon_cut_short_ends_the_window_where_amazon_stopped():
         backfill_orders(client_for(fake), MARKETPLACES, start, timedelta(days=1), LOG, None, NOW - timedelta(hours=1))
     )
     requested = datetime.fromisoformat(fake.requests[-1]["createdBefore"])
-    assert requested == start + timedelta(days=1) - api.TICK
-    assert items[-1].split("|")[0] == api.to_iso(requested - timedelta(minutes=5) + api.TICK)
+    assert requested == start + timedelta(days=1)
+    assert items[-1].split("|")[0] == api.to_iso(requested - timedelta(minutes=5))
 
 
 # Guards that an echoed end before the window start fails both reads instead of advancing.
@@ -393,10 +379,10 @@ async def test_an_echo_at_the_window_edge_raises_or_advances_one_tick():
     items = await collect(fetch_orders(client_for(fake), MARKETPLACES, timedelta(days=1), timedelta(), LOG, cursor))
     assert items[-1] == cursor + api.TICK
 
-    # Backfill: window_start is inclusive, so an echo equal to it covers one tick.
+    # Backfill: the next window starts at the echo, so one equal to the start is no progress.
     start = NOW - timedelta(days=2)
     fake = FakeAmazon(now=NOW, orders=[], echoed_bound_shortfall=timedelta(days=1))
-    with pytest.raises(RuntimeError, match="before the window start"):
+    with pytest.raises(RuntimeError, match="not past the window start"):
         await collect(backfill_orders(client_for(fake), MARKETPLACES, start, timedelta(days=1), LOG, None, NOW - timedelta(hours=1)))
     fake = FakeAmazon(now=NOW, orders=[], echoed_bound_shortfall=timedelta(days=1) - api.TICK)
     items = await collect(backfill_orders(client_for(fake), MARKETPLACES, start, timedelta(days=1), LOG, None, NOW - timedelta(hours=1)))
@@ -434,12 +420,12 @@ async def test_a_fixed_echo_shortfall_stops_the_backfill_at_its_last_window():
     cutoff = NOW - timedelta(hours=1)
     fake = FakeAmazon(now=NOW, orders=[], echoed_bound_shortfall=timedelta(minutes=5))
     page = None
-    with pytest.raises(RuntimeError, match="before the window start"):
+    with pytest.raises(RuntimeError, match="not past the window start"):
         for _ in range(10):
             items = await collect(backfill_orders(client_for(fake), MARKETPLACES, start, timedelta(days=3), LOG, page, cutoff))
             page = items[-1]
     assert isinstance(page, str)
-    assert page.split("|")[0] == api.to_iso(cutoff - api.TICK - timedelta(minutes=5) + api.TICK)
+    assert page.split("|")[0] == api.to_iso(cutoff - timedelta(minutes=5))
 
 
 # Guards that an echoed end with a fraction rounds down to a whole second.
@@ -486,6 +472,9 @@ async def test_validate_credentials_checks_marketplaces():
     await resources.validate_credentials(LOG, http, config(["ATVPDKIKX0DER"]))  # type: ignore[arg-type]
     with pytest.raises(ValidationError, match="A1F83G8C2ARO7P"):
         await resources.validate_credentials(LOG, http, config(["A1F83G8C2ARO7P"]))  # type: ignore[arg-type]
+    # Amazon lists Canada, but the account doesn't sell there.
+    with pytest.raises(ValidationError, match="marketplace.s. A2EUQ1WTGCTBG2 .*participates in: ATVPDKIKX0DER"):
+        await resources.validate_credentials(LOG, http, config(["ATVPDKIKX0DER", "A2EUQ1WTGCTBG2"]))  # type: ignore[arg-type]
 
 
 # Login with Amazon answers a wrong or revoked refresh token with a 400.
@@ -585,19 +574,19 @@ async def test_backfill_grows_single_page_windows_and_caps(configured: int, expe
         request = fake.requests[-1]
         lo = datetime.fromisoformat(request["createdAfter"])
         hi = datetime.fromisoformat(request["createdBefore"])
-        assert hi + api.TICK - lo == timedelta(days=days)
+        assert hi - lo == timedelta(days=days)
         assert isinstance(out[-1], str)
         page = out[-1]
 
 
-# Guards that a saved page holding only a start, the old format, uses the configured size.
+# Guards that the first page, which holds only a start, uses the configured size.
 @pytest.mark.asyncio
-async def test_backfill_legacy_cursor_uses_configured_size():
+async def test_backfill_first_page_uses_configured_size():
     start = NOW - timedelta(days=20)
     fake = FakeAmazon(now=NOW, orders=[])
     out = await collect(backfill_orders(client_for(fake), MARKETPLACES, start + timedelta(days=1), timedelta(days=3), LOG, api.to_iso(start), NOW - timedelta(days=1)))
     assert fake.requests[0]["createdAfter"] == api.to_iso(start)
-    assert fake.requests[0]["createdBefore"] == api.to_iso(start + timedelta(days=3) - api.TICK)
+    assert fake.requests[0]["createdBefore"] == api.to_iso(start + timedelta(days=3))
     assert out == [f"{api.to_iso(start + timedelta(days=3))}|518400.0|259200.0"]
 
 
@@ -607,11 +596,11 @@ async def test_backfill_dense_window_holds_size_then_sparse_window_grows():
     start = NOW - timedelta(days=20)
     fake = FakeAmazon(now=NOW, orders=[order(str(i), start, start) for i in range(Order.PAGE_SIZE // 2 + 1)], page_size=2)
     client = client_for(fake)
-    out = await collect(backfill_orders(client, MARKETPLACES, start, timedelta(days=1), LOG, f"{api.to_iso(start)}|345600.0", NOW - timedelta(days=1)))
+    out = await collect(backfill_orders(client, MARKETPLACES, start, timedelta(days=1), LOG, f"{api.to_iso(start)}|345600.0|86400.0", NOW - timedelta(days=1)))
     assert len(fake.requests) == 26
     assert out[-1] == f"{api.to_iso(start + timedelta(days=4))}|345600.0|86400.0"
     out = await collect(backfill_orders(client, MARKETPLACES, start, timedelta(days=1), LOG, out[-1], NOW - timedelta(days=1)))
-    assert fake.requests[-1]["createdBefore"] == api.to_iso(start + timedelta(days=8) - api.TICK)
+    assert fake.requests[-1]["createdBefore"] == api.to_iso(start + timedelta(days=8))
     assert out[-1] == f"{api.to_iso(start + timedelta(days=8))}|691200.0|86400.0"
 
 
@@ -633,7 +622,7 @@ async def test_backfill_carries_shrunk_size_before_growing_again(successful_page
     before = len(fake.requests)
     out = await collect(backfill_orders(client, MARKETPLACES, start, timedelta(days=4), LOG, out[-1], cutoff))
     assert fake.requests[before]["createdAfter"] == api.to_iso(start + timedelta(days=2))
-    assert fake.requests[before]["createdBefore"] == api.to_iso(start + timedelta(days=4) - api.TICK)
+    assert fake.requests[before]["createdBefore"] == api.to_iso(start + timedelta(days=4))
     assert out[-1] == f"{api.to_iso(start + timedelta(days=4))}|345600.0|345600.0"
 
 
@@ -653,7 +642,7 @@ async def test_backfill_rejection_after_growth_shrinks_carried_size():
     before = len(fake.requests)
     await collect(backfill_orders(client, MARKETPLACES, start, timedelta(days=1), LOG, second[-1], cutoff))
     request = fake.requests[before]
-    assert datetime.fromisoformat(request["createdBefore"]) + api.TICK - datetime.fromisoformat(request["createdAfter"]) == timedelta(days=1)
+    assert datetime.fromisoformat(request["createdBefore"]) - datetime.fromisoformat(request["createdAfter"]) == timedelta(days=1)
 
 
 # Guards that changing Window Size drops the carried size and uses the new setting.
@@ -669,7 +658,7 @@ async def test_backfill_changed_window_size_resets_carried_size(changed_size: ti
     out = await collect(backfill_orders(client, MARKETPLACES, start, changed_size, LOG, first[-1], cutoff))
     lo = start + timedelta(days=1)
     assert fake.requests[before]["createdAfter"] == api.to_iso(lo)
-    assert fake.requests[before]["createdBefore"] == api.to_iso(lo + changed_size - api.TICK)
+    assert fake.requests[before]["createdBefore"] == api.to_iso(lo + changed_size)
     assert out[-1].split("|")[2] == str(changed_size.total_seconds())
 
 
@@ -713,13 +702,13 @@ async def test_orders_window_time_budget(monkeypatch: pytest.MonkeyPatch, caplog
         return
 
     out = await collect(gen)
-    end = start + span - (api.TICK if backfill else timedelta())
+    end = start + span
     smaller_end = api.floor_to_tick(max(start + (end - start) / 2, start + timedelta(hours=1)))
     assert "10:00:00 budget" in caplog.text
     if backfill:
         assert len(attempts) == 1
         assert [o.orderId for o in out if isinstance(o, Order)] == ["first"]
-        assert out[-1] == f"{api.to_iso(start)}|{(smaller_end + api.TICK - start).total_seconds()}|{span.total_seconds()}"
+        assert out[-1] == f"{api.to_iso(start)}|{(smaller_end - start).total_seconds()}|{span.total_seconds()}"
         resumed = await collect(backfill_orders(client, MARKETPLACES, start, span, LOG, out[-1], NOW - timedelta(hours=1)))
         assert attempts[1][Order.CREATED_SINCE_PARAM] == api.to_iso(start)
         assert attempts[1][Order.CREATED_BEFORE_PARAM] == api.to_iso(smaller_end)

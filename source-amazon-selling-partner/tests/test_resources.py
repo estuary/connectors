@@ -2,13 +2,17 @@ import functools
 import inspect
 import logging
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from estuary_cdk.capture.common import Resource
+from estuary_cdk.flow import ValidationError as FlowValidationError
 from pydantic import ValidationError
 
-from source_amazon_selling_partner import api, reports, resources
-from source_amazon_selling_partner.models import OrdersResourceConfig
+import source_amazon_selling_partner
+from source_amazon_selling_partner import Connector, api, reports, resources
+from source_amazon_selling_partner.client import SPAPIClient
+from source_amazon_selling_partner.models import AmazonResourceConfig, Region
 
 from .fake_amazon import (
     FakeAmazon,
@@ -102,6 +106,68 @@ async def test_every_resource_opens_and_its_fetch_functions_run(monkeypatch: pyt
 
 # Guards that a hand-written binding without an interval does not poll nonstop.
 def test_interval_defaults_to_15_minutes_and_must_be_positive():
-    assert OrdersResourceConfig(name="orders").interval == timedelta(minutes=15)
+    assert AmazonResourceConfig(name="orders").interval == timedelta(minutes=15)
     with pytest.raises(ValidationError):
-        OrdersResourceConfig(name="orders", interval=timedelta(0))
+        AmazonResourceConfig(name="orders", interval=timedelta(0))
+
+
+# Guards which setting feeds which orders pass: every value differs, so a swap shows.
+@pytest.mark.asyncio
+async def test_orders_passes_get_their_own_settings(monkeypatch: pytest.MonkeyPatch):
+    recorded: dict = {}
+    monkeypatch.setattr(resources, "open_binding", lambda *args, **kwargs: recorded.update(kwargs))
+    marketplaces = ["ATVPDKIKX0DER", "A2EUQ1WTGCTBG2"]
+    config = make_config(
+        marketplaces, start_date="2026-01-01T00:00:00Z",
+        advanced={"window_size": "PT6H", "overlap": "PT20M", "orders_lookback": "PT30H"},
+    )
+    client = SPAPIClient(http=FakeAmazon(now=NOW, orders=[]), base_url="https://fake")  # type: ignore[arg-type]
+    resource = resources.orders(LOG, client, config)
+    resource.open(None, 0, resource.initial_state, None, [])  # type: ignore[arg-type,misc]
+
+    def bound(fetch: functools.partial) -> dict:
+        names = list(inspect.signature(fetch.func).parameters)
+        return {"function": fetch.func, **dict(zip(names[1:], fetch.args[1:]))}
+
+    passes = recorded["fetch_changes"]
+    assert set(passes) == set(resource.initial_state.inc)
+    window_size = timedelta(hours=6)
+    assert bound(passes[resources.REALTIME]) == {
+        "function": api.fetch_orders, "marketplace_ids": marketplaces,
+        "window_size": window_size, "overlap": timedelta(minutes=20),
+    }
+    assert bound(passes[resources.SWEEP]) == {
+        "function": api.fetch_orders_sweep, "marketplace_ids": marketplaces,
+        "lookback": timedelta(hours=30), "window_size": window_size,
+    }
+    assert bound(recorded["fetch_page"]) == {
+        "function": api.backfill_orders, "marketplace_ids": marketplaces,
+        "start_date": config.start_date, "window_size": window_size,
+    }
+
+
+# Guards the hosts, since a wrong one reads another region's account or none.
+@pytest.mark.parametrize("region, sandbox, host", [
+    (Region.NORTH_AMERICA, False, "https://sellingpartnerapi-na.amazon.com"),
+    (Region.EUROPE, False, "https://sellingpartnerapi-eu.amazon.com"),
+    (Region.FAR_EAST, False, "https://sellingpartnerapi-fe.amazon.com"),
+    (Region.EUROPE, True, "https://sandbox.sellingpartnerapi-eu.amazon.com"),
+])
+def test_region_hosts(region: Region, sandbox: bool, host: str):
+    assert region.host(sandbox) == host
+
+
+# Guards that the connection test checks credentials before anything else.
+@pytest.mark.asyncio
+async def test_validate_checks_credentials(monkeypatch: pytest.MonkeyPatch):
+    checked = []
+
+    async def reject(log: logging.Logger, http: object, config: object):
+        checked.append(config)
+        raise FlowValidationError(["rejected"])
+
+    monkeypatch.setattr(source_amazon_selling_partner, "validate_credentials", reject)
+    validate = SimpleNamespace(config=make_config(["ATVPDKIKX0DER"]), bindings=[])
+    with pytest.raises(FlowValidationError, match="rejected"):
+        await Connector().validate(LOG, validate)  # type: ignore[arg-type]
+    assert checked == [validate.config]

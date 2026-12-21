@@ -274,7 +274,7 @@ async def test_listing_without_charset_selects_encoding(suffix: bytes, expected:
         assert caplog.records[0].args == {
             "report_id": "r1", "report_document_id": "doc-r1",
             "report_type": CatalogItem.REPORT_TYPE, "content_type": content_type,
-            "rows_skipped": 0, "encoding": encoding,
+            "encoding": encoding,
         }
 
 
@@ -300,19 +300,18 @@ async def test_listing_ragged_row_limit(good: int, ragged: int, fails: bool):
         assert len(await read_document(body, None)) == good
 
 
-# Guards that a fallback encoding and skipped rows log one warning together.
+# Guards that a fallback encoding and skipped rows are each logged.
 @pytest.mark.asyncio
-async def test_listing_encoding_and_ragged_rows_share_one_warning(caplog: pytest.LogCaptureFixture):
+async def test_listing_encoding_and_ragged_rows_are_both_logged(caplog: pytest.LogCaptureFixture):
     body = b"asin1\tseller-sku\tstatus\na\tSKU-\x80\tActive\nshort\nlong\trow\twith\textra\n"
     with caplog.at_level(logging.WARNING):
         out = await read_document(body, None)
     assert [row["seller-sku"] for _, row in out] == ["SKU-€"]
-    assert len(caplog.records) == 1
-    assert caplog.records[0].args == {
+    fields = {
         "report_id": "r1", "report_document_id": "doc-r1",
-        "report_type": CatalogItem.REPORT_TYPE, "content_type": None,
-        "rows_skipped": 2, "encoding": "cp1252",
+        "report_type": CatalogItem.REPORT_TYPE, "content_type": None, "encoding": "cp1252",
     }
+    assert [r.args for r in caplog.records] == [fields, {**fields, "rows_skipped": 2}]
 
 
 # Guards that a declared charset gets no fallback: a bad byte fails the read.
@@ -340,11 +339,29 @@ async def test_listing_declared_charset_is_honored_without_warning(caplog: pytes
     assert caplog.records[-1].message == "read report document"
 
 
-# Guards that the encoding fallback is for listings only; other reports fail on a bad byte.
+# Guards that a reused report with translated headers is replaced by a new one, and that
+# a new report without the columns still fails instead of asking again and again.
 @pytest.mark.asyncio
-async def test_other_report_without_charset_stays_strict_on_bytes():
-    with pytest.raises(ReportEncodingError):
-        await read_document(b"one\ttwo\na\t\x80\n", None, SettlementReportRow.REPORT_TYPE)
+@pytest.mark.parametrize("previous_bucket", [False, True])
+@pytest.mark.parametrize("still_translated", [False, True])
+async def test_reused_listings_with_translated_headers_are_requested_again(previous_bucket: bool, still_translated: bool):
+    fake = fixture(["a"])
+    bucket = NOW.replace(hour=0) - (DAY if previous_bucket else timedelta())
+    fake.reports.append({
+        **report("translated", NOW - timedelta(hours=2), report_type=CatalogItem.REPORT_TYPE),
+        "marketplaceIds": MARKETS[:1],
+        "dataStartTime": bucket.isoformat(), "dataEndTime": bucket.isoformat(),
+    })
+    translated = "ASIN 1\tHändler-SKU\tStatus\na\tSKU-a\tActive\n"
+    fake.documents["doc-translated"] = FakeDocument(translated.encode())
+    if still_translated:
+        fake.listings[MARKETS[0]] = translated
+        with pytest.raises(reports.ReportColumnsMissing):
+            await refresh(fake, cursor=NOW - 3 * DAY)
+    else:
+        doc, cursor = await refresh(fake, cursor=NOW - 3 * DAY)
+        assert (doc.asin, cursor) == ("a", NOW)
+    assert len(fake.create_requests) == 1
 
 
 # Guards that skipping ragged rows is for listings only; other reports fail on one.
@@ -427,7 +444,7 @@ async def test_twice_cancelled_report_completes_empty_refresh():
 @pytest.mark.parametrize("interval", [timedelta(), timedelta(seconds=-1)])
 async def test_nonpositive_interval_fails_clearly(interval: timedelta):
     fake = fixture(["a"])
-    with pytest.raises(ValueError, match="catalog_items.*at least.*REPORT_TIMEOUT.*same or the next request bucket"):
+    with pytest.raises(ValueError, match="catalog_items needs an interval of at least 3 hours"):
         await refresh(fake, interval=interval)
     assert fake.create_requests == fake.report_requests == []
 
@@ -438,13 +455,13 @@ def test_validation_rejects_short_catalog_interval(interval: timedelta | None):
     from types import SimpleNamespace
     from estuary_cdk.capture.common import Resource
     from estuary_cdk.flow import ValidationError
-    from source_amazon_selling_partner.models import OrdersResourceConfig
+    from source_amazon_selling_partner.models import AmazonResourceConfig
     from source_amazon_selling_partner.resources import validate_bindings
     from .helpers import make_config
 
     kwargs: dict[str, Any] = {} if interval is None else {"interval": interval}
-    binding = SimpleNamespace(resourceConfig=OrdersResourceConfig(name="catalog_items", **kwargs))
-    with pytest.raises(ValidationError, match="catalog_items.*at least.*REPORT_TIMEOUT.*same or the next request bucket"):
+    binding = SimpleNamespace(resourceConfig=AmazonResourceConfig(name="catalog_items", **kwargs))
+    with pytest.raises(ValidationError, match="catalog_items needs an interval of at least 3 hours"):
         validate_bindings(make_config(MARKETS), [(binding, cast(Resource, SimpleNamespace(name="catalog_items")))])
     binding.resourceConfig.interval = api.CATALOG_MIN_INTERVAL
     validate_bindings(make_config(MARKETS), [(binding, cast(Resource, SimpleNamespace(name="catalog_items")))])

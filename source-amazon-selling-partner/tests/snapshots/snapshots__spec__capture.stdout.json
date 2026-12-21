@@ -12,7 +12,7 @@
               "type": "boolean"
             },
             "window_size": {
-              "description": "Size of the date windows orders and financial transactions are requested in, in ISO 8601 format. E.g. P1D means 1 day, PT6H means 6 hours. The daily orders sweep uses these windows too. Orders backfill doubles windows with at most half a page of orders up to 30 days and retains smaller windows after rejected pagination tokens. Each order window must be paged through within 24 hours, so busy accounts may need smaller windows.",
+              "description": "Size of the date windows orders and financial transactions are requested in, in ISO 8601 format. E.g. P1D means 1 day, PT6H means 6 hours. The daily orders sweep uses these windows too. The orders backfill widens its windows, up to 30 days, while orders are sparse. Order windows that take too long to read are shrunk automatically, down to one hour. The capture fails if one hour of orders takes over 20 hours to read.",
               "format": "duration",
               "title": "Window Size",
               "type": "string"
@@ -30,7 +30,7 @@
               "type": "string"
             },
             "financial_transactions_lookback": {
-              "description": "How far behind the present financial transactions are read a final time, to catch deferred transactions Amazon has since released, in ISO 8601 format. Deferred transactions, such as invoiced (B2B) orders, are released on their maturity date, so set this past the longest deferral the account sees. Changes to a transaction after this point are not captured. Raising it re-reads the newly covered time.",
+              "description": "How far behind the present financial transactions are read a final time, to catch deferred transactions Amazon has since released, in ISO 8601 format. Deferred transactions, such as invoiced (B2B) orders and orders held until after delivery, are released on their maturity date, so set this past the longest deferral the account sees. Changes to a transaction after this point are not captured. Transactions are also read again at 14 and 30 days, so a released transaction can show as deferred until the next of these reads. Raising this setting re-reads the newly covered time, back to Start Date. If Start Date is blank that is only 30 days, so set an earlier Start Date first.",
               "format": "duration",
               "title": "Financial Transactions Lookback",
               "type": "string"
@@ -102,7 +102,7 @@
           "description": "The SP-API region of the selling account. Capture each region separately."
         },
         "marketplace_ids": {
-          "description": "Amazon marketplace IDs to capture, such as ATVPDKIKX0DER for Amazon.com. All must belong to the selected region.",
+          "description": "Amazon marketplace IDs to capture, such as ATVPDKIKX0DER for Amazon.com. All must belong to the selected region. Financial transactions and settlement reports cover the whole region regardless.",
           "items": {
             "type": "string"
           },
@@ -173,7 +173,7 @@
       "required": [
         "name"
       ],
-      "title": "OrdersResourceConfig",
+      "title": "AmazonResourceConfig",
       "type": "object"
     },
     "documentationUrl": "https://go.estuary.dev/source-amazon-selling-partner",

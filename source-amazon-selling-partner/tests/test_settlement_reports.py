@@ -18,7 +18,7 @@ from source_amazon_selling_partner.client import (
     Priority,
     SPAPIClient,
 )
-from source_amazon_selling_partner.models import Report, SettlementReportRow
+from source_amazon_selling_partner.models import Region, Report, SettlementReportRow
 from source_amazon_selling_partner.reports import (
     RecentReports,
     ReportDocumentMissing,
@@ -257,10 +257,10 @@ async def test_iso_8859_1_document_reads_as_windows_1252(charset: str):
     assert extra["amount-description"] == "Frais € – l’envoi"
 
 
-# Guards that a document with no charset reads as UTF-8 and logs one warning.
+# Guards that a UTF-8 document with no charset is read as UTF-8, as routine.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("content_type", ["text/plain", None])
-async def test_document_without_charset_reads_as_utf8_and_warns(caplog: pytest.LogCaptureFixture, content_type: str | None):
+async def test_document_without_charset_reads_as_utf8(caplog: pytest.LogCaptureFixture, content_type: str | None):
     fake = fake_with()
     fake.reports.append(report("r1", NOW - DAY))
     text = settlement_tsv("s-1", [("注文", "250-1", "商品代金", "１，０００")])
@@ -271,8 +271,37 @@ async def test_document_without_charset_reads_as_utf8_and_warns(caplog: pytest.L
         out = rows(await backfill(fake))
 
     assert (out[1].model_extra or {})["amount-description"] == "商品代金"
-    warnings = [r for r in caplog.records if r.message.startswith("report document names no charset")]
-    assert [r.args["content_type"] for r in warnings] == [content_type]  # type: ignore[index,call-overload]
+    assert caplog.records == []
+
+
+# Guards that text in another encoding, with no charset to say so, is read with a warning
+# instead of stopping the capture at the same report on every restart.
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text, encoding, marketplaces, region",
+    [
+        ("Größe-M", "cp1252", ["A1PA6795UKMFR9"], Region.EUROPE),
+        ("Größe-M", "cp1252", None, Region.EUROPE),
+        ("商品代金", "cp932", ["A1VC38T7YXB528"], Region.FAR_EAST),
+        # Amazon may leave a settlement report's marketplaces out.
+        ("商品代金", "cp932", None, Region.FAR_EAST),
+        # Australia shares Japan's region. cp932 would misread this.
+        ("Größe-M", "cp1252", ["A39IBJ37TRP1C6"], Region.FAR_EAST),
+    ],
+)
+async def test_undeclared_encoding_is_detected(caplog: pytest.LogCaptureFixture, text: str, encoding: str, marketplaces: list[str] | None, region: Region):
+    fake = fake_with()
+    fake.reports.append({**report("r1", NOW - DAY), "marketplaceIds": marketplaces})
+    body = settlement_tsv("s-1", [("Order", "1", text, "1")]).encode(encoding)
+    fake.documents["doc-r1"] = FakeDocument(body, content_type="text/plain")
+    client = client_for(fake)
+    client.base_url = region.host(sandbox=False)
+
+    with caplog.at_level(logging.WARNING, logger="test"):
+        out = rows(await collect(backfill_settlement_reports(client, RecentReports(), START, LOG, None, NOW)))
+
+    assert (out[1].model_extra or {})["amount-description"] == text
+    assert [r.args["encoding"] for r in caplog.records] == [encoding]  # type: ignore[index,call-overload]
 
 
 # Guards that undecodable bytes fail naming the report, document, encoding and Content-Type.
@@ -280,8 +309,8 @@ async def test_document_without_charset_reads_as_utf8_and_warns(caplog: pytest.L
 @pytest.mark.parametrize(
     "item, content_type, encoding",
     [
-        # Shift_JIS text, and no charset to say so.
-        ("s-1\t\t\t\t\tJPY\tOrder\t1\t商品代金\t1\n".encode("cp932"), None, "utf-8-sig"),
+        # Shift_JIS text declared as UTF-8.
+        ("s-1\t\t\t\t\tJPY\tOrder\t1\t商品代金\t1\n".encode("cp932"), "text/plain;charset=UTF-8", "utf-8-sig"),
         # 0x81 is undefined in Windows-1252.
         (b"s-1\t\t\t\t\tEUR\tOrder\t1\tFrais \x81\t1\n", "text/plain; charset=Cp1252", "cp1252"),
         # The document ends partway through a character.
@@ -369,18 +398,6 @@ async def test_document_url_is_fetched_fresh_for_every_download():
     assert len(set(fake.downloads)) == 4
 
 
-# Guards the fake's URL expiry: a download six minutes later gets a 403.
-@pytest.mark.asyncio
-async def test_an_expired_url_fails():
-    fake = fake_with(("r1", NOW - DAY, 1))
-    client = client_for(fake)
-    doc = await reports.fetch_report_document(LOG, client, "doc-r1", Priority.INCREMENTAL)
-    fake.now += timedelta(minutes=6)
-    with pytest.raises(HTTPError) as raised:
-        await client.download(LOG, doc.url, "report document doc-r1")
-    assert raised.value.code == 403
-
-
 # Guards that a failed download's error drops the signed query string but names the document.
 @pytest.mark.asyncio
 async def test_a_failed_download_does_not_reveal_the_signed_url():
@@ -416,18 +433,17 @@ async def test_column_named_like_a_connector_field_fails():
         await backfill(fake)
 
 
-# Guards that rows stream out: the first rows need under a tenth of the downloaded chunks.
+# Guards that rows of a document with a declared charset stream out: the first rows need under a tenth of the downloaded chunks.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("compressed", [False, True])
-@pytest.mark.parametrize("content_type", ["text/plain;charset=UTF-8", None])
 @pytest.mark.parametrize("first_description", ["Principal", "Gebühr"])
-async def test_document_is_streamed_not_read_whole(compressed: bool, content_type: str | None, first_description: str):
+async def test_document_is_streamed_not_read_whole(compressed: bool, first_description: str):
     fake = fake_with()
     fake.reports.append(report("r1", NOW - DAY))
     items = [("Order", f"{i:03d}-{i * 7919 % 10007:05d}", f"Principal {i}", f"{i}.{i % 100:02d}") for i in range(5000)]
     items[0] = ("Order", "000-00000", first_description, "0.00")
     content = settlement_tsv("s-1", items).encode()
-    fake.documents["doc-r1"] = FakeDocument(content, compressed=compressed, content_type=content_type)
+    fake.documents["doc-r1"] = FakeDocument(content, compressed=compressed)
     fake.download_chunk_size = 64
     listed = await list_reports(
         LOG, client_for(fake), {"reportTypes": SettlementReportRow.REPORT_TYPE}, Priority.BACKFILL

@@ -4,27 +4,6 @@ The inherited transport has no HTTP-session retry layer, so injecting 429s
 would bypass the CDK retry behavior rather than exercise it. We omit them.
 Keeping postedDate when a DEFERRED transaction is released is an explicit
 scenario assumption (Amazon's behavior here is not yet verified).
-
-Mutation audit: from this connector directory run
-    PATH=$PWD/../.venv/bin:$PATH python tests/run_simulation_mutations.py
-The helper snapshots bytes, applies each mutation alone, runs this file and
-the orders regressions, and restores in finally; API edits are temporary. Verified M1--M10 all KILLED:
-M1 orders checkpoint + configured overlap (10m) + 1h: completed-window oracle.
-M2 finance backfill shrink assignment removed: repeated slow window budget.
-M3 orders backfill checkpoint uses original end: completed-window oracle.
-M4 finance checkpoint + 1h: completed-window oracle.
-M5 runner skips late subtask: independent late-pass coverage.
-M6 runner commits pending docs on crash: rollback oracle.
-M7 orders cursor drops window size: sparse-history request budget.
-M8 daily orders sweep never reads its due range: late-indexed coverage.
-M9 rejection retains a grown orders window: carried-size regression.
-M10 sweep advances an extra tick at a window seam: boundary-order coverage.
-A skip inside the orders overlap may legitimately be absorbed on the next
-poll. Final keyed-state equality permits duplicates but rejects missing keys
-and stale versions. M6 is a harness negative control: keeping rolled-back docs
-can conceal a loss bug, and cannot itself be expected to create missing keys.
-The rollback check validates the simulated crash; it does not reject replay
-or overlap duplicates that are committed after recovery.
 """
 
 import logging
@@ -202,8 +181,6 @@ class Runtime:
                                    if "createdBefore" in r or "lastUpdatedBefore" in r or "postedBefore" in r)
                     upper = next(k for k in ("createdBefore", "lastUpdatedBefore", "postedBefore") if k in request)
                     expected_end = parse(request[upper])
-                    if upper == "createdBefore":
-                        expected_end += api.TICK
                     assert next_cursor == expected_end, "checkpoint skipped beyond the completed window"
                     self.committed.extend(pending)
                     pending.clear()
@@ -263,7 +240,7 @@ async def test_fake_clock_backfill_then_incremental(kind: str, expected_count: i
             if done:
                 # Last backfill window meets the initial realtime cursor.
                 last_end = parse(amazon.requests[-1][upper])
-                assert last_end == (cutoff - api.TICK if kind == "orders" else cutoff)
+                assert last_end == cutoff
                 break
         assert backfill_starts == sorted(set(backfill_starts))
         assert amazon.expirations >= 1, "backfill must exercise token expiration"
@@ -301,7 +278,7 @@ async def test_fake_clock_backfill_then_incremental(kind: str, expected_count: i
                     if len(amazon.requests) > before:
                         request = amazon.requests[before]
                         lower = "lastUpdatedAfter" if kind == "orders" else "postedAfter"
-                        expected = old + api.TICK - config.advanced.overlap if kind == "orders" else old
+                        expected = old - config.advanced.overlap if kind == "orders" else old
                         assert parse(request[lower]) == expected
                     if idle:
                         assert api.floor_to_tick(clock.now() - lag) - cursors[name] < api.MIN_INCREMENTAL_WINDOW
@@ -383,7 +360,7 @@ async def test_sparse_600_day_orders_backfill(monkeypatch: pytest.MonkeyPatch):
     # 1 + 2 + 4 + 8 + 16 = 31 days, then ceil(569 / 30) = 19 windows.
     assert len(amazon.requests) <= 24
     assert len(amazon.requests) == runtime.invocations
-    assert parse(amazon.requests[-1]["createdBefore"]) == cutoff - api.TICK
+    assert parse(amazon.requests[-1]["createdBefore"]) == cutoff
 
 
 @pytest.mark.asyncio
@@ -419,13 +396,14 @@ async def test_daily_sweep_recovers_late_indexed_orders(monkeypatch: pytest.Monk
             committed.extend(pending)
             pending.clear()
             covered = cast(datetime, item)
-    assert committed == ["late"]
+    # Its update falls on a window edge, which both windows read.
+    assert set(committed) == {"late"}
     assert covered == api.floor_to_tick(clock.now() - 2 * DAY)
     before = len(amazon.requests)
     incremental = [item async for item in api.fetch_orders(
         client, MARKETPLACES, DAY, timedelta(minutes=10), LOG, cursor
     )]
-    assert amazon.requests[before]["lastUpdatedAfter"] == api.to_iso(cursor + api.TICK - timedelta(minutes=10))
+    assert amazon.requests[before]["lastUpdatedAfter"] == api.to_iso(cursor - timedelta(minutes=10))
     assert incremental[-1] == cursor + DAY
     # Coverage suppresses another run until a full day is due.
     saved = covered

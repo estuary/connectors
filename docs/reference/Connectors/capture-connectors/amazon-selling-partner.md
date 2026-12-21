@@ -37,6 +37,10 @@ Schema inference fills in other fields.
 - **`all_orders` needs an interval of at least one hour** and cannot be backfilled on a schedule.
   Each backfill adds new copies of its rows.
   `createReport` accepts at most 25 marketplace IDs for it.
+- **`all_orders` can include orders from marketplaces you didn't configure.**
+  Sellers report that Amazon returns the whole region's orders for this report.
+  Each row's `marketplaceIds` lists the marketplaces requested, not where the order was placed.
+  Use the row's `sales-channel` column to tell them apart, and its `currency` column before summing amounts.
 - **`sales_and_traffic_by_date` needs the Brand Analytics role**, so it is discovered disabled.
   Enable it only if the application has that role.
   It covers complete UTC days only.
@@ -55,15 +59,23 @@ Schema inference fills in other fields.
 ## Notes
 
 - The first data row of each settlement report is a summary row, marked `summaryRow: true`.
-  Settlement reports are not filtered by the configured marketplaces.
-- Financial transactions have three read passes: realtime, late and lookback.
-  Realtime stays 15 minutes behind the present.
-  Late reads the same time again after 72 hours to catch late postings.
-  Lookback reads it again after the configured delay to catch released deferred transactions.
-  Changes after that final pass are not captured.
+  Settlement amounts are captured as Amazon writes them, so some marketplaces use a comma as the decimal separator.
+- Settlement reports and financial transactions are not filtered by the configured marketplaces.
+  They cover every marketplace the account sells in within the region.
+- Each financial transaction is read five times: about 15 minutes, 72 hours, 14 days and 30 days after it posts, and at Financial Transactions Lookback (90 days by default).
+  The 72-hour read catches late postings, and the later reads catch deferred transactions Amazon has released.
+  A released transaction can show as deferred until the next of these reads.
+  Changes after the last read are not captured.
+- Raising Financial Transactions Lookback reads the newly covered time again, back to Start Date.
+  A blank Start Date allows only 30 days, so set an earlier Start Date first.
 - A daily orders sweep reads each order update once more, after it is Orders Lookback old.
   It catches orders Amazon makes searchable later than the incremental overlap.
   It runs at backfill priority when at least a day of updates is due.
+  The first sweep also covers updates from Orders Lookback before the capture started, but not from before Start Date.
+- Order windows that take over 10 hours to read are shrunk, down to one hour.
+  The capture fails if one hour of orders takes over 20 hours to read.
+- A report file that names no text encoding is read as UTF-8 if it is valid UTF-8.
+  Otherwise the connector picks the likeliest encoding and logs a warning, so check accented or Japanese text from that report.
 - The first orders backfill request waits about six minutes at the default rate.
   The rate bucket starts with one token and needs three for backfill, leaving two reserved for incremental requests.
   At 0.0056 tokens per second, two tokens take about 357 seconds to refill.
@@ -117,7 +129,7 @@ Shorter binding intervals use more of each budget.
   See [Authentication](#authentication).
 
 The connection test checks credentials and marketplace participation, but does not test stream roles.
-A missing stream role fails the binding at run time.
+A missing stream role fails the whole capture at run time, so disable the bindings your application has no role for.
 The Sales and Traffic error names the Brand Analytics role.
 The catalog lookup's HTTP 403 error names Product Listing as the likely missing role.
 

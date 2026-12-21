@@ -10,6 +10,7 @@ SP-API request.
 """
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from logging import Logger
 from time import monotonic
@@ -39,9 +40,9 @@ from .models import (
 )
 from .reports import (
     REPORT_RETENTION,
-    REPORT_TIMEOUT,
     RETENTION_MARGIN,
     RecentReports,
+    ReportColumnsMissing,
     ReportMismatch,
     ReportRequest,
     ReportRoleMissing,
@@ -54,7 +55,9 @@ from .reports import (
     to_iso,
 )
 
-# Amazon's order timestamps have whole-second resolution.
+# The resolution of cursors and request bounds. Every order timestamp in
+# Amazon's examples has whole seconds; that it never keeps fractions is
+# unverified, so orders windows share their edge second.
 TICK = timedelta(seconds=1)
 
 # searchOrders and listTransactions reject an upper bound later than two
@@ -87,6 +90,15 @@ TRANSACTIONS_REALTIME_LAG = timedelta(minutes=15)
 # How far behind the present the late pass over financial transactions
 # stays: Amazon's 48 hours, plus a day of margin.
 TRANSACTIONS_LATE_LAG = timedelta(hours=72)
+
+# How far behind the present two more passes stay, between the late pass and
+# the final lookback, so a released transaction doesn't show DEFERRED until
+# then. Orders held under Amazon's delivery date policy (DD7) are released
+# seven days after delivery, commonly within two weeks of posting.
+TRANSACTIONS_RELEASE_LAGS = {
+    "release_14d": timedelta(days=14),
+    "release_30d": timedelta(days=30),
+}
 
 # listTransactions returns an empty response for windows longer than this.
 MAX_TRANSACTIONS_WINDOW = timedelta(days=180)
@@ -128,11 +140,12 @@ ALL_ORDERS_MIN_INTERVAL = timedelta(hours=1)
 # The origin catalog request buckets count from.
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
+# Longer than REPORT_TIMEOUT, so a restart while a listings report is running
+# lands in the same or the next request bucket and reuses it.
 CATALOG_MIN_INTERVAL = timedelta(hours=3)
 CATALOG_INTERVAL_ERROR = (
-    f"catalog_items needs an interval of at least {CATALOG_MIN_INTERVAL}: a listings report "
-    f"may take up to REPORT_TIMEOUT ({REPORT_TIMEOUT}, 2h), and a restart must land in the "
-    "same or the next request bucket to reuse it."
+    "catalog_items needs an interval of at least 3 hours, because Amazon can take "
+    "up to 2 hours to finish the listings report it reads."
 )
 
 # Sales and Traffic is read in whole UTC days.
@@ -249,9 +262,9 @@ async def _search_orders(
             ):
                 raise PaginationTokenRejected(
                     "Amazon rejected an order search pagination token. Tokens expire 24 hours "
-                    "after the first page of a window. The connector retries with smaller windows "
-                    "down to one hour; if this still fails at one hour, reduce Window Size "
-                    f"or report it.\n\n{err.message}"
+                    "after the first page of a window. The connector retries with smaller windows, "
+                    "and fails if a one-hour window is still rejected. Contact support if this "
+                    f"continues.\n\n{err.message}"
                 ) from err
             raise
 
@@ -287,15 +300,15 @@ async def fetch_orders(
     Rejected pagination tokens halve the window, down to a one-hour floor.
 
     ```
-                      since       cursor+1s        window_end ≤ horizon
+                      since          cursor        window_end ≤ horizon
     ────────────────────┼──────────────┼────────────────────┼──▶ time (1s)
                         │              │                    │
     lastUpdatedAfter ───[══════════════╪════════════════════╪══▶
     lastUpdatedBefore ══╪══════════════╪════════════════════]
     emitted ────────────[══════════════╪════════════════════]
                         │              │                    └─ new cursor
-                        │              └─ first tick no earlier poll covered
-                        └─ cursor+1s−overlap; re-reads orders made
+                        │              └─ the previous window's end
+                        └─ cursor−overlap; re-reads orders made
                            searchable after their lastUpdatedTime
     ```
 
@@ -345,7 +358,9 @@ async def _orders_updated_window(
         # Time only the attempt that finished, so a rejected one doesn't skew the rate.
         started = client.clock()
         request_params = {
-            Order.SINCE_PARAM: to_iso(cursor + TICK - overlap),
+            # Starts at the covered second itself, so an update later in that
+            # second is not missed if Amazon keeps fractions of a second.
+            Order.SINCE_PARAM: to_iso(cursor - overlap),
             Order.BEFORE_PARAM: to_iso(window_end),
         }
 
@@ -427,8 +442,7 @@ def _log_orders_window(
         log.info(
             "swept orders window",
             {
-                # The cursor is an exclusive bound; log the first instant read.
-                "window_start": cursor + TICK - overlap,
+                "window_start": cursor - overlap,
                 "window_end": window_end,
                 "count": count,
                 "window_seconds": (window_end - cursor).total_seconds(),
@@ -452,16 +466,16 @@ async def fetch_orders_sweep(
     more updates become due.
 
     ```
-                  covered  covered+1s           end = now−lookback
-    ─────────────────┼────────┼──────────────────────────┼──▶ time (1s ticks)
-    already re-read ═]        │                          │
-    lastUpdatedAfter ─────────[══════════════════════════╪══▶
-    lastUpdatedBefore ════════╪══════════════════════════]
-    emitted ─────────────────[══════════════════════════]
-                             └─ checkpoint each window ─┘
+                  covered                       end = now−lookback
+    ─────────────────┼───────────────────────────────────┼──▶ time (1s)
+    already re-read ═]                                   │
+    lastUpdatedAfter [═══════════════════════════════════╪══▶
+    lastUpdatedBefore ═══════════════════════════════════]
+    emitted ─────────[═══════════════════════════════════]
+                     └────── checkpoint each window ─────┘
     ```
 
-    Both bounds are inclusive. Orders indexed up to lookback late are read;
+    Both bounds are inclusive, so windows share their edge second. Orders indexed up to lookback late are read;
     orders made searchable later may be missed. Rejected tokens halve each
     window down to one hour. Replays reduce by maximize on lastUpdatedTime.
     """
@@ -493,31 +507,27 @@ async def backfill_orders(
     cutoff: LogCursor,
 ) -> AsyncGenerator[Order | PageCursor, None]:
     """
-    Captures orders created before the cutoff, as they are now, one window
+    Captures orders created up to the cutoff, as they are now, one window
     of creation time per invocation. The page cursor is the next window's
-    start, current size and configured size as `ISO8601|current_seconds|configured_seconds`.
-    A changed configured size resets the current size to window_size. A plain
-    ISO 8601 string uses window_size; a two-part cursor carries its size with
-    the current configuration. Windows with at most half a page of orders
-    double the size, capped at 30 days or the configured size if larger.
-    Denser windows keep it. Rejected pagination tokens and attempts over
-    the time budget halve the window, down to a one-hour floor, and carry the shrunk size
-    into the next invocation before allowing growth again.
+    start, current size and configured size, as
+    `ISO8601|current_seconds|configured_seconds`. The first page is a plain
+    ISO 8601 start, which uses window_size, as does a changed configured size.
+    The window size adapts to the order volume between one hour and 30 days.
 
     ```
-                window_start      window_end ≤ cutoff−1s   cutoff
-    ──────────────────┼──────────────────────┼──────────────┼──▶ time (1s)
-                      │                      │              │
-    createdAfter ─────[══════════════════════╪══════════════╪═══▶
-    createdBefore ════╪══════════════════════]              │
-    emitted ──────────[══════════════════════]              │
-                      │                      │              └─ incremental
-                      │                      │                 starts here
-                      │                      └─ next window starts 1s later
-                      └─ start_date, or the previous window's end + 1s
+                window_start            window_end ≤ cutoff
+    ──────────────────┼──────────────────────┼──────────────────▶ time (1s)
+                      │                      │
+    createdAfter ─────[══════════════════════╪══════════════════▶
+    createdBefore ════╪══════════════════════]
+    emitted ──────────[══════════════════════]
+                      │                      └─ the next window, or
+                      │                         incremental at the
+                      │                         cutoff, starts here
+                      └─ start_date, or the previous window's end
     ```
 
-    Both bounds are inclusive. Creation time never changes, so a window's
+    Both bounds are inclusive, so windows share their edge second. Creation time never changes, so a window's
     membership is fixed and resuming from its start is safe. Nothing is
     checkpointed until a window is fully paged or exceeds the time budget;
     exceeding the budget saves a smaller size at the same start and returns.
@@ -529,7 +539,6 @@ async def backfill_orders(
     missing from the later copy is kept.
     """
     assert isinstance(cutoff, datetime)
-    last_tick = cutoff - TICK
     current_size = window_size
 
     if page is None:
@@ -538,18 +547,17 @@ async def backfill_orders(
         assert isinstance(page, str)
         start, *sizes = page.split("|")
         window_start = datetime.fromisoformat(start)
-        if sizes and (len(sizes) == 1 or timedelta(seconds=float(sizes[1])) == window_size):
+        if sizes and timedelta(seconds=float(sizes[1])) == window_size:
             current_size = timedelta(seconds=float(sizes[0]))
 
-    if window_start > last_tick:
+    if window_start >= cutoff:
         return
 
-    window_end = min(window_start + current_size - TICK, last_tick)
+    window_end = min(window_start + current_size, cutoff)
     shrunk = False
     # A window at the one-hour floor can't shrink, so it gets twice the budget.
     budget = ORDERS_WINDOW_TIME_BUDGET.total_seconds()
-    # window_end is inclusive, so the window spans one tick more than end - start.
-    if window_end + TICK - window_start <= MIN_SHRUNK_WINDOW:
+    if window_end - window_start <= MIN_SHRUNK_WINDOW:
         budget = 2 * budget
 
     # A cutoff from the last few minutes is too recent for searchOrders' upper
@@ -579,10 +587,10 @@ async def backfill_orders(
                 elif item.createdBefore is not None and item.createdBefore < window_end:
                     # End the window where Amazon says it searched; the next one reads the rest.
                     searched = floor_to_tick(item.createdBefore)
-                    if searched < window_start:
+                    if searched <= window_start:
                         raise RuntimeError(
                             f"Amazon searched orders created only up to {item.createdBefore}, "
-                            f"before the window start {window_start}."
+                            f"not past the window start {window_start}."
                         )
                     log.warning(
                         "Amazon searched a shorter orders backfill window than requested",
@@ -603,7 +611,7 @@ async def backfill_orders(
             )
             # Re-emitting orders is safe: the collection reduces by lastUpdatedTime.
             window_end = smaller_end
-            current_size = window_end + TICK - window_start
+            current_size = window_end - window_start
             if isinstance(err, OrdersWindowTimedOut):
                 yield f"{to_iso(window_start)}|{current_size.total_seconds()}|{window_size.total_seconds()}"
                 return
@@ -617,15 +625,15 @@ async def backfill_orders(
             "window_start": window_start,
             "window_end": window_end,
             "count": count,
-            "window_seconds": (window_end + TICK - window_start).total_seconds(),
+            "window_seconds": (window_end - window_start).total_seconds(),
             "elapsed_seconds": client.clock() - started,
         },
     )
 
-    if window_end < last_tick:
+    if window_end < cutoff:
         if not shrunk and count <= Order.PAGE_SIZE // 2:
             current_size = min(current_size * 2, max(MAX_ORDERS_BACKFILL_WINDOW, window_size))
-        yield f"{to_iso(window_end + TICK)}|{current_size.total_seconds()}|{window_size.total_seconds()}"
+        yield f"{to_iso(window_end)}|{current_size.total_seconds()}|{window_size.total_seconds()}"
 
 
 async def _list_transactions(
@@ -655,9 +663,8 @@ async def _list_transactions(
             ):
                 raise PaginationTokenRejected(
                     "Amazon rejected a financial transactions page token. "
-                    "The connector retries with smaller windows down to one hour; "
-                    "if this still fails at one hour, reduce Window Size "
-                    f"or report it.\n\n{err.message}"
+                    "The connector retries with smaller windows, and fails if a one-hour "
+                    f"window is still rejected. Contact support if this continues.\n\n{err.message}"
                 ) from err
             raise
 
@@ -715,8 +722,8 @@ async def fetch_financial_transactions(
     staying `lag` behind the present. The realtime subtask runs with
     TRANSACTIONS_REALTIME_LAG; the late subtask re-reads the same time with
     TRANSACTIONS_LATE_LAG, catching transactions Amazon posts late; the
-    lookback subtask reads it a final time with the configured lookback,
-    catching deferred transactions it has since released.
+    release subtasks (TRANSACTIONS_RELEASE_LAGS) and a final read at the
+    configured lookback catch deferred transactions it has since released.
     Rejected page tokens halve the window, down to a one-hour floor.
 
     ```
@@ -812,8 +819,8 @@ async def backfill_financial_transactions(
     ε is postedDate's precision. Nothing is checkpointed until a
     window is fully paged, so a restart mid-window re-requests it from its
     first page. Transactions posted late into the backfilled range are left
-    to the late and lookback subtasks, which start their passes their lag
-    before the cutoff.
+    to the re-reading subtasks, which start their passes their lag before
+    the cutoff.
     """
     # Unlike backfill_orders, no time budget and no carried window size.
     assert isinstance(cutoff, datetime)
@@ -1119,11 +1126,12 @@ async def _all_orders_window(
 ) -> AsyncGenerator[AllOrdersRow, None]:
     """
     Yields every row of `report`, the order report `request_report` gave
-    for `request`, requested for all its marketplaces at once. The reports
-    model says a report covers all specified marketplaces unless its type
-    says otherwise, and the order page names no exception. A real account
-    has not yet confirmed this. A marketplace left out would not fail. A
-    range Amazon cancelled twice, with no report, yields nothing.
+    for `request`, requested for all its marketplaces at once. A row's
+    marketplaceIds are the ones requested, not where the order was placed:
+    sellers report that Amazon also returns orders of the region's other
+    marketplaces. Its `sales-channel` column names the real one. That Amazon
+    returns every requested marketplace is unverified. A range Amazon
+    cancelled twice, with no report, yields nothing.
     """
     count = 0
     if report is not None:
@@ -1587,12 +1595,12 @@ def _catalog_buckets(
     earliest_created = previous_time if previous_time > completed_bucket else report_time
     # Allow clock skew in Amazon's createdTime before the retention clamp.
     # Excluding the last completed refresh still relies on the dataStartTime
-    # match and the previous_time > completed_bucket guard in _catalog_report.
+    # match and the previous_time > completed_bucket guard in _catalog_listings.
     earliest_created -= RETENTION_MARGIN
     return report_time, previous_time, completed_bucket, earliest_created
 
 
-async def _catalog_report(
+async def _catalog_listings(
     log: Logger,
     client: SPAPIClient,
     marketplace_id: str,
@@ -1600,11 +1608,11 @@ async def _catalog_report(
     previous_time: datetime,
     completed_bucket: datetime,
     earliest_created: datetime,
-) -> Report | None:
+) -> dict[str, tuple[set[str], str | None]]:
     """
-    One marketplace's listings report for a refresh: one already made for
+    One marketplace's listings for a refresh, from a report already made for
     this bucket, else one for the previous bucket if that is later than the
-    last completed refresh's, else a new one. None if request_report takes
+    last completed refresh's, else a new one. Empty if request_report takes
     the marketplace to have no listings.
     """
     # Reuse relies on Amazon echoing the sent dataStartTime/dataEndTime
@@ -1624,9 +1632,20 @@ async def _catalog_report(
             earliest_created=earliest_created,
         )
         report = await reuse_matching_report(log, client, previous_request, Priority.INCREMENTAL)
-    if report is None or report.processingStatus == ProcessingStatus.CANCELLED:
-        report = await request_report(log, client, request, Priority.INCREMENTAL)
-    return report
+    if report is not None and report.processingStatus == ProcessingStatus.DONE:
+        try:
+            return await _read_listings(log, client, report)
+        except ReportColumnsMissing as err:
+            # Amazon can answer a request from its cache of the last few hours,
+            # with another request's translated headers. Every restart would
+            # find this report again, so request one that is newer than it.
+            log.warning(
+                "requesting a new listings report, since a reused one lacks the expected columns",
+                {"report_id": report.reportId, "marketplace_id": marketplace_id, "error": str(err)},
+            )
+            request = replace(request, earliest_created=now())
+    report = await request_report(log, client, request, Priority.INCREMENTAL)
+    return await _read_listings(log, client, report)
 
 
 async def _read_listings(
@@ -1757,11 +1776,10 @@ async def fetch_catalog_items(
         started, log_cursor, interval
     )
     for marketplace_id in marketplace_ids:
-        report = await _catalog_report(
+        listings = await _catalog_listings(
             log, client, marketplace_id,
             report_time, previous_time, completed_bucket, earliest_created,
         )
-        listings = await _read_listings(log, client, report)
         asins = sorted(listings)
         returned: set[str] = set()
         async for item in _catalog_summaries(
