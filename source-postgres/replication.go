@@ -432,11 +432,7 @@ func (s *replicationStream) StartReplication(ctx context.Context, discovery map[
 		"slot":        s.replSlot,
 	}).Info("starting replication")
 
-	// Watchdog: if the server hasn't answered START_REPLICATION in time, log every goroutine's
-	// stack and our walsender's pg_stat_activity row so the stall can be investigated, then
-	// fail so the task restarts. The stacks are captured before cancelling, while the stalled
-	// goroutine is still parked where it stalled. The pg_stat_activity query goes over the
-	// normal connection pool, since the replication connection is the one that's stuck.
+	// Watchdog: if the server hasn't answered START_REPLICATION in time, fail so the task restarts.
 	var errHandshakeTimeout = fmt.Errorf("server did not answer START_REPLICATION within %s", replicationHandshakeTimeout)
 	var handshakeCtx, cancelHandshake = context.WithCancelCause(ctx)
 	defer cancelHandshake(nil)
@@ -445,8 +441,6 @@ func (s *replicationStream) StartReplication(ctx context.Context, discovery map[
 			return // The handshake finished just as the timer fired.
 		}
 		logrus.WithField("timeout", replicationHandshakeTimeout.String()).Warn("replication start stalled: no answer to START_REPLICATION, restarting")
-		sqlcapture.DumpGoroutineStacks("goroutine stack dump for stalled START_REPLICATION")
-		logBackendActivity(ctx, s.db.conn, s.conn.PID)
 		cancelHandshake(errHandshakeTimeout)
 	})
 	defer watchdog.Stop()
