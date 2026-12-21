@@ -1,5 +1,10 @@
 # source-snowflake
 
+## 2026-12-15
+
+### Added
+- Support for capture specs that list each collection once and refer to it from each binding.
+
 ## 2026-11-23
 
 ### Fixed

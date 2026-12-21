@@ -220,6 +220,10 @@ Tables whose partition column is computed, or of a floating-point, `money`, or b
 
 This applies to captures created on or after 2026-11-18. Older captures keep backfilling partitioned tables in primary key order unless `partition_aware_backfill` is added to the capture's [feature flags](/guides/advanced-usage/feature-flags), and adding `no_partition_aware_backfill` turns it off for newer captures.
 
+### Large Column Values
+
+The connector truncates large string and binary column values to their first 8 MiB. To find the largest value in a column to check if it would fit within these parameters, run `SELECT MAX(DATALENGTH(<column>)) FROM <table>` on the source database.
+
 ## Restricting which data the connector reads
 
 To keep specific columns, such as sensitive fields, out of a capture, use [redaction](/features/redaction/) rather than database-side column grants. If a value must never leave the source database, capture a table that contains only the permitted columns. See [Keeping a column out of a capture](#keeping-a-column-out-of-a-capture).

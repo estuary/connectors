@@ -219,7 +219,7 @@ and reduce a backfill's impact.
 
 On a per-connector basis, you can:
 
-* [Use `XID`s](/reference/backfilling-data/#postgresql-capture) to specify a minimum (and/or max) `XID` for your backfill
+* [Use `XID`s](/reference/backfilling-data/#postgresql-capture) to specify a minimum `XID` for your backfill
 * Provide a list of table names to skip during backfills
 * Set the backfill chunk size to tune backfill efficiency
 
@@ -373,6 +373,8 @@ See guides by provider for setup details:
 
 The connector will require [credentials](#authentication) based on your chosen authentication method, such as an AWS role ARN or GCP workload identity pool audience.
 
+With AWS IAM authentication, RDS only accepts tokens generated for the database's own endpoint. If the connector reaches your database through a PrivateLink endpoint or a load balancer, set the RDS Endpoint field of the [AWS IAM authentication](#authentication) option to your RDS or Aurora endpoint.
+
 ## TOASTed values
 
 PostgreSQL has a hard page size limit, usually 8 KB, for performance reasons.
@@ -502,6 +504,7 @@ The connector must use one of the following authentication types:
 | **`/credentials/auth_type`** | Auth Type | The authentication method to use. Use `AWSIAM`. | string | Required |
 | **`/credentials/aws_region`** | AWS Region | AWS region of your resource. | string | Required |
 | **`/credentials/aws_role_arn`** | AWS Role ARN | AWS role for Estuary to use that has access to the resource. | string | Required |
+| `/credentials/aws_rds_endpoint` | RDS Endpoint | The host or `host:port` of your RDS or Aurora endpoint. The connector generates its authentication tokens for this endpoint. Only needed when Server Address points at something in front of the database, such as a PrivateLink endpoint or a load balancer. Defaults to Server Address. | string |  |
 
 **GCP IAM Authentication**
 

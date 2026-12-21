@@ -336,3 +336,19 @@ func (p TablePath) Pop() TablePath {
 func (p TablePath) Push(component string) TablePath {
 	return append(append(TablePath{}, p...), component)
 }
+
+// ExistingColumn returns the destination column that exists for col of the
+// target table, or an error naming the table and column if either is missing.
+func ExistingColumn(is *boilerplate.InfoSchema, target Table, col Column) (*boilerplate.ExistingField, error) {
+	resource := is.GetResource(target.Path)
+	if resource == nil {
+		return nil, fmt.Errorf("table %s was not found in the destination; it may have been dropped outside of Estuary, or the connector may lack permission to see it. Backfill the binding to re-create it", target.Identifier)
+	}
+
+	field := resource.GetField(col.Field)
+	if field == nil {
+		return nil, fmt.Errorf("column %s of table %s was not found in the destination; the table may have been altered outside of Estuary. Backfill the binding to re-create it", col.Identifier, target.Identifier)
+	}
+
+	return field, nil
+}

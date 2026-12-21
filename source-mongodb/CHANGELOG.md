@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-17
+
+### Added
+- New `skipHostKeyVerification` network tunnel option connects without verifying the SSH server's host key.
+
+### Changed
+- Network tunnels now require `knownHosts` unless `skipHostKeyVerification` is set.
+
+### Fixed
+- Captures of busy databases no longer sometimes restart without pre-images.
+
 ## 2026-11-23
 
 ### Added

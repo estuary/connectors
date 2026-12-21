@@ -642,12 +642,15 @@ class Products(BaseStripeObjectWithEvents):
     }
 
 
+# Promotion codes can't be deleted, so Stripe has no promotion_code.deleted
+# event. A code is retired by deactivating it, which emits
+# promotion_code.updated.
 class PromotionCode(BaseStripeObjectWithEvents):
     NAME: ClassVar[str] = "PromotionCode"
     SEARCH_NAME: ClassVar[str] = "promotion_codes"
     EVENT_TYPES: ClassVar[dict[str, Literal["c", "u", "d"]]] = {
         "promotion_code.created": "c",
-        "promotion_code.deleted": "d",
+        "promotion_code.updated": "u",
     }
 
 

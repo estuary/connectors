@@ -6,6 +6,15 @@ description: Use Estuary's connector to materialize collections into Amazon Dyna
 
 This connector materializes Estuary collections into tables in an Amazon DynamoDB.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| [IAM authentication](/guides/iam-auth/aws) | ✅ | AWS IAM support |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Support for AWS PrivateLink |
+
 ## Prerequisites
 
 To use this connector, you'll need:

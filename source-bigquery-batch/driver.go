@@ -267,7 +267,7 @@ func (drv *BatchSQLDriver) Pull(open *pc.Request_Open, stream *boilerplate.PullO
 			resource:      &res,
 			index:         idx,
 			stateKey:      boilerplate.StateKey(binding.StateKey),
-			collectionKey: binding.Collection.Key,
+			collectionKey: open.Capture.BindingCollection(binding).Key,
 		})
 	}
 

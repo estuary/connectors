@@ -173,6 +173,7 @@ func TestAcknowledgeClearsPreviousVersionPipes(t *testing.T) {
 				be:                  m.NewBindingEvents(),
 				_range:              &pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32},
 				rangeKey:            fullRangeKey,
+				primary:             true,
 				bindings: []*binding{{
 					target: sql.Table{
 						TableShape: sql.TableShape{Path: []string{table}, DeltaUpdates: true},

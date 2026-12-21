@@ -286,6 +286,9 @@ type transactor struct {
 	legacyState map[string]*legacyStateItem
 	// rangeKey names this shard's range in the state's pending work.
 	rangeKey string
+	// primary is set for the shard whose key range begins at zero, which
+	// applies the staged-file entries of every shard.
+	primary bool
 	// streamV2Left are the state keys of bindings that left the streaming v2
 	// write path at open while their channel state was still recorded.
 	streamV2Left []string
@@ -320,6 +323,12 @@ func (d *transactor) UnmarshalState(state json.RawMessage) error {
 	var err error
 	d.state, d.legacyState, err = decodeState(state, streamV2Range{keyBegin: d._range.KeyBegin, keyEnd: d._range.KeyEnd},
 		func(stateKey string) bool { return d.stateKeys[stateKey] })
+	// Only the primary applies pending work, whichever shard recorded it.
+	if !d.primary {
+		d.state.StagedFile = nil
+		d.state.SnowpipeClassic = nil
+		d.state.StreamingLegacy = nil
+	}
 	return err
 }
 
@@ -377,6 +386,7 @@ func newTransactor(
 		version:             open.Version,
 		be:                  be,
 		rangeKey:            stateRangeKey(open.Range.KeyBegin, open.Range.KeyEnd),
+		primary:             open.Range.KeyBegin == 0,
 		uploads:             newUploadLimiter(),
 
 		inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
@@ -415,7 +425,7 @@ func newTransactor(
 		}
 	}
 
-	if err := requireMultiShardCapable(open.Range, d.bindings); err != nil {
+	if err := requireMultiShardCapable(open.Range, boilerplate.IsMaterializationSpecRuntimeV2(open.Materialization), d.bindings); err != nil {
 		return nil, err
 	}
 
@@ -581,6 +591,8 @@ func (d *transactor) addBinding(ctx context.Context, target sql.Table, is *boile
 	b.load.stage = newStagedFile(os.TempDir(), d.uploads, writer.WithJsonCompressionBlockSize(loadStageBlockSize))
 	b.store.mergeStage = newStagedFile(os.TempDir(), d.uploads)
 	b.store.copyStage = newStagedFile(os.TempDir(), d.uploads)
+	b.store.mergeStage.prefix = sanitizeAndAppendHash(target.StateKey) + "-"
+	b.store.copyStage.prefix = b.store.mergeStage.prefix
 
 	if b.target.DeltaUpdates && d.cfg.Credentials.AuthType == snowflake_auth.JWT {
 		var keyBegin = fmt.Sprintf("%08x", d._range.KeyBegin)
@@ -934,9 +946,12 @@ func (d *transactor) buildState(ctx context.Context, runtimeCheckpoint *protocol
 				Round:     round,
 				Rows:      rows,
 			}
-			patch.StagedFile.put(stateKey, d.rangeKey, item)
-			d.state.StagedFile.put(stateKey, d.rangeKey, item)
-			d.commitProfile.SetBounds(idx, bounds)
+			if d.rangeKey == stateFullRangeKey {
+				d.commitProfile.SetBounds(idx, bounds)
+			} else {
+				item.Bounds = boundsLiterals(bounds)
+			}
+			d.stage(&patch, stateKey, item)
 		}
 
 		if !b.store.copyStage.started {
@@ -999,16 +1014,14 @@ func (d *transactor) buildState(ctx context.Context, runtimeCheckpoint *protocol
 			item.CopyQuery = copyIntoQuery
 			item.CopyStagedDir = dir
 		} else {
-			var e = &stateStagedFile{
+			d.stage(&patch, stateKey, &stateStagedFile{
 				Table:     b.target.Identifier,
 				Query:     copyIntoQuery,
 				StagedDir: dir,
 				Version:   d.version,
 				Round:     round,
 				Rows:      rows,
-			}
-			patch.StagedFile.put(stateKey, d.rangeKey, e)
-			d.state.StagedFile.put(stateKey, d.rangeKey, e)
+			})
 		}
 	}
 
@@ -1017,8 +1030,7 @@ func (d *transactor) buildState(ctx context.Context, runtimeCheckpoint *protocol
 		var item = patch.StagedFile[b.target.StateKey][d.rangeKey]
 		if item == nil {
 			item = &stateStagedFile{Table: b.target.Identifier, Round: round}
-			patch.StagedFile.put(b.target.StateKey, d.rangeKey, item)
-			d.state.StagedFile.put(b.target.StateKey, d.rangeKey, item)
+			d.stage(&patch, b.target.StateKey, item)
 		}
 		item.InferredDeletesBefore = &boundary
 	}
@@ -1163,6 +1175,13 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 	defer func() {
 		d.didRecovery = true
 	}()
+	if !d.primary {
+		return nil, nil
+	}
+
+	if err := d.mergePeerStatePatches(statePatches); err != nil {
+		return nil, err
+	}
 
 	// Run store queries concurrently, as each independently operates on a separate table.
 	group, groupCtx := errgroup.WithContext(ctx)
@@ -1210,51 +1229,31 @@ func (d *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 		if idx < 0 {
 			continue
 		}
-		var path = d.bindings[idx].target.Path
+		// tagRange is the least range key of the binding's pending entries.
+		// Those entries stay pending until their queries succeed, so a later
+		// attempt waits for the queries tagged with it.
+		var pending bool
+		var tagRange string
 		for rangeKey, item := range entries {
 			cleared.StagedFile.put(stateKey, rangeKey, nil)
 			if len(item.Query) == 0 && item.InferredDeletesBefore == nil {
 				continue
 			}
-			group.Go(func() error {
-				d.be.StartedResourceCommit(path)
-				// NB: Not using groupTx here since the Go Snowflake driver
-				// retains contexts internally, and groupCtx is cancelled after
-				// group.Wait() returns.
-				var ctx = sf.WithQueryTag(ctx, storeQueryTag(d.materializationName, rangeKey))
-				if len(item.Query) > 0 {
-					if err := d.runStoreQuery(ctx, item, item.Query, item.Rows, idx, path); err != nil {
-						return err
-					}
-				}
-				// The COPY runs after the MERGE so that the MERGE doesn't scan
-				// the rows the COPY appends.
-				if len(item.CopyQuery) > 0 {
-					if err := d.runStoreQuery(ctx, item, item.CopyQuery, 0, idx, path); err != nil {
-						return err
-					}
-				}
-				// The inferred deletes run after the stores, so that they keep
-				// the rows the stores just wrote, which were published after the
-				// boundary.
-				if item.InferredDeletesBefore != nil {
-					if err := d.applyInferredDeletes(ctx, item, idx, path); err != nil {
-						return err
-					}
-				}
-				d.be.FinishedResourceCommit(path)
-
-				for _, dir := range []string{item.StagedDir, item.CopyStagedDir} {
-					if dir == "" {
-						continue
-					} else if err := d.deleteFiles(groupCtx, []string{dir}); err != nil {
-						return fmt.Errorf("cleaning up files: %w", err)
-					}
-				}
-
-				return nil
-			})
+			if !pending || rangeKey < tagRange {
+				tagRange = rangeKey
+			}
+			pending = true
 		}
+		if !pending {
+			continue
+		}
+		group.Go(func() error {
+			// NB: Not using groupCtx here since the Go Snowflake driver
+			// retains contexts internally, and groupCtx is cancelled after
+			// group.Wait() returns.
+			var ctx = sf.WithQueryTag(ctx, storeQueryTag(d.materializationName, tagRange))
+			return d.commitStaged(ctx, idx, entries)
+		})
 	}
 
 	for stateKey, entries := range d.state.StreamingLegacy {
@@ -1601,7 +1600,7 @@ WHERE QUERY_TAG = ? AND EXECUTION_STATUS NOT IN ('SUCCESS', 'FAILED_WITH_ERROR',
 // staged is positive. A result that can't be read is logged and skipped; only
 // the query itself can fail the commit.
 func (d *transactor) runStoreQuery(ctx context.Context, item *stateStagedFile, query string, staged int64, binding int, path []string) error {
-	isMerge := strings.HasPrefix(query, "\nMERGE INTO")
+	isMerge := isMergeQuery(query)
 
 	var queryCtx, trace = d.commitProfile.Trace(ctx, binding, boilerplate.StatementKind(query))
 	rows, err := d.db.QueryContext(queryCtx, query)

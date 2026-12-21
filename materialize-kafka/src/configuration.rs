@@ -4,6 +4,7 @@ use rdkafka::{
     client::{ClientContext, DefaultClientContext},
     error::KafkaError,
     producer::{DeliveryResult, ProducerContext, ThreadedProducer},
+    types::RDKafkaErrorCode,
     ClientConfig,
 };
 use schemars::{schema::RootSchema, JsonSchema};
@@ -12,6 +13,9 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Condvar, Mutex,
 };
+
+/// The largest `message.max.bytes` librdkafka accepts.
+const MAX_MESSAGE_BYTES: usize = 1_000_000_000;
 
 #[derive(Serialize, Deserialize)]
 pub struct EndpointConfig {
@@ -29,6 +33,55 @@ pub struct EndpointConfig {
     /// their topics already carry. The JSON Schema default is true.
     #[serde(default)]
     pub avro_logical_types: bool,
+    #[serde(default)]
+    pub advanced: Advanced,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+pub struct Advanced {
+    #[serde(default)]
+    pub feature_flags: String,
+}
+
+/// Tasks created on or after this date, a UTC date in the same form as a
+/// spec's `created_at`, default to rejecting a change of a binding's
+/// collection key.
+const REJECT_KEY_CHANGES_FROM: &str = "2027-01-01";
+
+/// Per-task behavior switches, parsed from `advanced.feature_flags`, a
+/// comma-separated list of flag names where a `no_` prefix turns a flag off.
+#[derive(Debug, PartialEq)]
+pub struct FeatureFlags {
+    /// Rejects a change of a binding's collection key, since the key decides
+    /// each message's partition.
+    pub reject_key_changes: bool,
+    /// Let a binding newly using [`SubjectNameStrategy::TopicName`] register
+    /// into subjects that already exist.
+    pub allow_existing_subjects: bool,
+}
+
+impl FeatureFlags {
+    /// Resolves the flags of a task created on `created_at`. An empty date
+    /// counts as new.
+    pub fn resolve(raw: &str, created_at: &str) -> Self {
+        let mut flags = Self {
+            // Dates in this form are fixed-width, so they order as strings.
+            reject_key_changes: created_at.is_empty() || created_at >= REJECT_KEY_CHANGES_FROM,
+            allow_existing_subjects: false,
+        };
+        for name in raw.split(',').map(str::trim) {
+            let (name, value) = match name.strip_prefix("no_") {
+                Some(name) => (name, false),
+                None => (name, true),
+            };
+            match name {
+                "reject_key_changes" => flags.reject_key_changes = value,
+                "allow_existing_subjects" => flags.allow_existing_subjects = value,
+                _ => (),
+            }
+        }
+        flags
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -107,6 +160,21 @@ pub struct SchemaRegistryConfig {
     pub endpoint: String,
     pub username: String,
     pub password: String,
+    #[serde(default)]
+    pub subject_name_strategy: SubjectNameStrategy,
+}
+
+/// How a binding names the schema registry subjects of its key and value
+/// schemas.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub enum SubjectNameStrategy {
+    /// A new subject `<topic>-<hash of the schema>` for each distinct schema.
+    #[default]
+    Unique,
+    /// Subjects `<topic>-key` and `<topic>-value`, holding each schema as a
+    /// version evolved from the subject's latest.
+    #[serde(rename = "TopicNameStrategy")]
+    TopicName,
 }
 
 impl JsonSchema for EndpointConfig {
@@ -238,6 +306,15 @@ impl JsonSchema for EndpointConfig {
                             "description": "Schema registry password to use for authentication. If you are using Confluent Cloud, this will be the 'Secret' from your schema registry API key.",
                             "order": 2,
                             "secret": true
+                        },
+                        "subject_name_strategy": {
+                            "type": "string",
+                            "title": "Subject Name Strategy",
+                            "description": "How schema registry subjects are named. Unique registers each distinct schema under a new subject named for the topic and a hash of the schema. TopicNameStrategy registers schemas under <topic>-key and <topic>-value, as new versions of those subjects. Bindings can override this.",
+                            "enum": ["Unique", "TopicNameStrategy"],
+                            "default": "Unique",
+                            "order": 3,
+                            "nonsensitive": true
                         }
                     },
                     "required": [
@@ -271,6 +348,21 @@ impl JsonSchema for EndpointConfig {
                     "order": 8,
                     "nonsensitive": true
                 },
+                "advanced": {
+                    "title": "Advanced Options",
+                    "description": "Options for advanced users. You should not typically need to modify these.",
+                    "type": "object",
+                    "properties": {
+                        "feature_flags": {
+                            "type": "string",
+                            "title": "Feature Flags",
+                            "description": "This property is intended for Estuary internal use. You should only modify this field as directed by Estuary support.",
+                            "nonsensitive": true
+                        }
+                    },
+                    "advanced": true,
+                    "order": 9
+                },
             }
         }))
         .unwrap()
@@ -290,6 +382,14 @@ impl EndpointConfig {
         let mut config = self.common_config()?;
         config.set("compression.type", self.compression.to_string());
         config.set("enable.idempotence", "true"); // Ensure message ordering and minimize duplication
+        // librdkafka checks this limit against a message's uncompressed size
+        // when it is enqueued, while the broker applies the topic's
+        // max.message.bytes to the compressed batch. A message can exceed the
+        // document it was built from, since it may carry the document as an
+        // escaped JSON string alongside its projected fields, so the limit is
+        // set as high as librdkafka allows and the topic's limit decides.
+        // Batches stay bounded by batch.size.
+        config.set("message.max.bytes", MAX_MESSAGE_BYTES.to_string());
         Ok(config.create_with_context(AckTrackingContext::new())?)
     }
 
@@ -336,6 +436,61 @@ impl EndpointConfig {
 #[derive(Serialize, Deserialize)]
 pub struct Resource {
     pub topic: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avro_record_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject_name_strategy: Option<SubjectNameStrategy>,
+}
+
+/// How a binding names its top-level Avro record.
+#[derive(Debug, PartialEq)]
+pub enum RecordNaming {
+    /// No name was configured, so the task's creation date decides.
+    Default,
+    /// The name `root`, with the key record `root.Key` and nested records
+    /// named by their location under `root`.
+    Legacy,
+    /// The configured fullname.
+    Named(avro::RecordName),
+}
+
+/// The configured name that selects [`RecordNaming::Legacy`].
+const LEGACY_RECORD_NAME: &str = "root";
+
+/// Avro's primitive type names, which a schema may not redefine as the name of
+/// a record without a namespace.
+const AVRO_PRIMITIVES: [&str; 8] = [
+    "null", "boolean", "int", "long", "float", "double", "bytes", "string",
+];
+
+impl Resource {
+    /// The subject name strategy of this binding, given the endpoint's.
+    pub fn subject_name_strategy(&self, endpoint: SubjectNameStrategy) -> SubjectNameStrategy {
+        self.subject_name_strategy.unwrap_or(endpoint)
+    }
+
+    pub fn record_naming(&self) -> Result<RecordNaming> {
+        let name = match self.avro_record_name.as_deref() {
+            None | Some("") => return Ok(RecordNaming::Default),
+            Some(LEGACY_RECORD_NAME) => return Ok(RecordNaming::Legacy),
+            Some(name) => name,
+        };
+        if AVRO_PRIMITIVES.contains(&name) {
+            anyhow::bail!(
+                "invalid Avro record name {name:?}: it is an Avro type name, so give it a \
+                 namespace, such as com.acme.{name}"
+            );
+        }
+        avro::RecordName::new(name)
+            .map(RecordNaming::Named)
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "invalid Avro record name {name:?}: use names of letters, digits and \
+                     underscores joined by dots, none starting with a digit, such as \
+                     com.acme.orders.Order"
+                )
+            })
+    }
 }
 
 impl JsonSchema for Resource {
@@ -357,6 +512,18 @@ impl JsonSchema for Resource {
                     "description": "Name of the Kafka topic to materialize to.",
                     "type": "string",
                     "x-collection-name": true
+                },
+                "avro_record_name": {
+                    "title": "Avro Record Name",
+                    "description": "Full name of the Avro record for this topic's messages, such as com.acme.orders.Order. Leave empty for the default name, and see the connector documentation for what that is. Changing this on a live binding means the topic will hold messages under both the old and new names.",
+                    "type": "string"
+                },
+                "subject_name_strategy": {
+                    "title": "Subject Name Strategy",
+                    "description": "How schema registry subjects for this topic are named. Leave empty to use the endpoint's setting.",
+                    "type": "string",
+                    "enum": ["Unique", "TopicNameStrategy"],
+                    "nonsensitive": true
                 }
             }
         }))
@@ -394,12 +561,22 @@ impl AckTrackingContext {
         loop {
             // Check for failure (fail-fast)
             if let Some((ref error, binding_index)) = *guard {
-                return Err(anyhow::anyhow!(
+                let topic = &bindings[binding_index].topic;
+                let err = anyhow::anyhow!(
                     "Message delivery failed for topic '{}' (binding {}): {:?}",
-                    bindings[binding_index].topic,
+                    topic,
                     binding_index,
                     error
-                ));
+                );
+                if matches!(
+                    error,
+                    KafkaError::MessageProduction(RDKafkaErrorCode::MessageSizeTooLarge)
+                ) {
+                    return Err(err.context(format!(
+                        "a message is larger than topic '{topic}' accepts; raise the topic's max.message.bytes setting to allow larger messages"
+                    )));
+                }
+                return Err(err);
             }
 
             // Check if all pending messages have been successfully delivered
@@ -454,4 +631,94 @@ pub fn schema_for<T: JsonSchema>() -> RootSchema {
     schemars::gen::SchemaSettings::draft2019_09()
         .into_generator()
         .into_root_schema_for::<T>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rdkafka::producer::BaseRecord;
+
+    // The producer checks a message's size when it is enqueued, so these sends
+    // succeed without reaching a broker.
+    #[test]
+    fn producer_accepts_large_messages() {
+        let config: EndpointConfig = serde_json::from_value(serde_json::json!({
+            "bootstrap_servers": "localhost:0",
+            "message_format": "JSON",
+            "topic_partitions": 1,
+            "topic_replication_factor": 1,
+        }))
+        .unwrap();
+        let producer = config.to_producer().unwrap();
+
+        let payload = vec![b'x'; 2_000_000];
+        producer
+            .send(BaseRecord::with_opaque_to("topic", 0).key("k").payload(&payload))
+            .map_err(|(err, _)| err)
+            .expect("a message over librdkafka's default limit is accepted");
+
+        let payload = vec![b'x'; 65 * 1024 * 1024];
+        producer
+            .send(BaseRecord::with_opaque_to("topic", 0).key("k").payload(&payload))
+            .map_err(|(err, _)| err)
+            .expect("a message over the largest document size is accepted");
+    }
+
+    #[test]
+    fn test_feature_flags() {
+        let flags = |reject_key_changes, allow_existing_subjects| FeatureFlags {
+            reject_key_changes,
+            allow_existing_subjects,
+        };
+        for (raw, created_at, want) in [
+            ("", "", flags(true, false)),
+            ("", "2026-12-31", flags(false, false)),
+            ("", "2027-01-01", flags(true, false)),
+            ("reject_key_changes", "2026-12-31", flags(true, false)),
+            ("no_reject_key_changes", "2027-01-01", flags(false, false)),
+            (
+                " allow_existing_subjects ,other",
+                "2027-01-01",
+                flags(true, true),
+            ),
+        ] {
+            assert_eq!(
+                FeatureFlags::resolve(raw, created_at),
+                want,
+                "{raw:?} {created_at:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_subject_name_strategy() {
+        let endpoint: SchemaRegistryConfig = serde_json::from_value(serde_json::json!({
+            "endpoint": "http://localhost:8081",
+            "username": "user",
+            "password": "password",
+        }))
+        .unwrap();
+        assert_eq!(endpoint.subject_name_strategy, SubjectNameStrategy::Unique);
+
+        let resource = |strategy: Option<&str>| -> Resource {
+            serde_json::from_value(serde_json::json!({
+                "topic": "orders",
+                "subject_name_strategy": strategy,
+            }))
+            .unwrap()
+        };
+        use SubjectNameStrategy::{TopicName, Unique};
+        for (strategy, endpoint, want) in [
+            (None, Unique, Unique),
+            (None, TopicName, TopicName),
+            (Some("Unique"), TopicName, Unique),
+            (Some("TopicNameStrategy"), Unique, TopicName),
+        ] {
+            assert_eq!(
+                resource(strategy).subject_name_strategy(endpoint),
+                want,
+                "{strategy:?}"
+            );
+        }
+    }
 }

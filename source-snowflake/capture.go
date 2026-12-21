@@ -72,7 +72,7 @@ func (snowflakeDriver) Pull(open *pc.Request_Open, stream *boilerplate.PullOutpu
 		res.SetDefaults()
 
 		var orderColumns []string
-		for _, keyElem := range binding.Collection.Key {
+		for _, keyElem := range open.Capture.BindingCollection(binding).Key {
 			keyElem = strings.TrimPrefix(keyElem, "/") // Trim the leading slash
 
 			// The collection key can only be converted into a list of ordering columns

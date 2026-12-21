@@ -1,5 +1,20 @@
 # materialize-mongodb
 
+## 2026-12-17
+
+### Added
+- New `skipHostKeyVerification` network tunnel option connects without verifying the SSH server's host key.
+
+### Changed
+- Network tunnels now require `knownHosts` unless `skipHostKeyVerification` is set.
+
+## 2026-12-11
+
+### Changed
+- When hard deletes are disabled, documents a completed backfill did not
+  re-send are now marked deleted with `_meta/op` set to `d` instead of being
+  removed.
+
 ## 2026-12-07
 
 ### Added

@@ -21,7 +21,6 @@ import (
 
 	"github.com/estuary/connectors/go/common"
 	cerrors "github.com/estuary/connectors/go/connector-errors"
-	networkTunnel "github.com/estuary/connectors/go/network-tunnel"
 	pc "github.com/estuary/flow/go/protocols/capture"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	protoio "github.com/gogo/protobuf/io"
@@ -180,7 +179,6 @@ func (s *ConnectorServer) Capture(stream pc.Connector_CaptureServer) error {
 			}
 		case request.Open != nil:
 			log.WithField("eventType", "connectorStatus").Info("Starting capture")
-			networkTunnel.RecordSkipHostKeyVerification(request.Open.Capture.ConfigJson, request.Open.SealedConfigJson)
 			return s.Connector.Pull(request.Open, &PullOutput{
 				Connector_CaptureServer: stream,
 				NumBindings:             len(request.Open.Capture.Bindings),
@@ -363,12 +361,7 @@ func (out *PullOutput) SourcedSchema(binding int, schema json.RawMessage) error 
 func (out *PullOutput) BackfillBegin(binding int, checkpoint json.RawMessage, merge bool) error {
 	out.Lock()
 	defer out.Unlock()
-	if err := out.Send(&pc.Response{
-		BackfillBegin: &pc.Response_BackfillBegin{Binding: uint32(binding)},
-	}); err != nil {
-		return fmt.Errorf("writing backfill begin: %w", err)
-	}
-	return out.sendCheckpoint(checkpoint, merge)
+	return out.sendBackfillBegin(binding, checkpoint, merge)
 }
 
 // BackfillComplete signals that the binding has finished restating all of its
@@ -377,6 +370,47 @@ func (out *PullOutput) BackfillBegin(binding int, checkpoint json.RawMessage, me
 func (out *PullOutput) BackfillComplete(binding int, checkpoint json.RawMessage, merge bool) error {
 	out.Lock()
 	defer out.Unlock()
+	return out.sendBackfillComplete(binding, checkpoint, merge)
+}
+
+// FlushAndBackfillBegin is BackfillBegin for a connector that sends output from
+// several goroutines at once. It first sends an empty checkpoint, which commits
+// any documents other goroutines haven't checkpointed yet, so the marker is still
+// alone in its checkpoint.
+func (out *PullOutput) FlushAndBackfillBegin(binding int, checkpoint json.RawMessage, merge bool) error {
+	out.Lock()
+	defer out.Unlock()
+	if err := out.sendCheckpoint(json.RawMessage("{}"), true); err != nil {
+		return err
+	}
+	return out.sendBackfillBegin(binding, checkpoint, merge)
+}
+
+// FlushAndBackfillComplete is BackfillComplete with the same empty checkpoint
+// first as FlushAndBackfillBegin.
+func (out *PullOutput) FlushAndBackfillComplete(binding int, checkpoint json.RawMessage, merge bool) error {
+	out.Lock()
+	defer out.Unlock()
+	if err := out.sendCheckpoint(json.RawMessage("{}"), true); err != nil {
+		return err
+	}
+	return out.sendBackfillComplete(binding, checkpoint, merge)
+}
+
+// sendBackfillBegin sends a BackfillBegin and its checkpoint. The caller must hold
+// the lock.
+func (out *PullOutput) sendBackfillBegin(binding int, checkpoint json.RawMessage, merge bool) error {
+	if err := out.Send(&pc.Response{
+		BackfillBegin: &pc.Response_BackfillBegin{Binding: uint32(binding)},
+	}); err != nil {
+		return fmt.Errorf("writing backfill begin: %w", err)
+	}
+	return out.sendCheckpoint(checkpoint, merge)
+}
+
+// sendBackfillComplete sends a BackfillComplete and its checkpoint. The caller
+// must hold the lock.
+func (out *PullOutput) sendBackfillComplete(binding int, checkpoint json.RawMessage, merge bool) error {
 	if err := out.Send(&pc.Response{
 		BackfillComplete: &pc.Response_BackfillComplete{Binding: uint32(binding)},
 	}); err != nil {
