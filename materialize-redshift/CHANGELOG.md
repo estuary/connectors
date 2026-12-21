@@ -1,5 +1,12 @@
 # materialize-redshift
 
+## 2026-12-21
+
+### Fixed
+- A binding whose destination table or column was changed outside of Estuary
+  now fails with an error naming the missing table or column instead of
+  crashing.
+
 ## 2026-12-17
 
 ### Added

@@ -3,6 +3,7 @@ package sql
 import (
 	"testing"
 
+	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	"github.com/stretchr/testify/require"
 )
@@ -175,6 +176,53 @@ func TestMetaOpColumn(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, tc.field, col.Field)
+		})
+	}
+}
+
+func TestExistingColumn(t *testing.T) {
+	var identity = func(s string) string { return s }
+	var target = Table{
+		Identifier: `"schema"."the_table"`,
+		TableShape: TableShape{Path: []string{"schema", "the_table"}},
+	}
+	var col = Column{
+		Identifier: `"MY_KEY"`,
+		Projection: Projection{Projection: pf.Projection{Field: "MY_KEY"}},
+	}
+
+	for _, tc := range []struct {
+		name    string
+		noTable bool
+		field   string
+		wantErr string
+	}{
+		{name: "found", field: "MY_KEY"},
+		{
+			name:    "missing column",
+			field:   "my_key",
+			wantErr: `column "MY_KEY" of table "schema"."the_table" was not found in the destination; the table may have been altered outside of Estuary. Backfill the binding to re-create it`,
+		},
+		{
+			name:    "missing table",
+			noTable: true,
+			wantErr: `table "schema"."the_table" was not found in the destination; it may have been dropped outside of Estuary, or the connector may lack permission to see it. Backfill the binding to re-create it`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var is = boilerplate.NewInfoSchema(func(p []string) []string { return p }, identity, identity, false, false)
+			if !tc.noTable {
+				is.PushResource("schema", "the_table").PushField(boilerplate.ExistingField{Name: tc.field, Type: "text"})
+			}
+
+			field, err := ExistingColumn(is, target, col)
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				require.Nil(t, field)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "text", field.Type)
 		})
 	}
 }
