@@ -117,6 +117,10 @@ materializations:
         source: ${PREFIX}/${COLLECTION_NAME}
 ```
 
+## Materializing thousands of tables
+
+A task with thousands of bindings can fail with `out of shared memory`. To fix this, raise `max_locks_per_transaction` on your database. See [Materializing thousands of tables](./PostgreSQL.md#materializing-thousands-of-tables) for details.
+
 ## Reserved words
 
 PostgreSQL has a list of reserved words that must be quoted in order to be used as an identifier.
