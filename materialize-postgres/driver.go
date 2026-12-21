@@ -486,7 +486,10 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boile
 	// Create a binding-scoped temporary table for staged keys to load.
 	input := loadTableColumns{Binding: b.target.Binding}
 	for _, k := range b.target.Keys {
-		existing := is.GetResource(target.Path).GetField(k.Field)
+		existing, err := sql.ExistingColumn(is, target, k)
+		if err != nil {
+			return err
+		}
 		input.Keys = append(input.Keys, loadTableKey{
 			Identifier: k.Identifier,
 			DDL:        existing.Type + " NOT NULL", // nullable key fields are not allowed
