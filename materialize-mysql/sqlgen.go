@@ -341,6 +341,7 @@ type templates struct {
 
 func renderTemplates(dialect sql.Dialect, product string) templates {
 	var jsonBuildFunction = "JSON_OBJECT"
+	var tempTruncateCommand = "TRUNCATE"
 	var loadDataModifier = ""
 	// updateTableDDL selects which MappedType field is used for the
 	// per-column DDL inside the update-staging temp table. Singlestore
@@ -351,6 +352,7 @@ func renderTemplates(dialect sql.Dialect, product string) templates {
 	var updateTableDDL = "DDL"
 	if product == "singlestore" {
 		jsonBuildFunction = "JSON_BUILD_OBJECT"
+		tempTruncateCommand = "DELETE FROM"
 		loadDataModifier = " REPLACE"
 		updateTableDDL = "NullableDDL"
 	}
@@ -423,11 +425,10 @@ CREATE TEMPORARY TABLE {{ template "temp_load_name" . }} (
 ) CHARACTER SET=utf8mb4 COLLATE=utf8mb4_bin;
 {{ end }}
 
--- Templated clearing of the temporary load table. DELETE is used for every
--- temporary table because TRUNCATE implicitly commits the open transaction.
+-- Templated truncation of the temporary load table:
 
 {{ define "truncateTempTable" }}
-DELETE FROM {{ template "temp_load_name" . }};
+`+tempTruncateCommand+` {{ template "temp_load_name" . }};
 {{ end }}
 
 -- Templated load into the temporary load table:
@@ -570,7 +571,7 @@ FROM {{ template "temp_update_name" . }};
 
 
 {{ define "truncateUpdateTable" }}
-DELETE FROM {{ template "temp_update_name" . }};
+`+tempTruncateCommand+` {{ template "temp_update_name" . }};
 {{ end }}
 
 
@@ -616,7 +617,7 @@ WHERE
 {{ end }}
 
 {{ define "truncateDeleteTable" }}
-DELETE FROM {{ template "temp_delete_name" . }};
+`+tempTruncateCommand+` {{ template "temp_delete_name" . }};
 {{ end }}
 
 {{ define "installFence" }}
