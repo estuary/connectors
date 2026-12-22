@@ -1,0 +1,256 @@
+info:
+  name: archived list sort and filter ignored
+  type: http
+  seq: 4
+
+http:
+  method: GET
+  url: "{{base_url}}/crm/v3/objects/tickets?limit=100&archived=true&properties=hs_object_id&sort=-archivedAt"
+  params:
+    - name: limit
+      value: "100"
+      type: query
+    - name: archived
+      value: "true"
+      type: query
+    - name: properties
+      value: hs_object_id
+      type: query
+    - name: sort
+      value: -archivedAt
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "200 - sort ignored, still in descending id order"
+    request:
+      url: "{{base_url}}/crm/v3/objects/tickets?limit=100&archived=true&properties=hs_object_id&sort=-archivedAt"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "results": [
+              {
+                "id": "53216653964",
+                "properties": {
+                  "createdate": "2026-12-22T18:51:41.804Z",
+                  "hs_lastmodifieddate": "2026-12-22T18:51:43.092Z",
+                  "hs_object_id": "53216653964"
+                },
+                "createdAt": "2026-12-22T18:51:41.804Z",
+                "updatedAt": "2026-12-22T18:51:43.092Z",
+                "archived": true,
+                "archivedAt": "2026-12-22T18:51:44.517Z",
+                "url": "REDACTED"
+              },
+              {
+                "id": "53216022557",
+                "properties": {
+                  "createdate": "2026-12-22T18:48:44.439Z",
+                  "hs_lastmodifieddate": "2026-12-22T18:49:10.024Z",
+                  "hs_object_id": "53216022557"
+                },
+                "createdAt": "2026-12-22T18:48:44.439Z",
+                "updatedAt": "2026-12-22T18:49:10.024Z",
+                "archived": true,
+                "archivedAt": "2026-12-22T18:50:19.922Z",
+                "url": "REDACTED"
+              },
+              {
+                "id": "53203452537",
+                "properties": {
+                  "createdate": "2026-12-22T18:51:41.804Z",
+                  "hs_lastmodifieddate": "2026-12-22T18:51:43.106Z",
+                  "hs_object_id": "53203452537"
+                },
+                "createdAt": "2026-12-22T18:51:41.804Z",
+                "updatedAt": "2026-12-22T18:51:43.106Z",
+                "archived": true,
+                "archivedAt": "2026-12-22T18:51:47.718Z",
+                "url": "REDACTED"
+              },
+              {
+                "id": "53193001374",
+                "properties": {
+                  "createdate": "2026-12-22T18:48:44.482Z",
+                  "hs_lastmodifieddate": "2026-12-22T19:23:04.434Z",
+                  "hs_object_id": "53193001374"
+                },
+                "createdAt": "2026-12-22T18:48:44.482Z",
+                "updatedAt": "2026-12-22T19:23:04.434Z",
+                "archived": true,
+                "archivedAt": "2026-12-22T19:24:02.779Z",
+                "url": "REDACTED"
+              }
+            ]
+          }
+
+  - name: "200 - archivedAt__gte ignored, older records returned"
+    request:
+      url: "{{base_url}}/crm/v3/objects/tickets?limit=100&archived=true&properties=hs_object_id&archivedAt__gte=1797967000000"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "results": [
+              {
+                "id": "53216653964",
+                "properties": {
+                  "createdate": "2026-12-22T18:51:41.804Z",
+                  "hs_lastmodifieddate": "2026-12-22T18:51:43.092Z",
+                  "hs_object_id": "53216653964"
+                },
+                "createdAt": "2026-12-22T18:51:41.804Z",
+                "updatedAt": "2026-12-22T18:51:43.092Z",
+                "archived": true,
+                "archivedAt": "2026-12-22T18:51:44.517Z",
+                "url": "REDACTED"
+              },
+              {
+                "id": "53216022557",
+                "properties": {
+                  "createdate": "2026-12-22T18:48:44.439Z",
+                  "hs_lastmodifieddate": "2026-12-22T18:49:10.024Z",
+                  "hs_object_id": "53216022557"
+                },
+                "createdAt": "2026-12-22T18:48:44.439Z",
+                "updatedAt": "2026-12-22T18:49:10.024Z",
+                "archived": true,
+                "archivedAt": "2026-12-22T18:50:19.922Z",
+                "url": "REDACTED"
+              },
+              {
+                "id": "53203452537",
+                "properties": {
+                  "createdate": "2026-12-22T18:51:41.804Z",
+                  "hs_lastmodifieddate": "2026-12-22T18:51:43.106Z",
+                  "hs_object_id": "53203452537"
+                },
+                "createdAt": "2026-12-22T18:51:41.804Z",
+                "updatedAt": "2026-12-22T18:51:43.106Z",
+                "archived": true,
+                "archivedAt": "2026-12-22T18:51:47.718Z",
+                "url": "REDACTED"
+              },
+              {
+                "id": "53193001374",
+                "properties": {
+                  "createdate": "2026-12-22T18:48:44.482Z",
+                  "hs_lastmodifieddate": "2026-12-22T19:23:04.434Z",
+                  "hs_object_id": "53193001374"
+                },
+                "createdAt": "2026-12-22T18:48:44.482Z",
+                "updatedAt": "2026-12-22T19:23:04.434Z",
+                "archived": true,
+                "archivedAt": "2026-12-22T19:24:02.779Z",
+                "url": "REDACTED"
+              }
+            ]
+          }
+
+  - name: "200 - archivedAfter ignored, older records returned"
+    request:
+      url: "{{base_url}}/crm/v3/objects/tickets?limit=100&archived=true&properties=hs_object_id&archivedAfter=2026-12-22T19:00:00Z"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "results": [
+              {
+                "id": "53216653964",
+                "properties": {
+                  "createdate": "2026-12-22T18:51:41.804Z",
+                  "hs_lastmodifieddate": "2026-12-22T18:51:43.092Z",
+                  "hs_object_id": "53216653964"
+                },
+                "createdAt": "2026-12-22T18:51:41.804Z",
+                "updatedAt": "2026-12-22T18:51:43.092Z",
+                "archived": true,
+                "archivedAt": "2026-12-22T18:51:44.517Z",
+                "url": "REDACTED"
+              },
+              {
+                "id": "53216022557",
+                "properties": {
+                  "createdate": "2026-12-22T18:48:44.439Z",
+                  "hs_lastmodifieddate": "2026-12-22T18:49:10.024Z",
+                  "hs_object_id": "53216022557"
+                },
+                "createdAt": "2026-12-22T18:48:44.439Z",
+                "updatedAt": "2026-12-22T18:49:10.024Z",
+                "archived": true,
+                "archivedAt": "2026-12-22T18:50:19.922Z",
+                "url": "REDACTED"
+              },
+              {
+                "id": "53203452537",
+                "properties": {
+                  "createdate": "2026-12-22T18:51:41.804Z",
+                  "hs_lastmodifieddate": "2026-12-22T18:51:43.106Z",
+                  "hs_object_id": "53203452537"
+                },
+                "createdAt": "2026-12-22T18:51:41.804Z",
+                "updatedAt": "2026-12-22T18:51:43.106Z",
+                "archived": true,
+                "archivedAt": "2026-12-22T18:51:47.718Z",
+                "url": "REDACTED"
+              },
+              {
+                "id": "53193001374",
+                "properties": {
+                  "createdate": "2026-12-22T18:48:44.482Z",
+                  "hs_lastmodifieddate": "2026-12-22T19:23:04.434Z",
+                  "hs_object_id": "53193001374"
+                },
+                "createdAt": "2026-12-22T18:48:44.482Z",
+                "updatedAt": "2026-12-22T19:23:04.434Z",
+                "archived": true,
+                "archivedAt": "2026-12-22T19:24:02.779Z",
+                "url": "REDACTED"
+              }
+            ]
+          }
+
+docs: |-
+  **REFERENCE:** [Retrieve tickets](https://developers.hubspot.com/docs/api-reference/legacy/crm/objects/tickets/get-tickets)
+
+  **WHY:** if the archived list could be sorted or filtered by `archivedAt`,
+  `fetch_deletions` could read only the new deletions instead of the whole list.
+
+  **DOCUMENTED (2026-12-22):** the page lists `after`, `archived`, `associations`, `limit`,
+  `properties`, and `propertiesWithHistory`. None of them sorts or filters. The
+  [search guide](https://developers.hubspot.com/docs/api-reference/legacy/crm/search-the-crm) says archived records don't appear in search results.
+
+  **LIMITATION (VERIFIED 2026-12-22):** the list can't be sorted or filtered by deletion
+  time. `sort`, `archivedAt__gte`, and `archivedAfter` are guesses at a parameter name.
+  HubSpot accepts each one with a `200` and ignores it, returning the same four tickets
+  in the same order as `Tickets / archived list`. Either filter would have left only
+  `53193001374` if it had worked. So `fetch_deletions` reads the whole list, at most once
+  a day.

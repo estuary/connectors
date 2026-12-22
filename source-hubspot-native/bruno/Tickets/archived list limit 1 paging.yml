@@ -1,0 +1,154 @@
+info:
+  name: archived list limit 1 paging
+  type: http
+  seq: 5
+
+http:
+  method: GET
+  url: "{{base_url}}/crm/v3/objects/tickets?limit=1&archived=true&properties=hs_object_id"
+  params:
+    - name: limit
+      value: "1"
+      type: query
+    - name: archived
+      value: "true"
+      type: query
+    - name: properties
+      value: hs_object_id
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "200 - first page"
+    request:
+      url: "{{base_url}}/crm/v3/objects/tickets?limit=1&archived=true&properties=hs_object_id"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "results": [
+              {
+                "id": "53216653964",
+                "properties": {
+                  "createdate": "2026-12-22T18:51:41.804Z",
+                  "hs_lastmodifieddate": "2026-12-22T18:51:43.092Z",
+                  "hs_object_id": "53216653964"
+                },
+                "createdAt": "2026-12-22T18:51:41.804Z",
+                "updatedAt": "2026-12-22T18:51:43.092Z",
+                "archived": true,
+                "archivedAt": "2026-12-22T18:51:44.517Z",
+                "url": "REDACTED"
+              }
+            ],
+            "paging": {
+              "next": {
+                "after": "NTMyMTY2NTM5NjQtMTc5Nzk2NTUwNDUxNw%3D%3D",
+                "link": "https://api.hubapi.com/crm/v3/objects/tickets?limit=1&archived=true&properties=hs_object_id&after=NTMyMTY2NTM5NjQtMTc5Nzk2NTUwNDUxNw%3D%3D"
+              }
+            }
+          }
+
+  - name: "200 - second page, using the first page's token"
+    request:
+      url: "{{base_url}}/crm/v3/objects/tickets?limit=1&archived=true&properties=hs_object_id&after=NTMyMTY2NTM5NjQtMTc5Nzk2NTUwNDUxNw%3D%3D"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "results": [
+              {
+                "id": "53216022557",
+                "properties": {
+                  "createdate": "2026-12-22T18:48:44.439Z",
+                  "hs_lastmodifieddate": "2026-12-22T18:49:10.024Z",
+                  "hs_object_id": "53216022557"
+                },
+                "createdAt": "2026-12-22T18:48:44.439Z",
+                "updatedAt": "2026-12-22T18:49:10.024Z",
+                "archived": true,
+                "archivedAt": "2026-12-22T18:50:19.922Z",
+                "url": "REDACTED"
+              }
+            ],
+            "paging": {
+              "next": {
+                "after": "NTMyMTYwMjI1NTctMTc5Nzk2NTQxOTkyMg%3D%3D",
+                "link": "https://api.hubapi.com/crm/v3/objects/tickets?archived=true&limit=1&after=NTMyMTYwMjI1NTctMTc5Nzk2NTQxOTkyMg%3D%3D&properties=hs_object_id"
+              }
+            }
+          }
+
+  - name: "200 - second page, with the token encoded again"
+    request:
+      url: "{{base_url}}/crm/v3/objects/tickets?limit=1&archived=true&properties=hs_object_id&after=NTMyMTY2NTM5NjQtMTc5Nzk2NTUwNDUxNw%253D%253D"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "results": [
+              {
+                "id": "53216022557",
+                "properties": {
+                  "createdate": "2026-12-22T18:48:44.439Z",
+                  "hs_lastmodifieddate": "2026-12-22T18:49:10.024Z",
+                  "hs_object_id": "53216022557"
+                },
+                "createdAt": "2026-12-22T18:48:44.439Z",
+                "updatedAt": "2026-12-22T18:49:10.024Z",
+                "archived": true,
+                "archivedAt": "2026-12-22T18:50:19.922Z",
+                "url": "REDACTED"
+              }
+            ],
+            "paging": {
+              "next": {
+                "after": "NTMyMTYwMjI1NTctMTc5Nzk2NTQxOTkyMg%3D%3D",
+                "link": "https://api.hubapi.com/crm/v3/objects/tickets?archived=true&limit=1&after=NTMyMTYwMjI1NTctMTc5Nzk2NTQxOTkyMg%3D%3D&properties=hs_object_id"
+              }
+            }
+          }
+
+docs: |-
+  **REFERENCE:** [Retrieve tickets](https://developers.hubspot.com/docs/api-reference/legacy/crm/objects/tickets/get-tickets)
+
+  **WHY:** `fetch_deletions` follows `paging.next.after` until a page has no `paging`. The
+  archived list's token isn't the plain id bound that `_crm-objects / list limit 1 paging`
+  found on the live list, so it's checked separately.
+
+  **VERIFIED (2026-12-22):**
+  - `paging.next.after` is the base64 encoding of `<id>-<archivedAt in epoch ms>` for the
+    last record on the page. `NTMyMTY2NTM5NjQtMTc5Nzk2NTUwNDUxNw==` decodes to
+    `53216653964-1797965504517`.
+  - The token comes back already percent-encoded, with `%3D%3D` in place of `==`. The
+    second example sends it exactly as it came back and gets the next record. The
+    connector's HTTP client encodes it again, to `%253D%253D`. The third example sends
+    that and gets the same record.
+  - The last page has no `paging`, as `Tickets / archived list` shows.
