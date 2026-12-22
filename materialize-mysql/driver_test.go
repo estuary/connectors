@@ -152,6 +152,48 @@ func TestIntegration(t *testing.T) {
 		})
 	})
 
+	// Rows staged by one transaction must not be applied again by a later one.
+	// The fixture's last transaction updates id 1 and deletes id 3, after an
+	// earlier one staged another update of id 1 and a delete of id 2.
+	t.Run("staged rows do not outlive their transaction", func(t *testing.T) {
+		boilerplate.SkipRuntimeV1(t)
+		boilerplate.RunTestAllTasks(t, "testdata/staging.flow.yaml", func(t *testing.T, _ []byte, taskName string, cfg config) {
+			t.Run(taskName, func(t *testing.T) {
+				db, err := stdsql.Open("mysql", cfg.ToURI())
+				require.NoError(t, err)
+				t.Cleanup(func() { db.Close() })
+
+				cleanup := func() {
+					db.Exec("DROP TABLE IF EXISTS staging;")
+					db.Exec("DELETE FROM flow_checkpoints_v1 WHERE materialization = ?;", taskName)
+				}
+				cleanup()
+				t.Cleanup(cleanup)
+
+				out, err := exec.Command("flowctl",
+					"raw", "preview-next",
+					"--name", taskName,
+					"--source", "testdata/staging.flow.yaml",
+					"--fixture", "testdata/staging.fixture.json",
+					"--network", "flow-test",
+					"--timeout", "2m",
+				).CombinedOutput()
+				require.NoError(t, err, string(out))
+
+				rows, err := db.QueryContext(t.Context(), "SELECT CONCAT(id, '=', number) FROM staging ORDER BY id;")
+				require.NoError(t, err)
+				var got []string
+				for rows.Next() {
+					var row string
+					require.NoError(t, rows.Scan(&row))
+					got = append(got, row)
+				}
+				require.NoError(t, rows.Err())
+				require.Equal(t, []string{"1=3", "2=2"}, got)
+			})
+		})
+	})
+
 	t.Run("additional table create sql", func(t *testing.T) {
 		boilerplate.SkipRuntimeV1(t)
 		for _, variant := range []string{"mysql", "mariadb"} {
