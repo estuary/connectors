@@ -444,6 +444,11 @@ func (db *sqlserverDatabase) ActivateStreamsBeforeCatchup() bool {
 	return false
 }
 
+// TODO: Implement backfill signals for this connector.
+func (db *sqlserverDatabase) BackfillSignals() (sqlcapture.BackfillSignals, error) {
+	return sqlcapture.BackfillSignals{}, sqlcapture.ErrBackfillSignalsNotImplemented
+}
+
 func (db *sqlserverDatabase) connect(ctx context.Context) error {
 	log.WithFields(log.Fields{
 		"address": db.config.Address,

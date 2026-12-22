@@ -46,6 +46,10 @@ type mockDatabase struct {
 	// ShouldBackfillFunc handles ShouldBackfill calls. The default is to
 	// backfill every table.
 	ShouldBackfillFunc func(streamID StreamID) bool
+
+	// Signals and SignalsErr are returned by BackfillSignals calls.
+	Signals    BackfillSignals
+	SignalsErr error
 }
 
 func (db *mockDatabase) Close(ctx context.Context) error { return nil }
@@ -89,6 +93,10 @@ func (db *mockDatabase) EstimatedRowCounts(ctx context.Context, tables []TableID
 		counts[table] = 0
 	}
 	return counts, nil
+}
+
+func (db *mockDatabase) BackfillSignals() (BackfillSignals, error) {
+	return db.Signals, db.SignalsErr
 }
 
 func (db *mockDatabase) ShouldBackfill(streamID StreamID) bool {
