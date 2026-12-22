@@ -1,5 +1,6 @@
 import asyncio
 import re
+import time
 from collections.abc import AsyncGenerator
 from logging import Logger
 from typing import Literal
@@ -34,7 +35,11 @@ QUOTES_PAGE_SIZE = 50
 PRODUCTS_PAGE_SIZE = 1000
 # DealHub rejects offsets above this, so at most 10,050 quotes can be listed.
 MAX_QUOTES_OFFSET = 10_000
-DETAILS_CONCURRENCY = 5
+# Reading one quote's details makes DealHub call the customer's CRM about ten
+# times. Faster reads used up a customer's CRM request limit and made their own
+# quote syncs fail, so DealHub asked for one read every two seconds and none in
+# parallel (Dec 2026).
+DETAILS_INTERVAL_SECONDS = 2.0
 
 # Quote parts requested from the details endpoint. `info` (creation, sent and
 # won dates) and `all` are left out: DealHub answered both with a 400 and
@@ -47,12 +52,34 @@ LINE_ITEMS_FEATURE = "line_items"
 # retried before the quote counts as refused.
 DETAILS_UNAVAILABLE_ERROR_CODE = 10
 DETAILS_ATTEMPTS = 3
-DETAILS_RETRY_DELAY_SECONDS = 1
 # The detail endpoint's plain-text 400 body for a quote that no longer exists.
 QUOTE_NOT_FOUND = re.compile(r"Entity \(ID = [^)]*\) not found\.")
 # Below this many quotes, refusals for all of them are more likely a few
 # refused drafts than a token problem, so they only warn.
 MIN_QUOTES_TO_FAIL_ON_REFUSAL = 10
+
+
+class DetailsPacer:
+    """Lets one quote detail request through at a time, each starting at least
+    DETAILS_INTERVAL_SECONDS after the last. quotes and line_items share one,
+    because the limit is on the whole DealHub account."""
+
+    def __init__(self) -> None:
+        # Waiters are served in order, so two snapshots take turns.
+        self._lock = asyncio.Lock()
+        self._next_start = 0.0
+
+    async def __aenter__(self) -> None:
+        await self._lock.acquire()
+        try:
+            await asyncio.sleep(max(0.0, self._next_start - time.monotonic()))
+        except BaseException:
+            self._lock.release()
+            raise
+        self._next_start = time.monotonic() + DETAILS_INTERVAL_SECONDS
+
+    async def __aexit__(self, *_: object) -> None:
+        self._lock.release()
 
 
 async def validate_credentials(log: Logger, http: HTTPSession, base_url: str) -> None:
@@ -69,25 +96,29 @@ async def validate_credentials(log: Logger, http: HTTPSession, base_url: str) ->
 
 
 async def snapshot_quotes(
-    http: HTTPSession, base_url: str, log: Logger, *, had_rows: bool = False
+    http: HTTPSession,
+    base_url: str,
+    log: Logger,
+    *,
+    had_rows: bool = False,
+    pacer: DetailsPacer | None = None,
 ) -> AsyncGenerator[Quote, None]:
     """Every quote, each with its details where DealHub returns them.
 
-    `had_rows` says whether the last snapshot had any (see _quote_batches)."""
+    `had_rows` says whether the last snapshot had any (see _list_quotes).
+    Without a shared `pacer`, only this snapshot's own requests are paced."""
+    pacer = pacer or DetailsPacer()
     quotes_not_gone = refused_quotes = unexplained = gone = 0
-    async for batch in _quote_batches(http, base_url, log, had_rows):
-        quotes = await asyncio.gather(
-            *(_fetch_quote_details(log, http, base_url, item) for item in batch)
-        )
-        for item, doc in zip(batch, quotes, strict=True):
-            if doc == "gone":
-                gone += 1
-                continue
-            quotes_not_gone += 1
-            if not doc.details_available:
-                refused_quotes += 1
-                unexplained += not _needs_upgrade(item)
-            yield doc
+    for item in await _list_quotes(http, base_url, log, had_rows):
+        doc = await _fetch_quote_details(log, http, base_url, item, pacer)
+        if doc == "gone":
+            gone += 1
+            continue
+        quotes_not_gone += 1
+        if not doc.details_available:
+            refused_quotes += 1
+            unexplained += not _needs_upgrade(item)
+        yield doc
 
     _log_gone(log, gone)
     _check_quote_snapshot_outcome(
@@ -101,27 +132,31 @@ async def snapshot_quotes(
 
 
 async def snapshot_line_items(
-    http: HTTPSession, base_url: str, log: Logger, *, had_rows: bool = False
+    http: HTTPSession,
+    base_url: str,
+    log: Logger,
+    *,
+    had_rows: bool = False,
+    pacer: DetailsPacer | None = None,
 ) -> AsyncGenerator[LineItem, None]:
     """One document per product line on every quote, tagged with its quote.
 
-    `had_rows` says whether the last snapshot had any (see _quote_batches)."""
+    `had_rows` says whether the last snapshot had any (see _list_quotes).
+    Without a shared `pacer`, only this snapshot's own requests are paced."""
+    pacer = pacer or DetailsPacer()
     quotes_not_gone = refused_quotes = unexplained = gone = 0
-    async for batch in _quote_batches(http, base_url, log, had_rows):
-        per_quote = await asyncio.gather(
-            *(_fetch_line_items(log, http, base_url, item) for item in batch)
-        )
-        for item, line_items in zip(batch, per_quote, strict=True):
-            if line_items == "gone":
-                gone += 1
-                continue
-            quotes_not_gone += 1
-            if line_items == "refused":
-                refused_quotes += 1
-                unexplained += not _needs_upgrade(item)
-                continue
-            for line_item in line_items:
-                yield line_item
+    for item in await _list_quotes(http, base_url, log, had_rows):
+        line_items = await _fetch_line_items(log, http, base_url, item, pacer)
+        if line_items == "gone":
+            gone += 1
+            continue
+        quotes_not_gone += 1
+        if line_items == "refused":
+            refused_quotes += 1
+            unexplained += not _needs_upgrade(item)
+            continue
+        for line_item in line_items:
+            yield line_item
 
     _log_gone(log, gone)
     _check_quote_snapshot_outcome(
@@ -185,10 +220,10 @@ async def _fetch_versions(
     return response.versions
 
 
-async def _quote_batches(
+async def _list_quotes(
     http: HTTPSession, base_url: str, log: Logger, had_rows: bool
-) -> AsyncGenerator[list[QuoteListItem], None]:
-    """Every quote, in batches of DETAILS_CONCURRENCY for per-quote reads.
+) -> list[QuoteListItem]:
+    """Every quote's list row, without its details.
 
     The whole list is read before any details, so the offset walk is short
     and the 10,050-quote cap fails before thousands of detail requests. A
@@ -199,9 +234,6 @@ async def _quote_batches(
 
     An empty list is only accepted when the last snapshot had no rows either.
     Otherwise it would delete every stored row on the word of one response.
-
-    Both callers use gather, which keeps list order within a batch: row IDs
-    are positions, so they must not depend on which request finishes first.
     """
     quotes: dict[str, QuoteListItem] = {}
     offset = 0
@@ -234,9 +266,7 @@ async def _quote_batches(
             "If every quote really was deleted, backfill this binding to accept the empty list."
         )
 
-    items = list(quotes.values())
-    for start in range(0, len(items), DETAILS_CONCURRENCY):
-        yield items[start : start + DETAILS_CONCURRENCY]
+    return list(quotes.values())
 
 
 def _needs_upgrade(item: QuoteListItem) -> bool:
@@ -249,28 +279,35 @@ async def _request_quote_details(
     base_url: str,
     item: QuoteListItem,
     features: str | list[str],
+    pacer: DetailsPacer,
 ) -> bytes:
     """The quote's detail response, retrying DETAILS_UNAVAILABLE_ERROR_CODE."""
     url = f"{base_url}/api/v2/quote/{url_quote(item.dealhub_quote_id, safe='')}"
     attempt = 1
     while True:
         try:
-            # A list value is sent as a repeated `feature` parameter.
-            return await http.request(log, url, params={"feature": features})
+            async with pacer:
+                # A list value is sent as a repeated `feature` parameter.
+                return await http.request(log, url, params={"feature": features})
         except HTTPError as err:
             if attempt == DETAILS_ATTEMPTS or not _is_details_unavailable(err):
                 raise
-        await asyncio.sleep(DETAILS_RETRY_DELAY_SECONDS * attempt)
         attempt += 1
 
 
 async def _fetch_quote_details(
-    log: Logger, http: HTTPSession, base_url: str, item: QuoteListItem
+    log: Logger,
+    http: HTTPSession,
+    base_url: str,
+    item: QuoteListItem,
+    pacer: DetailsPacer,
 ) -> Quote | Literal["gone"]:
     """The quote with its details, or "gone" when it was deleted after the
     list was read."""
     try:
-        body = await _request_quote_details(log, http, base_url, item, QUOTE_FEATURES)
+        body = await _request_quote_details(
+            log, http, base_url, item, QUOTE_FEATURES, pacer
+        )
     except HTTPError as err:
         if _is_quote_gone(err):
             return "gone"
@@ -291,13 +328,17 @@ async def _fetch_quote_details(
 
 
 async def _fetch_line_items(
-    log: Logger, http: HTTPSession, base_url: str, item: QuoteListItem
+    log: Logger,
+    http: HTTPSession,
+    base_url: str,
+    item: QuoteListItem,
+    pacer: DetailsPacer,
 ) -> list[LineItem] | Literal["refused", "gone"]:
     """The quote's line items, "refused" when DealHub refuses its details or
     leaves them out, or "gone" when it was deleted after the list was read."""
     try:
         body = await _request_quote_details(
-            log, http, base_url, item, LINE_ITEMS_FEATURE
+            log, http, base_url, item, LINE_ITEMS_FEATURE, pacer
         )
     except HTTPError as err:
         if _is_quote_gone(err):

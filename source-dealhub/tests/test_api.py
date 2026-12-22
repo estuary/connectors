@@ -1,5 +1,7 @@
+import asyncio
 import json
 import logging
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -7,7 +9,8 @@ import pytest
 from estuary_cdk.flow import ValidationError
 from estuary_cdk.http import HTTPError
 
-from source_dealhub import api
+from source_dealhub import api, resources
+from source_dealhub.models import EndpointConfig
 from source_dealhub.models import DEFAULT_BASE_URL
 
 LOG = logging.getLogger(__name__)
@@ -551,3 +554,54 @@ def test_snapshot_schemas_let_delete_tombstones_through():
     for binding in discovered.bindings:
         assert binding.key == ["/_meta/row_id"]
         assert binding.documentSchema.get("required", []) in ([], ["_meta"])
+
+
+@pytest.mark.asyncio
+async def test_quotes_and_line_items_share_one_paced_request_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    interval = 0.02
+    monkeypatch.setattr(api, "DETAILS_INTERVAL_SECONDS", interval)
+    starts: list[tuple[float, str]] = []
+    in_flight = 0
+
+    class TimedHTTP(FakeHTTP):
+        async def request(
+            self, log: logging.Logger, url: str, params: dict[str, Any] | None = None
+        ):
+            nonlocal in_flight
+            if "/api/v2/quote/" not in url:
+                return await super().request(log, url, params)
+            assert not in_flight, "detail requests overlapped"
+            in_flight += 1
+            starts.append((time.monotonic(), str((params or {})["feature"])))
+            await asyncio.sleep(0.001)
+            in_flight -= 1
+            return await super().request(log, url, params)
+
+    http = TimedHTTP(partly_refused(1, 3, False).responses)
+    config = EndpointConfig.model_validate(
+        {"credentials": {"credentials_title": "API Key", "access_token": "x"}}
+    )
+    # all_resources is what has to hand both collections the same pacer.
+    shared: list[api.DetailsPacer] = []
+    original = api.DetailsPacer
+    monkeypatch.setattr(
+        resources, "DetailsPacer", lambda: shared.append(original()) or shared[-1]
+    )
+    resources.all_resources(LOG, http, config)  # type: ignore[arg-type]
+    assert len(shared) == 1
+
+    await asyncio.gather(
+        *(
+            collect(snapshot(http, BASE, LOG, pacer=shared[0]))  # type: ignore[arg-type]
+            for snapshot in (api.snapshot_quotes, api.snapshot_line_items)
+        )
+    )
+
+    # Four quotes read twice, plus two retries each for the refused one.
+    assert len(starts) == 2 * (4 + api.DETAILS_ATTEMPTS - 1)
+    gaps = [b[0] - a[0] for a, b in zip(starts, starts[1:])]
+    assert min(gaps) >= interval * 0.95
+    # They take turns, so neither waits for the other to finish.
+    assert all(a[1] != b[1] for a, b in zip(starts, starts[1:]))
