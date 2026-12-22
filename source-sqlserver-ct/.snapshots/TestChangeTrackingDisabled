@@ -55,6 +55,7 @@ acmeCo/test_capture/dbo/changetrackingdisabled_568912
 {
   "bindingStateV1": {
     "dbo%2FChangeTrackingDisabled_568912": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"
@@ -118,6 +119,7 @@ sql> INSERT INTO dbo.ChangeTrackingDisabled_568912 VALUES (3, 'three'), (4, 'fou
 {
   "bindingStateV1": {
     "dbo%2FChangeTrackingDisabled_568912": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"

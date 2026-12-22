@@ -93,6 +93,7 @@ acmeCo/test_capture/dbo/datatypes_decimaltypes_617033
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_DecimalTypes_617033": {
+      "awaiting_backfill_complete": false,
       "backfilled": 4,
       "key_columns": [
         "id"
@@ -148,6 +149,7 @@ sql> INSERT INTO dbo.Datatypes_DecimalTypes_617033 VALUES
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_DecimalTypes_617033": {
+      "awaiting_backfill_complete": false,
       "backfilled": 4,
       "key_columns": [
         "id"

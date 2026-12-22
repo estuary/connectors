@@ -55,6 +55,7 @@ acmeCo/test_capture/dbo/basics_replicationupdates_245035
 {
   "bindingStateV1": {
     "dbo%2FBasics_ReplicationUpdates_245035": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"
@@ -136,6 +137,7 @@ sql> UPDATE dbo.Basics_ReplicationUpdates_245035 SET data = 'updated' WHERE id =
 {
   "bindingStateV1": {
     "dbo%2FBasics_ReplicationUpdates_245035": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"

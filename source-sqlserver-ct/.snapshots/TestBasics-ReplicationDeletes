@@ -55,6 +55,7 @@ acmeCo/test_capture/dbo/basics_replicationdeletes_509304
 {
   "bindingStateV1": {
     "dbo%2FBasics_ReplicationDeletes_509304": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"
@@ -134,6 +135,7 @@ sql> DELETE FROM dbo.Basics_ReplicationDeletes_509304 WHERE id = 1002
 {
   "bindingStateV1": {
     "dbo%2FBasics_ReplicationDeletes_509304": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"

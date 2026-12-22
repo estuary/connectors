@@ -55,6 +55,7 @@ acmeCo/test_capture/dbo/nullhandling_532454
 {
   "bindingStateV1": {
     "dbo%2FNullHandling_532454": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"
@@ -118,6 +119,7 @@ sql> INSERT INTO dbo.NullHandling_532454 VALUES (4, 'test'), (5, ''), (6, NULL)
 {
   "bindingStateV1": {
     "dbo%2FNullHandling_532454": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"
@@ -223,6 +225,7 @@ sql> DELETE FROM dbo.NullHandling_532454 WHERE id IN (1, 2, 3, 4, 5, 6)
 {
   "bindingStateV1": {
     "dbo%2FNullHandling_532454": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"

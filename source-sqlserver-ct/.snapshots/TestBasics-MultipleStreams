@@ -45,6 +45,7 @@ acmeCo/test_capture/dbo/basics_multiplestreams_493730_c
 {
   "bindingStateV1": {
     "dbo%2FBasics_MultipleStreams_493730_a": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -123,6 +124,7 @@ acmeCo/test_capture/dbo/basics_multiplestreams_493730_c
 {
   "bindingStateV1": {
     "dbo%2FBasics_MultipleStreams_493730_a": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -130,6 +132,7 @@ acmeCo/test_capture/dbo/basics_multiplestreams_493730_c
       "mode": "Active"
     },
     "dbo%2FBasics_MultipleStreams_493730_b": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -137,6 +140,7 @@ acmeCo/test_capture/dbo/basics_multiplestreams_493730_c
       "mode": "Active"
     },
     "dbo%2FBasics_MultipleStreams_493730_c": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -151,6 +155,7 @@ acmeCo/test_capture/dbo/basics_multiplestreams_493730_c
 {
   "bindingStateV1": {
     "dbo%2FBasics_MultipleStreams_493730_a": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -158,10 +163,12 @@ acmeCo/test_capture/dbo/basics_multiplestreams_493730_c
       "mode": "Active"
     },
     "dbo%2FBasics_MultipleStreams_493730_b": {
+      "awaiting_backfill_complete": false,
       "backfilled": 0,
       "mode": "Ignore"
     },
     "dbo%2FBasics_MultipleStreams_493730_c": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -211,6 +218,7 @@ sql> INSERT INTO dbo.Basics_MultipleStreams_493730_c VALUES (8, 'eight')
 {
   "bindingStateV1": {
     "dbo%2FBasics_MultipleStreams_493730_a": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -218,10 +226,12 @@ sql> INSERT INTO dbo.Basics_MultipleStreams_493730_c VALUES (8, 'eight')
       "mode": "Active"
     },
     "dbo%2FBasics_MultipleStreams_493730_b": {
+      "awaiting_backfill_complete": false,
       "backfilled": 0,
       "mode": "Ignore"
     },
     "dbo%2FBasics_MultipleStreams_493730_c": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -301,6 +311,7 @@ sql> INSERT INTO dbo.Basics_MultipleStreams_493730_a VALUES (9, 'nine')
 {
   "bindingStateV1": {
     "dbo%2FBasics_MultipleStreams_493730_a": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -308,6 +319,7 @@ sql> INSERT INTO dbo.Basics_MultipleStreams_493730_a VALUES (9, 'nine')
       "mode": "Active"
     },
     "dbo%2FBasics_MultipleStreams_493730_b": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"
@@ -315,6 +327,7 @@ sql> INSERT INTO dbo.Basics_MultipleStreams_493730_a VALUES (9, 'nine')
       "mode": "Active"
     },
     "dbo%2FBasics_MultipleStreams_493730_c": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
