@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-22
+
+### Fixed
+- Captures no longer fail and restart when their Microsoft access token expires.
+
 ## 2026-12-18
 
 ### Fixed

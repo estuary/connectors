@@ -87,8 +87,8 @@ OAUTH2_SPEC = OAuth2Spec(
 # Microsoft returns a new refresh token with every access token, and users of
 # the Airbyte-based connector have had to sign in again about every 90 days.
 # Rotating credentials save each new refresh token back to the config, so
-# the stored one never gets that old. The cost: the CDK only rotates at startup, so the task
-# restarts each time its hour-long access token expires.
+# the stored one never gets that old. The CDK does that only at startup; between
+# restarts, `BingAdsTokenSource` refreshes the access token in memory.
 def _secret_without_default(schema: dict[str, Any]) -> None:
     schema.pop("default", None)
     schema["secret"] = True

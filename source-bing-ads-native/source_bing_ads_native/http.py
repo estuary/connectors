@@ -1,12 +1,48 @@
 import functools
+import time
+from datetime import timedelta
 from logging import Logger
 from typing import Any, override
 
 import aiohttp
 
-from estuary_cdk.http import HTTPMixin, ShouldRetryProtocol
+from estuary_cdk.http import HTTPMixin, HTTPSession, ShouldRetryProtocol, TokenSource
 
 from .errors import should_retry as should_retry_fault
+from .models import BingAdsOAuth2Credentials, utc_now
+
+# Replace the stored access token this long before it expires. The CDK uses
+# the same margin when it decides whether to rotate tokens at startup.
+EXPIRY_MARGIN = timedelta(minutes=5)
+
+
+class BingAdsTokenSource(TokenSource):
+    """Refreshes the hour-long access token in memory while the task runs.
+
+    The CDK exchanges rotating credentials only at startup, because some
+    providers revoke a refresh token once it is used. Microsoft does not
+    (bruno: Auth/refresh token rotation), so the refresh token saved at
+    startup keeps working and the ones returned here can be dropped. The CDK's
+    daily restart saves a new one.
+
+    Never change `credentials` here. The CDK reads the expiry there at startup
+    to decide whether to save a new refresh token."""
+
+    @override
+    async def _fetch_token(self, log: Logger, session: HTTPSession) -> tuple[str, str]:
+        assert isinstance(self.credentials, BingAdsOAuth2Credentials)
+
+        if self._access_token is None:
+            if utc_now() + EXPIRY_MARGIN <= self.credentials.access_token_expires_at:
+                return (self.authorization_token_type, self.credentials.access_token)
+        else:
+            assert isinstance(self._access_token, self.AccessTokenResponse)
+            if time.time() < self._fetched_at + self._access_token.expires_in * 0.75:
+                return (self.authorization_token_type, self._access_token.access_token)
+
+        token = await self.initialize_oauth2_tokens(log, session)
+        log.info("refreshed the access token", {"expires_in": token.expires_in})
+        return (self.authorization_token_type, token.access_token)
 
 
 def with_developer_token(
