@@ -165,6 +165,10 @@ docs:
     `UNOBSERVABLE`: this collection never seeds data, because the capture snapshot is
     recorded from the same account.
 
+    On 2026-12-22 we created test tickets, products, and a line item with requests that
+    aren't in this collection, then deleted them all. HubSpot still lists them as
+    archived, so a capture with the `capture_deletions` flag on emits them as deletions.
+
     ## Docs conventions
 
     Request docs follow the `bruno-probe-endpoint` skill's conventions (`**WHY:**`
@@ -205,12 +209,15 @@ docs:
     - `Owners / archived audit` — deactivated users' owners are never captured.
     - `Owners / limit 501 probe` — max 500 (undocumented).
     - `Properties / sensitive data audit` — sensitive properties are never captured.
+    - `Tickets / archived list` — merged tickets aren't listed as archived.
+    - `Tickets / archived list sort and filter ignored` — the archived list can't be
+      sorted or filtered by deletion time.
     - `Tickets / change-log bare` — 1000 changes, 24 hours, no paging.
     - `Workflows / bare` — test app lacks `automation`; no paging or time filter.
     - `_crm-objects / list bare` — inline associations repeat an id per association
       type.
-    - `_crm-objects / list archived audit` — archived (deleted) records are never
-      read, so deletions aren't captured.
+    - `_crm-objects / list archived audit` — deletions are captured only when the
+      `capture_deletions` flag is on.
     - `_crm-objects / list limit 101 probe`, `/ list with history limit 51 probe`,
       `/ batch read 101 inputs probe`, `/ batch read with history 51 inputs probe`,
       `/ search limit 201 probe` — hard maximums of 100, 50, 100, 50 and 200.
