@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Update Only binding option.  Existing records are updated and documents that
+  do not match a record are skipped, no records are created.  With it a binding
+  can match records by their Record ID (`hs_object_id`).
+
 ## 2026-12-07
 
 ### Added

@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"maps"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -17,6 +20,14 @@ import (
 
 const (
 	MaxConcurrentRequests = 5
+
+	// RecordIDProperty is the property holding the Record ID.  HubSpot sets it
+	// when a record is created and it is read-only.
+	RecordIDProperty = "hs_object_id"
+
+	// MergedObjectIDsProperty is the property listing the Record IDs of the
+	// records merged into a record, separated by semicolons.
+	MergedObjectIDsProperty = "hs_merged_object_ids"
 )
 
 type binding struct {
@@ -26,6 +37,15 @@ type binding struct {
 	idProperty *Property
 	fields     []*MappedField
 	docField   *MappedField
+	// updateOnly updates existing records and skips documents that do not
+	// match one, it never creates records.
+	updateOnly bool
+}
+
+// matchesRecordID is true if records are matched by their Record ID rather
+// than by the value of a property.
+func (b binding) matchesRecordID() bool {
+	return b.idProperty.Name == RecordIDProperty
 }
 
 func (b binding) convertKey(ts tuple.Tuple) (string, error) {
@@ -116,56 +136,9 @@ func (t *transactor) storeNonUniqueProperty(ctx context.Context, b *binding, bat
 	creates := []*BatchCreateInput{}
 	updates := []*BatchUpdateInput{}
 
-	ids := make([]any, 0, len(batch.Items))
-	for _, item := range batch.Items {
-		ids = append(ids, item.ID)
-	}
-
-	// Batches are no more than 100 items so this should never happen.  We
-	// don't want to page because if the objects are deleted during paging
-	// a result can be skipped.
-	if len(batch.Items) > MaxSearchPageLimit {
-		panic("search limit too large")
-	}
-
-	searchRequest := &SearchRequest{
-		FilterGroups: NewFilterGroupsIn(b.idProperty.Name, ids),
-		Properties:   []string{"id", b.idProperty.Name},
-		Limit:        101, // One more than the largest batch; for duplicate detection below.
-	}
-	response, err := t.client.Search(ctx, b.object, searchRequest)
+	recordIDs, err := t.searchRecordIDs(ctx, b, batch)
 	if err != nil {
 		return err
-	}
-
-	// If we received more results than we have ids, there are duplicate
-	// records with this idProperty.  A user will need to go in and merge the
-	// records to fix this, or better yet switch to a unique property.
-	if len(response.Results) > len(ids) {
-		log.WithFields(log.Fields{
-			"object":      b.object,
-			"id_property": b.idProperty.Name,
-		}).Warn("duplicate records matched")
-	}
-
-	// Save the record ID for matches, all records not in the result set
-	// are new.
-	recordIDs := make(map[string]string, len(batch.Items))
-	for _, record := range response.Results {
-		idPropertyValue, ok := record.Properties[b.idProperty.Name]
-		if !ok {
-			return fmt.Errorf("idProperty not set")
-		}
-
-		// In search results, all values are strings or null regardless of
-		// their property type.  For this query the idProperty should
-		// always be set.
-		switch v := idPropertyValue.(type) {
-		case string:
-			recordIDs[v] = record.ID
-		default:
-			return fmt.Errorf("unexpected idProperty type: %T", idPropertyValue)
-		}
 	}
 
 	for _, item := range batch.Items {
@@ -198,20 +171,274 @@ func (t *transactor) storeNonUniqueProperty(ctx context.Context, b *binding, bat
 	return nil
 }
 
+// searchRecordIDs uses the search API to find the Record IDs of the batch's
+// items by the binding's non-unique idProperty.  The result maps an item's ID
+// to its Record ID, items with no matching record are absent.
+func (t *transactor) searchRecordIDs(ctx context.Context, b *binding, batch *Batch) (map[string]string, error) {
+	ids := make([]any, 0, len(batch.Items))
+	for _, item := range batch.Items {
+		ids = append(ids, item.ID)
+	}
+
+	// Batches are no more than 100 items so this should never happen.  We
+	// don't want to page because if the objects are deleted during paging
+	// a result can be skipped.
+	if len(batch.Items) > MaxSearchPageLimit {
+		panic("search limit too large")
+	}
+
+	searchRequest := &SearchRequest{
+		FilterGroups: NewFilterGroupsIn(b.idProperty.Name, ids),
+		Properties:   []string{"id", b.idProperty.Name},
+		Limit:        101, // One more than the largest batch; for duplicate detection below.
+	}
+	response, err := t.client.Search(ctx, b.object, searchRequest)
+	if err != nil {
+		return nil, err
+	}
+
+	// If we received more results than we have ids, there are duplicate
+	// records with this idProperty.  A user will need to go in and merge the
+	// records to fix this, or better yet switch to a unique property.
+	if len(response.Results) > len(ids) {
+		log.WithFields(log.Fields{
+			"object":      b.object,
+			"id_property": b.idProperty.Name,
+		}).Warn("duplicate records matched")
+	}
+
+	return recordIDsByProperty(b.idProperty.Name, response.Results)
+}
+
+// recordIDsByProperty maps the value of the idProperty of each record to its
+// Record ID.
+func recordIDsByProperty(idProperty string, records []SearchResult) (map[string]string, error) {
+	recordIDs := make(map[string]string, len(records))
+	for _, record := range records {
+		idPropertyValue, ok := record.Properties[idProperty]
+		if !ok {
+			return nil, fmt.Errorf("idProperty not set")
+		}
+
+		// In search and batch read results, all values are strings or null
+		// regardless of their property type.  For this query the idProperty
+		// should always be set.
+		switch v := idPropertyValue.(type) {
+		case string:
+			recordIDs[v] = record.ID
+		default:
+			return nil, fmt.Errorf("unexpected idProperty type: %T", idPropertyValue)
+		}
+	}
+	return recordIDs, nil
+}
+
+// readRecordIDs uses the batch read API to find the Record IDs of the batch's
+// items, either by Record ID or by the binding's unique idProperty.  The
+// result maps an item's ID to its Record ID, items with no matching record are
+// absent.
+func (t *transactor) readRecordIDs(ctx context.Context, b *binding, batch *Batch) (map[string]string, error) {
+	// canonical is the Record ID to look up for each item matching by Record
+	// ID, which may be written differently than the item's ID.
+	canonical := make(map[string]string, len(batch.Items))
+	ids := make([]string, 0, len(batch.Items))
+	for _, item := range batch.Items {
+		if !b.matchesRecordID() {
+			ids = append(ids, item.ID)
+			continue
+		}
+
+		// Record IDs are always integers.  Anything else can't match a record
+		// and HubSpot may reject the whole request, so it isn't sent.
+		id, ok := canonicalRecordID(item.ID)
+		if !ok {
+			continue
+		}
+		canonical[item.ID] = id
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return map[string]string{}, nil
+	}
+
+	read := &BatchReadRequest{
+		Inputs:     NewBatchReadInputs(ids),
+		Properties: []string{b.idProperty.Name},
+	}
+	if b.matchesRecordID() {
+		read.Properties = append(read.Properties, MergedObjectIDsProperty)
+	} else {
+		read.IDProperty = b.idProperty.Name
+	}
+
+	results, err := t.client.BatchRead(ctx, b.object, read)
+	if err != nil {
+		return nil, err
+	}
+
+	records := make([]SearchResult, 0, len(results))
+	for _, raw := range results {
+		var record SearchResult
+		if err := json.Unmarshal(raw, &record); err != nil {
+			return nil, fmt.Errorf("unable to parse batch read result: %w", err)
+		}
+		records = append(records, record)
+	}
+
+	if !b.matchesRecordID() {
+		return recordIDsByProperty(b.idProperty.Name, records)
+	}
+
+	// A record merged into another is read as the record it was merged into,
+	// which has a new Record ID.  The Record IDs of the merged records are
+	// listed in its hs_merged_object_ids, so items with an old Record ID are
+	// matched to the record that replaced it.
+	byRecordID := make(map[string]string, len(records))
+	for _, record := range records {
+		byRecordID[record.ID] = record.ID
+		if merged, ok := record.Properties[MergedObjectIDsProperty].(string); ok {
+			for _, id := range strings.Split(merged, ";") {
+				if id != "" {
+					byRecordID[id] = record.ID
+				}
+			}
+		}
+	}
+
+	recordIDs := make(map[string]string, len(canonical))
+	for itemID, id := range canonical {
+		if recordID, ok := byRecordID[id]; ok {
+			recordIDs[itemID] = recordID
+		}
+	}
+	return recordIDs, nil
+}
+
+// canonicalRecordID returns id as HubSpot writes Record IDs, without leading
+// zeros, and false if id can't be a Record ID.
+func canonicalRecordID(id string) (string, bool) {
+	n, err := strconv.ParseUint(id, 10, 64)
+	if err != nil {
+		return "", false
+	}
+	return strconv.FormatUint(n, 10), true
+}
+
+// storeUpdateOnly updates the records matching the batch's items and skips
+// the items that do not match a record.  It returns the number of records
+// updated.
+func (t *transactor) storeUpdateOnly(ctx context.Context, b *binding, batch *Batch) (int, error) {
+	var recordIDs map[string]string
+	var err error
+	if b.matchesRecordID() || b.idProperty.HasUniqueValue {
+		recordIDs, err = t.readRecordIDs(ctx, b, batch)
+	} else {
+		recordIDs, err = t.searchRecordIDs(ctx, b, batch)
+	}
+	if err != nil {
+		return 0, err
+	}
+
+	updates := make([]*BatchUpdateInput, 0, len(batch.Items))
+	// updateIdx is the index in updates of the update for each Record ID.
+	updateIdx := make(map[string]int, len(batch.Items))
+	matched, combined := 0, 0
+	for _, item := range batch.Items {
+		id, ok := recordIDs[item.ID]
+		if !ok {
+			continue
+		}
+		matched++
+
+		properties := item.Properties
+		if b.matchesRecordID() {
+			// The Record ID is read-only and can't be included in an update.
+			delete(properties, RecordIDProperty)
+		}
+
+		// More than one item can match the same record, for example the
+		// Record IDs of records that were merged together.  HubSpot rejects a
+		// batch update with the same Record ID twice, so their properties are
+		// combined with the later item's values taking precedence.
+		if idx, ok := updateIdx[id]; ok {
+			maps.Copy(updates[idx].Properties, properties)
+			combined++
+			continue
+		}
+		updateIdx[id] = len(updates)
+
+		updates = append(updates, &BatchUpdateInput{
+			ID:         id,
+			Properties: properties,
+		})
+	}
+
+	if combined != 0 {
+		log.WithFields(log.Fields{
+			"object":      b.object,
+			"id_property": b.idProperty.Name,
+			"combined":    combined,
+			"updated":     len(updates),
+		}).Warn("combined documents matching the same record")
+	}
+
+	if skipped := len(batch.Items) - matched; skipped != 0 {
+		log.WithFields(log.Fields{
+			"object":      b.object,
+			"id_property": b.idProperty.Name,
+			"skipped":     skipped,
+			"updated":     len(updates),
+		}).Warn("skipped documents with no matching record")
+	}
+
+	if len(updates) == 0 {
+		return 0, nil
+	}
+
+	// Records deleted or merged since they were read are not found, and are
+	// skipped like the documents which did not match a record.
+	notFound, err := t.client.BatchUpdateExisting(ctx, b.object, updates)
+	if err != nil {
+		return 0, err
+	}
+	if len(notFound) != 0 {
+		log.WithFields(log.Fields{
+			"object":      b.object,
+			"id_property": b.idProperty.Name,
+			"skipped":     len(notFound),
+			"updated":     len(updates) - len(notFound),
+		}).Warn("skipped records which were not found when updated")
+	}
+
+	return len(updates) - len(notFound), nil
+}
+
 func (t *transactor) Store(it *materialize.StoreIterator) (materialize.StartCommitFunc, error) {
 	ctx := it.Context()
 
 	batches := make(chan *Batch)
 	group, groupCtx := errgroup.WithContext(ctx)
 	round := it.Round
-	// stored counts the records HubSpot accepted per binding, for the
-	// transaction health report.
+	// stored counts the records HubSpot accepted per binding, and skipped
+	// the documents of update only bindings that were not written as a record
+	// of their own, for the transaction health report.
 	stored := make([]atomic.Int64, len(t.bindings))
+	skipped := make([]atomic.Int64, len(t.bindings))
 
 	for range MaxConcurrentRequests {
 		group.Go(func() error {
 			for batch := range batches {
 				b := t.bindings[batch.BindingIdx]
+
+				if b.updateOnly {
+					updated, err := t.storeUpdateOnly(groupCtx, b, batch)
+					if err != nil {
+						return err
+					}
+					stored[batch.BindingIdx].Add(int64(updated))
+					skipped[batch.BindingIdx].Add(int64(len(batch.Items) - updated))
+					continue
+				}
 
 				if b.idProperty.HasUniqueValue {
 					err := t.storeUniqueProperty(groupCtx, b, batch)
@@ -251,7 +478,11 @@ func (t *transactor) Store(it *materialize.StoreIterator) (materialize.StartComm
 		return nil, err
 	}
 	for i, b := range t.bindings {
-		if n := stored[i].Load(); n > 0 {
+		n, s := stored[i].Load(), skipped[i].Load()
+		switch {
+		case b.updateOnly && n+s > 0:
+			t.be.ReportRowStats(round, b.path, materialize.TotalRowStats(n).WithSkipped(s))
+		case n > 0:
 			t.be.ReportRowStats(round, b.path, materialize.TotalRowStats(n))
 		}
 	}

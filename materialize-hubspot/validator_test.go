@@ -303,3 +303,132 @@ func TestValidateBinding(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateBindingRecordID(t *testing.T) {
+	schema := &Schema{CRM: &CRMSchema{Objects: map[ObjectName]*CRMObjectSchema{
+		ObjectName(CompaniesObject.String()): {Properties: companiesProperties},
+	}}}
+
+	collection := func(keyTypes ...string) flow.CollectionSpec {
+		return flow.CollectionSpec{
+			Name: "mycollection",
+			Projections: []flow.Projection{
+				{
+					Ptr:          "/hs_object_id",
+					Field:        "hs_object_id",
+					IsPrimaryKey: true,
+					Inference: flow.Inference{
+						Types:   keyTypes,
+						String_: &flow.Inference_String{},
+						Exists:  flow.Inference_MUST,
+					},
+				},
+				{
+					Ptr:   "/name",
+					Field: "name",
+					Inference: flow.Inference{
+						Types:   []string{"string"},
+						String_: &flow.Inference_String{},
+						Exists:  flow.Inference_MUST,
+					},
+				},
+			},
+		}
+	}
+
+	nameOptional := []*pm.Response_Validated_Constraint{{
+		Type:        pm.Response_Validated_Constraint_FIELD_OPTIONAL,
+		Reason:      "This field is able to be materialized",
+		FoldedField: "name",
+	}}
+
+	tests := []struct {
+		name       string
+		updateOnly bool
+		keyTypes   []string
+		expected   *pm.Response_Validated_Constraint
+	}{
+		{
+			name:       "forbidden without update only",
+			updateOnly: false,
+			keyTypes:   []string{"integer"},
+			expected: &pm.Response_Validated_Constraint{
+				Type:        pm.Response_Validated_Constraint_FIELD_FORBIDDEN,
+				Reason:      "The Record ID is read-only, enable Update Only on the binding to match existing records by Record ID",
+				FoldedField: "hs_object_id",
+			},
+		},
+		{
+			name:       "integer with update only",
+			updateOnly: true,
+			keyTypes:   []string{"integer"},
+			expected: &pm.Response_Validated_Constraint{
+				Type:        pm.Response_Validated_Constraint_FIELD_REQUIRED,
+				Reason:      "The Record ID is used to match existing records",
+				FoldedField: "hs_object_id",
+			},
+		},
+		{
+			name:       "string with update only",
+			updateOnly: true,
+			keyTypes:   []string{"string"},
+			expected: &pm.Response_Validated_Constraint{
+				Type:        pm.Response_Validated_Constraint_FIELD_REQUIRED,
+				Reason:      "The Record ID is used to match existing records",
+				FoldedField: "hs_object_id",
+			},
+		},
+		{
+			name:       "number with update only",
+			updateOnly: true,
+			keyTypes:   []string{"integer", "numeric"},
+			expected: &pm.Response_Validated_Constraint{
+				Type:        pm.Response_Validated_Constraint_FIELD_FORBIDDEN,
+				Reason:      "The Record ID can only be matched by an integer or string field",
+				FoldedField: "hs_object_id",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			binding := &pm.Request_Validate_Binding{
+				GroupBy:    []string{"hs_object_id"},
+				Collection: collection(tt.keyTypes...),
+			}
+			resource := Resource{Name: "companies", Object: "Companies", UpdateOnly: tt.updateOnly}
+
+			constraints, err := NewValidator(schema).ValidateBinding(resource, binding, &binding.Collection, nil)
+			require.NoError(t, err)
+			require.Equal(t, map[string][]*pm.Response_Validated_Constraint{
+				"hs_object_id": {tt.expected},
+				"name":         nameOptional,
+			}, constraints)
+		})
+	}
+
+	t.Run("value field stays read-only with update only", func(t *testing.T) {
+		binding := &pm.Request_Validate_Binding{
+			GroupBy: []string{"domain"},
+			Collection: flow.CollectionSpec{
+				Name: "mycollection",
+				Projections: []flow.Projection{
+					{
+						Ptr: "/domain", Field: "domain", IsPrimaryKey: true,
+						Inference: flow.Inference{Types: []string{"string"}, String_: &flow.Inference_String{}, Exists: flow.Inference_MUST},
+					},
+					{
+						Ptr: "/hs_object_id", Field: "hs_object_id",
+						Inference: flow.Inference{Types: []string{"integer"}, Exists: flow.Inference_MUST},
+					},
+				},
+			},
+		}
+		resource := Resource{Name: "companies", Object: "Companies", UpdateOnly: true}
+
+		constraints, err := NewValidator(schema).ValidateBinding(resource, binding, &binding.Collection, nil)
+		require.NoError(t, err)
+		require.Equal(t, pm.Response_Validated_Constraint_FIELD_FORBIDDEN, constraints["hs_object_id"][0].Type)
+		require.Equal(t, "The existing property for this field is read-only", constraints["hs_object_id"][0].Reason)
+	})
+}

@@ -68,6 +68,20 @@ These issues can cause it to appear as if a record does not exist when in
 actuality it does, and trigger an insert instead of an update creating a
 duplicate record.
 
+## Update Only
+
+With `update_only` set on a binding, existing records are updated and
+documents that do not match a record are skipped with a warning.  Records are
+never created.
+
+Update only bindings can match records by their Record ID by using a key field
+named `hs_object_id`, an integer or a string of digits.  The Record ID is
+read-only so it is used to match the record but not written.  Records are
+looked up with the batch read API and then updated by Record ID with the batch
+update API.  Bindings matching a unique property look up records with the
+batch read API, and those matching a non-unique property use the search API
+with its limitations described above.
+
 ## Tests
 
 ```
