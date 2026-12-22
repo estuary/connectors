@@ -40,7 +40,7 @@ var sqlserverDriver = &sqlcapture.Driver{
 
 const defaultPort = "1433"
 
-var featureFlagDefaults = map[string]bool{
+var featureFlagDefaults = map[string]common.FlagDefault{
 	// Intentionally empty: all desired behaviors should be the default for a new connector.
 	// Feature flags should only be added when backwards-compatibility requires gating a
 	// behavior change for existing captures.
@@ -223,7 +223,7 @@ func maxStartupDelay(cfg json.RawMessage) (time.Duration, error) {
 	return sqlcapture.ParseMaxStartupDelay(config.Advanced.MaxStartupDelay)
 }
 
-func connectSQLServer(ctx context.Context, name string, cfg json.RawMessage, _ common.CreatedAt) (sqlcapture.Database, error) {
+func connectSQLServer(ctx context.Context, name string, cfg json.RawMessage, createdAt common.CreatedAt) (sqlcapture.Database, error) {
 	var config Config
 	if err := pf.UnmarshalStrict(cfg, &config); err != nil {
 		return nil, fmt.Errorf("error parsing config json: %w", err)
@@ -232,7 +232,7 @@ func connectSQLServer(ctx context.Context, name string, cfg json.RawMessage, _ c
 
 	// Parse pseudo-flags for cursor overrides. These are internal mechanisms for Estuary support
 	// to use and are not exposed as real config options.
-	var featureFlags = common.ParseFeatureFlags(config.Advanced.FeatureFlags, featureFlagDefaults)
+	var featureFlags = common.ResolveFlags(config.Advanced.FeatureFlags, featureFlagDefaults, createdAt)
 	var initialBackfillCursor string
 	var forceResetCursor string
 	for flag, value := range featureFlags {
