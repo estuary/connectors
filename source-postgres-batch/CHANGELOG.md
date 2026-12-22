@@ -1,5 +1,11 @@
 # source-postgres-batch
 
+## 2026-12-22
+
+### Added
+- The `8mb_field_truncation_threshold` feature flag raises the per-field size limit for text, bytea, and JSON values from 1 MiB to 8 MiB.
+- FEATURE FLAG SWITCH: Starting 2027-01-05 the feature flag 8mb_field_truncation_threshold will be on by default for new tasks, while existing tasks created at or before 2027-01-04 will keep their existing behaviour. Text and bytea values are truncated, and JSON values replaced with a placeholder, at 8 MiB instead of 1 MiB.
+
 ## 2026-12-17
 
 ### Added
