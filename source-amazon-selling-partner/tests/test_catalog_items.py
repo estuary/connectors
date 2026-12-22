@@ -348,10 +348,12 @@ async def test_reused_listings_with_translated_headers_are_requested_again(previ
     fake = fixture(["a"])
     bucket = NOW.replace(hour=0) - (DAY if previous_bucket else timedelta())
     fake.reports.append({
-        **report("translated", NOW - timedelta(hours=2), report_type=CatalogItem.REPORT_TYPE),
+        # Amazon's clock can run ahead of ours, so its reports can be from our future.
+        **report("translated", NOW + timedelta(seconds=1), report_type=CatalogItem.REPORT_TYPE),
         "marketplaceIds": MARKETS[:1],
         "dataStartTime": bucket.isoformat(), "dataEndTime": bucket.isoformat(),
     })
+    fake.now = NOW + timedelta(seconds=5)
     translated = "ASIN 1\tHändler-SKU\tStatus\na\tSKU-a\tActive\n"
     fake.documents["doc-translated"] = FakeDocument(translated.encode())
     if still_translated:

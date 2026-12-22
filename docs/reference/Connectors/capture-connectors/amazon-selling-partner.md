@@ -63,9 +63,11 @@ Schema inference fills in other fields.
 - Settlement reports and financial transactions are not filtered by the configured marketplaces.
   They cover every marketplace the account sells in within the region.
 - Each financial transaction is read five times: about 15 minutes, 72 hours, 14 days and 30 days after it posts, and at Financial Transactions Lookback (90 days by default).
+  With a lookback under 30 days, the 14-day and 30-day reads happen no later than the lookback.
   The 72-hour read catches late postings, and the later reads catch deferred transactions Amazon has released.
   A released transaction can show as deferred until the next of these reads.
   Changes after the last read are not captured.
+  Each transaction's `readAt` is when the connector read it, and the collection keeps the copy read last.
 - Raising Financial Transactions Lookback reads the newly covered time again, back to Start Date.
   A blank Start Date allows only 30 days, so set an earlier Start Date first.
 - A daily orders sweep reads each order update once more, after it is Orders Lookback old.
@@ -76,6 +78,7 @@ Schema inference fills in other fields.
   The capture fails if one hour of orders takes over 20 hours to read.
 - A report file that names no text encoding is read as UTF-8 if it is valid UTF-8.
   Otherwise the connector picks the likeliest encoding and logs a warning, so check accented or Japanese text from that report.
+  It tries Japanese encoding first only for reports from Japan, or when Amazon doesn't say which marketplace a report is from and Japan is configured.
 - The first orders backfill request waits about six minutes at the default rate.
   The rate bucket starts with one token and needs three for backfill, leaving two reserved for incremental requests.
   At 0.0056 tokens per second, two tokens take about 357 seconds to refill.

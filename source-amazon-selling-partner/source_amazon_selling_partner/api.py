@@ -37,6 +37,7 @@ from .models import (
     SalesAndTrafficSpecification,
     SearchOrdersResponse,
     SettlementReportRow,
+    TransactionReadTime,
 )
 from .reports import (
     REPORT_RETENTION,
@@ -673,6 +674,9 @@ async def _list_transactions(
             FinancialTransaction.ITEMS_PREFIX,
             FinancialTransaction,
             ListTransactionsResponse,
+            # Stamped once the response arrives, since the request may have
+            # waited for a rate-limit token.
+            validation_context=TransactionReadTime(now()),
         )
         async for transaction in processor:
             yield transaction
@@ -1638,12 +1642,13 @@ async def _catalog_listings(
         except ReportColumnsMissing as err:
             # Amazon can answer a request from its cache of the last few hours,
             # with another request's translated headers. Every restart would
-            # find this report again, so request one that is newer than it.
+            # find this report again, so accept only one created after it. It is
+            # the newest match, so that excludes any older copies too.
             log.warning(
                 "requesting a new listings report, since a reused one lacks the expected columns",
                 {"report_id": report.reportId, "marketplace_id": marketplace_id, "error": str(err)},
             )
-            request = replace(request, earliest_created=now())
+            request = replace(request, earliest_created=report.createdTime + TICK)
     report = await request_report(log, client, request, Priority.INCREMENTAL)
     return await _read_listings(log, client, report)
 

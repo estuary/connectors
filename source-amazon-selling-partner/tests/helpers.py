@@ -5,7 +5,7 @@ from datetime import UTC, datetime, tzinfo
 from typing import Any, AsyncIterator
 
 from source_amazon_selling_partner.client import SPAPIClient
-from source_amazon_selling_partner.models import EndpointConfig
+from source_amazon_selling_partner.models import ConnectorState, EndpointConfig, ResourceState
 
 from .fake_amazon import FakeAmazon
 
@@ -55,3 +55,42 @@ def make_config(marketplaces: list[str], **extra: Any) -> EndpointConfig:
             **extra,
         }
     )
+
+
+def _merge_patch(target: Any, patch: Any):
+    """RFC 7396 JSON merge patch."""
+    if not isinstance(patch, dict):
+        return patch
+    merged = dict(target) if isinstance(target, dict) else {}
+    for key, value in patch.items():
+        if value is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = _merge_patch(merged.get(key), value)
+    return merged
+
+
+class Binding:
+    stateKey = "binding"
+
+
+class CheckpointingTask:
+    """
+    Stands in for the CDK task, merge-patching each checkpoint into the
+    persisted state the way the runtime does, so a later open can resume
+    from what was saved.
+    """
+
+    def __init__(self, persisted: ResourceState) -> None:
+        self.persisted = persisted
+        self.checkpoints = 0
+
+    async def checkpoint(self, state: ConnectorState, merge_patch: bool = True) -> None:
+        assert merge_patch
+        binding_state = state.bindingStateV1[Binding.stateKey]
+        assert binding_state is not None
+        patch = binding_state.model_dump(mode="json", exclude_unset=True)
+        self.persisted = ResourceState.model_validate(
+            _merge_patch(self.persisted.model_dump(mode="json", exclude_unset=True), patch)
+        )
+        self.checkpoints += 1

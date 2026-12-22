@@ -1,3 +1,4 @@
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -20,13 +21,12 @@ from source_amazon_selling_partner.client import (
     SPAPIClient,
 )
 from source_amazon_selling_partner.models import (
-    ConnectorState,
     FinancialTransaction,
     ResourceState,
 )
 
 from .fake_amazon import FakeAmazon, transaction
-from .helpers import NOW, make_config, FrozenDatetime, client_for, collect
+from .helpers import NOW, Binding, CheckpointingTask, FrozenDatetime, client_for, collect, make_config
 
 LOG = logging.getLogger("test")
 MS = timedelta(milliseconds=1)
@@ -612,51 +612,12 @@ async def test_open_wires_the_backfill_to_start_date_and_window_size(monkeypatch
     assert fake.requests == [{"postedAfter": api.to_iso(start), "postedBefore": window_end}]
 
 
-class _Binding:
-    stateKey = "financial_transactions"
-
-
-class _CheckpointingTask:
-    """
-    Stands in for the CDK task, merge-patching each checkpoint into the
-    persisted state the way the runtime does, so a later open can resume
-    from what was saved.
-    """
-
-    def __init__(self, persisted: ResourceState) -> None:
-        self.persisted = persisted
-        self.checkpoints = 0
-
-    async def checkpoint(self, state: ConnectorState, merge_patch: bool = True) -> None:
-        assert merge_patch
-        binding_state = state.bindingStateV1[_Binding.stateKey]
-        assert binding_state is not None
-        patch = binding_state.model_dump(mode="json", exclude_unset=True)
-        self.persisted = ResourceState.model_validate(
-            _merge_patch(self.persisted.model_dump(mode="json", exclude_unset=True), patch)
-        )
-        self.checkpoints += 1
-
-
 def inc_cursor(state: ResourceState, subtask: str) -> datetime:
     """The cursor of one of the binding's incremental subtasks."""
     assert isinstance(state.inc, dict)
     inc = state.inc[subtask]
     assert inc is not None and isinstance(inc.cursor, datetime)
     return inc.cursor
-
-
-def _merge_patch(target: Any, patch: Any):
-    """RFC 7396 JSON merge patch."""
-    if not isinstance(patch, dict):
-        return patch
-    merged = dict(target) if isinstance(target, dict) else {}
-    for key, value in patch.items():
-        if value is None:
-            merged.pop(key, None)
-        else:
-            merged[key] = _merge_patch(merged.get(key), value)
-    return merged
 
 
 async def _open_lookback(
@@ -666,7 +627,7 @@ async def _open_lookback(
     start_date: str,
     stored: datetime | ResourceState,
     at: datetime = NOW,
-) -> tuple[datetime, dict, _CheckpointingTask]:
+) -> tuple[datetime, dict, CheckpointingTask]:
     """
     Opens the stream at `at` with a stored lookback cursor, or with a whole
     persisted state. Returns the cursor the lookback pass runs from, the
@@ -684,8 +645,8 @@ async def _open_lookback(
     else:
         state = resource.initial_state.model_copy(deep=True)
         state.inc[resources.LOOKBACK].cursor = stored
-    task = _CheckpointingTask(state.model_copy(deep=True))
-    await resource.open(_Binding(), 0, state, task, [])  # type: ignore[arg-type,misc]
+    task = CheckpointingTask(state.model_copy(deep=True))
+    await resource.open(Binding(), 0, state, task, [])  # type: ignore[arg-type,misc]
     return inc_cursor(state, resources.LOOKBACK), recorded, task
 
 
@@ -739,7 +700,8 @@ async def test_scheduled_backfill_reads_recent_transactions(monkeypatch: pytest.
 
     recorded: dict = {}
     monkeypatch.setattr(resources, "open_binding", lambda *args, **kwargs: recorded.update(kwargs))
-    monkeypatch.setattr(resources, "datetime", FrozenDatetime(NOW - timedelta(hours=1)))
+    opened_at = NOW - timedelta(hours=1)
+    monkeypatch.setattr(resources, "datetime", FrozenDatetime(opened_at))
     monkeypatch.setattr(api.asyncio, "sleep", no_sleep)
     fake = FakeAmazon(
         now=NOW, orders=[], page_size=10,
@@ -751,9 +713,10 @@ async def test_scheduled_backfill_reads_recent_transactions(monkeypatch: pytest.
     oldest = min(inc_cursor(state, name) for name in state.inc)
     state.is_connector_initiated = scheduled
     state.backfill.cutoff = oldest
-    await resource.open(_Binding(), 0, state, _CheckpointingTask(state), [])  # type: ignore[arg-type,misc]
+    task = CheckpointingTask(state.model_copy(deep=True))
+    await resource.open(Binding(), 0, state, task, [])  # type: ignore[arg-type,misc]
 
-    assert state.backfill.cutoff == (inc_cursor(state, resources.REALTIME) if scheduled else oldest)
+    assert state.backfill.cutoff == (opened_at if scheduled else oldest)
     page, emitted = state.backfill.next_page, []
     while out := await collect(recorded["fetch_page"](LOG, page, state.backfill.cutoff)):
         emitted += ids(out)
@@ -761,6 +724,67 @@ async def test_scheduled_backfill_reads_recent_transactions(monkeypatch: pytest.
             break
         page = cursors(out)[-1]
     assert emitted == (["recent"] if scheduled else [])
+
+    if scheduled:
+        # A restart keeps the saved end, though realtime has moved on, so the
+        # backfill can't chase the present.
+        resumed = task.persisted.model_copy(deep=True)
+        assert isinstance(resumed.inc, dict) and isinstance(resumed.backfill, ResourceState.Backfill)
+        resumed.inc[resources.REALTIME] = ResourceState.Incremental(cursor=NOW)
+        await resource.open(Binding(), 0, resumed, task, [])  # type: ignore[arg-type,misc]
+        assert resumed.backfill.cutoff == opened_at
+
+
+# Guards that of two copies of a transaction, the collection keeps the one read last,
+# whichever commits last: a slow backfill can commit a DEFERRED copy after the released one.
+@pytest.mark.asyncio
+async def test_the_copy_read_last_is_kept(monkeypatch: pytest.MonkeyPatch):
+    schema = FinancialTransaction.model_json_schema(mode="serialization")
+    assert schema["else"] == {"reduce": {"strategy": "maximize", "key": ["/readAt"]}}
+    clock = [NOW]
+    monkeypatch.setattr(api, "now", lambda: clock[0])
+    posted = NOW - timedelta(days=10)
+    fake = FakeAmazon(now=NOW, orders=[], transactions=[transaction("t", posted, status="DEFERRED")], page_size=10)
+    client = client_for(fake)
+
+    def read():
+        return api._list_transactions(  # pyright: ignore[reportPrivateUsage]
+            LOG, client, {"postedAfter": api.to_iso(posted), "postedBefore": api.to_iso(posted + DAY)}, Priority.BACKFILL
+        )
+
+    # The backfill has its page, but is slow to hand over the transaction.
+    backfill = read()
+    get = client.get
+
+    async def get_then_wait(*args: Any):
+        response = await get(*args)
+        clock[0] = NOW + timedelta(seconds=1)
+        return response
+
+    client.get = get_then_wait  # type: ignore[method-assign]
+    old = await anext(backfill)
+    clock[0] = NOW + timedelta(minutes=5)
+    client.get = get  # type: ignore[method-assign]
+    fake.transactions[0]["transactionStatus"] = "DEFERRED_RELEASED"
+    [new] = await collect(read())
+
+    old_doc, new_doc = json.loads(old.model_dump_json()), json.loads(new.model_dump_json())
+    assert (old_doc["transactionStatus"], new_doc["transactionStatus"]) == ("DEFERRED", "DEFERRED_RELEASED")
+    # Stamped when the response arrived, and comparable as text.
+    assert (old_doc["readAt"], new_doc["readAt"]) == ("2026-03-01T12:00:01.000000Z", "2026-03-01T12:05:00.000000Z")
+
+
+# Guards that raising the lookback also rewinds the 14-day and 30-day passes it had capped.
+@pytest.mark.asyncio
+async def test_raising_a_short_lookback_rewinds_the_release_passes(monkeypatch: pytest.MonkeyPatch):
+    start = api.to_iso(NOW - timedelta(days=120))
+    fake = FakeAmazon(now=NOW, orders=[])
+    _, _, before = await _open_lookback(monkeypatch, fake, "P10D", start, NOW - timedelta(days=10))
+    assert before.checkpoints == 0
+    lookback, _, task = await _open_lookback(monkeypatch, fake, "P90D", start, before.persisted)
+    assert lookback == NOW - timedelta(days=90)
+    for name, days in (("release_14d", 14), ("release_30d", 30), (resources.LOOKBACK, 90)):
+        assert inc_cursor(task.persisted, name) == NOW - timedelta(days=days), name
 
 
 # Guards that open rewinds the lookback cursor only to the horizon or start_date, and saves it.
@@ -914,3 +938,19 @@ def test_lookback_config_bounds(lookback: str, ok: bool):
     else:
         with pytest.raises(PydanticValidationError):
             build()
+
+
+# Guards that a scheduled backfill still reaches the realtime pass when the lookback was
+# raised at the same time: the rewind moves the oldest cursor the CDK ended it at.
+@pytest.mark.asyncio
+async def test_scheduled_backfill_with_a_raised_lookback(monkeypatch: pytest.MonkeyPatch):
+    start = api.to_iso(NOW - timedelta(days=120))
+    fake = FakeAmazon(now=NOW, orders=[])
+    _, _, before = await _open_lookback(monkeypatch, fake, "P10D", start, NOW - timedelta(days=10))
+    stored = before.persisted
+    stored.is_connector_initiated = True
+    stored.backfill = ResourceState.Backfill(next_page=start, cutoff=NOW - timedelta(days=10))
+    lookback, _, task = await _open_lookback(monkeypatch, fake, "P90D", start, stored)
+    assert lookback == NOW - timedelta(days=90)
+    assert isinstance(task.persisted.backfill, ResourceState.Backfill)
+    assert task.persisted.backfill.cutoff == inc_cursor(stored, resources.REALTIME)

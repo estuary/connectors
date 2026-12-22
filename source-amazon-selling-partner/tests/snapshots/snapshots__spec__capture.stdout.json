@@ -30,7 +30,7 @@
               "type": "string"
             },
             "financial_transactions_lookback": {
-              "description": "How far behind the present financial transactions are read a final time, to catch deferred transactions Amazon has since released, in ISO 8601 format. Deferred transactions, such as invoiced (B2B) orders and orders held until after delivery, are released on their maturity date, so set this past the longest deferral the account sees. Changes to a transaction after this point are not captured. Transactions are also read again at 14 and 30 days, so a released transaction can show as deferred until the next of these reads. Raising this setting re-reads the newly covered time, back to Start Date. If Start Date is blank that is only 30 days, so set an earlier Start Date first.",
+              "description": "How far behind the present financial transactions are read a final time, to catch deferred transactions Amazon has since released, in ISO 8601 format. Deferred transactions, such as invoiced (B2B) orders and orders held until after delivery, are released on their maturity date, so set this past the longest deferral the account sees. Changes to a transaction after this point are not captured. Transactions are also read again at 14 and 30 days, or at this lookback if it is shorter, so a released transaction can show as deferred until the next of these reads. Raising this setting re-reads the newly covered time, back to Start Date. If Start Date is blank that is only 30 days, so set an earlier Start Date first.",
               "format": "duration",
               "title": "Financial Transactions Lookback",
               "type": "string"

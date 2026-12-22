@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Any, ClassVar, Literal
@@ -6,6 +7,7 @@ from pydantic import (
     AwareDatetime,
     BaseModel,
     Field,
+    ValidationInfo,
     field_serializer,
     field_validator,
     model_validator,
@@ -34,6 +36,9 @@ OAUTH2_SPEC = OAuth2Spec(
     accessTokenHeaders={},
     accessTokenResponseMap={},
 )
+
+
+JAPAN_MARKETPLACE_ID = "A1VC38T7YXB528"
 
 
 class Region(StrEnum):
@@ -138,7 +143,7 @@ class EndpointConfig(BaseModel):
             ge=timedelta(hours=1),
         )]
         financial_transactions_lookback: Annotated[timedelta, Field(
-            description="How far behind the present financial transactions are read a final time, to catch deferred transactions Amazon has since released, in ISO 8601 format. Deferred transactions, such as invoiced (B2B) orders and orders held until after delivery, are released on their maturity date, so set this past the longest deferral the account sees. Changes to a transaction after this point are not captured. Transactions are also read again at 14 and 30 days, so a released transaction can show as deferred until the next of these reads. Raising this setting re-reads the newly covered time, back to Start Date. If Start Date is blank that is only 30 days, so set an earlier Start Date first.",
+            description="How far behind the present financial transactions are read a final time, to catch deferred transactions Amazon has since released, in ISO 8601 format. Deferred transactions, such as invoiced (B2B) orders and orders held until after delivery, are released on their maturity date, so set this past the longest deferral the account sees. Changes to a transaction after this point are not captured. Transactions are also read again at 14 and 30 days, or at this lookback if it is shorter, so a released transaction can show as deferred until the next of these reads. Raising this setting re-reads the newly covered time, back to Start Date. If Start Date is blank that is only 30 days, so set an earlier Start Date first.",
             title="Financial Transactions Lookback",
             default_factory=lambda: timedelta(days=90),
             # Transactions are already re-read at 72 hours for late postings,
@@ -268,7 +273,25 @@ class MarketplaceParticipationsResponse(BaseModel, extra="allow"):
     payload: list[Participation] = []
 
 
-class FinancialTransaction(BaseDocument, extra="allow"):
+@dataclass
+class TransactionReadTime:
+    """Validation context that stamps each transaction with when its page was read."""
+
+    read_at: datetime
+
+
+# Several passes and the backfill read the same transaction and commit
+# separately, so a copy read before Amazon released it can reach the collection
+# after the released one. Amazon gives no time of last change, so the copy read
+# last is kept. The CDK writes only `if` and `then`, so this `else` is the
+# non-delete reduction.
+class FinancialTransaction(
+    BaseDocument,
+    extra="allow",
+    json_schema_extra={
+        "else": {"reduce": {"strategy": "maximize", "key": ["/readAt"]}}
+    },
+):
     PATH: ClassVar[str] = "/finances/2024-06-19/transactions"
     ITEMS_PREFIX: ClassVar[str] = "payload.transactions.item"
     # Bounds on postedDate: SINCE_PARAM is inclusive, BEFORE_PARAM exclusive.
@@ -280,6 +303,19 @@ class FinancialTransaction(BaseDocument, extra="allow"):
     # transaction without one fails the capture rather than being keyed on
     # something that changes when it is released.
     transactionId: str
+    # When the connector read this copy, not a time from Amazon.
+    readAt: AwareDatetime
+
+    @model_validator(mode="before")
+    @classmethod
+    def _stamp_read_time(cls, values: Any, info: ValidationInfo) -> Any:
+        if isinstance(values, dict) and isinstance(info.context, TransactionReadTime):
+            return {**values, "readAt": info.context.read_at}
+        return values
+
+    @field_serializer("readAt")
+    def _sortable_read_at(self, value: datetime):
+        return sortable_utc(value)
 
 
 class ListTransactionsResponse(BaseModel, extra="allow"):

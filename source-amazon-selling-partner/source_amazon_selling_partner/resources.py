@@ -38,6 +38,7 @@ from .api import (
 )
 from .client import SPAPIClient
 from .models import (
+    JAPAN_MARKETPLACE_ID,
     OAUTH2_SPEC,
     AllOrdersRow,
     AmazonResourceConfig,
@@ -78,7 +79,9 @@ def _client(http: HTTPMixin, config: EndpointConfig) -> SPAPIClient:
         authorization_header=ACCESS_TOKEN_HEADER,
     )
     return SPAPIClient(
-        http=http, base_url=config.region.host(config.advanced.sandbox)
+        http=http,
+        base_url=config.region.host(config.advanced.sandbox),
+        sells_in_japan=JAPAN_MARKETPLACE_ID in config.marketplace_ids,
     )
 
 
@@ -119,13 +122,14 @@ async def validate_credentials(log: Logger, http: HTTPMixin, config: EndpointCon
 
 
 def orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Resource:
-    def open(
+    async def open(
         binding: CaptureBinding[AmazonResourceConfig],
         binding_index: int,
         state: ResourceState,
         task: Task,
         all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
     ):
+        await _extend_scheduled_backfill(task, binding, state)
         open_binding(
             binding,
             binding_index,
@@ -169,7 +173,7 @@ def orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Resource
     # had read them. Never before start_date.
     sweep_start = max(
         cutoff - config.advanced.orders_lookback,
-        min(floor_to_tick(config.start_date), cutoff),
+        min(ceil_to_tick(config.start_date), cutoff),
     )
     return Resource(
         name="orders",
@@ -179,7 +183,7 @@ def orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Resource
         initial_state=ResourceState(
             inc={
                 REALTIME: ResourceState.Incremental(cursor=cutoff - TICK),
-                SWEEP: ResourceState.Incremental(cursor=sweep_start - TICK),
+                SWEEP: ResourceState.Incremental(cursor=sweep_start),
             },
             backfill=ResourceState.Backfill(
                 next_page=ceil_to_tick(config.start_date).isoformat(), cutoff=cutoff
@@ -211,8 +215,8 @@ def financial_transactions(
         task: Task,
         all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
     ):
-        await _rewind_lookback(log, task, binding, state, lookback, config.start_date)
-        _extend_scheduled_backfill(state)
+        await _extend_scheduled_backfill(task, binding, state)
+        await _rewind_raised_lags(log, task, binding, state, lags, config.start_date)
         open_binding(
             binding,
             binding_index,
@@ -269,57 +273,64 @@ def financial_transactions(
     )
 
 
-async def _rewind_lookback(
+async def _rewind_raised_lags(
     log: Logger,
     task: Task,
     binding: CaptureBinding[AmazonResourceConfig],
     state: ResourceState,
-    lookback: timedelta,
+    lags: dict[str, timedelta],
     start_date: datetime,
 ) -> None:
-    # A lookback raised on a running capture leaves the stored cursor
-    # ahead of the new horizon. Move it back so the newly covered time is
-    # read again at the new lookback, rather than skipped while the
-    # horizon catches up. Never before start_date. The rewound cursor is
+    # A lookback raised on a running capture leaves the stored cursors of the
+    # passes that follow it ahead of their new horizons. Move each back so the
+    # newly covered time is read again at its new lag, rather than skipped while
+    # the horizon catches up. Never before start_date. The rewound cursors are
     # checkpointed before any pass runs: the first poll after a rewind
     # finds no full window and saves nothing, so a restart before the
     # next one would otherwise rewind again from a later now.
     assert isinstance(state.inc, dict)
-    lookback_state = state.inc[LOOKBACK]
-    assert lookback_state is not None
-    cursor = cast(datetime, lookback_state.cursor)
-    earliest = max(
-        floor_to_tick(datetime.now(tz=UTC) - lookback),
-        floor_to_tick(start_date),
-    )
-    if earliest < cursor:
-        log.info(
-            "financial transactions lookback raised, re-reading from earlier",
-            {"cursor": cursor, "rewound_to": earliest},
+    rewound: dict[str, ResourceState.Incremental | None] = {}
+    for name in (*TRANSACTIONS_RELEASE_LAGS, LOOKBACK):
+        inc = state.inc[name]
+        assert inc is not None
+        cursor = cast(datetime, inc.cursor)
+        earliest = max(
+            floor_to_tick(datetime.now(tz=UTC) - lags[name]),
+            floor_to_tick(start_date),
         )
-        lookback_state.cursor = earliest
-        await task.checkpoint(
-            ConnectorState(
-                bindingStateV1={
-                    binding.stateKey: ResourceState(inc={LOOKBACK: lookback_state})
-                }
+        if earliest < cursor:
+            log.info(
+                "financial transactions lookback raised, re-reading from earlier",
+                {"pass": name, "cursor": cursor, "rewound_to": earliest},
             )
+            inc.cursor = earliest
+            rewound[name] = inc
+    if rewound:
+        await task.checkpoint(
+            ConnectorState(bindingStateV1={binding.stateKey: ResourceState(inc=rewound)})
         )
 
 
-def _extend_scheduled_backfill(state: ResourceState) -> None:
+async def _extend_scheduled_backfill(
+    task: Task, binding: CaptureBinding[AmazonResourceConfig], state: ResourceState
+) -> None:
     """
-    Ends a scheduled backfill where the realtime pass has reached. The CDK
-    ends it at the oldest incremental cursor, which here is the lookback
-    pass's, so it would skip exactly the recent transactions it was scheduled
-    to refresh. Re-reading them is safe: they are keyed by transactionId.
+    Ends a new scheduled backfill where the realtime pass has reached. The CDK
+    ends it at the oldest incremental cursor, which here is a re-reading pass's,
+    so it would skip the recent records it was scheduled to refresh, or read
+    nothing at all. Must run before any cursor is moved. The new end is saved,
+    so a backfill that takes many restarts doesn't chase the present.
     """
-    if state.is_connector_initiated and isinstance(state.backfill, ResourceState.Backfill):
-        assert isinstance(state.inc, dict)
-        realtime = state.inc[REALTIME]
-        assert realtime is not None
-        # Applied at every open, so it needs no checkpoint of its own.
-        state.backfill.cutoff = realtime.cursor
+    if not (state.is_connector_initiated and isinstance(state.backfill, ResourceState.Backfill)):
+        return
+    assert isinstance(state.inc, dict)
+    cursors = {name: cast(datetime, inc.cursor) for name, inc in state.inc.items() if inc}
+    # Later opens find the cutoff already moved past the oldest cursor.
+    if state.backfill.cutoff == min(cursors.values()) != cursors[REALTIME]:
+        state.backfill.cutoff = cursors[REALTIME]
+        await task.checkpoint(
+            ConnectorState(bindingStateV1={binding.stateKey: ResourceState(backfill=state.backfill)})
+        )
 
 
 def settlement_reports(

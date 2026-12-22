@@ -12,8 +12,10 @@
 - `orders` captures orders updated shortly before the capture started that Amazon
   made searchable only after the backfill had read them.
 - `orders` windows share their edge second, so no order falls between two windows.
-- A scheduled backfill of `financial_transactions` reads recent transactions
-  instead of ending at the lookback.
+- A scheduled backfill of `financial_transactions` or `orders` reads up to where
+  the incremental sync has reached, instead of ending days earlier.
+- `financial_transactions` keeps the copy of each transaction read last, by the
+  new `readAt` field, so a backfill can't undo a released status.
 - A report file that names no text encoding and isn't UTF-8 no longer stops the
   capture. It is read in the likeliest encoding, with a warning.
 - `catalog_items` requests a new listings report when a reused one has translated

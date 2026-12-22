@@ -284,6 +284,14 @@
         }
       },
       "additionalProperties": true,
+      "else": {
+        "reduce": {
+          "key": [
+            "/readAt"
+          ],
+          "strategy": "maximize"
+        }
+      },
       "properties": {
         "_meta": {
           "$ref": "#/$defs/Meta",
@@ -292,10 +300,16 @@
         "transactionId": {
           "title": "Transactionid",
           "type": "string"
+        },
+        "readAt": {
+          "format": "date-time",
+          "title": "Readat",
+          "type": "string"
         }
       },
       "required": [
-        "transactionId"
+        "transactionId",
+        "readAt"
       ],
       "title": "FinancialTransaction",
       "type": "object",

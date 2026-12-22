@@ -136,6 +136,8 @@ class SPAPIClient:
 
     http: HTTPSession
     base_url: str
+    # Whether report files that name no charset may hold Japanese text.
+    sells_in_japan: bool = False
     limits: dict[Operation, OperationLimit] = field(
         default_factory=lambda: dict(DEFAULT_LIMITS)
     )

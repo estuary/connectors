@@ -18,7 +18,7 @@ from estuary_cdk.capture.common import LogCursor, PageCursor
 
 from source_amazon_selling_partner import api, resources
 from source_amazon_selling_partner.client import SPAPIClient
-from source_amazon_selling_partner.models import FinancialTransaction, Order
+from source_amazon_selling_partner.models import FinancialTransaction, Order, TransactionReadTime
 
 from .fake_amazon import FakeAmazon, order, parse, transaction
 from .helpers import FakeTime, FrozenDatetime, MARKETPLACES, make_config
@@ -287,12 +287,24 @@ async def test_fake_clock_backfill_then_incremental(kind: str, expected_count: i
                 break
             clock.advance(min(DAY, finish - clock.now()))
 
-    # The last committed copy of each key must match Amazon's final version.
+    # The copy of each key the collection keeps must match Amazon's final version.
     assert len(amazon.history) == expected_count
     key_field = "orderId" if kind == "orders" else "transactionId"
     model = Order if kind == "orders" else FinancialTransaction
     last = {getattr(doc, key_field): doc for doc in runtime.committed}
-    expected = {key: model.model_validate(versions[-1][1]) for key, versions in amazon.history.items()}
+    if kind == "finance":
+        last = {}
+        for doc in runtime.committed:
+            if doc.transactionId not in last or doc.readAt >= last[doc.transactionId].readAt:
+                last[doc.transactionId] = doc
+    # Amazon's records don't carry readAt, so each expected copy borrows it.
+    expected = {
+        key: model.model_validate(
+            versions[-1][1], context=None if kind == "orders" else TransactionReadTime(last[key].readAt)
+        )
+        for key, versions in amazon.history.items() if key in last
+    }
+    assert last.keys() == amazon.history.keys()
     assert last == expected, {
         "missing": expected.keys() - last.keys(),
         "unexpected": last.keys() - expected.keys(),

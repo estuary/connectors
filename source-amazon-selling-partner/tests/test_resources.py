@@ -123,7 +123,7 @@ async def test_orders_passes_get_their_own_settings(monkeypatch: pytest.MonkeyPa
     )
     client = SPAPIClient(http=FakeAmazon(now=NOW, orders=[]), base_url="https://fake")  # type: ignore[arg-type]
     resource = resources.orders(LOG, client, config)
-    resource.open(None, 0, resource.initial_state, None, [])  # type: ignore[arg-type,misc]
+    await resource.open(None, 0, resource.initial_state, None, [])  # type: ignore[arg-type,misc]
 
     def bound(fetch: functools.partial) -> dict:
         names = list(inspect.signature(fetch.func).parameters)
@@ -155,6 +155,13 @@ async def test_orders_passes_get_their_own_settings(monkeypatch: pytest.MonkeyPa
 ])
 def test_region_hosts(region: Region, sandbox: bool, host: str):
     assert region.host(sandbox) == host
+
+
+# Guards what decides whether an undeclared report file may be Japanese.
+@pytest.mark.parametrize("marketplaces, expected", [(["A39IBJ37TRP1C6"], False), (["A39IBJ37TRP1C6", "A1VC38T7YXB528"], True)])
+def test_client_knows_whether_japan_is_configured(marketplaces: list[str], expected: bool):
+    http = type("Http", (), {"token_source": None})()
+    assert resources._client(http, make_config(marketplaces)).sells_in_japan is expected  # type: ignore[arg-type]
 
 
 # Guards that the connection test checks credentials before anything else.

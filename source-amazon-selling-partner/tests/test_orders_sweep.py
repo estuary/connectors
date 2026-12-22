@@ -10,7 +10,17 @@ from source_amazon_selling_partner.client import Operation, Priority
 from source_amazon_selling_partner.models import EndpointConfig, Order, ResourceState
 
 from .fake_amazon import FakeAmazon, order
-from .helpers import LOG, MARKETPLACES, NOW, FrozenDatetime, client_for, collect, make_config
+from .helpers import (
+    LOG,
+    MARKETPLACES,
+    NOW,
+    Binding,
+    CheckpointingTask,
+    FrozenDatetime,
+    client_for,
+    collect,
+    make_config,
+)
 
 LOOKBACK = timedelta(hours=48)
 
@@ -206,11 +216,33 @@ async def test_first_sweep_reads_updates_indexed_after_the_backfill(monkeypatch:
 @pytest.mark.parametrize("start_offset, sweep_offset", [
     (timedelta(days=-30), -LOOKBACK),
     (timedelta(hours=-6), timedelta(hours=-6)),
+    # A start inside a second rounds up, as the backfill's does.
+    (timedelta(hours=-6, milliseconds=500), timedelta(hours=-6, seconds=1)),
     (timedelta(days=2), timedelta()),
 ])
-def test_initial_sweep_cursor(monkeypatch: pytest.MonkeyPatch, start_offset: timedelta, sweep_offset: timedelta):
+def test_initial_sweep_starts_at_its_lower_bound(monkeypatch: pytest.MonkeyPatch, start_offset: timedelta, sweep_offset: timedelta):
     monkeypatch.setattr(resources, "datetime", FrozenDatetime(NOW))
-    config = make_config(MARKETPLACES, start_date=api.to_iso(NOW + start_offset))
+    config = make_config(MARKETPLACES, start_date=(NOW + start_offset).isoformat())
     state = resources.orders(LOG, client_for(FakeAmazon(now=NOW, orders=[])), config).initial_state
-    assert state.inc[resources.SWEEP].cursor == NOW + sweep_offset - api.TICK
+    assert state.inc[resources.SWEEP].cursor == NOW + sweep_offset
     assert state.inc[resources.REALTIME].cursor == NOW - api.TICK
+
+
+# Guards that a scheduled backfill, which the CDK ends at the oldest cursor (the sweep's),
+# reads up to the realtime pass. With a start_date inside the sweep's lookback it would
+# otherwise read nothing.
+@pytest.mark.asyncio
+async def test_scheduled_orders_backfill_reads_up_to_realtime(monkeypatch: pytest.MonkeyPatch):
+    start = NOW - timedelta(hours=6)
+    recorded: dict[str, Any] = {}
+    monkeypatch.setattr(resources, "open_binding", lambda *args, **kwargs: recorded.update(kwargs))  # pyright: ignore
+    monkeypatch.setattr(resources, "datetime", FrozenDatetime(NOW - timedelta(hours=1)))
+    monkeypatch.setattr(api, "now", lambda: NOW)
+    fake = FakeAmazon(now=NOW, orders=[order("o", start + timedelta(hours=1), start + timedelta(hours=1))])
+    resource = resources.orders(LOG, client_for(fake), make_config(MARKETPLACES, start_date=api.to_iso(start)))
+    state = resource.initial_state.model_copy(deep=True)
+    state.is_connector_initiated = True
+    state.backfill.cutoff = state.inc[resources.SWEEP].cursor
+    await resource.open(Binding(), 0, state, CheckpointingTask(state), [])  # type: ignore[arg-type,misc]
+    out = await collect(recorded["fetch_page"](LOG, state.backfill.next_page, state.backfill.cutoff))
+    assert [o.orderId for o in out if isinstance(o, Order)] == ["o"]

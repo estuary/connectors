@@ -18,7 +18,7 @@ from source_amazon_selling_partner.client import (
     Priority,
     SPAPIClient,
 )
-from source_amazon_selling_partner.models import Region, Report, SettlementReportRow
+from source_amazon_selling_partner.models import Report, SettlementReportRow
 from source_amazon_selling_partner.reports import (
     RecentReports,
     ReportDocumentMissing,
@@ -278,24 +278,25 @@ async def test_document_without_charset_reads_as_utf8(caplog: pytest.LogCaptureF
 # instead of stopping the capture at the same report on every restart.
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "text, encoding, marketplaces, region",
+    "text, encoding, marketplaces, sells_in_japan",
     [
-        ("Größe-M", "cp1252", ["A1PA6795UKMFR9"], Region.EUROPE),
-        ("Größe-M", "cp1252", None, Region.EUROPE),
-        ("商品代金", "cp932", ["A1VC38T7YXB528"], Region.FAR_EAST),
+        ("Größe-M", "cp1252", ["A1PA6795UKMFR9"], False),
+        # An Australian seller's file, which cp932 would misread, without its marketplace.
+        ("Größe-M", "cp1252", None, False),
+        ("商品代金", "cp932", [JAPAN], True),
         # Amazon may leave a settlement report's marketplaces out.
-        ("商品代金", "cp932", None, Region.FAR_EAST),
-        # Australia shares Japan's region. cp932 would misread this.
-        ("Größe-M", "cp1252", ["A39IBJ37TRP1C6"], Region.FAR_EAST),
+        ("商品代金", "cp932", None, True),
+        # The report's own marketplace wins over the configured ones.
+        ("Größe-M", "cp1252", ["A39IBJ37TRP1C6"], True),
     ],
 )
-async def test_undeclared_encoding_is_detected(caplog: pytest.LogCaptureFixture, text: str, encoding: str, marketplaces: list[str] | None, region: Region):
+async def test_undeclared_encoding_is_detected(caplog: pytest.LogCaptureFixture, text: str, encoding: str, marketplaces: list[str] | None, sells_in_japan: bool):
     fake = fake_with()
     fake.reports.append({**report("r1", NOW - DAY), "marketplaceIds": marketplaces})
     body = settlement_tsv("s-1", [("Order", "1", text, "1")]).encode(encoding)
     fake.documents["doc-r1"] = FakeDocument(body, content_type="text/plain")
     client = client_for(fake)
-    client.base_url = region.host(sandbox=False)
+    client.sells_in_japan = sells_in_japan
 
     with caplog.at_level(logging.WARNING, logger="test"):
         out = rows(await collect(backfill_settlement_reports(client, RecentReports(), START, LOG, None, NOW)))

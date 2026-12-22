@@ -24,11 +24,11 @@ from pydantic import ValidationError
 
 from .client import Operation, Priority, SPAPIClient
 from .models import (
+    JAPAN_MARKETPLACE_ID,
     CatalogItem,
     CreateReportResponse,
     GetReportsResponse,
     ProcessingStatus,
-    Region,
     Report,
     ReportDocument,
     SalesAndTrafficByDate,
@@ -60,7 +60,6 @@ CHARSET_SUPERSETS = {
 # sample code expects every document to name one; whether every document does
 # is unverified. For flat files, see _undeclared_encodings.
 DEFAULT_ENCODING = "utf-8-sig"
-JAPAN_MARKETPLACE_ID = "A1VC38T7YXB528"
 
 # All Listings rows with the wrong width are skipped, up to this many, or
 # this share of data rows if larger. More suggests the file, not a few
@@ -649,7 +648,7 @@ def _undeclared_encodings(client: SPAPIClient, report: Report) -> tuple[str, ...
     if report.marketplaceIds:
         japanese = JAPAN_MARKETPLACE_ID in report.marketplaceIds
     else:
-        japanese = client.base_url == Region.FAR_EAST.host(sandbox=False)
+        japanese = client.sells_in_japan
     return (DEFAULT_ENCODING, "cp932", "cp1252") if japanese else (DEFAULT_ENCODING, "cp1252")
 
 
