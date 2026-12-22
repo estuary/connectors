@@ -1,4 +1,6 @@
+import asyncio
 import logging
+from typing import Any
 
 import pytest
 
@@ -104,3 +106,25 @@ async def test_download_has_no_total_timeout(monkeypatch: pytest.MonkeyPatch):
     assert timeout.total is None
     assert timeout.sock_connect == 60
     assert timeout.sock_read > 0 and isfinite(timeout.sock_read)
+
+
+# Guards that listTransactions requests never overlap: a slow response read before a
+# release would otherwise be stamped as newer than the released copy.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation, most_at_once", [(Operation.LIST_TRANSACTIONS, 1), (Operation.GET_REPORT, 2)])
+async def test_transaction_requests_are_sent_one_at_a_time(operation: Operation, most_at_once: int):
+    in_flight: list[int] = [0, 0]  # now, and the most seen
+
+    class SlowHttp:
+        async def request_stream(self, *args: Any, **kwargs: Any):
+            in_flight[0] += 1
+            in_flight[1] = max(in_flight)
+            for _ in range(5):
+                await asyncio.sleep(0)
+            in_flight[0] -= 1
+            return {}, None
+
+    time = FakeTime()
+    client = SPAPIClient(http=SlowHttp(), base_url="https://fake", clock=time.clock, sleep=time.sleep)  # type: ignore[arg-type]
+    await asyncio.gather(*(client.get(LOG, operation, "/", {}, Priority.INCREMENTAL) for _ in range(2)))
+    assert in_flight == [0, most_at_once]

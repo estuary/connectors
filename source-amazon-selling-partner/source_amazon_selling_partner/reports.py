@@ -341,7 +341,10 @@ async def _reusable_report(
         # With data_end_after, the reused report's end becomes the cursor. One
         # ending after it was created has a widened echo and holds rows only
         # up to its creation, so reusing it would move the cursor too far.
+        # Amazon is asked for whole seconds, so it can list a report from
+        # earlier in the first one.
         (r for r in reports if request.made(r) and r.reportId not in skip
+         and r.createdTime >= earliest
          and (request.data_end_after is None or r.dataEndTime is None
               or r.dataEndTime <= r.createdTime)),
         key=lambda r: (r.createdTime, r.reportId),
@@ -641,14 +644,15 @@ def _done_document_id(report: Report) -> str:
     return report.reportDocumentId
 
 
-def _undeclared_encodings(client: SPAPIClient, report: Report) -> tuple[str, ...]:
+async def _undeclared_encodings(
+    log: Logger, client: SPAPIClient, report: Report
+) -> tuple[str, ...]:
     """The encodings to try, in order, for a flat file that names no charset."""
     # cp1252 accepts much Japanese text and garbles it, so cp932 goes first
-    # wherever a report may be Japan's.
-    if report.marketplaceIds:
-        japanese = JAPAN_MARKETPLACE_ID in report.marketplaceIds
-    else:
-        japanese = client.sells_in_japan
+    # wherever a report may be Japan's. One that names no marketplace, such as a
+    # settlement report, may be from any the account sells in, configured or not.
+    marketplaces = report.marketplaceIds or await client.participating_marketplaces(log)
+    japanese = JAPAN_MARKETPLACE_ID in marketplaces
     return (DEFAULT_ENCODING, "cp932", "cp1252") if japanese else (DEFAULT_ENCODING, "cp1252")
 
 
@@ -720,7 +724,7 @@ async def read_report(
         is_listing = report.reportType == CatalogItem.REPORT_TYPE
         if encoding is None:
             encoding, stream = await stack.enter_async_context(
-                _detect_encoding(stream, _undeclared_encodings(client, report))
+                _detect_encoding(stream, await _undeclared_encodings(log, client, report))
             )
             if encoding != DEFAULT_ENCODING:
                 log.warning(

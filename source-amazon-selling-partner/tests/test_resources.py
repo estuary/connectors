@@ -157,13 +157,6 @@ def test_region_hosts(region: Region, sandbox: bool, host: str):
     assert region.host(sandbox) == host
 
 
-# Guards what decides whether an undeclared report file may be Japanese.
-@pytest.mark.parametrize("marketplaces, expected", [(["A39IBJ37TRP1C6"], False), (["A39IBJ37TRP1C6", "A1VC38T7YXB528"], True)])
-def test_client_knows_whether_japan_is_configured(marketplaces: list[str], expected: bool):
-    http = type("Http", (), {"token_source": None})()
-    assert resources._client(http, make_config(marketplaces)).sells_in_japan is expected  # type: ignore[arg-type]
-
-
 # Guards that the connection test checks credentials before anything else.
 @pytest.mark.asyncio
 async def test_validate_checks_credentials(monkeypatch: pytest.MonkeyPatch):

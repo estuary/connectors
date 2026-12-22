@@ -350,6 +350,7 @@ async def test_reused_listings_with_translated_headers_are_requested_again(previ
     fake.reports.append({
         # Amazon's clock can run ahead of ours, so its reports can be from our future.
         **report("translated", NOW + timedelta(seconds=1), report_type=CatalogItem.REPORT_TYPE),
+        "createdTime": "2026-03-01T12:00:01.700+00:00",
         "marketplaceIds": MARKETS[:1],
         "dataStartTime": bucket.isoformat(), "dataEndTime": bucket.isoformat(),
     })
@@ -363,6 +364,25 @@ async def test_reused_listings_with_translated_headers_are_requested_again(previ
     else:
         doc, cursor = await refresh(fake, cursor=NOW - 3 * DAY)
         assert (doc.asin, cursor) == ("a", NOW)
+    assert len(fake.create_requests) == 1
+
+
+# Guards that once a translated report is rejected, an older one from the same second isn't
+# reused either: Amazon is asked for whole seconds, so it lists both.
+@pytest.mark.asyncio
+async def test_an_older_report_from_the_same_second_is_not_reused():
+    fake = fixture(["a"])
+    bucket = NOW.replace(hour=0)
+    for name, at in (("translated", 700), ("older", 400)):
+        fake.reports.append({
+            **report(name, NOW - timedelta(hours=2), report_type=CatalogItem.REPORT_TYPE),
+            "createdTime": f"2026-03-01T10:00:00.{at}+00:00", "marketplaceIds": MARKETS[:1],
+            "dataStartTime": bucket.isoformat(), "dataEndTime": bucket.isoformat(),
+        })
+    fake.documents["doc-translated"] = FakeDocument("ASIN 1\tHändler-SKU\tStatus\na\tSKU-a\tActive\n".encode())
+    fake.documents["doc-older"] = fake.documents["doc-translated"]
+    doc, _ = await refresh(fake, cursor=NOW - 3 * DAY)
+    assert doc.asin == "a"
     assert len(fake.create_requests) == 1
 
 

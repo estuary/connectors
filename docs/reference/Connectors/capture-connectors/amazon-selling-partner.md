@@ -78,7 +78,7 @@ Schema inference fills in other fields.
   The capture fails if one hour of orders takes over 20 hours to read.
 - A report file that names no text encoding is read as UTF-8 if it is valid UTF-8.
   Otherwise the connector picks the likeliest encoding and logs a warning, so check accented or Japanese text from that report.
-  It tries Japanese encoding first only for reports from Japan, or when Amazon doesn't say which marketplace a report is from and Japan is configured.
+  It tries Japanese encoding first only for reports from Japan, or when Amazon doesn't say which marketplace a report is from and the account sells in Japan.
 - The first orders backfill request waits about six minutes at the default rate.
   The rate bucket starts with one token and needs three for backfill, leaving two reserved for incremental requests.
   At 0.0056 tokens per second, two tokens take about 357 seconds to refill.

@@ -29,7 +29,6 @@ from .models import (
     SearchCatalogItemsResponse,
     FinancialTransaction,
     ListTransactionsResponse,
-    MarketplaceParticipationsResponse,
     Order,
     ProcessingStatus,
     Report,
@@ -1566,21 +1565,6 @@ async def backfill_sales_and_traffic_by_date(
         yield to_iso(window_end)
 
 
-async def fetch_marketplace_participations(
-    log: Logger,
-    client: SPAPIClient,
-) -> MarketplaceParticipationsResponse:
-    _, body = await client.get(
-        log,
-        Operation.GET_MARKETPLACE_PARTICIPATIONS,
-        "/sellers/v1/marketplaceParticipations",
-        {},
-        Priority.INCREMENTAL,
-    )
-    chunks = [chunk async for chunk in body()]
-    return MarketplaceParticipationsResponse.model_validate_json(b"".join(chunks))
-
-
 def _catalog_buckets(
     started: datetime, log_cursor: datetime, interval: timedelta
 ) -> tuple[datetime, datetime, datetime, datetime]:
@@ -1642,13 +1626,13 @@ async def _catalog_listings(
         except ReportColumnsMissing as err:
             # Amazon can answer a request from its cache of the last few hours,
             # with another request's translated headers. Every restart would
-            # find this report again, so accept only one created after it. It is
+            # find this report again, so reuse only one created after it. It is
             # the newest match, so that excludes any older copies too.
             log.warning(
                 "requesting a new listings report, since a reused one lacks the expected columns",
                 {"report_id": report.reportId, "marketplace_id": marketplace_id, "error": str(err)},
             )
-            request = replace(request, earliest_created=report.createdTime + TICK)
+            request = replace(request, earliest_created=report.createdTime + timedelta.resolution)
     report = await request_report(log, client, request, Priority.INCREMENTAL)
     return await _read_listings(log, client, report)
 

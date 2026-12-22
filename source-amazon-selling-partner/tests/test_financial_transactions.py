@@ -734,6 +734,14 @@ async def test_scheduled_backfill_reads_recent_transactions(monkeypatch: pytest.
         await resource.open(Binding(), 0, resumed, task, [])  # type: ignore[arg-type,misc]
         assert resumed.backfill.cutoff == opened_at
 
+        # Nor does it move once the oldest cursor has caught up with that end.
+        resumed.backfill.next_page = f"{api.to_iso(NOW - timedelta(days=25))}|86400.0"
+        for name in resumed.inc:
+            resumed.inc[name] = ResourceState.Incremental(cursor=opened_at)
+        resumed.inc[resources.REALTIME] = ResourceState.Incremental(cursor=NOW)
+        await resource.open(Binding(), 0, resumed, task, [])  # type: ignore[arg-type,misc]
+        assert resumed.backfill.cutoff == opened_at
+
 
 # Guards that of two copies of a transaction, the collection keeps the one read last,
 # whichever commits last: a slow backfill can commit a DEFERRED copy after the released one.
@@ -944,7 +952,7 @@ def test_lookback_config_bounds(lookback: str, ok: bool):
 # raised at the same time: the rewind moves the oldest cursor the CDK ended it at.
 @pytest.mark.asyncio
 async def test_scheduled_backfill_with_a_raised_lookback(monkeypatch: pytest.MonkeyPatch):
-    start = api.to_iso(NOW - timedelta(days=120))
+    start = (NOW - timedelta(days=120)).isoformat()
     fake = FakeAmazon(now=NOW, orders=[])
     _, _, before = await _open_lookback(monkeypatch, fake, "P10D", start, NOW - timedelta(days=10))
     stored = before.persisted

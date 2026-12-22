@@ -149,6 +149,8 @@ class FakeAmazon:
     brand_analytics: bool = True
     # Report types createReport refuses with a 403.
     forbidden_report_types: set[str] = field(default_factory=set)
+    # The marketplaces the account sells in.
+    participating: tuple[str, ...] = ("ATVPDKIKX0DER",)
     requests: list[dict[str, Any]] = field(default_factory=list)
     report_requests: list[dict[str, Any]] = field(default_factory=list)
     create_requests: list[dict[str, Any]] = field(default_factory=list)
@@ -190,7 +192,7 @@ class FakeAmazon:
 
         if url.endswith("/sellers/v1/marketplaceParticipations"):
             return self._respond({"payload": [
-                {"marketplace": {"id": "ATVPDKIKX0DER"}, "participation": {"isParticipating": True}},
+                *({"marketplace": {"id": m}, "participation": {"isParticipating": True}} for m in self.participating),
                 {"marketplace": {"id": "A2EUQ1WTGCTBG2"}, "participation": {"isParticipating": False}},
             ]})
 

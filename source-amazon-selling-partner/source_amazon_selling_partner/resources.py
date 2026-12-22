@@ -28,7 +28,6 @@ from .api import (
     fetch_all_orders,
     fetch_catalog_items,
     fetch_financial_transactions,
-    fetch_marketplace_participations,
     fetch_orders,
     fetch_orders_sweep,
     fetch_sales_and_traffic_by_date,
@@ -38,7 +37,6 @@ from .api import (
 )
 from .client import SPAPIClient
 from .models import (
-    JAPAN_MARKETPLACE_ID,
     OAUTH2_SPEC,
     AllOrdersRow,
     AmazonResourceConfig,
@@ -79,9 +77,7 @@ def _client(http: HTTPMixin, config: EndpointConfig) -> SPAPIClient:
         authorization_header=ACCESS_TOKEN_HEADER,
     )
     return SPAPIClient(
-        http=http,
-        base_url=config.region.host(config.advanced.sandbox),
-        sells_in_japan=JAPAN_MARKETPLACE_ID in config.marketplace_ids,
+        http=http, base_url=config.region.host(config.advanced.sandbox)
     )
 
 
@@ -89,7 +85,7 @@ async def validate_credentials(log: Logger, http: HTTPMixin, config: EndpointCon
     client = _client(http, config)
 
     try:
-        participations = await fetch_marketplace_participations(log, client)
+        participating = await client.participating_marketplaces(log)
     except HTTPError as err:
         # Login with Amazon rejects bad client credentials or refresh tokens
         # with 400 or 401; SP-API rejects an unauthorized application with 403.
@@ -107,10 +103,6 @@ async def validate_credentials(log: Logger, http: HTTPMixin, config: EndpointCon
         log.warning("sandbox mode: skipping the marketplace participation check")
         return
 
-    # Amazon also lists marketplaces the account could sell in but doesn't.
-    participating = {
-        p.marketplace.id for p in participations.payload if p.participation.isParticipating
-    }
     missing = [m for m in config.marketplace_ids if m not in participating]
     if missing:
         raise ValidationError(
@@ -122,6 +114,10 @@ async def validate_credentials(log: Logger, http: HTTPMixin, config: EndpointCon
 
 
 def orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Resource:
+    # createdTime has whole seconds, so the first one counted is start_date's
+    # second, rounded up.
+    first_page = ceil_to_tick(config.start_date).isoformat()
+
     async def open(
         binding: CaptureBinding[AmazonResourceConfig],
         binding_index: int,
@@ -129,7 +125,7 @@ def orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Resource
         task: Task,
         all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
     ):
-        await _extend_scheduled_backfill(task, binding, state)
+        await _extend_scheduled_backfill(task, binding, state, first_page)
         open_binding(
             binding,
             binding_index,
@@ -165,8 +161,6 @@ def orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Resource
     # Each backfill's first page is start_date, saved with the initial state
     # before any work: a blank start_date moves on every restart, so a restart
     # inside the first window would otherwise skip the days it moved past.
-    # createdTime has whole seconds, so the first one counted is start_date's
-    # second, rounded up.
     #
     # The sweep starts its lookback before the cutoff, for orders updated just
     # before the capture started that Amazon made searchable after the backfill
@@ -186,7 +180,7 @@ def orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Resource
                 SWEEP: ResourceState.Incremental(cursor=sweep_start),
             },
             backfill=ResourceState.Backfill(
-                next_page=ceil_to_tick(config.start_date).isoformat(), cutoff=cutoff
+                next_page=first_page, cutoff=cutoff
             ),
         ),
         initial_config=AmazonResourceConfig(
@@ -207,6 +201,7 @@ def financial_transactions(
         **{name: min(lag, lookback) for name, lag in TRANSACTIONS_RELEASE_LAGS.items()},
         LOOKBACK: lookback,
     }
+    first_page = floor_to_tick(config.start_date).isoformat()
 
     async def open(
         binding: CaptureBinding[AmazonResourceConfig],
@@ -215,7 +210,7 @@ def financial_transactions(
         task: Task,
         all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
     ):
-        await _extend_scheduled_backfill(task, binding, state)
+        await _extend_scheduled_backfill(task, binding, state, first_page)
         await _rewind_raised_lags(log, task, binding, state, lags, config.start_date)
         open_binding(
             binding,
@@ -263,7 +258,7 @@ def financial_transactions(
                 for name, lag in lags.items()
             },
             backfill=ResourceState.Backfill(
-                next_page=floor_to_tick(config.start_date).isoformat(), cutoff=cutoff
+                next_page=first_page, cutoff=cutoff
             ),
         ),
         initial_config=AmazonResourceConfig(
@@ -312,7 +307,10 @@ async def _rewind_raised_lags(
 
 
 async def _extend_scheduled_backfill(
-    task: Task, binding: CaptureBinding[AmazonResourceConfig], state: ResourceState
+    task: Task,
+    binding: CaptureBinding[AmazonResourceConfig],
+    state: ResourceState,
+    first_page: str,
 ) -> None:
     """
     Ends a new scheduled backfill where the realtime pass has reached. The CDK
@@ -320,13 +318,17 @@ async def _extend_scheduled_backfill(
     so it would skip the recent records it was scheduled to refresh, or read
     nothing at all. Must run before any cursor is moved. The new end is saved,
     so a backfill that takes many restarts doesn't chase the present.
+    `first_page` is where a new backfill starts.
     """
     if not (state.is_connector_initiated and isinstance(state.backfill, ResourceState.Backfill)):
         return
     assert isinstance(state.inc, dict)
     cursors = {name: cast(datetime, inc.cursor) for name, inc in state.inc.items() if inc}
-    # Later opens find the cutoff already moved past the oldest cursor.
-    if state.backfill.cutoff == min(cursors.values()) != cursors[REALTIME]:
+    # Later opens find the cutoff already moved past the oldest cursor. That
+    # cursor can catch up with it before a long backfill ends, but by then the
+    # backfill is past its first page.
+    is_new = state.backfill.next_page == first_page and state.backfill.cutoff == min(cursors.values())
+    if is_new and state.backfill.cutoff != cursors[REALTIME]:
         state.backfill.cutoff = cursors[REALTIME]
         await task.checkpoint(
             ConnectorState(bindingStateV1={binding.stateKey: ResourceState(backfill=state.backfill)})

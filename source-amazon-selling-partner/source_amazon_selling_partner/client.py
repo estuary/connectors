@@ -1,5 +1,6 @@
 import asyncio
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from enum import StrEnum
 from logging import Logger
@@ -9,6 +10,8 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from estuary_cdk.http import BodyGeneratorFunction, Headers, HTTPError, HTTPSession
+
+from .models import MarketplaceParticipationsResponse
 
 
 class Operation(StrEnum):
@@ -55,6 +58,11 @@ REPORT_TYPE_LIMITS: dict[str, OperationLimit] = {
 }
 
 RATE_LIMIT_HEADER = "x-amzn-RateLimit-Limit"
+
+# Sent one at a time: each transaction is stamped with when its page arrived,
+# and the copy stamped last is kept. Were two requests in flight at once, the
+# one Amazon answered first could arrive last and undo the newer copy.
+ONE_AT_A_TIME = frozenset({Operation.LIST_TRANSACTIONS})
 
 # Tokens a backfill leaves in an operation's bucket, so incremental requests
 # for the same operation don't wait behind a long backfill.
@@ -136,8 +144,6 @@ class SPAPIClient:
 
     http: HTTPSession
     base_url: str
-    # Whether report files that name no charset may hold Japanese text.
-    sells_in_japan: bool = False
     limits: dict[Operation, OperationLimit] = field(
         default_factory=lambda: dict(DEFAULT_LIMITS)
     )
@@ -146,6 +152,8 @@ class SPAPIClient:
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     buckets: dict[Operation, TokenBucket] = field(init=False, default_factory=dict)
     report_type_buckets: dict[str, TokenBucket] = field(init=False, default_factory=dict)
+    _turns: dict[Operation, asyncio.Lock] = field(init=False, default_factory=dict)
+    _participating: frozenset[str] | None = field(init=False, default=None)
 
     def bucket(self, operation: Operation) -> TokenBucket:
         if operation not in self.buckets:
@@ -201,14 +209,19 @@ class SPAPIClient:
     ) -> tuple[Headers, BodyGeneratorFunction]:
         """
         Sends requests within the operation's rate limit and `pace`, if
-        given, preserving the order in which `pace` admits them.
+        given, preserving the order in which `pace` admits them. A request of
+        an ONE_AT_A_TIME operation also waits for the previous one's response.
         """
         await self.bucket(operation).acquire(priority)
         if pace is not None:
             await pace.acquire(priority)
-        headers, body = await self.http.request_stream(
-            log, f"{self.base_url}{path}", **kwargs
-        )
+        # Taken after the bucket, so a backfill waiting for a token doesn't
+        # hold up incremental requests.
+        turn = self._turns.setdefault(operation, asyncio.Lock()) if operation in ONE_AT_A_TIME else nullcontext()
+        async with turn:
+            headers, body = await self.http.request_stream(
+                log, f"{self.base_url}{path}", **kwargs
+            )
         self._adopt_reported_rate(log, operation, headers)
         return headers, body
 
@@ -231,6 +244,25 @@ class SPAPIClient:
                         "adopted the rate limit Amazon reports for this operation",
                         {"operation": operation, "rate": rate},
                     )
+
+    async def participating_marketplaces(self, log: Logger) -> frozenset[str]:
+        """The marketplaces the account sells in within the region, requested once per run."""
+        if self._participating is None:
+            _, body = await self.get(
+                log,
+                Operation.GET_MARKETPLACE_PARTICIPATIONS,
+                "/sellers/v1/marketplaceParticipations",
+                {},
+                Priority.INCREMENTAL,
+            )
+            response = MarketplaceParticipationsResponse.model_validate_json(
+                b"".join([chunk async for chunk in body()])
+            )
+            # Amazon also lists marketplaces the account could sell in but doesn't.
+            self._participating = frozenset(
+                p.marketplace.id for p in response.payload if p.participation.isParticipating
+            )
+        return self._participating
 
     async def download(
         self, log: Logger, url: str, name: str
