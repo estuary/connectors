@@ -6,3 +6,11 @@ materializations:
         protobuf: true
         config: config.mysql.yaml
     bindings: []
+
+  acmeCo/tests/materialize-mysql/mariadb:
+    endpoint:
+      local:
+        command: ["go", "run", "./cmd/connector"]
+        protobuf: true
+        config: config.mariadb.yaml
+    bindings: []

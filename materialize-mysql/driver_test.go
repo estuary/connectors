@@ -106,54 +106,61 @@ func TestIntegration(t *testing.T) {
 
 	t.Run("additional table create sql", func(t *testing.T) {
 		boilerplate.SkipRuntimeV1(t)
-		ctx := context.Background()
-		cfg := testConfig()
+		for _, variant := range []string{"mysql", "mariadb"} {
+			t.Run(variant, func(t *testing.T) {
+				ctx := context.Background()
+				raw, err := boilerplate.ReadConfigFile("testdata/config." + variant + ".yaml")
+				require.NoError(t, err)
+				var cfg config
+				require.NoError(t, json.Unmarshal(raw, &cfg))
 
-		db, err := stdsql.Open("mysql", cfg.ToURI())
-		require.NoError(t, err)
-		defer db.Close()
+				db, err := stdsql.Open("mysql", cfg.ToURI())
+				require.NoError(t, err)
+				defer db.Close()
 
-		c := &client{db: db}
+				c := &client{db: db}
 
-		tableName := "test_additional_sql"
-		indexName := "idx_extra"
+				tableName := "test_additional_sql"
+				indexName := "idx_extra"
 
-		cleanup := func() { db.ExecContext(ctx, fmt.Sprintf("DROP TABLE %s;", testDialect.Identifier(tableName))) }
-		cleanup()
-		t.Cleanup(cleanup)
+				cleanup := func() { db.ExecContext(ctx, fmt.Sprintf("DROP TABLE %s;", testDialect.Identifier(tableName))) }
+				cleanup()
+				t.Cleanup(cleanup)
 
-		tc := sql.TableCreate{
-			Table: sql.Table{Identifier: testDialect.Identifier(tableName)},
-			TableCreateSql: fmt.Sprintf(
-				"CREATE TABLE %s (id INT NOT NULL, val VARCHAR(64) NOT NULL);",
-				testDialect.Identifier(tableName),
-			),
-			Resource: tableConfig{
-				Table: tableName,
-				AdditionalSql: fmt.Sprintf(
-					"CREATE INDEX %s ON %s (val); ALTER TABLE %s COMMENT = 'extra';",
-					indexName,
-					testDialect.Identifier(tableName),
-					testDialect.Identifier(tableName),
-				),
-			},
+				tc := sql.TableCreate{
+					Table: sql.Table{Identifier: testDialect.Identifier(tableName)},
+					TableCreateSql: fmt.Sprintf(
+						"CREATE TABLE %s (id INT NOT NULL, val VARCHAR(64) NOT NULL);",
+						testDialect.Identifier(tableName),
+					),
+					Resource: tableConfig{
+						Table: tableName,
+						AdditionalSql: fmt.Sprintf(
+							"CREATE INDEX %s ON %s (val); ALTER TABLE %s COMMENT = 'extra';",
+							indexName,
+							testDialect.Identifier(tableName),
+							testDialect.Identifier(tableName),
+						),
+					},
+				}
+
+				require.NoError(t, c.CreateTable(ctx, tc))
+
+				var indexCount int
+				require.NoError(t, db.QueryRowContext(ctx,
+					"SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = ? AND table_name = ? AND index_name = ?",
+					cfg.Database, tableName, indexName,
+				).Scan(&indexCount))
+				require.Equal(t, 1, indexCount, "expected index created by AdditionalSql")
+
+				var tableComment string
+				require.NoError(t, db.QueryRowContext(ctx,
+					"SELECT table_comment FROM information_schema.tables WHERE table_schema = ? AND table_name = ?",
+					cfg.Database, tableName,
+				).Scan(&tableComment))
+				require.Equal(t, "extra", tableComment, "expected comment set by AdditionalSql")
+			})
 		}
-
-		require.NoError(t, c.CreateTable(ctx, tc))
-
-		var indexCount int
-		require.NoError(t, db.QueryRowContext(ctx,
-			"SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = ? AND table_name = ? AND index_name = ?",
-			cfg.Database, tableName, indexName,
-		).Scan(&indexCount))
-		require.Equal(t, 1, indexCount, "expected index created by AdditionalSql")
-
-		var tableComment string
-		require.NoError(t, db.QueryRowContext(ctx,
-			"SELECT table_comment FROM information_schema.tables WHERE table_schema = ? AND table_name = ?",
-			cfg.Database, tableName,
-		).Scan(&tableComment))
-		require.Equal(t, "extra", tableComment, "expected comment set by AdditionalSql")
 	})
 
 	t.Run("literals", func(t *testing.T) {
