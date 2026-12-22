@@ -386,6 +386,23 @@ async def test_an_older_report_from_the_same_second_is_not_reused():
     assert len(fake.create_requests) == 1
 
 
+# Guards that when Amazon cancels the replacement for a translated report, the refresh fails
+# rather than taking the marketplace to have no listings.
+@pytest.mark.asyncio
+async def test_a_cancelled_replacement_is_not_taken_as_no_listings():
+    fake = fixture(["a"])
+    bucket = NOW.replace(hour=0)
+    fake.reports.append({
+        **report("translated", NOW - timedelta(hours=2), report_type=CatalogItem.REPORT_TYPE),
+        "marketplaceIds": MARKETS[:1], "dataStartTime": bucket.isoformat(), "dataEndTime": bucket.isoformat(),
+    })
+    fake.documents["doc-translated"] = FakeDocument("ASIN 1\tHändler-SKU\tStatus\na\tSKU-a\tActive\n".encode())
+    fake.default_lifecycle = ["CANCELLED"]
+    with pytest.raises(reports.ReportColumnsMissing):
+        await refresh(fake, cursor=NOW - 3 * DAY)
+    assert len(fake.create_requests) == 2
+
+
 # Guards that skipping ragged rows is for listings only; other reports fail on one.
 @pytest.mark.asyncio
 @pytest.mark.parametrize("row", [b"short\n", b"long\trow\textra\n"])

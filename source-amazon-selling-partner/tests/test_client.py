@@ -3,6 +3,7 @@ import logging
 from typing import Any
 
 import pytest
+from estuary_cdk.http import HTTPError
 
 from source_amazon_selling_partner.client import (
     Operation,
@@ -128,3 +129,45 @@ async def test_transaction_requests_are_sent_one_at_a_time(operation: Operation,
     client = SPAPIClient(http=SlowHttp(), base_url="https://fake", clock=time.clock, sleep=time.sleep)  # type: ignore[arg-type]
     await asyncio.gather(*(client.get(LOG, operation, "/", {}, Priority.INCREMENTAL) for _ in range(2)))
     assert in_flight == [0, most_at_once]
+
+
+# Guards that a transaction request that keeps failing doesn't hold up the others.
+@pytest.mark.asyncio
+async def test_a_failing_transaction_request_lets_others_through():
+    sent: list[str] = []
+
+    class FailingHttp:
+        async def request_stream(self, log: logging.Logger, url: str, should_retry: Any = None, **kwargs: Any):
+            # The CDK would retry in here, without giving up the turn.
+            assert should_retry(503, {}, b"", 1) is False
+            sent.append(url[-1])
+            if url.endswith("a") and len(sent) < 4:
+                raise HTTPError("503", 503)
+            return {}, None
+
+    slept: list[tuple[float, bool]] = []
+
+    async def sleep(seconds: float):
+        slept.append((seconds, client._turns[Operation.LIST_TRANSACTIONS].locked()))  # pyright: ignore[reportPrivateUsage]
+        await asyncio.sleep(0)
+
+    client = SPAPIClient(http=FailingHttp(), base_url="https://fake", clock=lambda: 1000.0, sleep=sleep)  # type: ignore[arg-type]
+    client.bucket(Operation.LIST_TRANSACTIONS).tokens = 5
+    await asyncio.gather(*(client.get(LOG, Operation.LIST_TRANSACTIONS, path, {}, Priority.INCREMENTAL) for path in "ab"))
+    assert sent == ["a", "b", "a", "a"]
+    # Each wait happens with the turn given up.
+    assert slept == [(1, False), (2, False)]
+
+
+# Guards that a rejected transaction request fails at once instead of being retried.
+@pytest.mark.asyncio
+async def test_a_client_error_on_transactions_is_not_retried():
+    class RejectingHttp:
+        async def request_stream(self, *args: Any, **kwargs: Any):
+            raise HTTPError("400", 400)
+
+    time = FakeTime()
+    client = SPAPIClient(http=RejectingHttp(), base_url="https://fake", clock=time.clock, sleep=time.sleep)  # type: ignore[arg-type]
+    with pytest.raises(HTTPError):
+        await client.get(LOG, Operation.LIST_TRANSACTIONS, "/", {}, Priority.INCREMENTAL)
+    assert time.slept == []

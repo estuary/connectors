@@ -123,7 +123,7 @@ class EndpointConfig(BaseModel):
             default=False,
         )
         window_size: Annotated[timedelta, Field(
-            description="Size of the date windows orders and financial transactions are requested in, in ISO 8601 format. E.g. P1D means 1 day, PT6H means 6 hours. The daily orders sweep uses these windows too. The orders backfill widens its windows, up to 30 days, while orders are sparse. Order windows that take too long to read are shrunk automatically, down to one hour. The capture fails if one hour of orders takes over 20 hours to read.",
+            description="Size of the date windows orders and financial transactions are requested in, in ISO 8601 format. E.g. P1D means 1 day, PT6H means 6 hours. The daily orders sweep uses these windows too. The orders backfill widens its windows, up to 30 days, while orders are sparse. Order windows that take too long to read are shrunk automatically, down to one hour. The capture fails if a window and its smaller retries take over 20 hours in all. For a very busy account set this to PT1H, which gives each hour of orders the full 20 hours.",
             title="Window Size",
             default_factory=lambda: timedelta(days=1),
             ge=timedelta(hours=1),

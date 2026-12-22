@@ -749,9 +749,8 @@ async def fetch_financial_transactions(
     waits for the next poll.
 
     Unverified: whether releasing a deferred transaction keeps its
-    postedDate. If it does, a release is captured only when the lookback
-    reaches it, so a release after its maturityDate (DeferredContext) falls
-    outside a lookback shorter than that; if it moves postedDate forward,
+    postedDate. If it does, the next re-reading pass captures the release,
+    and one after the lookback is missed. If it moves postedDate forward,
     the realtime pass captures it.
 
     Unverified: that leaving out transactionStatus returns DEFERRED,
@@ -1620,6 +1619,7 @@ async def _catalog_listings(
             earliest_created=earliest_created,
         )
         report = await reuse_matching_report(log, client, previous_request, Priority.INCREMENTAL)
+    rejected: ReportColumnsMissing | None = None
     if report is not None and report.processingStatus == ProcessingStatus.DONE:
         try:
             return await _read_listings(log, client, report)
@@ -1633,7 +1633,12 @@ async def _catalog_listings(
                 {"report_id": report.reportId, "marketplace_id": marketplace_id, "error": str(err)},
             )
             request = replace(request, earliest_created=report.createdTime + timedelta.resolution)
+            rejected = err
     report = await request_report(log, client, request, Priority.INCREMENTAL)
+    if report is None and rejected is not None:
+        # Amazon also cancels a report requested too soon after another, so
+        # this doesn't show the marketplace has no listings.
+        raise rejected
     return await _read_listings(log, client, report)
 
 

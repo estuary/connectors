@@ -1,6 +1,5 @@
 import asyncio
 import time
-from contextlib import nullcontext
 from dataclasses import dataclass, field
 from enum import StrEnum
 from logging import Logger
@@ -9,7 +8,14 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
-from estuary_cdk.http import BodyGeneratorFunction, Headers, HTTPError, HTTPSession
+from estuary_cdk.http import (
+    SERVER_ERROR_INITIAL_BACKOFF,
+    SERVER_ERROR_MAX_BACKOFF,
+    BodyGeneratorFunction,
+    Headers,
+    HTTPError,
+    HTTPSession,
+)
 
 from .models import MarketplaceParticipationsResponse
 
@@ -215,15 +221,42 @@ class SPAPIClient:
         await self.bucket(operation).acquire(priority)
         if pace is not None:
             await pace.acquire(priority)
-        # Taken after the bucket, so a backfill waiting for a token doesn't
-        # hold up incremental requests.
-        turn = self._turns.setdefault(operation, asyncio.Lock()) if operation in ONE_AT_A_TIME else nullcontext()
-        async with turn:
-            headers, body = await self.http.request_stream(
-                log, f"{self.base_url}{path}", **kwargs
-            )
+        send = self._send_alone if operation in ONE_AT_A_TIME else self._send
+        headers, body = await send(log, operation, path, **kwargs)
         self._adopt_reported_rate(log, operation, headers)
         return headers, body
+
+    async def _send(
+        self, log: Logger, operation: Operation, path: str, **kwargs: Any
+    ) -> tuple[Headers, BodyGeneratorFunction]:
+        return await self.http.request_stream(log, f"{self.base_url}{path}", **kwargs)
+
+    async def _send_alone(
+        self, log: Logger, operation: Operation, path: str, **kwargs: Any
+    ) -> tuple[Headers, BodyGeneratorFunction]:
+        """
+        Sends a request while no other of `operation` is in flight. Server
+        errors are retried as the CDK does, without limit, but other requests
+        go ahead between attempts. Otherwise one request that kept failing
+        would stop every stream task that uses the operation.
+        """
+        turn = self._turns.setdefault(operation, asyncio.Lock())
+        backoff = SERVER_ERROR_INITIAL_BACKOFF
+        while True:
+            try:
+                async with turn:
+                    return await self._send(
+                        log, operation, path, should_retry=lambda *_: False, **kwargs
+                    )
+            except HTTPError as err:
+                if err.code < 500:
+                    raise
+                log.warning(
+                    "server internal error (will retry)",
+                    {"operation": operation, "error": err.message, "sleep_for": backoff},
+                )
+            await self.sleep(backoff)
+            backoff = min(backoff * 2, SERVER_ERROR_MAX_BACKOFF)
 
     def _adopt_reported_rate(
         self, log: Logger, operation: Operation, headers: Headers

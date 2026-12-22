@@ -157,7 +157,7 @@ def test_region_hosts(region: Region, sandbox: bool, host: str):
     assert region.host(sandbox) == host
 
 
-# Guards that the connection test checks credentials before anything else.
+# Guards that the connection test checks credentials, and before the bindings.
 @pytest.mark.asyncio
 async def test_validate_checks_credentials(monkeypatch: pytest.MonkeyPatch):
     checked = []
@@ -167,6 +167,7 @@ async def test_validate_checks_credentials(monkeypatch: pytest.MonkeyPatch):
         raise FlowValidationError(["rejected"])
 
     monkeypatch.setattr(source_amazon_selling_partner, "validate_credentials", reject)
+    monkeypatch.setattr(source_amazon_selling_partner, "validate_bindings", lambda *_: pytest.fail("checked first"))
     validate = SimpleNamespace(config=make_config(["ATVPDKIKX0DER"]), bindings=[])
     with pytest.raises(FlowValidationError, match="rejected"):
         await Connector().validate(LOG, validate)  # type: ignore[arg-type]

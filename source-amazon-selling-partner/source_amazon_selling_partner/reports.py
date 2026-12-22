@@ -25,6 +25,7 @@ from pydantic import ValidationError
 from .client import Operation, Priority, SPAPIClient
 from .models import (
     JAPAN_MARKETPLACE_ID,
+    AllOrdersRow,
     CatalogItem,
     CreateReportResponse,
     GetReportsResponse,
@@ -649,9 +650,12 @@ async def _undeclared_encodings(
 ) -> tuple[str, ...]:
     """The encodings to try, in order, for a flat file that names no charset."""
     # cp1252 accepts much Japanese text and garbles it, so cp932 goes first
-    # wherever a report may be Japan's. One that names no marketplace, such as a
-    # settlement report, may be from any the account sells in, configured or not.
-    marketplaces = report.marketplaceIds or await client.participating_marketplaces(log)
+    # wherever a report may be Japan's. One that names no marketplace may be from
+    # any the account sells in, configured or not. So may an all_orders report's
+    # rows, since the marketplaces it names are only the ones requested.
+    marketplaces = report.marketplaceIds
+    if not marketplaces or report.reportType == AllOrdersRow.REPORT_TYPE:
+        marketplaces = await client.participating_marketplaces(log)
     japanese = JAPAN_MARKETPLACE_ID in marketplaces
     return (DEFAULT_ENCODING, "cp932", "cp1252") if japanese else (DEFAULT_ENCODING, "cp1252")
 
@@ -679,6 +683,10 @@ async def _detect_encoding(
         # latin-1 decodes any byte, so it is the last resort when none fits.
         encoding = next(iter(decoders), "latin-1")
         buffered.seek(0)
+        # A UTF-8 file with a bad byte falls back too. Its byte order mark would
+        # become part of the first column's name.
+        if encoding != DEFAULT_ENCODING and buffered.read(len(codecs.BOM_UTF8)) != codecs.BOM_UTF8:
+            buffered.seek(0)
 
         async def chunks() -> AsyncGenerator[bytes, None]:
             while chunk := buffered.read(BUFFERED_CHUNK_SIZE):

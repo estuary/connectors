@@ -18,7 +18,7 @@ from source_amazon_selling_partner.client import (
     Priority,
     SPAPIClient,
 )
-from source_amazon_selling_partner.models import Report, SettlementReportRow
+from source_amazon_selling_partner.models import AllOrdersRow, Report, SettlementReportRow
 from source_amazon_selling_partner.reports import (
     RecentReports,
     ReportDocumentMissing,
@@ -305,6 +305,29 @@ async def test_undeclared_encoding_is_detected(caplog: pytest.LogCaptureFixture,
 
     assert (out[1].model_extra or {})["amount-description"] == text
     assert [r.args["encoding"] for r in caplog.records] == [encoding]  # type: ignore[index,call-overload]
+
+
+# Guards that a byte order mark doesn't join the first column's name when a bad byte rules UTF-8 out.
+@pytest.mark.asyncio
+async def test_byte_order_mark_is_dropped_when_utf8_is_ruled_out():
+    fake = fake_with()
+    fake.reports.append(report("r1", NOW - DAY))
+    body = b"\xef\xbb\xbf" + settlement_tsv("s-1", [("Order", "1", "x", "1")]).encode() + b"s-1\t\t\t\t\tUSD\tOrder\t1\tcut \xc3\t1\n"
+    fake.documents["doc-r1"] = FakeDocument(body, content_type="text/plain")
+    out = rows(await collect(backfill_settlement_reports(client_for(fake), RecentReports(), START, LOG, None, NOW)))
+    assert all((row.model_extra or {})["settlement-id"] == "s-1" for row in out)
+
+
+# Guards that an all_orders report is tried as Japanese if the account sells in Japan, since
+# the marketplaces it names are only the ones requested.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("report_type, japanese", [(AllOrdersRow.REPORT_TYPE, True), (SettlementReportRow.REPORT_TYPE, False)])
+async def test_all_orders_may_hold_rows_from_other_marketplaces(report_type: str, japanese: bool):
+    fake = fake_with()
+    fake.participating = (AUSTRALIA, JAPAN)
+    named = Report.model_validate(report("r1", NOW - DAY, report_type=report_type, marketplaces=[AUSTRALIA]))
+    encodings = await reports._undeclared_encodings(LOG, client_for(fake), named)  # pyright: ignore[reportPrivateUsage]
+    assert ("cp932" in encodings) is japanese
 
 
 # Guards that undecodable bytes fail naming the report, document, encoding and Content-Type.
