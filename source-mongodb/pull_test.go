@@ -104,11 +104,12 @@ func TestUpdateResourceStates(t *testing.T) {
 			"firstDb":  bson.Raw("firstDbToken"),
 			"secondDb": bson.Raw("secondDbToken"),
 		},
+		DatabaseEventOrdinals: map[string]int64{"firstDb": 1, "secondDb": 2},
 	}
 
-	binding1 := bindingInfo{index: 0, stateKey: "sk1", resource: resource{Database: "firstDb", Collection: "firstDbCollection1"}}
-	binding2 := bindingInfo{index: 1, stateKey: "sk2", resource: resource{Database: "firstDb", Collection: "firstDbCollection2"}}
-	binding3 := bindingInfo{index: 2, stateKey: "sk3", resource: resource{Database: "secondDb", Collection: "secondDbCollection1"}}
+	binding1 := bindingInfo{index: 0, stateKey: "sk1", emitClusterTime: true, resource: resource{Database: "firstDb", Collection: "firstDbCollection1"}}
+	binding2 := bindingInfo{index: 1, stateKey: "sk2", emitClusterTime: true, resource: resource{Database: "firstDb", Collection: "firstDbCollection2"}}
+	binding3 := bindingInfo{index: 2, stateKey: "sk3", emitClusterTime: true, resource: resource{Database: "secondDb", Collection: "secondDbCollection1"}}
 	binding4 := bindingInfo{index: 3, stateKey: "sk4", resource: resource{Database: "firstDb", Collection: "firstDbBatchCollection", Mode: captureModeSnapshot}}
 	binding5 := bindingInfo{index: 4, stateKey: "sk5", resource: resource{Database: "secondDb", Collection: "secondDbBatchCollection", Mode: captureModeIncremental}}
 
@@ -117,6 +118,28 @@ func TestUpdateResourceStates(t *testing.T) {
 		got, err := updateResourceStates(prevState, bindings)
 		require.NoError(t, err)
 		require.Equal(t, prevState, got)
+	})
+
+	t.Run("ordinals are removed if no collection uses cluster times", func(t *testing.T) {
+		older1, older2 := binding1, binding2
+		older1.emitClusterTime, older2.emitClusterTime = false, false
+
+		got, err := updateResourceStates(prevState, []bindingInfo{older1, older2, binding3, binding4, binding5})
+		require.NoError(t, err)
+		require.Equal(t, prevState.DatabaseResumeTokens, got.DatabaseResumeTokens)
+		require.Equal(t, map[string]int64{"secondDb": 2}, got.DatabaseEventOrdinals)
+
+		// One such collection is enough to keep them.
+		got, err = updateResourceStates(prevState, []bindingInfo{older1, binding2, binding3, binding4, binding5})
+		require.NoError(t, err)
+		require.Equal(t, prevState, got)
+
+		// Also if its state was reset by a backfill.
+		reset2 := binding2
+		reset2.stateKey = "sk2.v1"
+		got, err = updateResourceStates(prevState, []bindingInfo{older1, reset2, binding3, binding4, binding5})
+		require.NoError(t, err)
+		require.Equal(t, prevState.DatabaseEventOrdinals, got.DatabaseEventOrdinals)
 	})
 
 	t.Run("first database change stream bindings are excluded", func(t *testing.T) {
@@ -131,6 +154,7 @@ func TestUpdateResourceStates(t *testing.T) {
 			DatabaseResumeTokens: map[string]bson.Raw{
 				"secondDb": bson.Raw("secondDbToken"),
 			},
+			DatabaseEventOrdinals: map[string]int64{"secondDb": 2},
 		}
 
 		got, err := updateResourceStates(prevState, bindings)
@@ -155,6 +179,7 @@ func TestUpdateResourceStates(t *testing.T) {
 				"firstDb":  bson.Raw("firstDbToken"),
 				"secondDb": bson.Raw("secondDbToken"),
 			},
+			DatabaseEventOrdinals: map[string]int64{"firstDb": 1, "secondDb": 2},
 		}
 
 		got, err := updateResourceStates(prevState, bindings)
@@ -176,6 +201,7 @@ func TestUpdateResourceStates(t *testing.T) {
 			DatabaseResumeTokens: map[string]bson.Raw{
 				"secondDb": bson.Raw("secondDbToken"),
 			},
+			DatabaseEventOrdinals: map[string]int64{"secondDb": 2},
 		}
 
 		got, err := updateResourceStates(prevState, bindings)
@@ -194,7 +220,8 @@ func TestUpdateResourceStates(t *testing.T) {
 				"sk4": {Backfill: backfillState{Done: makePtr(true), LastCursorValue: &bson.RawValue{Value: []byte("fourth")}}},
 				"sk5": {Backfill: backfillState{Done: makePtr(true), LastCursorValue: &bson.RawValue{Value: []byte("fifth")}}},
 			},
-			DatabaseResumeTokens: map[string]bson.Raw{},
+			DatabaseResumeTokens:  map[string]bson.Raw{},
+			DatabaseEventOrdinals: map[string]int64{},
 		}
 
 		got, err := updateResourceStates(prevState, bindings)

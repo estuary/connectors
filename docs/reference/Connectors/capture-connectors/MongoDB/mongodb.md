@@ -195,6 +195,25 @@ MongoDB
 documentation](https://www.mongodb.com/docs/manual/changeStreams/#change-streams-with-document-pre--and-post-images)
 for more information on how to enable this setting.
 
+## Order of Changes
+
+Each captured document has a `_meta.source.clusterTime`, an array of three integers which compare in
+order. Use it to order the changes of a collection:
+
+* Change events have `[seconds, increment, ordinal]`. The first two are the
+  [timestamp](https://www.mongodb.com/docs/manual/reference/bson-types/#timestamps) MongoDB gave to the
+  change. Changes can share a timestamp, such as those of one transaction, and `ordinal` counts them
+  from zero.
+* Documents read from the collection itself, by a backfill or a batch capture mode, have
+  `[-1, row offset, 0]`, and are ordered before every change event.
+
+Rows are counted from zero again by each backfill of a binding, and by each poll in Batch Snapshot
+mode. After either, only compare documents which were captured since it started.
+
+Collections which were discovered before this field was added don't have it until the capture is
+[discovered](/concepts/captures/#discovery) again. If you manage a collection's write schema yourself,
+add the property to its `_meta.source`.
+
 ## Duplicate Events with Delta Updates
 
 Materializing data from a MongoDB capture using [Delta Updates](/concepts/materialization/#delta-updates)
