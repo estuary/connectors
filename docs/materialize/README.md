@@ -820,12 +820,21 @@ kept out of `deleted` and `total` so that inferred deletes cannot fail the
 comparison. A connector that applies inferred deletes in a round with no stores for the
 binding still reports, with `m.TotalRowStats(0).WithTruncated(n)`.
 
+`.WithSkipped(n)` carries stored documents the connector deliberately did not
+write as rows of their own, such as documents of a HubSpot update-only binding
+that match no existing record or that were folded into another document's
+update. The checks expect the stored documents less `n`, and at `exact`
+fidelity only the total is checked, since skipped documents can't be
+attributed to an operation. Report it only for documents a binding's
+configuration tells the connector not to write, never to cover rows the
+destination lost.
+
 ## Verdicts
 
 Rounds are judged per binding, once their commit is acknowledged, so that
 offsetting errors across bindings cannot cancel. At `exact` the triplet must
 match and the total must equal its sum; at `total` the total must equal
-`insert + update + delete`. Further checks: `loaded` responses never exceed
+`insert + update + delete`, less any reported `skipped`. Further checks: `loaded` responses never exceed
 `loadRequests`; a reported `staged` equals the documents stored. A delta binding that merges rather than appends
 fails the `insert`/`update` checks since it expects only inserts.
 
@@ -865,7 +874,9 @@ or `CONNECTOR_NAME` for a variant built from another connector's image) and
 Every line carries `verdict`, `fidelity`, `bindings`, `loadRequests`,
 `loaded`, `expected.{insert,update,delete,softDeleted,skipped}` (plus
 `truncate` when nonzero) and `actual.{inserted,updated,deleted,total}` (plus
-`staged`/`truncated` when reported).
+`staged`/`truncated`/`skipped` when reported). `expected.skipped` is the
+runtime's count of hard deletes of absent documents; `actual.skipped` is the
+connector's count of documents it chose not to write.
 
 ## Testing
 
