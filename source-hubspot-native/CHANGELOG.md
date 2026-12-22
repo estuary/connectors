@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-22
+
+### Added
+- New `capture_deletions` feature flag captures deleted CRM records, including custom object records, as deletions.
+
 ## 2026-12-11
 
 ### Fixed
