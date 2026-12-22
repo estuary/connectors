@@ -31,6 +31,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/segmentio/encoding/json"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // testAll controls whether integration tests run against every catalog
@@ -149,6 +150,41 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// TestConfigsPinDatedFlags requires every test config to set each flag whose
+// default depends on the task's creation date. A test task has no creation
+// date, so an unpinned flag takes the default for a brand-new task, and moving
+// that default would silently change what the config tests.
+func TestConfigsPinDatedFlags(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping test in short mode, since it decrypts sops configs.")
+	}
+
+	paths, err := filepath.Glob("testdata/config.*.yaml")
+	require.NoError(t, err)
+	require.NotEmpty(t, paths)
+
+	for _, path := range paths {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			bs, err := os.ReadFile(path)
+			require.NoError(t, err)
+			if bytes.Contains(bs, []byte("\nsops:")) {
+				bs, err = boilerplate.DecryptSops(bs, "yaml")
+				require.NoError(t, err)
+			}
+
+			var cfg struct {
+				Advanced struct {
+					FeatureFlags string `yaml:"feature_flags"`
+				} `yaml:"advanced"`
+			}
+			require.NoError(t, yaml.Unmarshal(bs, &cfg))
+
+			pending := common.PendingFlagPins(cfg.Advanced.FeatureFlags, featureFlagDefaults, common.CreatedAt{})
+			require.Emptyf(t, pending, "feature_flags %q must pin these flags explicitly", cfg.Advanced.FeatureFlags)
+		})
+	}
+}
+
 func TestIntegration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping test in short mode.")
@@ -196,60 +232,99 @@ func TestIntegration(t *testing.T) {
 	t.Run("inferred-deletes", func(t *testing.T) {
 		boilerplate.SkipRuntimeV1(t)
 
-		boilerplate.RunTestAllTasks(t, inferredDeletesSpec, func(t *testing.T, _ []byte, taskName string, cfg config) {
+		boilerplate.RunTestAllTasks(t, inferredDeletesSpec, func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			ctx := context.Background()
 
-			flags := common.ResolveFlags(cfg.Advanced.FeatureFlags, featureFlagDefaults, common.CreatedAt{})
-			mat, err := NewMaterializer(ctx, taskName, cfg, flags)
-			require.NoError(t, err)
-
-			boilerplate.RunFlowctl(t, "raw", "preview-next",
-				"--name", taskName,
-				"--source", inferredDeletesSpec,
-				"--fixture", "testdata/inferred-deletes.fixture.json",
-				"--shards", "1",
-				"--timeout", "5m",
-				"--network", "flow-test",
-			)
+			runFixture := func(t *testing.T, runtime boilerplate.RuntimeConfig) boilerplate.TestTask {
+				task := boilerplate.PrepareTestTask(t, NewMaterializer, bundled, taskName, cfg, makeResourceFn, runtime)
+				boilerplate.RunFlowctl(t, "raw", "preview-next",
+					"--name", task.Name,
+					"--source", task.SourcePath,
+					"--fixture", boilerplate.InferredDeletesFixture,
+					"--shards", "1",
+					"--timeout", "5m",
+					"--network", "flow-test",
+				)
+				return task
+			}
 
 			if cfg.Compute.ComputeType != computeTypeSparkStandalone {
 				// Row verification runs eager queries through the local spark
 				// daemon, which the cloud compute variants don't expose.
+				runFixture(t, boilerplate.RuntimeConfig{})
 				t.Skipf("inferred deletes row verification only runs against the local spark stack, not %q", cfg.Compute.ComputeType)
 			}
 
+			flags := common.ResolveFlags(cfg.Advanced.FeatureFlags, featureFlagDefaults, common.CreatedAt{})
+			mat, err := NewMaterializer(ctx, taskName, cfg, flags)
+			require.NoError(t, err)
+			opColumn := cfg.Advanced.translateFieldName("_meta/op")
+
 			// The fixture stores ids 1-3, then re-stores only id 1 during a
-			// backfill. Only the table with a flow_published_at column loses
-			// the rows published before the backfill.
-			for table, want := range map[string][]int64{
-				"inferred_deletes_standard":        {1},
-				"inferred_deletes_no_published_at": {1, 2, 3},
+			// backfill.
+			for _, tc := range []struct {
+				hardDelete bool
+				want       map[string][]string
+			}{
+				{
+					hardDelete: true,
+					want: map[string][]string{
+						"inferred_deletes_standard":        {"1"},
+						"inferred_deletes_no_published_at": {"1", "2", "3"},
+						"inferred_deletes_no_meta_op":      {"1"},
+					},
+				},
+				{
+					hardDelete: false,
+					want: map[string][]string{
+						"inferred_deletes_standard":        {"1", "2d", "3d"},
+						"inferred_deletes_no_published_at": {"1", "2", "3"},
+						"inferred_deletes_no_meta_op":      {"1", "2", "3"},
+					},
+				},
 			} {
-				res := resource{Table: table}.WithDefaults(cfg)
-				path, _, err := res.Parameters()
-				require.NoError(t, err)
+				t.Run(fmt.Sprintf("hardDelete=%t", tc.hardDelete), func(t *testing.T) {
+					task := runFixture(t, boilerplate.RuntimeConfig{
+						ConfigOverrides: map[string]any{"hard_delete": tc.hardDelete},
+					})
 
-				cols, rows, err := mat.(*materialization).SnapshotTestResource(ctx, path)
-				require.NoError(t, err)
+					for table, want := range tc.want {
+						cols, rows, err := mat.(*materialization).SnapshotTestResource(ctx, task.Path(t, table))
+						require.NoError(t, err)
 
-				idIdx := -1
-				for i, c := range cols {
-					if c == "id" {
-						idIdx = i
-						break
+						idIdx, opIdx := -1, -1
+						for i, c := range cols {
+							switch c {
+							case "id":
+								idIdx = i
+							case opColumn:
+								opIdx = i
+							}
+						}
+						require.NotEqual(t, -1, idIdx, "no id column for %s", table)
+
+						var got []string
+						for _, row := range rows {
+							raw, ok := row[idIdx].(json.RawMessage)
+							require.True(t, ok, "unexpected id value type %T for %s", row[idIdx], table)
+							var id int64
+							require.NoError(t, json.Unmarshal(raw, &id))
+
+							var op string
+							if opIdx != -1 {
+								raw, ok := row[opIdx].(json.RawMessage)
+								require.True(t, ok, "unexpected %s value type %T for %s", opColumn, row[opIdx], table)
+								require.NoError(t, json.Unmarshal(raw, &op))
+							}
+							if op == "d" {
+								got = append(got, fmt.Sprint(id)+"d")
+							} else {
+								got = append(got, fmt.Sprint(id))
+							}
+						}
+						require.Equal(t, want, got, table)
 					}
-				}
-				require.NotEqual(t, -1, idIdx, "no id column for %s", table)
-
-				var ids []int64
-				for _, row := range rows {
-					raw, ok := row[idIdx].(json.RawMessage)
-					require.True(t, ok, "unexpected id value type %T for %s", row[idIdx], table)
-					var id int64
-					require.NoError(t, json.Unmarshal(raw, &id))
-					ids = append(ids, id)
-				}
-				require.Equal(t, want, ids, table)
+				})
 			}
 		})
 	})
@@ -571,7 +646,7 @@ func runTimestampOverflowRegression(t *testing.T) {
 		Type:     iceberg.PrimitiveTypes.TimestampTz,
 		Required: false,
 	})
-	require.NoError(t, cat.CreateTable(ctx, ns, tableName, schema, nil, nil, nil))
+	require.NoError(t, cat.CreateTable(ctx, ns, tableName, schema, nil, nil, nil, nil))
 	t.Cleanup(func() { _ = cat.DeleteTable(context.Background(), ns, tableName) })
 
 	// "9999-12-31T23:59:59-14:00" normalizes to UTC year 10000.
@@ -660,7 +735,7 @@ func runDateOverflowRegression(t *testing.T) {
 		Type:     iceberg.PrimitiveTypes.Date,
 		Required: false,
 	})
-	require.NoError(t, cat.CreateTable(ctx, ns, tableName, schema, nil, nil, nil))
+	require.NoError(t, cat.CreateTable(ctx, ns, tableName, schema, nil, nil, nil, nil))
 	t.Cleanup(func() { _ = cat.DeleteTable(context.Background(), ns, tableName) })
 
 	csvPath := filepath.Join(t.TempDir(), "data.csv.gz")

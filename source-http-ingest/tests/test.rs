@@ -1,6 +1,6 @@
 use anyhow::Context;
 use proto_flow::capture::{
-    response::{Captured, Opened},
+    response::{self, Captured, Opened},
     Response,
 };
 use reqwest::header::HeaderMap;
@@ -127,9 +127,10 @@ async fn run_http_request_processing(
     write_capture_request(&open_json(), &mut stdin).await?;
     match read_response(&mut reader).await.context("reading opened")? {
         Response {
-            opened: Some(Opened {
-                explicit_acknowledgements,
-            }),
+            kind:
+                Some(response::Kind::Opened(Opened {
+                    explicit_acknowledgements,
+                })),
             ..
         } => assert!(explicit_acknowledgements),
         _ => anyhow::bail!("unexpected repsonse type, expected opened"),
@@ -179,20 +180,14 @@ async fn run_http_request_processing(
         let send_ack = i % 4 == 3;
 
         let response = read_response(&mut reader).await?;
-        let Response {
-            checkpoint,
-            captured,
-            ..
-        } = &response;
-
-        match (checkpoint.as_ref(), captured.as_ref()) {
-            (Some(_), None) if send_ack => {
+        match &response.kind {
+            Some(response::Kind::Checkpoint(_)) if send_ack => {
                 write_capture_request(&ack_request, &mut stdin)
                     .await
                     .context("writing acknowledge")?;
             }
-            (Some(_), None) if expect_commit && !send_ack => { /* pass */ }
-            (None, Some(Captured { binding, doc_json })) if expect_document => {
+            Some(response::Kind::Checkpoint(_)) if expect_commit && !send_ack => { /* pass */ }
+            Some(response::Kind::Captured(Captured { binding, doc_json })) if expect_document => {
                 if *binding == 0 {
                     a_docs += 1;
                 } else if *binding == 1 {

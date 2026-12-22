@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -135,6 +137,17 @@ func (tt TestTask) Resource(t *testing.T, name string) string {
 	path := tt.Path(t, name)
 	return path[len(path)-1]
 }
+
+// Names returns the final resource path parts of the bindings in the original
+// spec, sorted.
+func (tt TestTask) Names() []string {
+	return slices.Sorted(maps.Keys(tt.paths))
+}
+
+// InferredDeletesFixture stores ids 1-3 with _meta/op "c", then re-stores only
+// id 1 with "u" during a backfill of the tests/inferred-deletes collection. Its
+// path is relative to a connector's directory.
+const InferredDeletesFixture = "../materialize-boilerplate/testutil/testdata/inferred-deletes.fixture.json"
 
 // PrepareTestTask gives taskName and its bindings' resources unique per-run
 // names, so that concurrent runs of a test sharing a destination don't

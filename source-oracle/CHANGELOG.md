@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-17
+
+### Added
+- New `skipHostKeyVerification` network tunnel option connects without verifying the SSH server's host key.
+
+### Changed
+- Network tunnels now require `knownHosts` unless `skipHostKeyVerification` is set.
+
+## 2026-12-09
+
+### Fixed
+- Captures no longer crash with `strings: negative Repeat count` when an integer `NUMBER` key column holds a negative value that uses every digit, such as -12345 in a `NUMBER(5)` column.
+
+## 2026-12-08
+
+### Fixed
+- Backfills no longer fail with `ORA-01861` or `ORA-01843` after their first chunk when the backfill key includes a `DATE` or `TIMESTAMP` column.
+
 ## 2026-12-03
 
 ### Fixed

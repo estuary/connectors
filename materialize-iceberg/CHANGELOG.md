@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-12-15
+
+### Changed
+- When using soft deletes, inferred deletes now set `_meta/op` to `d` on the
+  rows published before a completed backfill instead of deleting them.
+- When using soft deletes, inferred deletes are no longer applied to bindings
+  that exclude the `_meta/op` field.
+
+## 2026-12-14
+
+### Added
+- Bindings accept a `partition_by` that sets the partition spec of the table,
+  such as `days(created_at), bucket(16, id)`. A new table is created with it,
+  and a change to it makes a new partition spec the table's default.
+
+### Changed
+- A column type migration moves the table's partition spec onto the migrated
+  column, and keeps the replaced column as `<name>_flow_retired_<id>` when a
+  partition spec uses it.
+
 ## 2026-12-07
 
 ### Added

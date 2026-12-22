@@ -46,10 +46,15 @@ type binding struct {
 	Idx    int
 	Mapped *boilerplate.MappedBinding[config, resource, mapped]
 	// publishedAtColumn is the column that holds each document's publication
-	// time, used to delete rows published before a completed backfill. Nil
-	// if the binding excludes flow_published_at.
+	// time, used by inferred deletes.
 	publishedAtColumn *boilerplate.MappedProjection[mapped]
-	load              struct {
+	// metaOpColumn is the column that holds each document's /_meta/op, which
+	// soft inferred deletes set to 'd'. Nil with hard deletes.
+	metaOpColumn *boilerplate.MappedProjection[mapped]
+	// inferredDeletesReason explains why the binding can't apply inferred
+	// deletes, when a column they need is nil.
+	inferredDeletesReason error
+	load                  struct {
 		keys        []python.NestedField
 		mergeBounds *mergeBoundsBuilder
 	}
@@ -89,8 +94,7 @@ type transactor struct {
 
 	pyFiles pyFileURIs
 
-	// inferredDeletesEnabled permits deleting rows published before a
-	// completed backfill.
+	// inferredDeletesEnabled permits inferred deletes.
 	inferredDeletesEnabled bool
 	// inferredDeletes maps a binding index to the boundary of a completed
 	// backfill, for staging into this transaction's pendingMerge.
@@ -279,12 +283,16 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 			}
 
 			if hasInferredDeletes {
-				var inferredDeletesQuery strings.Builder
-				if err := t.templates.inferredDeletesQuery.Execute(&inferredDeletesQuery, inferredDeletesInput{
+				var input = inferredDeletesInput{
 					binding:           b,
 					PublishedAtColumn: b.publishedAtColumn.Mapped.Name,
 					Boundary:          quoteLiteral(timestamptzLiteral(boundary)),
-				}); err != nil {
+				}
+				if b.metaOpColumn != nil {
+					input.MetaOpColumn = b.metaOpColumn.Mapped.Name
+				}
+				var inferredDeletesQuery strings.Builder
+				if err := t.templates.inferredDeletesQuery.Execute(&inferredDeletesQuery, input); err != nil {
 					return nil, m.FinishedOperation(fmt.Errorf("rendering inferredDeletesQuery template: %w", err))
 				}
 				mb.InferredDeletesQuery = inferredDeletesQuery.String()
@@ -322,9 +330,9 @@ func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error
 			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
-		if b.publishedAtColumn == nil {
-			var _, reason = publishedAtColumn(b.Mapped)
-			t.be.Warn(strings.Join(b.Mapped.ResourcePath, "."), fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", strings.Join(b.Mapped.ResourcePath, "."), reason))
+		if b.inferredDeletesReason != nil {
+			var table = strings.Join(b.Mapped.ResourcePath, ".")
+			t.be.Warn(table, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", table, b.inferredDeletesReason))
 			continue
 		}
 		t.inferredDeletes[idx] = boundary

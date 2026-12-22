@@ -25,6 +25,7 @@ This connector supports the following features:
 | [Sync schedules](/reference/materialization-sync-schedule) | ✅ | Configurable intervals for data materialization |
 | [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Support for AWS PrivateLink, Azure Private Link, and GCP Private Service Connect |
 | [Terraform configuration](/guides/terraform) | ✅ | Manage Snowflake connector tasks with Terraform |
+| [Shard scaling](/guides/scaling) | ✅ | Scale task workers for higher throughput |
 | [dbt Cloud integration](/guides/dbt-integration) | ✅ | Trigger dbt jobs on data load |
 | [Hard deletes](/reference/deletions/#hard-deletes) | ✅ |  |
 
@@ -167,7 +168,7 @@ Use the below properties to configure a Snowflake materialization, which will di
 | `/credentials/password`      | Password            | Deprecated                                                                                                                                                      | string | Deprecated       |
 | `/credentials/private_key`    | Private Key         | Required if using jwt authentication                                                                                                                            | string | Required         |
 | `/advanced/disableFieldTruncation` | Disable Field Truncation | Disables truncation of large materialized fields | boolean | |
-| `/advanced/no_flow_document` | Exclude Flow Document | When enabled, the root document will not be required for standard updates. See [excluding flow_document with standard updates](/guides/customize-materialization-fields/#excluding-flow_document-with-standard-updates) for details. | boolean | `false` |
+| `/advanced/no_flow_document` | Exclude Flow Document | When enabled, the root document will not be required for standard updates. See [excluding flow_document with standard updates](/guides/customize-materialization-fields/#excluding-flow_document-with-standard-updates) for details. If your tables use masking policies, see [Masking policies](#masking-policies). | boolean | `false` |
 
 #### Bindings
 
@@ -283,6 +284,25 @@ You can enable delta updates on a per-binding basis:
         delta_updates: true
     source: ${PREFIX}/${source_collection}
 ```
+
+## Masking policies
+
+With standard updates, the connector reads each existing row back from the
+table to merge new data into it:
+
+- By default, it reads the `flow_document` column, which holds the complete source document as JSON.
+- If [`/advanced/no_flow_document`](#endpoint) is enabled, it rebuilds the document from all of the
+  materialized columns instead.
+
+If a Snowflake [masking policy](https://docs.snowflake.com/en/user-guide/security-column-ddm-intro)
+masks any of the columns the connector reads, the connector receives the masked values instead
+of the real ones. Standard updates can then fail, or overwrite real data in the table with masked
+values.
+
+To avoid this, update the masking policy so it returns unmasked values to the connector's role defined in the [`/role`](#endpoint) property.
+
+Delta updates do not read from the table and are not affected.
+
 ## Deleting rows after a backfill
 
 When a backfill of a source collection completes, the connector deletes the
@@ -352,19 +372,6 @@ To use it, all of the following must be true:
 * The endpoint configuration uses [key-pair (JWT) authentication](#key-pair-authentication).
 * `snowpipe_streaming_v2` is set in the endpoint configuration's `advanced.feature_flags`. This write path builds on
   Snowpipe Streaming, so setting `no_snowpipe_streaming` turns it off as well.
-* The task runs on [Estuary's new runtime](/concepts/advanced/runtime/#runtime-migration), which is selected with the `enable-runtime-v2` shard flag:
-
-  ```yaml
-  materializations:
-    acmeCo/snowflake-materialization:
-      # ...
-      shards:
-        flags:
-          enable-runtime-v2: "true"
-  ```
-
-A task that sets the feature flag without the runtime flag is rejected, with an error that names the runtime flag.
-Contact [Estuary support](mailto:support@estuary.dev) before enabling this write path.
 
 A binding can move onto this write path at any time, and needs no backfill: the existing table is adopted, and the
 rows already in it are left alone. Work that the previous write path staged and did not finish — rows it had written
@@ -378,9 +385,7 @@ A binding can also leave this write path at any time — by removing the feature
 delta updates. When the task starts on the new path, it drops the binding's streaming channels, which requires
 key-pair authentication, so keep the endpoint on key-pair authentication while the binding leaves. If a transaction
 was interrupted before it committed, the rows Snowflake had already received from it are materialized again by the
-new path, and because the binding uses delta updates, those duplicates remain in the table. The task must stay on the
-new runtime until that first transaction completes: removing the `enable-runtime-v2` shard flag at the same time is
-rejected.
+new path, and because the binding uses delta updates, those duplicates remain in the table.
 
 Two tasks cannot stream into the same table. A task that tries fails when it first writes to the table, with an
 error naming the channels of the task already streaming into it. If that other task was deleted or renamed, backfill the binding with the
@@ -440,6 +445,16 @@ Streaming requires a destination that Snowflake can stream into — a table, not
 incompatible destination asynchronously, so the connector surfaces it as a failure to commit the transaction
 (`ERR_PIPE_IN_INVALID_STATE`) a few seconds after the rows are sent, rather than as an error on a specific document.
 :::
+
+### Running on more than one shard
+
+A task can run on more than one shard when each of its bindings uses standard updates, or uses delta updates with
+[high-performance Snowpipe Streaming](#high-performance-snowpipe-streaming). For standard-updates bindings, each shard
+stages its own files, and the shard whose key range begins at zero loads every shard's files. It combines the shards'
+`MERGE INTO` statements into one per table.
+
+A delta-updates binding that writes through Classic Snowpipe Streaming or Snowpipe supports only one shard. A task with such a
+binding fails at startup if it runs on more than one shard.
 
 ## Timestamp Data Type Mapping
 

@@ -312,6 +312,8 @@ FROM {{ $.Table.Identifier }}{{ if $.Version }} VERSION AS OF {{ $.Version }} AS
 	DATE_FORMAT({{ $ident }}, 'yyyy-MM-dd')
 {{- else if and (eq $.AsFlatType "string") (eq $.Format "date-time") (not $.IsPrimaryKey) -}}
 	date_format(from_utc_timestamp({{ $ident }}, 'UTC'), "yyyy-MM-dd'T'HH:mm:ss.SSSSSSSSS'Z'")
+{{- else if and (or (eq $.AsFlatType "object") (eq $.AsFlatType "array") (eq $.AsFlatType "multiple")) (not $.UserDefinedDDL) -}}
+	coalesce(try_parse_json({{ $ident }}), CAST({{ $ident }} AS VARIANT))
 {{- else -}}
 	{{ $ident }}
 {{- end -}}

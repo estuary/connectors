@@ -1,5 +1,18 @@
 # source-sqlserver
 
+## 2026-12-17
+
+### Added
+- New `skipHostKeyVerification` network tunnel option connects without verifying the SSH server's host key.
+
+### Changed
+- Network tunnels now require `knownHosts` unless `skipHostKeyVerification` is set.
+
+## 2026-12-14
+
+### Changed
+- Primary-key discovery reads each key from its index instead of its constraint. This may make discovery much cheaper on databases where SQL Server picks a slow plan for the previous query.
+
 ## 2026-11-30
 
 ### Added

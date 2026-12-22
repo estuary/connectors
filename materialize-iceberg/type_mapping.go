@@ -151,10 +151,29 @@ func computeSchemaForNewTable(res boilerplate.MappedBinding[config, resource, ma
 	return iceberg.NewSchemaWithIdentifiers(1, identifierFields, fields...)
 }
 
+// retiredColumnName is the name a migration gives a column it replaces but
+// cannot drop. The column's ID makes the name unique.
+func retiredColumnName(f iceberg.NestedField) string {
+	return fmt.Sprintf("%s_flow_retired_%d", f.Name, f.ID)
+}
+
+// retire renames f out of the way of its replacement and makes it optional,
+// so that rows written after the migration may omit it.
+func retire(f iceberg.NestedField) iceberg.NestedField {
+	f.Name = retiredColumnName(f)
+	f.Required = false
+	return f
+}
+
+// computeSchemaForUpdatedTable returns the schema of update applied to
+// current. A column of current that update removes is retired instead if
+// partitioned reports its ID, because a partition spec of the table uses it
+// and Iceberg readers need every spec's columns.
 func computeSchemaForUpdatedTable(
 	currentHighestID int,
 	current *iceberg.Schema,
 	update boilerplate.BindingUpdate[config, resource, mapped],
+	partitioned func(id int) bool,
 ) *iceberg.Schema {
 	var nextFields []iceberg.NestedField
 	for _, f := range current.Fields() {
@@ -165,6 +184,9 @@ func computeSchemaForUpdatedTable(
 			// This prevents rare cases where a prior migration column type is
 			// incompatible with a source field that has undergone further
 			// schema evolution before the migration could be applied.
+			if partitioned(f.ID) {
+				nextFields = append(nextFields, retire(f))
+			}
 			continue
 		}
 
@@ -197,7 +219,10 @@ func computeSchemaForUpdatedTable(
 	return iceberg.NewSchemaWithIdentifiers(current.ID+1, current.IdentifierFieldIDs, nextFields...)
 }
 
-func computeSchemaForCompletedMigrations(current *iceberg.Schema, fieldsToMigrate []boilerplate.MigrateField[mapped]) *iceberg.Schema {
+// computeSchemaForCompletedMigrations returns current with each migrated
+// column replaced by its temporary column. A replaced column is retired
+// instead of dropped if partitioned reports its ID.
+func computeSchemaForCompletedMigrations(current *iceberg.Schema, fieldsToMigrate []boilerplate.MigrateField[mapped], partitioned func(id int) bool) *iceberg.Schema {
 	fieldWasMigrated := func(f iceberg.NestedField) bool {
 		return slices.ContainsFunc(fieldsToMigrate, func(field boilerplate.MigrateField[mapped]) bool {
 			return f.Name == field.From.Name
@@ -213,6 +238,9 @@ func computeSchemaForCompletedMigrations(current *iceberg.Schema, fieldsToMigrat
 	for _, f := range current.Fields() {
 		if fieldWasMigrated(f) {
 			fieldsRemoved = append(fieldsRemoved, f.Name)
+			if partitioned(f.ID) {
+				nextFields = append(nextFields, retire(f))
+			}
 			continue
 		} else if migrationIdx := slices.IndexFunc(fieldsToMigrate, func(field boilerplate.MigrateField[mapped]) bool {
 			return f.Name == field.To.Mapped.Name+migrateFieldSuffix
@@ -281,4 +309,45 @@ func publishedAtColumn(mb *boilerplate.MappedBinding[config, resource, mapped]) 
 		reason = boilerplate.ErrPublishedAtExcluded
 	}
 	return nil, reason
+}
+
+// metaOpColumn returns the Values projection that holds each document's
+// operation type, which is /_meta/op projected as a string. The error is a
+// clause stating why no column qualifies, suited for an operator to act on.
+func metaOpColumn(mb *boilerplate.MappedBinding[config, resource, mapped]) (*boilerplate.MappedProjection[mapped], error) {
+	var reason error
+	for i := range mb.Values {
+		var p = &mb.Values[i]
+		if p.Ptr != "/_meta/op" {
+			continue
+		}
+		if err := boilerplate.MetaOpMismatch(&p.Projection.Projection); err != nil {
+			reason = err
+			continue
+		}
+		return p, nil
+	}
+	if reason == nil {
+		reason = boilerplate.ErrMetaOpExcluded
+	}
+	return nil, reason
+}
+
+// setupInferredDeletes returns the columns that inferred deletes of mb need:
+// the publication time, and with soft deletes the /_meta/op column, which is
+// nil with hard deletes. The error is a clause stating why the binding can't
+// apply inferred deletes, suited for an operator to act on.
+func setupInferredDeletes(mb *boilerplate.MappedBinding[config, resource, mapped], hardDelete bool) (published, op *boilerplate.MappedProjection[mapped], err error) {
+	published, err = publishedAtColumn(mb)
+	if err != nil {
+		return nil, nil, err
+	}
+	if hardDelete {
+		return published, nil, nil
+	}
+	op, err = metaOpColumn(mb)
+	if err != nil {
+		return nil, nil, err
+	}
+	return published, op, nil
 }

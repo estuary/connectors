@@ -244,6 +244,7 @@ func (d *materialization) Config() boilerplate.MaterializeCfg {
 	return boilerplate.MaterializeCfg{
 		NoCreateNamespaces:  true,
 		NoTruncateResources: true,
+		MultiShard:          false,
 	}
 }
 
@@ -305,10 +306,6 @@ func (d *materialization) NewTransactor(
 	mappedBindings []boilerplate.MappedBinding[config, resource, mappedType],
 	be *m.BindingEvents,
 ) (m.Transactor, error) {
-	if err := boilerplate.RequireSingleShard(req); err != nil {
-		return nil, err
-	}
-
 	var bindings []binding
 	for _, b := range mappedBindings {
 		var bound = binding{

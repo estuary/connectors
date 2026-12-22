@@ -138,7 +138,7 @@ for these Estuary collection fields:
 | **string** with `{contentEncoding: base64}` | **binary**                                   |
 | **string** with `{format: date-time}`       | **timestamptz** (with microsecond precision) |
 | **string** with `{format: date}`            | **date**                                     |
-| **string** with `{format: integer}`         | **long**                                     |
+| **string** with `{format: integer}`         | **long**, **decimal(38, 0)**, or **string**  |
 | **string** with `{format: number}`          | **double**                                   |
 | **string** (all others)                     | **string**                                   |
 
@@ -146,6 +146,12 @@ Estuary collection fields with `{type: string, format: time}` and `{type: string
 materialized as **string** columns rather than **time** and **uuid** columns for compatibility with
 Apache Spark. **[Nested types](https://iceberg.apache.org/spec/#nested-types)** are not currently
 supported.
+
+A `{format: integer}` string field is sized by its range of values. It is materialized as **long**
+when that range fits in a 64-bit integer, as **decimal(38, 0)** when it fits in 38 digits, and as
+**string** beyond that. Iceberg can't promote a **long** column to either wider type, so when a
+field's range outgrows its existing column, backfill the binding to re-create the table with the
+wider column.
 
 With the advanced option `nanosecond_timestamps` enabled, fields with `{format: date-time}` are
 instead materialized as **timestamptz_ns** columns with nanosecond precision, and tables are created
@@ -191,6 +197,28 @@ maintenance is planned).
 
 If you're using the AWS Glue catalog, you can enable automatic data file compaction by following
 [this guide](https://docs.aws.amazon.com/lake-formation/latest/dg/data-compaction.html).
+
+### Expire old snapshots
+
+Each upload adds a snapshot to every table that received data. With the default upload interval of
+5 minutes, a busy table gains about 300 snapshots a day. Iceberg keeps every snapshot in the table's
+metadata file until something expires it, so without expiry that file grows without limit. A large
+metadata file slows down every commit, and it can make the connector run out of memory.
+
+We strongly recommend that you expire old snapshots on every table the connector writes to. An
+expired snapshot can no longer be used for time travel, so choose a retention period that covers
+the history you need to query.
+
+- **AWS Glue:** Enable the [snapshot retention
+  optimizer](https://docs.aws.amazon.com/glue/latest/dg/snapshot-retention-management.html) on each
+  table. It is off by default. With its default settings, Glue keeps snapshots for 5 days and always
+  keeps at least 1. See [Enabling snapshot retention
+  optimizer](https://docs.aws.amazon.com/glue/latest/dg/enable-snapshot-retention.html) for the
+  steps and the IAM role it needs.
+- **REST catalogs:** Check whether your catalog expires snapshots for you. Snowflake Open Catalog
+  and Apache Polaris do not, so run Iceberg's
+  [`expire_snapshots`](https://iceberg.apache.org/docs/latest/spark-procedures/#expire_snapshots)
+  procedure on a schedule.
 
 Every backfill drops and recreates the table. The connector removes only the catalog entry, so the
 dropped table's files stay in your bucket. To delete them, run Iceberg's

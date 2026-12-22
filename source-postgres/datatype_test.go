@@ -10,6 +10,44 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestTruncateDeeplyNestedJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "within limit",
+			input: `{"a":[1,2],"b":"x"}`,
+			want:  `{"a":[1,2],"b":"x"}`,
+		},
+		{
+			name:  "object past limit",
+			input: `{"a":{"b":{"c":{"d":[1]}}}}`,
+			want:  `{"a":{"b":{"flow_truncated":true}}}`,
+		},
+		{
+			name:  "arrays past limit",
+			input: `[[[1,2]],[[3]]]`,
+			want:  `[[{"flow_truncated":true}],[{"flow_truncated":true}]]`,
+		},
+		{
+			name:  "brackets and escaped quote in string",
+			input: `{"a":{"b":"[{\"[{"}}`,
+			want:  `{"a":{"b":"[{\"[{"}}`,
+		},
+		{
+			name:  "sibling kept next to cut",
+			input: `{"a":[1],"b":{"c":[2]},"d":3}`,
+			want:  `{"a":[1],"b":{"c":{"flow_truncated":true}},"d":3}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, string(truncateDeeplyNestedJSON([]byte(tc.input), 2)))
+		})
+	}
+}
+
 func TestScanKeyTimestamps(t *testing.T) {
 	var db, tc = blackboxTestSetup(t)
 	db.CreateTable(t, `<NAME>`, `(ts TIMESTAMP PRIMARY KEY, data TEXT)`)

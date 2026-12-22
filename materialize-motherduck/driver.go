@@ -50,6 +50,7 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				ConcurrentApply:     false,
 				NoFlowDocument:      cfg.Advanced.NoFlowDocument,
 				KeyChangeInPlace:    true,
+				MultiShard:          false,
 				Options: m.MaterializeOptions{
 					ExtendedLogging: true,
 					AckSchedule: &m.AckScheduleOption{
@@ -103,10 +104,6 @@ func newTransactor(
 	is *boilerplate.InfoSchema,
 	be *m.BindingEvents,
 ) (_ m.Transactor, err error) {
-	if err := boilerplate.RequireSingleShard(open); err != nil {
-		return nil, err
-	}
-
 	var cfg = ep.Config
 
 	db, err := cfg.db(ctx)
@@ -143,8 +140,8 @@ func newTransactor(
 		t.storeFiles.AddBinding(idx, append(target.ColumnNames(), "_flow_delete"))
 		b := &binding{
 			target:           target,
-			loadMergeBounds:  sql.NewMergeBoundsBuilder(target.Keys, ep.Dialect.Literal),
-			storeMergeBounds: sql.NewMergeBoundsBuilder(target.Keys, ep.Dialect.Literal),
+			loadMergeBounds:  newMergeBoundsBuilder(target, ep.Dialect.Literal),
+			storeMergeBounds: newMergeBoundsBuilder(target, ep.Dialect.Literal),
 		}
 		if cfg.Advanced.NoFlowDocument {
 			b.nullFieldsToStrip = target.NullablePropertiesToStrip()

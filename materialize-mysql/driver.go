@@ -313,6 +313,7 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				NewTransactor:       prepareNewTransactor(templates, product, tzLocation),
 				ConcurrentApply:     false,
 				NoFlowDocument:      cfg.Advanced.NoFlowDocument,
+				MultiShard:          false,
 				Options: m.MaterializeOptions{
 					DBTJobTrigger: &cfg.DBTJobTrigger,
 				},
@@ -474,10 +475,6 @@ func prepareNewTransactor(
 		is *boilerplate.InfoSchema,
 		be *m.BindingEvents,
 	) (m.Transactor, error) {
-		if err := boilerplate.RequireSingleShard(open); err != nil {
-			return nil, err
-		}
-
 		var cfg = ep.Config
 		var d = &transactor{
 			dialect:                ep.Dialect,
@@ -621,12 +618,10 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boile
 	allColumns := target.Columns()
 	columnMetas := make([]varcharColumnMeta, len(allColumns))
 	for idx, col := range allColumns {
-		existingResource := is.GetResource(target.Path)
-		if existingResource == nil {
-			return fmt.Errorf("failed to find existing table for resource %q in info schema (possible permissions problem?)", target.Path)
+		existingField, err := sql.ExistingColumn(is, target, *col)
+		if err != nil {
+			return err
 		}
-
-		existingField := existingResource.GetField(col.Field)
 		if existingField.Type == "varchar" {
 			columnMetas[idx] = varcharColumnMeta{
 				identifier: col.Identifier,

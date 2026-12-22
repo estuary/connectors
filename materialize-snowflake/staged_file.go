@@ -85,8 +85,14 @@ type stagedFile struct {
 	// temporary directory to store local files
 	tempdir string
 
+	// Leads the name of every stage directory of this stagedFile.
+	prefix string
+
 	// Bounds in-flight PUTs across every stagedFile of the transactor.
 	uploads *semaphore.Weighted
+
+	// Options for the writer of each local file.
+	writerOpts []writer.JsonOption
 
 	// The full directory path of local files for this binding formed by joining tempdir and uuid.
 	dir string
@@ -112,10 +118,11 @@ type stagedFile struct {
 	groupCtx context.Context // Used to check for group cancellation upon the worker returning an error.
 }
 
-func newStagedFile(tempdir string, uploads *semaphore.Weighted) *stagedFile {
+func newStagedFile(tempdir string, uploads *semaphore.Weighted, writerOpts ...writer.JsonOption) *stagedFile {
 	return &stagedFile{
-		tempdir: tempdir,
-		uploads: uploads,
+		tempdir:    tempdir,
+		uploads:    uploads,
+		writerOpts: writerOpts,
 	}
 }
 
@@ -152,7 +159,7 @@ func (f *stagedFile) start(ctx context.Context, db *stdsql.DB) error {
 		return nil
 	}
 	f.started = true
-	f.uuid = uuid.NewString()
+	f.uuid = f.prefix + uuid.NewString()
 	f.dir = filepath.Join(f.tempdir, f.uuid)
 	f.uploaded = nil
 
@@ -329,7 +336,7 @@ func (f *stagedFile) newFile() error {
 		buf:  bufio.NewWriter(file),
 		file: file,
 	}
-	f.writer = writer.NewJsonWriter(f.buf, nil)
+	f.writer = writer.NewJsonWriter(f.buf, nil, f.writerOpts...)
 
 	return nil
 }

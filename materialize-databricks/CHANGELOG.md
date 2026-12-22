@@ -1,9 +1,25 @@
 # Changelog
 
+## 2026-12-09
+
+### Fixed
+- With `no_flow_document`, object, array and multi-type fields of loaded
+  documents are JSON values rather than escaped JSON strings.
+- A task split across shards triggers the dbt Cloud job once per sync instead of once per shard.
+- A task split across shards no longer waits for its sync schedule while catching up on a backlog.
+
+## 2026-12-08
+
+### Changed
+- Load and merge queries split the bound of an integer key into up to 8
+  ranges at the widest gaps between its values, so a few outlying keys no
+  longer widen the scan over everything in between.
+
 ## 2026-12-07
 
 ### Added
-- Support for materialization specs that list each source collection once and refer to it from each binding.
+- Support for materialization specs that list each source collection once and
+  refer to it from each binding.
 
 ### Fixed
 - A task no longer fails to start with `parsing state entry` when its state

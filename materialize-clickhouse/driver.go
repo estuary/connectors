@@ -234,6 +234,7 @@ func NewDriver() *driver {
 				NewTransactor:       newTransactor,
 				ConcurrentApply:     false,
 				NoFlowDocument:      cfg.Advanced.NoFlowDocument,
+				MultiShard:          false,
 				Options: m.MaterializeOptions{
 					ExtendedLogging: true,
 					AckSchedule: &m.AckScheduleOption{
@@ -377,10 +378,6 @@ func newTransactor(
 	_ *boilerplate.InfoSchema,
 	be *m.BindingEvents,
 ) (m.Transactor, error) {
-	if err := boilerplate.RequireSingleShard(open); err != nil {
-		return nil, err
-	}
-
 	var cfg = ep.Config
 	t := &transactor{
 		dialect:           ep.Dialect,
@@ -1033,7 +1030,7 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 		// on a slow service.
 		var drainedMu sync.Mutex
 		var group, groupCtx = errgroup.WithContext(ctx)
-		group.SetLimit(sessionStartConcurrency)
+		group.SetLimit(bindingConcurrency)
 		for _, b := range t.bindings {
 			group.Go(func() error {
 				return t.prepareBinding(groupCtx, b, shouldProcess, func(stateKey string) {
@@ -1048,6 +1045,10 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 		}
 		close(t.ensured)
 	case <-t.ensured: // ensured channel is closed
+		// Each binding moves partitions between its own tables, so bindings
+		// commit concurrently.
+		var group, groupCtx = errgroup.WithContext(ctx)
+		group.SetLimit(bindingConcurrency)
 		for stateKey, si := range t.state {
 			if !shouldProcess(stateKey) {
 				continue
@@ -1061,10 +1062,16 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 			if !found {
 				continue
 			}
-			if err := t.moveStorePartitionsToTarget(ctx, b, si, false); err != nil {
-				return nil, fmt.Errorf("moving stage to target %s: %w", b.target.Identifier, err)
-			}
 			drained = append(drained, stateKey)
+			group.Go(func() error {
+				if err := t.moveStorePartitionsToTarget(groupCtx, b, si, false); err != nil {
+					return fmt.Errorf("moving stage to target %s: %w", b.target.Identifier, err)
+				}
+				return nil
+			})
+		}
+		if err := group.Wait(); err != nil {
+			return nil, err
 		}
 	}
 	t.recovery = false
@@ -1095,10 +1102,10 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 	return &pf.ConnectorState{UpdatedJson: checkpointJSON, MergePatch: true}, nil
 }
 
-// sessionStartConcurrency bounds how many bindings are prepared at once when
-// a session starts. It stays under maxOpenConns so that no worker queues on
+// bindingConcurrency bounds how many bindings are prepared, verified or
+// committed at once. It stays under maxOpenConns so that no worker queues on
 // the pool.
-const sessionStartConcurrency = 8
+const bindingConcurrency = 8
 
 // prepareBinding recovers a binding's pending commit, when one is requested,
 // and ensures its persistent temp tables. drained is called with the
@@ -1207,10 +1214,11 @@ func (t *transactor) queryStoreParts(ctx context.Context, b *binding) (parts []s
 
 // verifyStagedRows reconciles each named binding's stage table against the
 // number of rows its Store phase inserted, and records the partitions to move
-// on success. It runs before the transaction's checkpoint is durable, so a
-// mismatch fails the transaction rather than committing it: the runtime retries
-// from the prior checkpoint, ensureTempTables discards the staged rows at the
-// next session start, and the documents are re-stored.
+// on success. It runs before the transaction's checkpoint is durable, so any
+// failure, whether a mismatch or an error querying the stage table, fails the
+// transaction rather than committing it. The transaction's staged rows are
+// discarded, and the runtime retries from the prior checkpoint and re-stores
+// the documents.
 //
 // Verifying here rather than at Acknowledge is what makes the check meaningful
 // on the recovery path. A failure at Acknowledge leaves a durable checkpoint
@@ -1218,6 +1226,8 @@ func (t *transactor) queryStoreParts(ctx context.Context, b *binding) (parts []s
 // checkpoint has no way to tell those missing rows from ones a prior process had
 // legitimately already moved.
 func (t *transactor) verifyStagedRows(ctx context.Context, stateKeys []string) error {
+	var group, groupCtx = errgroup.WithContext(ctx)
+	group.SetLimit(bindingConcurrency)
 	for _, stateKey := range stateKeys {
 		si, ok := t.state[stateKey]
 		if !ok {
@@ -1228,27 +1238,33 @@ func (t *transactor) verifyStagedRows(ctx context.Context, stateKeys []string) e
 			continue
 		}
 
-		parts, totalRows, err := t.queryStoreParts(ctx, b)
-		if err != nil {
-			return fmt.Errorf("verifying staged rows of %s: %w", b.target.Identifier, err)
-		}
-		if totalRows != si.StoredRows {
-			t.discardFailedTransactionRows(ctx, stateKeys)
-			return fmt.Errorf(
-				"refusing to commit store table of %s: it contains %d staged rows but %d rows were "+
-					"stored; not committing so the transaction can be retried. This means the rows "+
-					"inserted during the transaction are not all present in the stage table -- either "+
-					"they are not visible to this connection, or the table's engine destroyed them "+
-					"because its sorting key does not cover the binding's key fields",
-				b.target.Identifier, totalRows, si.StoredRows)
-		}
-		si.MovePartitions, si.Verified = parts, true
+		group.Go(func() error {
+			parts, totalRows, err := t.queryStoreParts(groupCtx, b)
+			if err != nil {
+				return fmt.Errorf("verifying staged rows of %s: %w", b.target.Identifier, err)
+			}
+			if totalRows != si.StoredRows {
+				return fmt.Errorf(
+					"refusing to commit store table of %s: it contains %d staged rows but %d rows were "+
+						"stored; not committing so the transaction can be retried. This means the rows "+
+						"inserted during the transaction are not all present in the stage table -- either "+
+						"they are not visible to this connection, or the table's engine destroyed them "+
+						"because its sorting key does not cover the binding's key fields",
+					b.target.Identifier, totalRows, si.StoredRows)
+			}
+			si.MovePartitions, si.Verified = parts, true
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		t.discardFailedTransactionRows(ctx, stateKeys)
+		return err
 	}
 	return nil
 }
 
 // discardFailedTransactionRows empties the stage tables of a transaction that is
-// being abandoned because its staged rows could not be accounted for.
+// being abandoned because its staged rows could not be verified.
 //
 // The rows must not be left behind. This transaction's checkpoint never becomes
 // durable, so the runtime re-sends its documents from the prior checkpoint -- but
@@ -1261,8 +1277,8 @@ func (t *transactor) verifyStagedRows(ctx context.Context, stateKeys []string) e
 // exactly the state the earlier transaction's completed commit left it in, so
 // recovery sees its partitions already moved and the task makes progress.
 //
-// Failure to truncate is logged and swallowed: the accounting error is the one
-// worth reporting, and a session start with no pending state truncates anyway.
+// Failure to truncate is logged and swallowed: the verification error is the
+// one worth reporting, and a session start with no pending state truncates anyway.
 func (t *transactor) discardFailedTransactionRows(ctx context.Context, stateKeys []string) {
 	for _, stateKey := range stateKeys {
 		b, found := t.bindingForStateKey(stateKey)

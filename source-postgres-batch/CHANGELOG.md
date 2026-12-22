@@ -1,5 +1,18 @@
 # source-postgres-batch
 
+## 2026-12-17
+
+### Added
+- New `skipHostKeyVerification` network tunnel option connects without verifying the SSH server's host key.
+
+### Changed
+- Network tunnels now require `knownHosts` unless `skipHostKeyVerification` is set.
+
+## 2026-12-15
+
+### Added
+- Support for capture specs that list each collection once and refer to it from each binding.
+
 ## 2026-11-24
 
 ### Changed

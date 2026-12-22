@@ -407,6 +407,7 @@ func (d *materialization) Config() boilerplate.MaterializeCfg {
 		CaseInsensitiveFields: true,
 		ConcurrentApply:       true,
 		NoTruncateResources:   true,
+		MultiShard:            false,
 		MaterializeOptions: m.MaterializeOptions{
 			AckSchedule: &m.AckScheduleOption{
 				Config: m.ScheduleConfig{
@@ -518,8 +519,13 @@ func (d *materialization) MapType(p boilerplate.Projection, fc fieldConfig) (map
 	// timestamps and dates to years 1-9999 (see clampDate/clampTimestamp for the
 	// bound's origin), nanosecond timestamps to the int64-ns band. The converters
 	// also normalize near-RFC3339 variants that the writer's strict parse rejects.
+	//
+	// Decimal columns hold integer strings that exceed int64, which the writer
+	// takes as decimal128 values.
 	var elementConverter boilerplate.ElementConverter
 	switch s.DataType {
+	case writer.LogicalTypeDecimal:
+		elementConverter = toDecimal128
 	case writer.LogicalTypeTimestamp:
 		elementConverter = clampTimestamp
 	case writer.LogicalTypeTimestampNanos:
@@ -570,10 +576,6 @@ func (d *materialization) NewTransactor(
 	mappedBindings []boilerplate.MappedBinding[config, resource, mappedType],
 	be *m.BindingEvents,
 ) (m.Transactor, error) {
-	if err := boilerplate.RequireSingleShard(req); err != nil {
-		return nil, err
-	}
-
 	var resourcePaths [][]string
 	var bindings []binding
 

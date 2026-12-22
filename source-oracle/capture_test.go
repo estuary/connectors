@@ -283,6 +283,44 @@ func TestStringKey(t *testing.T) {
 	t.Run("replication", func(t *testing.T) { tests.VerifiedCapture(ctx, t, cs) })
 }
 
+// TestDateTimeBackfillKeys backfills a table keyed on each date and time type,
+// two rows per chunk, so each backfill resumes from keys of that type.
+func TestDateTimeBackfillKeys(t *testing.T) {
+	var tb, ctx = oracleTestBackend(t), context.Background()
+	for _, tc := range []struct {
+		name     string
+		uniqueID string
+		keyType  string
+		keyValue string
+	}{
+		{"date", "40917101", "DATE", "DATE '2026-01-01' + LEVEL / 24"},
+		{"timestamp", "40917102", "TIMESTAMP(6)", "TIMESTAMP '2026-01-01 00:00:00' + NUMTODSINTERVAL(LEVEL / 1000000, 'SECOND')"},
+		{"timestamp_tz", "40917103", "TIMESTAMP(6) WITH TIME ZONE", "TIMESTAMP '2026-01-01 00:00:00 America/New_York' + NUMTODSINTERVAL(LEVEL / 1000000, 'SECOND')"},
+		{"timestamp_ltz", "40917104", "TIMESTAMP(6) WITH LOCAL TIME ZONE", "TIMESTAMP '2026-01-01 00:00:00 America/New_York' + NUMTODSINTERVAL(LEVEL / 1000000, 'SECOND')"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var tableName = tb.CreateTable(ctx, t, tc.uniqueID, fmt.Sprintf("(k %s NOT NULL, v INTEGER)", tc.keyType))
+			tb.Query(ctx, t, true, fmt.Sprintf("INSERT INTO %s SELECT %s, LEVEL FROM dual CONNECT BY LEVEL <= 5", tableName, tc.keyValue))
+
+			var cs = tb.CaptureSpec(ctx, t, regexp.MustCompile(tc.uniqueID))
+			cs.EndpointSpec.(*Config).Advanced.BackfillChunkSize = 2
+
+			// Oracle doesn't allow a TIMESTAMP WITH TIME ZONE column in a primary key,
+			// so the binding sets the key.
+			var res sqlcapture.Resource
+			require.NoError(t, json.Unmarshal(cs.Bindings[0].ResourceConfigJson, &res))
+			res.Mode = sqlcapture.BackfillModeNormal
+			res.PrimaryKey = []string{"K"}
+			resJSON, err := json.Marshal(res)
+			require.NoError(t, err)
+			cs.Bindings[0].ResourceConfigJson = resJSON
+			cs.Bindings[0].Collection.Key = res.PrimaryKey
+
+			tests.VerifiedCapture(ctx, t, cs)
+		})
+	}
+}
+
 func TestLongStrings(t *testing.T) {
 	var unique = "18110541"
 	var tb, ctx = oracleTestBackend(t), context.Background()

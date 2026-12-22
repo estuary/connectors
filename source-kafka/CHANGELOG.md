@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-14
+
+### Fixed
+- JSON messages nested 128 or more levels deep are captured with any object or array below the 125th level replaced by `{"flow_truncated": true}`, instead of failing the capture on every restart.
+
 ## 2026-12-01
 
 ### Fixed

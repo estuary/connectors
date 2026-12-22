@@ -1,5 +1,22 @@
 # materialize-elasticsearch
 
+## 2026-12-17
+
+### Added
+- New `skipHostKeyVerification` network tunnel option connects without verifying the SSH server's host key.
+
+### Changed
+- Network tunnels now require `knownHosts` unless `skipHostKeyVerification` is set.
+
+## 2026-12-10
+
+### Changed
+- When hard deletes are disabled, inferred deletes now set `_meta/op` to `d`
+  on the documents published before a completed backfill instead of deleting
+  them.
+- When hard deletes are disabled, inferred deletes are no longer applied to
+  bindings that exclude the `_meta/op` field.
+
 ## 2026-12-07
 
 ### Added

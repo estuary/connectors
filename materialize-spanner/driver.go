@@ -167,6 +167,7 @@ var sqlDriver = &sql.Driver[config, tableConfig]{
 			NewTransactor:       newTransactor,
 			ConcurrentApply:     false,
 			NoFlowDocument:      cfg.Advanced.NoFlowDocument,
+			MultiShard:          false,
 		}, nil
 	},
 	PreReqs: preReqs,
@@ -453,10 +454,6 @@ func newTransactor(
 	is *boilerplate.InfoSchema,
 	be *m.BindingEvents,
 ) (_ m.Transactor, err error) {
-	if err := boilerplate.RequireSingleShard(open); err != nil {
-		return nil, err
-	}
-
 	cfg := ep.Config
 
 	// Create shared Spanner clients

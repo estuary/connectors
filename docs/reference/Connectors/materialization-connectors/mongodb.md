@@ -6,6 +6,16 @@ description: Materialize Estuary data collections into MongoDB collections. Supp
 
 This connector materializes data from your Estuary collections to your MongoDB collections.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Standard and [delta](#delta-updates) updates | ✅ | Choose between merge or delta updates on a per-binding basis |
+| [SSH tunneling](/guides/connect-network) | ✅ | [Private and BYOC](/private-byoc) deployments can also support [reverse SSH](/guides/connect-network/#expose-ports-on-a-reverse-ssh-tunnel-bastion) |
+| [Hard deletes](/reference/deletions/#hard-deletes) | ✅ |  |
+
 ## Data model
 
 MongoDB is a NoSQL database. Its [data
@@ -25,10 +35,12 @@ prevent conflicts with the required `_id` field.
 With standard updates, each materialized document also carries a
 `_flow_published_at` field holding the time the Estuary collection document was
 published. When a backfill of the source collection completes, the connector
-deletes the documents published before the backfill began, because the backfill
-re-sent every document the source still has. Documents stored by connector
-versions that predate this field have no such field, and they are deleted too.
-Delta-updates collections keep every document.
+treats the documents published before the backfill began as deleted, because
+the backfill re-sent every document the source still has. With `hardDelete`
+enabled it deletes them, and otherwise it marks them deleted by setting
+`_meta/op` to `d`. Documents stored by connector versions that predate this
+field have no such field, and they are treated as deleted too. Delta-updates
+collections keep every document unchanged.
 
 ## Prerequisites
 

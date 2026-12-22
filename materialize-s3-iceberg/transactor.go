@@ -256,7 +256,10 @@ func (t *transactor) Flush(context.Context, map[int]time.Time) error {
 func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMessage, stateKeys []string) (*pf.ConnectorState, error) {
 	shouldProcess := m.StateKeyFilter(stateKeys)
 
+	// Each table commits its own append, so tables append concurrently.
 	var processed bool
+	var group, groupCtx = errgroup.WithContext(ctx)
+	group.SetLimit(maxConcurrentAppends)
 	for _, b := range t.bindings {
 		if !shouldProcess(b.stateKey) {
 			// This state key's pending work was not requested to be processed,
@@ -271,27 +274,33 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 		}
 		processed = true
 
-		ll := log.WithFields(log.Fields{
-			"table":              pathToFQN(b.path),
-			"previousCheckpoint": bindingState.PreviousCheckpoint,
-			"currentCheckpoint":  bindingState.CurrentCheckpoint,
+		group.Go(func() error {
+			ll := log.WithFields(log.Fields{
+				"table":              pathToFQN(b.path),
+				"previousCheckpoint": bindingState.PreviousCheckpoint,
+				"currentCheckpoint":  bindingState.CurrentCheckpoint,
+			})
+
+			ll.Info("starting appendFiles for table")
+			appendCtx, cancel := context.WithTimeout(groupCtx, 5*time.Minute)
+			defer cancel()
+			if err := t.catalog.appendFiles(appendCtx, t.materialization, b.path, bindingState.FileKeys, bindingState.PreviousCheckpoint, bindingState.CurrentCheckpoint); err != nil {
+				return fmt.Errorf("appendFiles for %s: %w", b.path, err)
+			}
+			ll.Info("finished appendFiles for table")
+
+			// Checkpoints from before Rows was recorded have nothing to report.
+			if bindingState.Rows > 0 {
+				t.be.ReportRowStats(bindingState.Round, b.path, m.TotalRowStats(bindingState.Rows).WithStaged(bindingState.Rows))
+			}
+
+			bindingState.FileKeys = nil // reset for next txn
+			bindingState.Round, bindingState.Rows = 0, 0
+			return nil
 		})
-
-		ll.Info("starting appendFiles for table")
-		appendCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		defer cancel()
-		if err := t.catalog.appendFiles(appendCtx, t.materialization, b.path, bindingState.FileKeys, bindingState.PreviousCheckpoint, bindingState.CurrentCheckpoint); err != nil {
-			return nil, fmt.Errorf("appendFiles for %s: %w", b.path, err)
-		}
-		ll.Info("finished appendFiles for table")
-
-		// Checkpoints from before Rows was recorded have nothing to report.
-		if bindingState.Rows > 0 {
-			t.be.ReportRowStats(bindingState.Round, b.path, m.TotalRowStats(bindingState.Rows).WithStaged(bindingState.Rows))
-		}
-
-		bindingState.FileKeys = nil // reset for next txn
-		bindingState.Round, bindingState.Rows = 0, 0
+	}
+	if err := group.Wait(); err != nil {
+		return nil, err
 	}
 
 	if !processed {
@@ -305,6 +314,9 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 
 	return &pf.ConnectorState{UpdatedJson: checkpointJSON}, nil
 }
+
+// maxConcurrentAppends is how many tables' appends run at once.
+const maxConcurrentAppends = 5
 
 func (t *transactor) RecoverCheckpoint(ctx context.Context, spec pf.MaterializationSpec, range_ pf.RangeSpec) (m.RuntimeCheckpoint, error) {
 	return nil, nil

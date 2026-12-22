@@ -11,7 +11,6 @@ import (
 	"github.com/estuary/connectors/go/common"
 	cerrors "github.com/estuary/connectors/go/connector-errors"
 	m "github.com/estuary/connectors/go/materialize"
-	networkTunnel "github.com/estuary/connectors/go/network-tunnel"
 	pb "github.com/estuary/flow/go/gazette/broker/protocol"
 	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	"github.com/estuary/flow/go/protocols/fdb/tuple"
@@ -90,6 +89,11 @@ type MaterializeCfg struct {
 
 	// Serialization policy to use for all bindings of this materialization.
 	SerPolicy *pf.SerPolicy
+
+	// MultiShard indicates that this materialization supports tasks split into
+	// multiple shards. If false (the default), Open refuses a shard that covers
+	// less than the full key range.
+	MultiShard bool
 
 	// MaterializeOptions is a proxy for the options from boilerplate.go.
 	// Eventually this should be consolidated.
@@ -921,10 +925,6 @@ func RunNewTransactor[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC
 		return nil, nil, nil, err
 	}
 	featureFlags := resolveFlags(epCfg, createdAt)
-	// This runs before the materializer connects to the destination, so a task
-	// whose connection fails still gets `skipHostKeyVerification`. Any later
-	// configUpdate must start from sealedConfig, or it will drop that setting.
-	sealedConfig := networkTunnel.RecordSkipHostKeyVerification(req.Materialization.ConfigJson, req.SealedConfigJson)
 	materializer, err := newMaterializer(ctx, req.Materialization.Name.String(), epCfg, featureFlags)
 	if err != nil {
 		return nil, nil, nil, err
@@ -937,6 +937,12 @@ func RunNewTransactor[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC
 			return nil, nil, nil, err
 		} else {
 			mapped = append(mapped, *m)
+		}
+	}
+
+	if !mCfg.MultiShard {
+		if err := RequireSingleShard(req); err != nil {
+			return nil, nil, nil, err
 		}
 	}
 
@@ -959,7 +965,7 @@ func RunNewTransactor[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC
 	}
 
 	if openOpts.featureFlagsPath != nil {
-		pinFeatureFlags(epCfg, sealedConfig, createdAt, openOpts)
+		pinFeatureFlags(epCfg, req.SealedConfigJson, createdAt, openOpts)
 	}
 
 	return transactor, &pm.Response_Opened{

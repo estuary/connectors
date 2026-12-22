@@ -10,7 +10,7 @@ from typing import Any, BinaryIO, Callable, Generic, cast
 
 import orjson
 import xxhash
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from estuary_cdk.capture.connector_status import ConnectorStatus
 from estuary_cdk.capture.document import AssociatedDocument, BaseDocument
@@ -27,6 +27,11 @@ from .transactor import Transactor
 
 
 class Request(BaseModel, Generic[EndpointConfig, ResourceConfig, ConnectorState]):
+    # Leave rejected values out of Pydantic's validation error messages.
+    # serve() logs those messages, and a request's endpoint config can
+    # include decrypted secrets.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     spec: request.Spec | None = None
     discover: request.Discover[EndpointConfig] | None = None
     validate_: request.Validate[EndpointConfig, ResourceConfig] | None = Field(

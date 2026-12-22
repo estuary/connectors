@@ -21,7 +21,6 @@ import (
 
 	"github.com/estuary/connectors/go/common"
 	cerrors "github.com/estuary/connectors/go/connector-errors"
-	networkTunnel "github.com/estuary/connectors/go/network-tunnel"
 	pc "github.com/estuary/flow/go/protocols/capture"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	protoio "github.com/gogo/protobuf/io"
@@ -180,7 +179,6 @@ func (s *ConnectorServer) Capture(stream pc.Connector_CaptureServer) error {
 			}
 		case request.Open != nil:
 			log.WithField("eventType", "connectorStatus").Info("Starting capture")
-			networkTunnel.RecordSkipHostKeyVerification(request.Open.Capture.ConfigJson, request.Open.SealedConfigJson)
 			return s.Connector.Pull(request.Open, &PullOutput{
 				Connector_CaptureServer: stream,
 				NumBindings:             len(request.Open.Capture.Bindings),
@@ -363,12 +361,7 @@ func (out *PullOutput) SourcedSchema(binding int, schema json.RawMessage) error 
 func (out *PullOutput) BackfillBegin(binding int, checkpoint json.RawMessage, merge bool) error {
 	out.Lock()
 	defer out.Unlock()
-	if err := out.Send(&pc.Response{
-		BackfillBegin: &pc.Response_BackfillBegin{Binding: uint32(binding)},
-	}); err != nil {
-		return fmt.Errorf("writing backfill begin: %w", err)
-	}
-	return out.sendCheckpoint(checkpoint, merge)
+	return out.sendBackfillBegin(binding, checkpoint, merge)
 }
 
 // BackfillComplete signals that the binding has finished restating all of its
@@ -377,6 +370,47 @@ func (out *PullOutput) BackfillBegin(binding int, checkpoint json.RawMessage, me
 func (out *PullOutput) BackfillComplete(binding int, checkpoint json.RawMessage, merge bool) error {
 	out.Lock()
 	defer out.Unlock()
+	return out.sendBackfillComplete(binding, checkpoint, merge)
+}
+
+// FlushAndBackfillBegin is BackfillBegin for a connector that sends output from
+// several goroutines at once. It first sends an empty checkpoint, which commits
+// any documents other goroutines haven't checkpointed yet, so the marker is still
+// alone in its checkpoint.
+func (out *PullOutput) FlushAndBackfillBegin(binding int, checkpoint json.RawMessage, merge bool) error {
+	out.Lock()
+	defer out.Unlock()
+	if err := out.sendCheckpoint(json.RawMessage("{}"), true); err != nil {
+		return err
+	}
+	return out.sendBackfillBegin(binding, checkpoint, merge)
+}
+
+// FlushAndBackfillComplete is BackfillComplete with the same empty checkpoint
+// first as FlushAndBackfillBegin.
+func (out *PullOutput) FlushAndBackfillComplete(binding int, checkpoint json.RawMessage, merge bool) error {
+	out.Lock()
+	defer out.Unlock()
+	if err := out.sendCheckpoint(json.RawMessage("{}"), true); err != nil {
+		return err
+	}
+	return out.sendBackfillComplete(binding, checkpoint, merge)
+}
+
+// sendBackfillBegin sends a BackfillBegin and its checkpoint. The caller must hold
+// the lock.
+func (out *PullOutput) sendBackfillBegin(binding int, checkpoint json.RawMessage, merge bool) error {
+	if err := out.Send(&pc.Response{
+		BackfillBegin: &pc.Response_BackfillBegin{Binding: uint32(binding)},
+	}); err != nil {
+		return fmt.Errorf("writing backfill begin: %w", err)
+	}
+	return out.sendCheckpoint(checkpoint, merge)
+}
+
+// sendBackfillComplete sends a BackfillComplete and its checkpoint. The caller
+// must hold the lock.
+func (out *PullOutput) sendBackfillComplete(binding int, checkpoint json.RawMessage, merge bool) error {
 	if err := out.Send(&pc.Response{
 		BackfillComplete: &pc.Response_BackfillComplete{Binding: uint32(binding)},
 	}); err != nil {
@@ -453,9 +487,14 @@ func (c *protoCodec) RecvMsg(m interface{}) error {
 
 	var b, err = c.peekMessage(len)
 	if err != nil {
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
 		return err
 	}
 
+	// Unmarshal copies every field it decodes, including the bytes fields cast
+	// to json.RawMessage. After this call it is safe to read another message.
 	if err := proto.Unmarshal(b, m.(proto.Message)); err != nil {
 		return fmt.Errorf("decoding message: %w", err)
 	}
@@ -471,42 +510,31 @@ func (c *protoCodec) SetTrailer(metadata.MD) {
 	panic("SetTrailer is not supported")
 }
 
+// peekMessage returns the next `size` bytes of input. The returned slice is
+// valid only until the next read of `c.r`.
 func (c *protoCodec) peekMessage(size int) ([]byte, error) {
-	// TODO(johnny): Remove me when we resolve the json.RawMessage casting issue.
-	var buf = make([]byte, size)
-	if _, err := io.ReadFull(c.r, buf); err != nil {
-		return nil, fmt.Errorf("reading message (directly): %w", err)
-	}
-	return buf, nil
-
-	// Fetch next length-delimited message into a buffer.
-	// In the garden-path case, we decode directly from the
-	// bufio.Reader internal buffer without copying
-	// (having just read the length, the message itself
-	// is probably _already_ in the bufio.Reader buffer).
-	//
-	// If the message is larger than the internal buffer,
-	// we allocate and read it directly.
+	// When the message fits within the bufio.Reader buffer, return a slice of
+	// that buffer without copying.
 	var bs, err = c.r.Peek(size)
 	if err == nil {
-		// The Discard contract guarantees we won't error.
-		// It's safe to reference |bs| until the next Peek.
+		// Discard of buffered bytes cannot fail.
 		if _, err = c.r.Discard(size); err != nil {
 			panic(err)
 		}
 		return bs, nil
 	}
 
-	// Non-garden path: we must allocate and read a larger buffer.
+	// The message is larger than the bufio.Reader buffer, so read it into its
+	// own allocation.
 	if errors.Is(err, bufio.ErrBufferFull) {
 		bs = make([]byte, size)
 		if _, err = io.ReadFull(c.r, bs); err != nil {
-			return nil, fmt.Errorf("reading message (directly): %w", err)
+			return nil, fmt.Errorf("reading message: %w", err)
 		}
 		return bs, nil
 	}
 
-	return nil, fmt.Errorf("reading message (into buffer): %w", err)
+	return nil, fmt.Errorf("reading message: %w", err)
 }
 
 func newJsonCodec(ctx context.Context, r io.Reader, w io.Writer) streamCodec {

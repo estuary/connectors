@@ -25,7 +25,7 @@ In the future, other open-source materialization connectors from third parties c
 
 ### Database connectors
 
-* [AlloyDB](./alloydb.md)
+* [AlloyDB](./PostgreSQL/alloydb.md)
 * [Amazon DynamoDB](./amazon-dynamodb.md)
 * [Amazon MySQL](./MySQL/amazon-rds-mysql.md)
 * [Amazon PostgreSQL](./PostgreSQL/amazon-rds-postgres.md)
@@ -39,13 +39,14 @@ In the future, other open-source materialization connectors from third parties c
 * [MongoDB](./mongodb.md)
 * [MySQL](./MySQL/)
 * [MySQL Heatwave](./mysql-heatwave.md)
+* [Oracle](./oracle.md)
 * [Pinecone](./pinecone.md)
 * [PostgreSQL](./PostgreSQL/)
 * [SingleStore](./MySQL/singlestore-mysql.md)
 * [SQLite](./SQLite.md)
 * [SQL Server](./SQLServer/)
 * [Supabase](./PostgreSQL/supabase.md)
-* [TimescaleDB](./timescaledb.md)
+* [TimescaleDB](./PostgreSQL/timescaledb.md)
 
 ### Lakehouse connectors
 
@@ -75,6 +76,12 @@ of Estuary's [Dekaf connectors](#dekaf-connectors).
 * [Google Cloud Pub/Sub](./google-pubsub.md)
 * [HTTP Webhook](./http-webhook.md)
 * [OpenSearch](./Elasticsearch/opensearch.md)
+
+### Lineage connectors
+
+Publish the lineage of your Estuary pipeline to a data catalog.
+
+* [OpenLineage](./openlineage.md)
 
 ### SaaS/reverse ETL connectors
 

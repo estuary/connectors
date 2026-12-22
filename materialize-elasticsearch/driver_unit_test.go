@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/bradleyjkemp/cupaloy"
+	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	"github.com/estuary/connectors/materialize-boilerplate/testutil"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
@@ -161,5 +162,139 @@ func routingValidateReq(t *testing.T) *pm.Request_Validate {
 			ResourceConfigJson: json.RawMessage(`{"index":"routing_a"}`),
 			Collection:         spec.Bindings[0].Collection,
 		}},
+	}
+}
+
+func TestFindMetaOpField(t *testing.T) {
+	var projection = func(field, ptr string, types []string, str *pf.Inference_String, mapped elasticPropertyType) boilerplate.MappedProjection[property] {
+		return boilerplate.MappedProjection[property]{
+			Projection: boilerplate.Projection{
+				Projection: pf.Projection{
+					Field:     field,
+					Ptr:       ptr,
+					Inference: pf.Inference{Types: types, String_: str},
+				},
+			},
+			Mapped: property{Type: mapped},
+		}
+	}
+	var str = []string{"string"}
+
+	for _, tc := range []struct {
+		name    string
+		values  []boilerplate.MappedProjection[property]
+		field   string
+		wantErr string
+	}{
+		{
+			name:   "text mapping",
+			values: []boilerplate.MappedProjection[property]{projection("other", "/other", str, nil, elasticTypeText), projection("_meta/op", "/_meta/op", str, nil, elasticTypeText)},
+			field:  "_meta/op",
+		},
+		{
+			name:   "keyword mapping",
+			values: []boilerplate.MappedProjection[property]{projection("_meta/op", "/_meta/op", str, nil, elasticTypeKeyword)},
+			field:  "_meta/op",
+		},
+		{
+			name:   "translated field name",
+			values: []boilerplate.MappedProjection[property]{projection("meta.op", "/_meta/op", str, nil, elasticTypeText)},
+			field:  "meta_op",
+		},
+		{
+			name:    "field excluded",
+			values:  []boilerplate.MappedProjection[property]{projection("other", "/other", str, nil, elasticTypeText)},
+			wantErr: boilerplate.ErrMetaOpExcluded.Error(),
+		},
+		{
+			name:    "not a string",
+			values:  []boilerplate.MappedProjection[property]{projection("_meta/op", "/_meta/op", []string{"integer"}, nil, elasticTypeLong)},
+			wantErr: `field "_meta/op" projects /_meta/op with the types ["integer"], where a string is required`,
+		},
+		{
+			name:    "unexpected mapping",
+			values:  []boilerplate.MappedProjection[property]{projection("_meta/op", "/_meta/op", str, nil, elasticTypeFlattened)},
+			wantErr: `field "_meta/op" is mapped as type "flattened", where a "text" or "keyword" mapping is required`,
+		},
+		{
+			name:   "later qualifying field wins over earlier mismatch",
+			values: []boilerplate.MappedProjection[property]{projection("custom", "/_meta/op", []string{"integer"}, nil, elasticTypeLong), projection("_meta/op", "/_meta/op", str, nil, elasticTypeText)},
+			field:  "_meta/op",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			field, err := findMetaOpField(tc.values)
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				require.Empty(t, field)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.field, field)
+		})
+	}
+}
+
+func TestSetupInferredDeletes(t *testing.T) {
+	var published = boilerplate.MappedProjection[property]{
+		Projection: boilerplate.Projection{Projection: pf.Projection{
+			Field:     "flow_published_at",
+			Ptr:       "/_meta/uuid",
+			Inference: pf.Inference{Types: []string{"string"}, String_: &pf.Inference_String{Format: "date-time", ContentEncoding: "uuid"}},
+		}},
+		Mapped: property{Type: elasticTypeDate},
+	}
+	var op = boilerplate.MappedProjection[property]{
+		Projection: boilerplate.Projection{Projection: pf.Projection{
+			Field:     "_meta/op",
+			Ptr:       "/_meta/op",
+			Inference: pf.Inference{Types: []string{"string"}},
+		}},
+		Mapped: property{Type: elasticTypeText},
+	}
+
+	for _, tc := range []struct {
+		name       string
+		values     []boilerplate.MappedProjection[property]
+		hardDelete bool
+		wantPub    string
+		wantOp     string
+		wantErr    error
+	}{
+		{
+			name:       "hard delete",
+			values:     []boilerplate.MappedProjection[property]{published, op},
+			hardDelete: true,
+			wantPub:    "flow_published_at",
+		},
+		{
+			name:    "soft delete",
+			values:  []boilerplate.MappedProjection[property]{published, op},
+			wantPub: "flow_published_at",
+			wantOp:  "_meta/op",
+		},
+		{
+			name:       "hard delete needs no _meta/op",
+			values:     []boilerplate.MappedProjection[property]{published},
+			hardDelete: true,
+			wantPub:    "flow_published_at",
+		},
+		{
+			name:    "soft delete without _meta/op",
+			values:  []boilerplate.MappedProjection[property]{published},
+			wantErr: boilerplate.ErrMetaOpExcluded,
+		},
+		{
+			name:    "published at excluded",
+			values:  []boilerplate.MappedProjection[property]{op},
+			wantErr: boilerplate.ErrPublishedAtExcluded,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pubField, opField, err := setupInferredDeletes(tc.values, tc.hardDelete)
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Equal(t, tc.wantPub, pubField)
+			require.Equal(t, tc.wantOp, opField)
+		})
 	}
 }

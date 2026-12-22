@@ -46,12 +46,13 @@ func timestampKeys(target sql.Table) []int {
 }
 
 // newMergeBoundsBuilder bounds TIMESTAMP keys exactly, and splits them and
-// string keys into ranges at gaps. TIMESTAMP keys must pass through boundsKey.
+// string and integer keys into ranges at gaps. TIMESTAMP keys must pass through boundsKey.
 func newMergeBoundsBuilder(target sql.Table, literal func(any) string) *sql.MergeBoundsBuilder {
 	return sql.NewMergeBoundsBuilder(target.Keys, literal,
 		sql.WithExactDatetimeBounds(isTimestampColumn),
 		sql.WithDatetimeRanges(),
 		sql.WithStringRanges(),
+		sql.WithIntegerRanges(),
 	)
 }
 

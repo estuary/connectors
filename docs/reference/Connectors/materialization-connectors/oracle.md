@@ -1,17 +1,29 @@
 ---
-description: Materialize data collections into Oracle Database with Estuary's connector. Supports Oracle Database 23ai and later, SSH tunneling, TLS, hard deletes and delta updates.
+description: Materialize data collections into Oracle Database with Estuary's connector. Supports Oracle Database 19c and later, SSH tunneling, TLS, hard deletes and delta updates.
 ---
 
 # Oracle Database
 
 This connector materializes Estuary collections into tables in an Oracle database.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Standard and [delta](#delta-updates) updates | ✅ | Choose between merge or delta updates on a per-binding basis |
+| [SSH tunneling](/guides/connect-network) | ✅ | [Private and BYOC](/private-byoc) deployments can also support [reverse SSH](/guides/connect-network/#expose-ports-on-a-reverse-ssh-tunnel-bastion) |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Support for AWS PrivateLink, Azure Private Link, and GCP Private Service Connect |
+| [Hard deletes](/reference/deletions/#hard-deletes) | ✅ |  |
+
 ## Prerequisites
 
 To use this connector, you'll need:
 
 - An Oracle database to materialize into, and credentials for a database user.
-  - The connector supports Oracle Database 23ai and later, including 26ai.
+  - The connector supports Oracle Database 19c and later, including 21c, 23ai
+    and 26ai.
   - The database character set must be `AL32UTF8`.
   - The user must be able to create tables in the schema you configure, and
     must have a quota on that schema's tablespace.
@@ -80,7 +92,8 @@ writes one Estuary collection to one table in the database.
 | `/networkTunnel/sshForwarding` | SSH Forwarding |                                                                                                                                  | object  |                  |
 | `/networkTunnel/sshForwarding/sshEndpoint` | SSH Endpoint | Address of the SSH server, in the form `ssh://user@hostname[:port]`.                                                               | string  |                  |
 | `/networkTunnel/sshForwarding/privateKey` | SSH Private Key | Private key used to connect to the SSH server.                                                                                   | string  |                  |
-| `/networkTunnel/sshForwarding/knownHosts` | SSH Known Hosts | Host keys of the SSH server in OpenSSH known_hosts format, one per line. This is what `ssh-keyscan -p <port> <host>` prints. The connector refuses to connect to an SSH server that doesn't present one of these keys. | string | Required when using a tunnel |
+| `/networkTunnel/sshForwarding/knownHosts` | SSH Known Hosts | Host keys of the SSH server in OpenSSH known_hosts format, one per line. This is what `ssh-keyscan -p <port> <host>` prints. The connector refuses to connect to an SSH server that doesn't present one of these keys. | string | Required unless `skipHostKeyVerification` is set |
+| `/networkTunnel/sshForwarding/skipHostKeyVerification` | Skip Host Key Verification | Connect without verifying the SSH server's host key. Set only when `knownHosts` is empty. | boolean | `false` |
 
 #### Bindings
 
@@ -157,7 +170,7 @@ byte each, so a name that contains them has to be shorter than 128 characters.
 | --------------------------------------- | ----------------------------------------------------------------------------------- |
 | integer                                 | `NUMBER(38,0)`. If the schema allows values that don't fit in 64 bits, the column is a `VARCHAR2`, like a string. |
 | number, or string with `format: number` | `BINARY_DOUBLE`                                                                     |
-| boolean                                 | `BOOLEAN`                                                                           |
+| boolean                                 | `BOOLEAN`, or `NUMBER(1,0)` holding `1` or `0` (see [Booleans](#booleans)).         |
 | string                                  | `VARCHAR2` of the largest size the database allows. Converted to `CLOB` if a value is too long (see [Long strings](#long-strings)). |
 | string with `format: integer`           | `NUMBER(38,0)`. If the field's `maxLength` is more than 38, the column is a `VARCHAR2`, like a string. |
 | string with `format: date`              | `DATE`                                                                              |
@@ -176,6 +189,39 @@ differently:
 - Binary keys are `RAW(2000)`.
 
 The materialization fails if a key value is longer than its column.
+
+Before Oracle Database 23ai, Oracle only creates a table if the declared sizes
+of its key columns fit in one index entry, which is 6398 bytes with the default
+block size of 8 KB. A `VARCHAR2(1000 CHAR)` key counts as 4000 bytes and a
+`RAW(2000)` key as 2000 bytes. A table with one string key fits. A table with
+two or more string, date or date-time keys doesn't, and the materialization
+fails when it creates the table.
+
+To materialize such a collection, give its key fields a smaller column type
+with the `DDL` field configuration. `VARCHAR2(500 CHAR)` leaves room for three
+of these keys, or for two and a binary key:
+
+```yaml
+bindings:
+  - resource:
+      table: ${TABLE_NAME}
+    source: ${PREFIX}/${COLLECTION_NAME}
+    fields:
+      recommended: true
+      include:
+        region: { DDL: "VARCHAR2(500 CHAR)" }
+        order_id: { DDL: "VARCHAR2(500 CHAR)" }
+```
+
+### Booleans
+
+Oracle has the `BOOLEAN` column type from Oracle Database 23ai, and only when
+the database's `COMPATIBLE` setting is 23 or higher. Otherwise, the connector
+creates boolean columns as `NUMBER(1,0)`.
+
+A database that is upgraded to 23ai keeps its earlier `COMPATIBLE` setting
+until an administrator raises it. From then on, new columns are `BOOLEAN`, and
+the `NUMBER(1,0)` columns of existing tables stay as they are.
 
 ### Empty strings
 

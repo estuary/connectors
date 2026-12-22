@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-08
+
+### Changed
+- Each transaction now checks and commits its tables' staged rows up to
+  eight tables at a time instead of one after another, which shortens commits
+  for materializations with many tables.
+- Tasks no longer fail on every restart after a transaction fails while checking its staged rows.
+
 ## 2026-12-07
 
 ### Added

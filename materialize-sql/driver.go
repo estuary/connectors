@@ -145,6 +145,7 @@ func (s *sqlMaterialization[EC, RC]) Config() boilerplate.MaterializeCfg {
 		KeyChangeInPlace:         s.endpoint.KeyChangeInPlace,
 		NoCreateNamespaces:       !doCreateSchemas,
 		SerPolicy:                s.endpoint.SerPolicy,
+		MultiShard:               s.endpoint.MultiShard,
 		MaterializeOptions:       s.endpoint.Options,
 	}
 }

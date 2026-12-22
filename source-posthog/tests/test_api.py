@@ -11,7 +11,15 @@ import estuary_cdk.emitted_changes_cache as cache
 import pytest
 
 from source_posthog import api
-from source_posthog.models import Event, Person
+from source_posthog.models import (
+    Event,
+    EventPropertyDefinition,
+    FeatureFlag,
+    Insight,
+    Person,
+    PersonPropertyDefinition,
+    SessionPropertyDefinition,
+)
 
 LOG = logging.getLogger("test")
 BASE_URL = "https://posthog.test/"
@@ -143,12 +151,62 @@ def small_pages(monkeypatch):
     monkeypatch.setattr(api, "HOGQL_PAGE_SIZE", 3)
     cache.emitted_cache.clear()
     api._hogql_columns_cache.clear()
+    monkeypatch.setattr(api, "_person_distinct_ids_columns", None)
     yield
     cache.emitted_cache.clear()
     api._hogql_columns_cache.clear()
 
 
 # Paging
+
+
+class FakeRestPostHog:
+    """Serves a REST list as pages linked by `next`, recording each request."""
+
+    def __init__(self, pages: list[list[dict[str, Any]]]):
+        self.pages = pages
+        self.requests: list[tuple[str, dict[str, str] | None]] = []
+
+    async def request_stream(
+        self, _log: Any, url: str, params: dict[str, str] | None = None, **_: Any
+    ):
+        self.requests.append((url, params))
+        page = len(self.requests) - 1
+        has_next = page + 1 < len(self.pages)
+        body = _dumps(
+            {
+                "results": self.pages[page],
+                "next": f"{url.split('?')[0]}?page={page + 1}" if has_next else None,
+            }
+        )
+
+        async def gen() -> AsyncGenerator[bytes, None]:
+            yield body
+
+        return None, gen
+
+
+def test_project_lists_send_list_params_on_the_first_page_only():
+    http: Any = FakeRestPostHog(
+        [
+            [{"id": 2, "updated_at": (T0 - timedelta(hours=1)).isoformat()}],
+            [{"id": 1, "updated_at": (T0 - timedelta(hours=2)).isoformat()}],
+        ]
+    )
+
+    items = _run(
+        api.fetch_feature_flags(
+            http, _config(T0), PROJECT_ID, LOG, T0 - timedelta(days=1)
+        )
+    )
+
+    assert [item.id for item in items if isinstance(item, FeatureFlag)] == [2, 1]
+    url = f"{BASE_URL}api/projects/{PROJECT_ID}/feature_flags/"
+    assert http.requests == [
+        (url, {"order": "-updated_at"}),
+        (f"{url}?page=1", None),
+    ]
+
 
 
 def test_events_page_through_rows_that_share_a_timestamp():
@@ -497,3 +555,301 @@ def test_a_lookback_poll_shorter_than_the_interval_reads_nothing():
     # No cursor, so the CDK sleeps a full interval before the next poll.
     assert items == []
     assert fake.queries == []
+
+
+class FakeRestEndpoints:
+    """Serves REST lists and single items keyed by URL, recording each request."""
+
+    def __init__(
+        self,
+        lists: dict[str, list[dict[str, Any]]],
+        items: dict[str, dict[str, Any]] | None = None,
+    ):
+        self.lists = lists
+        self.items = items or {}
+        self.requests: list[tuple[str, dict[str, str] | None]] = []
+
+    async def request(self, _log: Any, url: str, **_: Any) -> bytes:
+        self.requests.append((url, None))
+        return _dumps(self.items[url])
+
+    async def request_stream(
+        self, _log: Any, url: str, params: dict[str, str] | None = None, **_: Any
+    ):
+        self.requests.append((url, params))
+        body = _dumps({"next": None, "results": self.lists[url]})
+
+        async def gen() -> AsyncGenerator[bytes, None]:
+            yield body
+
+        return None, gen
+
+
+def test_projects_snapshot_reads_full_settings_without_credentials():
+    org = "org-1"
+    list_url = f"{BASE_URL}api/organizations/{org}/projects/"
+    fake: Any = FakeRestEndpoints(
+        lists={list_url: [{"id": 7, "name": "Web"}, {"id": 8, "name": "App"}]},
+        items={
+            f"{list_url}{project_id}/": {
+                "id": project_id,
+                "name": name,
+                "app_urls": [f"https://{name.lower()}.test"],
+                "test_account_filters": [],
+                "heatmaps_screenshot_secret": "secret",
+                "live_events_token": "token",
+            }
+            for project_id, name in [(7, "Web"), (8, "App")]
+        },
+    )
+
+    projects = _run(api.snapshot_projects(fake, BASE_URL, org, LOG))
+
+    assert [url for url, _ in fake.requests] == [
+        list_url,
+        f"{list_url}7/",
+        f"{list_url}8/",
+    ]
+    assert [p.id for p in projects] == [7, 8]
+    for project in projects:
+        doc = project.model_dump(by_alias=True)
+        assert "app_urls" in doc and "test_account_filters" in doc
+        assert "heatmaps_screenshot_secret" not in doc
+        assert "live_events_token" not in doc
+
+
+def test_insights_list_saved_insights_with_their_project():
+    org = "org-1"
+    projects_url = f"{BASE_URL}api/organizations/{org}/projects/"
+    fake: Any = FakeRestEndpoints(
+        {
+            projects_url: [{"id": 1}, {"id": 2}],
+            f"{BASE_URL}api/projects/1/insights/": [{"id": 10, "result": [1, 2]}],
+            f"{BASE_URL}api/projects/2/insights/": [{"id": 20, "result": None}],
+        }
+    )
+    config: Any = SimpleNamespace(
+        organization_id=org, advanced=SimpleNamespace(base_url=BASE_URL)
+    )
+
+    insights = _run(api.fetch_project_entity(Insight, fake, config, LOG))
+
+    assert [(i.id, i.meta_.project_id) for i in insights] == [(10, 1), (20, 2)]
+    assert [params for url, params in fake.requests if url != projects_url] == [
+        {"order": "id", "saved": "true"},
+        {"order": "id", "saved": "true"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "model, path, params",
+    [
+        (
+            EventPropertyDefinition,
+            "property_definitions/",
+            {"type": "event", "limit": "1000"},
+        ),
+        (
+            PersonPropertyDefinition,
+            "property_definitions/",
+            {"type": "person", "limit": "1000"},
+        ),
+        (SessionPropertyDefinition, "sessions/property_definitions/", {}),
+    ],
+)
+def test_property_definitions_are_read_per_kind_and_project(
+    model: Any, path: str, params: dict[str, str]
+):
+    org = "org-1"
+    projects_url = f"{BASE_URL}api/organizations/{org}/projects/"
+    fake: Any = FakeRestEndpoints(
+        {
+            projects_url: [{"id": 1}, {"id": 2}],
+            f"{BASE_URL}api/projects/1/{path}": [{"id": "a", "name": "$browser"}],
+            f"{BASE_URL}api/projects/2/{path}": [{"id": "b", "name": "plan"}],
+        }
+    )
+    config: Any = SimpleNamespace(
+        organization_id=org, advanced=SimpleNamespace(base_url=BASE_URL)
+    )
+
+    definitions = _run(api.fetch_project_entity(model, fake, config, LOG))
+
+    assert [(d.id, d.meta_.project_id) for d in definitions] == [("a", 1), ("b", 2)]
+    assert [request for request in fake.requests if request[0] != projects_url] == [
+        (f"{BASE_URL}api/projects/1/{path}", params),
+        (f"{BASE_URL}api/projects/2/{path}", params),
+    ]
+
+
+# Person distinct ids
+
+
+class FakePersonDistinctIds:
+    """Answers person_distinct_ids pages from rows held in memory.
+
+    It applies the query's `distinct_id` lower bound, order and LIMIT, so a
+    test checks what the connector asks for.
+    """
+
+    # What PostHog returns for `SELECT *`, which leaves out `team_id`.
+    columns = ["distinct_id", "person_id"]
+
+    def __init__(self, rows: list[dict[str, Any]], newest_event: str = ""):
+        self.rows = rows
+        # What `SELECT max(timestamp)` over the poll's window answers.
+        self.newest_event = newest_event
+        self.queries: list[str] = []
+
+    async def request(self, *_: Any, json: dict[str, Any], **__: Any) -> bytes:
+        query = json["query"]["query"]
+        self.queries.append(query)
+        if query.startswith("SELECT max(timestamp) FROM events WHERE "):
+            return _dumps({"results": [[self.newest_event]]})
+        assert query == "SELECT * FROM person_distinct_ids LIMIT 0"
+        return _dumps({"columns": self.columns, "results": []})
+
+    async def request_stream(self, *_: Any, json: dict[str, Any], **__: Any):
+        query = json["query"]["query"]
+        self.queries.append(query)
+        assert query.startswith(f"SELECT {', '.join(self.columns)} FROM ")
+
+        after: str | None = None
+        if m := re.search(r"distinct_id > '((?:[^'\\]|\\.)*)' ORDER BY", query):
+            after = re.sub(r"\\(.)", r"\1", m.group(1))
+        limit_match = re.search(r"LIMIT (\d+)$", query)
+        assert limit_match
+
+        selected = sorted(
+            (r for r in self.rows if after is None or r["distinct_id"] > after),
+            key=lambda r: r["distinct_id"],
+        )
+        results = [
+            [r[c] for c in self.columns] for r in selected[: int(limit_match.group(1))]
+        ]
+        body = _dumps({"results": results})
+
+        async def gen() -> AsyncGenerator[bytes, None]:
+            yield body
+
+        return None, gen
+
+
+def _backfill_person_distinct_ids(fake: Any, page: str | None) -> list[Any]:
+    return _run(
+        api.backfill_person_distinct_ids(fake, BASE_URL, PROJECT_ID, LOG, page, T0)
+    )
+
+
+def test_person_distinct_ids_backfill_resumes_after_the_last_id_of_a_full_page():
+    fake = FakePersonDistinctIds(
+        [{"distinct_id": d, "person_id": "p1"} for d in ["d", "", "b", "a", "c"]]
+    )
+
+    first = _backfill_person_distinct_ids(fake, None)
+    assert [i.id for i in first[:-1]] == ["", "a", "b"]
+    assert first[-1] == "b"
+    assert all(i.meta_.project_id == PROJECT_ID for i in first[:-1])
+
+    # A short page ends the backfill without a cursor.
+    second = _backfill_person_distinct_ids(fake, first[-1])
+    assert [i.id for i in second] == ["c", "d"]
+
+    assert "WHERE" not in fake.queries[1]
+    assert "WHERE distinct_id > 'b' " in fake.queries[2]
+
+
+def test_person_distinct_ids_backfill_quotes_the_watermark():
+    fake = FakePersonDistinctIds(
+        [{"distinct_id": d, "person_id": "p1"} for d in ["o'brien", "o'brien\\x", "z"]]
+    )
+
+    items = _backfill_person_distinct_ids(fake, "o'brien")
+
+    assert [i.id for i in items] == ["o'brien\\x", "z"]
+    assert "WHERE distinct_id > 'o\\'brien' " in fake.queries[1]
+
+
+def test_person_distinct_ids_probe_their_columns_once_for_every_project():
+    fake: Any = FakePersonDistinctIds([{"distinct_id": "a", "person_id": "p1"}])
+
+    for project_id in [1, 2]:
+        _run(
+            api.backfill_person_distinct_ids(fake, BASE_URL, project_id, LOG, None, T0)
+        )
+
+    probes = [q for q in fake.queries if q.endswith("LIMIT 0")]
+    assert len(probes) == 1
+
+
+def _hogql_literal(when: datetime) -> str:
+    return f"toDateTime64('{when.replace(tzinfo=None).isoformat()}', 6, 'UTC')"
+
+
+def _poll_person_distinct_ids(fake: Any, cursor: datetime) -> list[Any]:
+    return _run(
+        api.fetch_person_distinct_ids(fake, BASE_URL, PROJECT_ID, INTERVAL, LOG, cursor)
+    )
+
+
+def test_person_distinct_ids_poll_waits_for_a_full_interval():
+    fake = FakePersonDistinctIds([{"distinct_id": "a", "person_id": "p1"}])
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    cursor = now - api.PERSON_DISTINCT_IDS_LAG - INTERVAL + timedelta(seconds=30)
+
+    assert _poll_person_distinct_ids(fake, cursor) == []
+    assert fake.queries == []
+
+
+def test_person_distinct_ids_poll_reads_up_to_the_newest_event_second():
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    cursor = now - api.PERSON_DISTINCT_IDS_LAG - timedelta(minutes=10)
+    newest = cursor + timedelta(minutes=4, seconds=7, microseconds=250_000)
+    fake = FakePersonDistinctIds(
+        [{"distinct_id": d, "person_id": "p1"} for d in ["a", "b", "c", "d"]],
+        newest_event=newest.isoformat(),
+    )
+
+    items = _poll_person_distinct_ids(fake, cursor)
+
+    # Four rows span two pages of three, both read in this one poll.
+    assert [i.id for i in items[:-1]] == ["a", "b", "c", "d"]
+    assert all(i.meta_.project_id == PROJECT_ID for i in items[:-1])
+    end = cursor + timedelta(minutes=4, seconds=7)
+    assert items[-1] == end
+
+    # The newest event is measured before any id is read.
+    measure, _probe, first_page, second_page = fake.queries
+    assert measure.startswith(
+        f"SELECT max(timestamp) FROM events WHERE timestamp >= {_hogql_literal(cursor)} "
+    )
+    start, stop = _hogql_literal(cursor), _hogql_literal(end + timedelta(seconds=1))
+    for query in (first_page, second_page):
+        assert f"timestamp >= {start} AND timestamp < {stop}" in query
+        assert f"poe.created_at >= {start} AND poe.created_at < {stop}" in query
+        assert "event IN ('$identify', '$create_alias', '$merge_dangerously')" in query
+    assert "distinct_id > 'c' ORDER BY" in second_page
+
+
+def test_person_distinct_ids_poll_keeps_the_cursor_on_an_empty_window():
+    # PostHog's answer for a window with no events.
+    fake = FakePersonDistinctIds(
+        [{"distinct_id": "a", "person_id": "p1"}], newest_event="1970-01-01T00:00:00Z"
+    )
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    cursor = now - api.PERSON_DISTINCT_IDS_LAG - timedelta(minutes=10)
+
+    assert _poll_person_distinct_ids(fake, cursor) == []
+    assert len(fake.queries) == 1
+
+
+def test_person_distinct_ids_poll_keeps_the_cursor_while_no_event_passes_its_second():
+    now = datetime.now(tz=UTC).replace(microsecond=0)
+    cursor = now - api.PERSON_DISTINCT_IDS_LAG - timedelta(minutes=10)
+    fake = FakePersonDistinctIds(
+        [{"distinct_id": "a", "person_id": "p1"}],
+        newest_event=(cursor + timedelta(microseconds=500_000)).isoformat(),
+    )
+
+    assert _poll_person_distinct_ids(fake, cursor) == []
+    assert len(fake.queries) == 1

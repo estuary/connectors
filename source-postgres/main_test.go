@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -312,5 +313,39 @@ func TestTLSServerHost(t *testing.T) {
 	} {
 		var cfg = Config{Address: tc.address, NetworkTunnel: tc.tunnel}
 		require.Equal(t, tc.want, cfg.tlsServerHost(), tc.address)
+	}
+}
+
+func TestAWSIAMTokenAddress(t *testing.T) {
+	for _, tc := range []struct {
+		rdsEndpoint string
+		want        string
+	}{
+		{"", "lb.example.com:6000"},
+		{"db.cluster-abc.us-east-1.rds.amazonaws.com", "db.cluster-abc.us-east-1.rds.amazonaws.com:5432"},
+		{"db.cluster-abc.us-east-1.rds.amazonaws.com:5433", "db.cluster-abc.us-east-1.rds.amazonaws.com:5433"},
+	} {
+		var rawConfig = fmt.Sprintf(`{
+			"address": "lb.example.com:6000",
+			"user": "flow_capture",
+			"database": "postgres",
+			"credentials": {
+				"auth_type": "AWSIAM",
+				"aws_region": "us-east-1",
+				"aws_role_arn": "arn:aws:iam::123456789012:role/flow-capture",
+				"aws_rds_endpoint": %q,
+				"aws_access_key_id": "AKIDEXAMPLE",
+				"aws_secret_access_key": "secret",
+				"aws_session_token": "session"
+			}
+		}`, tc.rdsEndpoint)
+		var cfg Config
+		require.NoError(t, flow.UnmarshalStrict(json.RawMessage(rawConfig), &cfg))
+		cfg.SetDefaults()
+		var token, err = cfg.EffectivePassword(context.Background())
+		require.NoError(t, err)
+		signed, err := url.Parse("https://" + token)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, signed.Host, tc.rdsEndpoint)
 	}
 }

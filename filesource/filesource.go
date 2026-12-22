@@ -300,7 +300,6 @@ func (src *Source) Pull(open *pc.Request_Open, stream *boilerplate.PullOutput) e
 			pathRe:    pathRe,
 			prefix:    prefix,
 			stateKey:  sk,
-			schema:    binding.Collection.WriteSchemaJson,
 			state:     state,
 			range_:    open.Range,
 		}
@@ -331,7 +330,6 @@ type reader struct {
 	pathRe   *regexp.Regexp
 	prefix   string
 	stateKey boilerplate.StateKey
-	schema   json.RawMessage
 	state    State
 	binding  int
 	stream   *boilerplate.PullOutput

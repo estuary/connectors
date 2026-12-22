@@ -8,7 +8,7 @@ materializations:
         command: ["go", "run", "./cmd/connector"]
         protobuf: true
         config: config.local.yaml
-    bindings:
+    bindings: &bindings
     - resource:
         table: migrate
       source: key/value
@@ -44,3 +44,11 @@ materializations:
           - binaryToString
           - stringToBinary
           - 'stringToBinary"With"Quote'
+
+  acmeCo/tests/materialize-oracle-21c:
+    endpoint:
+      local:
+        command: ["go", "run", "./cmd/connector"]
+        protobuf: true
+        config: config.21c.yaml
+    bindings: *bindings

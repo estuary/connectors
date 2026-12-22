@@ -108,6 +108,7 @@ func NewSQLiteDriver() *sql.Driver[config, tableConfig] {
 				CreateTableTemplate: tplCreateTargetTable,
 				NewTransactor:       newTransactor,
 				ConcurrentApply:     false,
+				MultiShard:          false,
 			}, nil
 		},
 		PreReqs: func(context.Context, config, map[string]bool) *cerrors.PrereqErr { return &cerrors.PrereqErr{} },
@@ -189,10 +190,6 @@ func newTransactor(
 	is *boilerplate.InfoSchema,
 	be *m.BindingEvents,
 ) (m.Transactor, error) {
-	if err := boilerplate.RequireSingleShard(open); err != nil {
-		return nil, err
-	}
-
 	var d = &transactor{
 		dialect:                &sqliteDialect,
 		be:                     be,

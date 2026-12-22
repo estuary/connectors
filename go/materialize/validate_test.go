@@ -1,6 +1,7 @@
 package materialize
 
 import (
+	"strings"
 	"testing"
 
 	pf "github.com/estuary/flow/go/protocols/flow"
@@ -170,6 +171,33 @@ func TestAsFormattedNumeric(t *testing.T) {
 			} else {
 				require.True(t, ok)
 			}
+		})
+	}
+}
+
+func TestParseStringFormatInteger(t *testing.T) {
+	for _, tt := range []struct {
+		in   string
+		want string
+	}{
+		{in: "1234", want: "1234"},
+		{in: "-1234", want: "-1234"},
+		{in: "+1234", want: "1234"},
+		{in: "1234.00", want: "1234"},
+		{in: "-0.0", want: "0"},
+		{in: "18446744073709551616", want: "18446744073709551616"},
+		{in: "1" + strings.Repeat("0", 40) + ".0", want: "1" + strings.Repeat("0", 40)},
+		{in: "abc"},
+		{in: ""},
+	} {
+		t.Run(tt.in, func(t *testing.T) {
+			got, ok := ParseStringFormatInteger(tt.in)
+			if tt.want == "" {
+				require.False(t, ok)
+				return
+			}
+			require.True(t, ok)
+			require.Equal(t, tt.want, got.String())
 		})
 	}
 }

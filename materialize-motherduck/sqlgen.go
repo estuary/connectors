@@ -173,6 +173,41 @@ func blobToStringCast(migration sql.ColumnTypeMigration) string {
 	return fmt.Sprintf(`to_base64(%s)`, migration.Identifier)
 }
 
+// isTimestampColumn reports whether a date-time key is a TIMESTAMP WITH TIME
+// ZONE column, which reads any RFC3339 form of a bound literal as the instant
+// a stored key was read as. A VARCHAR column, which datetime_keys_as_string
+// selects, compares values as text.
+func isTimestampColumn(col sql.Column) bool {
+	return col.BareDDL == "TIMESTAMP WITH TIME ZONE"
+}
+
+// isByteOrderedColumn reports whether a string key's column orders values as
+// their bounds order byte by byte.
+func isByteOrderedColumn(col sql.Column) bool {
+	return col.BareDDL == "VARCHAR" || col.BareDDL == "DATE" || col.BareDDL == "UUID"
+}
+
+// isUUIDColumn reports whether a key's column is a UUID, which orders values
+// as their lowercase text orders, whatever their letter case.
+func isUUIDColumn(col sql.Column) bool { return col.BareDDL == "UUID" }
+
+// isTimeColumn reports whether a key's column is a TIME, which drops the
+// offset of a value and so leaves the text of the keys no order to bound by.
+func isTimeColumn(col sql.Column) bool { return col.BareDDL == "TIME" }
+
+// newMergeBoundsBuilder bounds TIMESTAMP WITH TIME ZONE keys exactly, and
+// splits them, integer keys and byte-ordered string keys into ranges at gaps.
+func newMergeBoundsBuilder(target sql.Table, literal func(any) string) *sql.MergeBoundsBuilder {
+	return sql.NewMergeBoundsBuilder(target.Keys, literal,
+		sql.WithExactDatetimeBounds(isTimestampColumn),
+		sql.WithDatetimeRanges(),
+		sql.WithStringRangesFor(isByteOrderedColumn),
+		sql.WithIntegerRanges(),
+		sql.WithCaseInsensitiveStringBounds(isUUIDColumn),
+		sql.WithoutBounds(isTimeColumn),
+	)
+}
+
 type queryParams struct {
 	sql.Table
 	Bounds []sql.MergeBound
@@ -213,7 +248,7 @@ JOIN read_json(
 {{- range $ind, $bound := $.Bounds }}
 	{{ if $ind }} AND {{ else }} ON  {{ end -}}
 	l.{{ $bound.Identifier }} = {{ if eq $bound.BareDDL "BLOB" }}FROM_BASE64(r.{{ $bound.Identifier }}){{ else }}r.{{ $bound.Identifier }}{{ end }}
-	{{- if $bound.LiteralLower }} AND l.{{ $bound.Identifier }} >= {{ $bound.LiteralLower }} AND l.{{ $bound.Identifier }} <= {{ $bound.LiteralUpper }}{{ end }}
+	{{- template "boundCondition" (BoundOn "l" $bound) }}
 {{- end -}}
 {{ else -}}
 SELECT * FROM (SELECT -1, CAST(NULL AS JSON) LIMIT 0) as nodoc
@@ -243,7 +278,7 @@ USING read_json(
 {{- range $ind, $bound := $.Bounds }}
 	{{ if $ind }} AND {{ else }} WHERE {{ end -}}
 	l.{{ $bound.Identifier }} = {{ if eq $bound.BareDDL "BLOB" }}FROM_BASE64(r.{{ $bound.Identifier }}){{ else }}r.{{ $bound.Identifier }}{{ end }}
-	{{- if $bound.LiteralLower }} AND l.{{ $bound.Identifier }} >= {{ $bound.LiteralLower }} AND l.{{ $bound.Identifier }} <= {{ $bound.LiteralUpper }}{{ end }}
+	{{- template "boundCondition" (BoundOn "l" $bound) }}
 {{- end }};
 {{ end }}
 
@@ -327,7 +362,7 @@ JOIN read_json(
 {{- range $ind, $bound := $.Bounds }}                                                                                                                              
        {{ if $ind }} AND {{ else }} ON  {{ end -}}                                                                                                                 
        l.{{ $bound.Identifier }} = {{ if eq $bound.BareDDL "BLOB" }}FROM_BASE64(r.{{ $bound.Identifier }}){{ else }}r.{{ $bound.Identifier }}{{ end }}
-       {{- if $bound.LiteralLower }} AND l.{{ $bound.Identifier }} >= {{ $bound.LiteralLower }} AND l.{{ $bound.Identifier }} <= {{ $bound.LiteralUpper }}{{ end }}
+       {{- template "boundCondition" (BoundOn "l" $bound) }}
 {{- end -}}                                                                                                                                                        
 {{- end }}                                                                                                                                                         
 {{ end }} 

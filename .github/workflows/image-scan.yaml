@@ -48,7 +48,7 @@ jobs:
       failed: ${{ steps.scan.outputs.failed }}
       failed_connectors: ${{ steps.scan.outputs.failed_connectors }}
     steps:
-      - uses: actions/checkout@v5.1.0
+      - uses: actions/checkout@v7.0.1
 
       - name: Test the scan script
         run: cd .github/scripts && python3 -m unittest test_trivy_scan -v

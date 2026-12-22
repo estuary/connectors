@@ -46,6 +46,9 @@ fn test_spec() {
 async fn test_materialization() {
     ensure_services_up();
     drop_topics().await;
+    for subject in TOPIC_NAME_SUBJECTS {
+        delete_subject(subject).await;
+    }
 
     // The legacy task's configuration predates `avro_logical_types`, so it
     // omits the field and keeps string-encoded date-times.
@@ -74,6 +77,154 @@ async fn test_materialization() {
     }
 
     insta::assert_snapshot!(snapshot_topics().await);
+
+    for subject in TOPIC_NAME_SUBJECTS {
+        let versions: Vec<u32> = registry(
+            reqwest::Method::GET,
+            &format!("subjects/{subject}/versions"),
+            None,
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(versions, [1], "versions of subject {subject}");
+    }
+}
+
+/// The TopicNameStrategy subjects of topic `test_topic_avro_topic_name`.
+const TOPIC_NAME_SUBJECTS: [&str; 2] = [
+    "test_topic_avro_topic_name-key",
+    "test_topic_avro_topic_name-value",
+];
+
+// Each version that `evolve` makes from a registered schema passes the
+// registry's default compatibility check, which is BACKWARD.
+#[tokio::test]
+async fn test_evolve_registers() {
+    use materialize_kafka::binding_info::{next_version, upsert_schema};
+    use materialize_kafka::configuration::{SchemaRegistryConfig, SubjectNameStrategy};
+    use materialize_kafka::evolve::registry_json;
+
+    ensure_services_up();
+    let subject = "test_evolve_registers-value";
+    delete_subject(subject).await;
+
+    let raw_json = |name: &str| {
+        json!({"type": "record", "name": name,
+            "fields": [{"name": "json", "type": "string", "order": "ignore"}]})
+    };
+    let record = |name: &str, fields: serde_json::Value| {
+        AvroSchema::parse(&json!({"type": "record", "name": name, "fields": fields})).unwrap()
+    };
+    let ts = json!({"type": "long", "logicalType": "timestamp-micros"});
+    let obj = json!({"type": "record", "name": "com.acme.Order_obj",
+        "fields": [{"name": "a", "type": "long"}]});
+    let extra = json!({"type": "map", "values": "string"});
+    let versions = [
+        record(
+            "com.acme.Order",
+            json!([
+                {"name": "deselected", "type": "string"},
+                {"name": "num", "type": "double"},
+                {"name": "obj", "type": obj},
+                {"name": "optional", "type": ["long", "null"]},
+                {"name": "ts", "type": ts},
+                {"name": "widened", "type": "long"},
+            ]),
+        ),
+        record(
+            "com.acme.Order",
+            json!([
+                {"name": "added", "type": "string"},
+                {"name": "num", "type": "string"},
+                {"name": "obj", "type": raw_json("com.acme.Order_obj_RawJSON")},
+                {"name": "optional", "type": "long"},
+                {"name": "ts", "type": "string"},
+                {"name": "widened", "type": raw_json("com.acme.Order_widened_RawJSON")},
+                {"name": "_flow_extra", "type": extra},
+            ]),
+        ),
+        record(
+            "com.acme.Order",
+            json!([
+                {"name": "added", "type": "string"},
+                {"name": "num", "type": "string"},
+                {"name": "ts", "type": "string"},
+                {"name": "widened", "type": raw_json("com.acme.Order_widened_RawJSON")},
+                {"name": "_flow_extra", "type": extra},
+            ]),
+        ),
+        // The binding's record is renamed.
+        record(
+            "com.acme.Invoice",
+            json!([
+                {"name": "added", "type": "string"},
+                {"name": "num", "type": "string"},
+                {"name": "ts", "type": "string"},
+                {"name": "widened", "type": raw_json("com.acme.Invoice_widened_RawJSON")},
+                {"name": "_flow_extra", "type": extra},
+            ]),
+        ),
+    ];
+
+    let http = reqwest::Client::new();
+    let cfg = SchemaRegistryConfig {
+        endpoint: SCHEMA_REGISTRY_ENDPOINT.to_string(),
+        username: String::new(),
+        password: String::new(),
+        subject_name_strategy: SubjectNameStrategy::TopicName,
+    };
+    let mut ids = Vec::new();
+    for (idx, next) in versions.into_iter().enumerate() {
+        // Each version registers twice, as a restart without a schema change would.
+        for _ in 0..2 {
+            let schema = next_version(&http, &cfg, subject, next.clone())
+                .await
+                .unwrap();
+            let id = upsert_schema(&http, &cfg, subject, &registry_json(&schema, true))
+                .await
+                .unwrap_or_else(|err| panic!("version {idx}: {err:#}"));
+            ids.push(id);
+        }
+    }
+    assert!(ids.chunks(2).all(|pair| pair[0] == pair[1]), "{ids:?}");
+
+    let versions: Vec<u32> = registry(
+        reqwest::Method::GET,
+        &format!("subjects/{subject}/versions"),
+        None,
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(versions, [1, 2, 3, 4]);
+}
+
+async fn registry(
+    method: reqwest::Method,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> reqwest::Response {
+    let req = reqwest::Client::new().request(method, format!("{SCHEMA_REGISTRY_ENDPOINT}/{path}"));
+    match body {
+        Some(body) => req.json(&body),
+        None => req,
+    }
+    .send()
+    .await
+    .unwrap()
+}
+
+/// Deletes `subject` and its versions, if it exists.
+async fn delete_subject(subject: &str) {
+    for path in [
+        format!("subjects/{subject}"),
+        format!("subjects/{subject}?permanent=true"),
+    ] {
+        registry(reqwest::Method::DELETE, &path, None).await;
+    }
 }
 
 fn ensure_services_up() {
@@ -194,6 +345,19 @@ async fn snapshot_topic(topic: &str) -> String {
         }
     }
     rows.sort();
+
+    let mut record_names = schema_cache
+        .values()
+        .filter_map(|schema| match schema {
+            AvroSchema::Record(record) => Some(record.name.fullname(None)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if !record_names.is_empty() {
+        record_names.sort();
+        rows.insert(0, format!("records: {}", record_names.join(", ")));
+    }
+
     rows.join("\n")
 }
 

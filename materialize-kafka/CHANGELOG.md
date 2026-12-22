@@ -1,5 +1,35 @@
 # materialize-kafka
 
+## 2026-12-17
+
+### Added
+- New `avro_record_name` binding configuration field sets the full name of
+  the binding's Avro records, such as `com.acme.orders.Order`, so consumers
+  that use generated classes can read them. The key record is then named
+  `com.acme.orders.OrderKey`. Changing it on a live binding leaves the topic
+  with messages under both the old and new names.
+- Materializations created on or after 2027-01-01 name a binding's Avro records
+  after its collection when `avro_record_name` is empty, such as
+  `dev.estuary.acmeco.prod.orders` for `acmeCo/prod/orders`. Older
+  materializations keep the name `root`, and any binding can set
+  `avro_record_name` to `root` to keep it too.
+- New `subject_name_strategy` setting, on the schema registry or a binding.
+  `TopicNameStrategy` registers schemas under `<topic>-key` and
+  `<topic>-value`, and builds each new version from the subject's latest so
+  that it passes `BACKWARD` compatibility. The default, `Unique`, keeps
+  registering each schema under its own subject.
+- Materializations created on or after 2027-01-01 fail to publish when a
+  binding's collection key changes.
+### Changed
+- Messages larger than 1 MB are no longer rejected unless they exceed the
+  topic's own `max.message.bytes` limit.
+
+## 2026-12-15
+
+### Fixed
+- A materialization no longer fails on every start when it selects a
+  user-defined projection of an object, an array, or a field of several types.
+
 ## 2026-12-03
 
 ### Added

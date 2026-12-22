@@ -1,5 +1,23 @@
 # source-mysql
 
+## 2026-12-17
+
+### Added
+- New `skipHostKeyVerification` network tunnel option connects without verifying the SSH server's host key.
+
+### Changed
+- Network tunnels now require `knownHosts` unless `skipHostKeyVerification` is set.
+
+## 2026-12-12
+
+### Fixed
+- Backfills now capture an empty `BLOB`, `TINYBLOB`, `MEDIUMBLOB` or `LONGBLOB` value as `""`. Before, some of them came out as `null`. Backfill the affected bindings to correct documents that were captured before this fix.
+
+## 2026-12-09
+
+### Fixed
+- Captures no longer fail with `failed to encode column of type "set" as backfill key` on tables whose key includes a `SET` column with 53 or fewer members.
+
 ## 2026-11-30
 
 ### Added

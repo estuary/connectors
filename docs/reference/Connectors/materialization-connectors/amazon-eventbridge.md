@@ -6,6 +6,15 @@ description: Publish Estuary documents as events on an Amazon EventBridge event 
 
 This connector materializes Estuary collections into events on an Amazon EventBridge event bus. Each document is published as an [EventBridge event](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-events.html) using the AWS [PutEvents](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html) API.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| [IAM authentication](/guides/iam-auth/aws) | ✅ | AWS IAM support |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Support for AWS PrivateLink |
+
 ## Prerequisites
 
 To use this connector, you'll need:

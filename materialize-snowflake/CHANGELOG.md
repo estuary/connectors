@@ -1,5 +1,44 @@
 # materialize-snowflake
 
+## 2026-12-15
+
+### Added
+- Tasks on the v2 materialization runtime can run on more than one shard
+  with standard-updates bindings. The shard whose key range begins at zero
+  applies every shard's staged files, and combines the shards' MERGE INTO
+  statements into one per table.
+
+### Fixed
+- Tasks on the v2 materialization runtime that run on more than one shard now
+  fail at startup only if a delta-updates binding writes through
+  `snowpipe_streaming` or Snowpipe.
+
+## 2026-12-14
+
+### Fixed
+- After a Snowpipe binding is backfilled, its old pipe is dropped once instead of on every transaction.
+- Tasks no longer fail when the database or schema holding an old Snowpipe pipe is removed or becomes inaccessible.
+
+## 2026-12-10
+
+### Changed
+- Tasks with hundreds of standard-updates bindings use less memory when many of those bindings receive data in the same transaction.
+
+## 2026-12-09
+
+### Fixed
+- After a restart during a commit, the connector no longer loses rows or
+  writes duplicate rows by re-running a store query that is still running.
+- A task split across shards triggers the dbt Cloud job once per sync instead of once per shard.
+- A task split across shards no longer waits for its sync schedule while catching up on a backlog.
+
+## 2026-12-08
+
+### Changed
+- Load and merge queries split the bound of an integer key into up to 8
+  ranges at the widest gaps between its values, so a few outlying keys no
+  longer widen the scan over everything in between.
+
 ## 2026-12-07
 
 ### Added
@@ -10,6 +49,14 @@
   rows published before a completed backfill instead of deleting them.
 - When using soft deletes, inferred deletes are no longer applied to bindings
   that exclude the `_meta/op` field.
+- The connector stores its state in a new layout, which it migrates to at the
+  first transaction after the upgrade. Do not pin a task to an older image
+  after it has run on this one, because the older image cannot read the new
+  layout:
+  - Bindings that use high-performance Snowpipe Streaming fail on the older
+    image and must be backfilled.
+  - The older image skips work that this one staged but had not yet applied.
+    If that happens, moving the task back to a newer image fails at startup.
 
 ## 2026-12-02
 

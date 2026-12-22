@@ -49,7 +49,7 @@ runs:
           network=host
 
     - name: Build base-image Docker Image
-      uses: docker/build-push-action@v6.19.2
+      uses: docker/build-push-action@v7.4.0
       with:
         context: .
         file: base-image/Dockerfile
@@ -62,14 +62,14 @@ runs:
     - name: Export base-image image
       id: export
       if: ${{ github.actor != 'dependabot[bot]' }}
-      uses: docker/build-push-action@v6.19.2
+      uses: docker/build-push-action@v7.4.0
       with:
         context: .
         file: base-image/Dockerfile
         outputs: type=oci,dest=${{ runner.temp }}/base-image-oci,tar=false
 
     - if: ${{ github.actor != 'dependabot[bot]' }}
-      uses: oras-project/setup-oras@v2.0.4
+      uses: oras-project/setup-oras@v2.0.5
       with:
         version: 1.3.6
 

@@ -151,6 +151,13 @@ func TestTemplates(t *testing.T) {
 
 	snap.WriteString("\n\n")
 
+	inferredDeletesInp.MetaOpColumn = "_meta/op"
+	snap.WriteString("--- Begin soft inferred deletes query ---\n")
+	require.NoError(t, templates.inferredDeletesQuery.Execute(&snap, inferredDeletesInp))
+	snap.WriteString("--- End soft inferred deletes query ---")
+
+	snap.WriteString("\n\n")
+
 	snap.WriteString("--- Begin migrate query ---\n")
 	require.NoError(t, templates.migrateQuery.Execute(&snap, mInput))
 	snap.WriteString("--- End migrate query ---")

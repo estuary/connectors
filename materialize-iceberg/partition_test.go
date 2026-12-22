@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apache/iceberg-go/table"
 	"github.com/estuary/connectors/go/blob"
 	"github.com/estuary/connectors/go/common"
 	realBoilerplate "github.com/estuary/connectors/materialize-boilerplate"
@@ -44,7 +45,8 @@ import (
 //     plan is the evidence that the load prunes.
 func TestPartitionedTable(t *testing.T) {
 	forEachLocalConfig(t, func(t *testing.T, _ string, cfg config) {
-		runPartitionedTable(t, cfg)
+		t.Run("altered", func(t *testing.T) { runPartitionedTable(t, cfg, false) })
+		t.Run("created", func(t *testing.T) { runPartitionedTable(t, cfg, true) })
 	})
 }
 
@@ -52,7 +54,9 @@ func TestPartitionedTable(t *testing.T) {
 // keeps the runtime filter from being trivially satisfied.
 const partitionBuckets = 8
 
-func runPartitionedTable(t *testing.T, cfg config) {
+// runPartitionedTable partitions the table through its binding's
+// partition_by if created, and with ALTER TABLE after its creation if not.
+func runPartitionedTable(t *testing.T, cfg config, created bool) {
 	ctx := t.Context()
 	h, err := newPartitionHarness(ctx, cfg, "acmeCo/tests/partitioned")
 	require.NoError(t, err)
@@ -81,11 +85,20 @@ func runPartitionedTable(t *testing.T, cfg config) {
 	}
 
 	// The control table stays unpartitioned so the plans can be compared.
-	partitioned, partitionedPath := createPartitionTable(t, h, "partitioned"+suffix)
+	var partitioned partitionBinding
+	var partitionedPath []string
+	// specID is the spec the merges write under: the table's first, or the
+	// one the ALTER adds after the unpartitioned spec 0.
+	specID := "1"
+	if created {
+		partitioned, partitionedPath = createPartitionTableBy(t, h, "partitioned"+suffix, fmt.Sprintf("bucket(%d, id)", partitionBuckets))
+		specID = "0"
+	} else {
+		partitioned, partitionedPath = createPartitionTable(t, h, "partitioned"+suffix)
+		require.NoError(t, h.exec(ctx, fmt.Sprintf("ALTER TABLE %s ADD PARTITION FIELD bucket(%d, `id`)", fqn(partitionedPath), partitionBuckets)))
+	}
 	control, _ := createPartitionTable(t, h, "control"+suffix)
-
-	require.NoError(t, h.exec(ctx, fmt.Sprintf("ALTER TABLE %s ADD PARTITION FIELD bucket(%d, `id`)", fqn(partitionedPath), partitionBuckets)))
-	require.Contains(t, partitionSpec(partitionedPath), fmt.Sprintf("bucket[%d]", partitionBuckets), "the catalog must accept the spec change")
+	require.Contains(t, partitionSpec(partitionedPath), fmt.Sprintf("bucket[%d]", partitionBuckets), "the table must have the bucket spec")
 
 	// rows are the fifty documents merged into both tables, keyed k00..k49.
 	var rows []partitionRow
@@ -96,13 +109,12 @@ func runPartitionedTable(t *testing.T, cfg config) {
 	merge(partitioned, rows)
 	merge(control, rows)
 
-	// Every file the merge wrote belongs to the bucket spec, which is spec
-	// 1 after the unpartitioned spec 0 the table was created with.
+	// Every file the merge wrote belongs to the bucket spec.
 	files := query(fmt.Sprintf("SELECT spec_id, partition.id_bucket_%d FROM %s.files", partitionBuckets, fqn(partitionedPath)))
 	require.NotEmpty(t, files)
 	bucketsSeen := map[string]struct{}{}
 	for _, f := range files {
-		require.JSONEq(t, "1", string(f[0].(json.RawMessage)), "data file written under the unpartitioned spec")
+		require.JSONEq(t, specID, string(f[0].(json.RawMessage)), "data file written under the unpartitioned spec")
 		require.NotNil(t, f[1], "data file without a bucket partition value")
 		bucketsSeen[string(f[1].(json.RawMessage))] = struct{}{}
 	}
@@ -184,8 +196,14 @@ func forEachLocalConfig(t *testing.T, fn func(t *testing.T, name string, cfg con
 
 // createPartitionTable creates a table through the harness and drops it when
 // the test ends.
-func createPartitionTable(t *testing.T, h *partitionHarness, table string) (partitionBinding, []string) {
-	mb, path, err := h.createTable(t.Context(), table)
+func createPartitionTable(t *testing.T, h *partitionHarness, table string, extra ...realBoilerplate.MappedProjection[mapped]) (partitionBinding, []string) {
+	return createPartitionTableBy(t, h, table, "", extra...)
+}
+
+// createPartitionTableBy is createPartitionTable with the binding's
+// partition_by set to partitionBy.
+func createPartitionTableBy(t *testing.T, h *partitionHarness, table, partitionBy string, extra ...realBoilerplate.MappedProjection[mapped]) (partitionBinding, []string) {
+	mb, path, err := h.createTable(t.Context(), resource{Table: table, PartitionBy: partitionBy}, extra...)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		// The test's context is already canceled when cleanups run.
@@ -199,10 +217,33 @@ func createPartitionTable(t *testing.T, h *partitionHarness, table string) (part
 
 type partitionBinding = realBoilerplate.MappedBinding[config, resource, mapped]
 
-// partitionRow is a document {"id": id, "n": n}.
+// partitionRow is a document {"id": id, "n": n}. A row with a non-zero ts
+// also carries "ts" as an RFC 3339 timestamp and "hr" as whole hours since
+// the Unix epoch.
 type partitionRow struct {
 	id string
 	n  int64
+	ts time.Time
+}
+
+// value is the staged value of the row's column field.
+func (r partitionRow) value(field string) any {
+	switch field {
+	case "id":
+		return r.id
+	case "n":
+		return r.n
+	case "ts":
+		return r.ts.UTC().Format(time.RFC3339Nano)
+	case "hr":
+		return r.ts.Unix() / 3600
+	case "flow_document":
+		if r.ts.IsZero() {
+			return fmt.Sprintf(`{"id":%q,"n":%d}`, r.id, r.n)
+		}
+		return fmt.Sprintf(`{"id":%q,"n":%d,"ts":%q,"hr":%d}`, r.id, r.n, r.value("ts"), r.value("hr"))
+	}
+	panic(fmt.Sprintf("partitionRow has no field %q", field))
 }
 
 // partitionHarness runs the connector's own merge and load queries against
@@ -243,9 +284,26 @@ func (h *partitionHarness) project(field, ptr string, types []string, isKey bool
 	return realBoilerplate.MappedProjection[mapped]{Projection: p, Mapped: mt}
 }
 
-// createTable creates a table keyed on a string id with an integer n.
-func (h *partitionHarness) createTable(ctx context.Context, table string) (partitionBinding, []string, error) {
-	res := resource{Table: table}.WithDefaults(h.cfg)
+// projectTimestamp is a required date-time string field, which maps to a
+// timestamptz column.
+func (h *partitionHarness) projectTimestamp(field, ptr string) realBoilerplate.MappedProjection[mapped] {
+	p := realBoilerplate.MapProjection(pf.Projection{
+		Field: field,
+		Ptr:   ptr,
+		Inference: pf.Inference{
+			Types:   []string{"string"},
+			Exists:  pf.Inference_MUST,
+			String_: &pf.Inference_String{Format: "date-time"},
+		},
+	}, fieldConfig{})
+	mt, _ := h.mat.MapType(p, fieldConfig{})
+	return realBoilerplate.MappedProjection[mapped]{Projection: p, Mapped: mt}
+}
+
+// createTable creates the table of res, keyed on a string id with an integer
+// n, and the extra value columns.
+func (h *partitionHarness) createTable(ctx context.Context, res resource, extra ...realBoilerplate.MappedProjection[mapped]) (partitionBinding, []string, error) {
+	res = res.WithDefaults(h.cfg)
 	path, _, err := res.Parameters()
 	if err != nil {
 		return partitionBinding{}, nil, err
@@ -255,7 +313,7 @@ func (h *partitionHarness) createTable(ctx context.Context, table string) (parti
 		MaterializationSpec_Binding: pf.MaterializationSpec_Binding{ResourcePath: path},
 		Config:                      res,
 		Keys:                        []realBoilerplate.MappedProjection[mapped]{h.project("id", "/id", []string{"string"}, true)},
-		Values:                      []realBoilerplate.MappedProjection[mapped]{h.project("n", "/n", []string{"integer"}, false)},
+		Values:                      append([]realBoilerplate.MappedProjection[mapped]{h.project("n", "/n", []string{"integer"}, false)}, extra...),
 		Document:                    &doc,
 	}
 
@@ -326,10 +384,18 @@ func boundsOf(mb partitionBinding, ids []string) []mergeBound {
 // id, as the connector sends them.
 func (h *partitionHarness) merge(ctx context.Context, mb partitionBinding, rows []partitionRow) error {
 	cols, _ := columnsOf(mb)
+	var fields []string
+	for _, c := range cols {
+		fields = append(fields, c.Name)
+	}
 	var values [][]any
 	var ids []string
 	for _, r := range rows {
-		values = append(values, []any{r.id, r.n, fmt.Sprintf(`{"id":%q,"n":%d}`, r.id, r.n)})
+		var v []any
+		for _, f := range fields {
+			v = append(v, r.value(f))
+		}
+		values = append(values, v)
 		ids = append(ids, r.id)
 	}
 	var q strings.Builder
@@ -339,7 +405,7 @@ func (h *partitionHarness) merge(ctx context.Context, mb partitionBinding, rows 
 	}); err != nil {
 		return err
 	}
-	file, err := h.stage(ctx, []string{"id", "n", "flow_document"}, values)
+	file, err := h.stage(ctx, fields, values)
 	if err != nil {
 		return err
 	}
@@ -462,4 +528,17 @@ func (h *partitionHarness) load(ctx context.Context, mb partitionBinding, ids []
 		got[parsed.ID] = parsed.N
 	}
 	return got, nil
+}
+
+// repartition applies mb with its partition_by set to partitionBy through the
+// connector's update path, against the table metadata md.
+func (h *partitionHarness) repartition(ctx context.Context, mb partitionBinding, md table.Metadata, partitionBy string) (partitionBinding, error) {
+	mb.Config.PartitionBy = partitionBy
+	_, apply, err := h.mat.UpdateResource(ctx, mb.ResourcePath, realBoilerplate.ExistingResource{Meta: md}, realBoilerplate.BindingUpdate[config, resource, mapped]{Binding: mb})
+	if err != nil {
+		return mb, err
+	} else if apply == nil {
+		return mb, nil
+	}
+	return mb, apply(ctx)
 }

@@ -291,6 +291,313 @@ func TestProjectionToParquetSchemaElement(t *testing.T) {
 			wantRequired: true,
 		},
 		{
+			name: "integer string with no bounds becomes integer",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     PrimitiveTypeInteger,
+			wantRequired: true,
+		},
+		{
+			name: "integer string with only a minimum within int64 becomes integer",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMinimum: "1"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     PrimitiveTypeInteger,
+			wantRequired: true,
+		},
+		{
+			name: "integer string with only a maximum within int64 becomes integer",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMaximum: "0"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     PrimitiveTypeInteger,
+			wantRequired: true,
+		},
+		{
+			name: "integer string with only a maximum one past int64 becomes decimal",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMaximum: "9223372036854775808"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     LogicalTypeDecimal,
+			wantRequired: true,
+		},
+		{
+			name: "integer string with only a minimum one past int64 becomes decimal",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMinimum: "-9223372036854775809"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     LogicalTypeDecimal,
+			wantRequired: true,
+		},
+		{
+			name: "integer string with only a positive minimum past int64 becomes decimal",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMinimum: "9223372036854775808"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     LogicalTypeDecimal,
+			wantRequired: true,
+		},
+		{
+			name: "integer string with only a maximum past the decimal maximum becomes string",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMaximum: "100000000000000000000000000000000000000"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     LogicalTypeString,
+			wantRequired: true,
+		},
+		{
+			name: "integer string with only a minimum past the decimal minimum becomes string",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMinimum: "-100000000000000000000000000000000000000"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     LogicalTypeString,
+			wantRequired: true,
+		},
+		{
+			name: "integer string with bounds at the decimal maximum becomes decimal",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMinimum: "1", StrMaximum: "99999999999999999999999999999999999999"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     LogicalTypeDecimal,
+			wantRequired: true,
+		},
+		{
+			name: "integer string with bounds at the decimal minimum becomes decimal",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMinimum: "-99999999999999999999999999999999999999", StrMaximum: "0"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     LogicalTypeDecimal,
+			wantRequired: true,
+		},
+		{
+			name: "integer string with a maximum one past the decimal maximum becomes string",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMinimum: "1", StrMaximum: "100000000000000000000000000000000000000"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     LogicalTypeString,
+			wantRequired: true,
+		},
+		{
+			name: "integer string with a minimum one past the decimal minimum becomes string",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMinimum: "-100000000000000000000000000000000000000", StrMaximum: "0"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     LogicalTypeString,
+			wantRequired: true,
+		},
+		{
+			name: "integer string with a zero-fraction maximum past int64 becomes decimal",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMinimum: "0.0", StrMaximum: "18446744073709551615.00"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     LogicalTypeDecimal,
+			wantRequired: true,
+		},
+		{
+			name: "integer string with a zero-fraction maximum past the decimal maximum becomes string",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMaximum: "100000000000000000000000000000000000000.0"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     LogicalTypeString,
+			wantRequired: true,
+		},
+		{
+			name: "integer string with bounds that don't parse becomes integer",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMinimum: "1e3", StrMaximum: "abc"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     PrimitiveTypeInteger,
+			wantRequired: true,
+		},
+		{
+			name: "integer string with int64 bounds becomes integer",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMinimum: "-9223372036854775808", StrMaximum: "9223372036854775807"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     PrimitiveTypeInteger,
+			wantRequired: true,
+		},
+		{
+			name: "integer string with a maximum one past int64 becomes decimal",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMinimum: "1", StrMaximum: "9223372036854775808"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     LogicalTypeDecimal,
+			wantRequired: true,
+		},
+		{
+			name: "integer string with a minimum one past int64 becomes decimal",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMinimum: "-9223372036854775809", StrMaximum: "0"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     LogicalTypeDecimal,
+			wantRequired: true,
+		},
+		{
+			name: "integer string with a u64 maximum becomes decimal",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMinimum: "1", StrMaximum: "18446744073709551615"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     LogicalTypeDecimal,
+			wantRequired: true,
+		},
+		{
+			name: "nullable integer string with a minimum below int64 becomes decimal",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MAY,
+					Types:   []string{"integer", "null", "string"},
+					String_: &pf.Inference_String{Format: "integer", StrMinimum: "-100000000000000000000", StrMaximum: "0"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     LogicalTypeDecimal,
+			wantRequired: false,
+		},
+		{
+			name: "integer string with bounds above int64 becomes integer without the bounds option",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "integer", StrMinimum: "1", StrMaximum: "18446744073709551615"},
+				},
+			},
+			wantType:     PrimitiveTypeInteger,
+			wantRequired: true,
+		},
+		{
+			name: "number string with bounds above int64 becomes number",
+			projection: pf.Projection{
+				Field: "f",
+				Inference: pf.Inference{
+					Exists:  pf.Inference_MUST,
+					Types:   []string{"string"},
+					String_: &pf.Inference_String{Format: "number", StrMinimum: "1", StrMaximum: "18446744073709551615"},
+				},
+			},
+			opts:         []ParquetSchemaOption{WithParquetIntegerStringsSizedByBounds()},
+			wantType:     PrimitiveTypeNumber,
+			wantRequired: true,
+		},
+		{
 			name: "nullable string format number becomes number",
 			projection: pf.Projection{
 				Field: "f",
