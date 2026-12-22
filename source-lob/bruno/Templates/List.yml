@@ -1,0 +1,22 @@
+info:
+  name: List Templates
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/templates?limit=1"
+  params:
+    - name: limit
+      value: "1"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  followRedirects: false
+
+docs: |-
+  **REFERENCE:** https://docs.lob.com/#tag/Templates/operation/templates_list
+
+  **DOCUMENTED (2026-12-15):** https://docs.lob.com/#tag/Templates/operation/templates_list The list operation accepts limit and after.

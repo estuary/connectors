@@ -1,0 +1,25 @@
+opencollection: 1.0.0
+
+info:
+  name: Lob
+
+request:
+  auth:
+    type: basic
+    username: "{{process.env.LOB_API_KEY}}"
+    password: ""
+  variables:
+    - name: base_url
+      value: https://api.lob.com/v1
+    - name: created_window
+      value: '{"gte":"2026-11-01T00:00:00Z","lt":"2026-12-01T00:00:00Z"}'
+    - name: created_sort
+      value: '{"date_created":"asc"}'
+
+docs: |-
+  Set LOB_API_KEY in your environment. Use a test key and adjust created_window
+  to include your test mail. Keep credentials and recipient data out of saved examples.
+
+  The documented parameters below come from Lob's generated TypeScript SDK
+  1.3.5 in dist/api/*-api.d.ts. The reference links point to the corresponding
+  list operations. Pending checks require a Lob test account.

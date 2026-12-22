@@ -66,6 +66,7 @@ members = [
     "source-linear",
     "source-linkedin-ads-v2",
     "source-linkedin-pages",
+    "source-lob",
     "source-looker",
     "source-mailchimp-native",
     "source-mixpanel-native",

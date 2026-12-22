@@ -1,0 +1,24 @@
+info:
+  name: List Cards
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/cards?limit=1"
+  params:
+    - name: limit
+      value: "1"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  followRedirects: false
+
+docs: |-
+  **REFERENCE:** https://docs.lob.com/#tag/Cards/operation/cards_list
+
+  **DOCUMENTED (2026-12-15):** https://docs.lob.com/#tag/Cards/operation/cards_list The list operation accepts limit and after.
+
+  **PENDING:** On a test account without cards, check for HTTP 422 with error.code equal to card_not_allowed.

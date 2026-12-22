@@ -1,0 +1,63 @@
+---
+captures:
+  test/source-lob:
+    endpoint:
+      local:
+        command:
+          - python
+          - "-m"
+          - source_lob
+        config: config.yaml
+    bindings:
+      - resource:
+          name: letters
+          interval: PT30M
+        target: test/letters
+      - resource:
+          name: postcards
+          interval: PT30M
+        target: test/postcards
+      - resource:
+          name: checks
+          interval: PT30M
+        target: test/checks
+      - resource:
+          name: self_mailers
+          interval: PT30M
+        target: test/self_mailers
+      - resource:
+          name: snap_packs
+          interval: PT30M
+        target: test/snap_packs
+      - resource:
+          name: booklets
+          interval: PT30M
+        target: test/booklets
+      - resource:
+          name: addresses
+          interval: PT1H
+        target: test/addresses
+      - resource:
+          name: templates
+          interval: PT1H
+        target: test/templates
+      - resource:
+          name: campaigns
+          interval: PT1H
+        target: test/campaigns
+      - resource:
+          name: buckslips
+          interval: PT1H
+        target: test/buckslips
+      - resource:
+          name: cards
+          interval: PT1H
+        target: test/cards
+      - resource:
+          name: uploads
+          interval: PT1H
+        target: test/uploads
+      - resource:
+          name: billing_groups
+          interval: PT1H
+        target: test/billing_groups

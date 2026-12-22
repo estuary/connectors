@@ -1,0 +1,28 @@
+info:
+  name: List Booklets
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/booklets?limit=1&date_created={{created_window}}&sort_by={{created_sort}}"
+  params:
+    - name: limit
+      value: "1"
+      type: query
+    - name: date_created
+      value: "{{created_window}}"
+      type: query
+    - name: sort_by
+      value: "{{created_sort}}"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  followRedirects: false
+
+docs: |-
+  **REFERENCE:** https://docs.lob.com/#tag/Booklets/operation/booklets_list
+
+  **PENDING:** With two or more test records in the window, check that the JSON filters include the lower bound, exclude the upper bound and keep ascending creation order across next_url pages.
