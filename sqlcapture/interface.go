@@ -2,6 +2,7 @@ package sqlcapture
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -289,6 +290,9 @@ type Database interface {
 	// The `backfillFilter` string, when non-empty, is a user-provided SQL expression which must be
 	// ANDed into the WHERE clause of the backfill query (parenthesized, so disjunctions work).
 	// The `backfillComplete` boolean will be true after scanning the final chunk of the table.
+	// A nil `nextResumeCursor` without `backfillComplete` restarts the backfill, and the next
+	// chunk reads from the first row of the table. The restarting chunk must not reread any
+	// rows itself, so that another BackfillBegin can be sent before they are.
 	ScanTableChunk(ctx context.Context, info *DiscoveryInfo, state *TableState, backfillFilter string, callback func(event ChangeEvent) error) (backfillComplete bool, nextResumeCursor []byte, err error)
 	// ListTables returns all tables visible for capture after the connector's
 	// configured discovery filters are applied.
@@ -304,6 +308,10 @@ type Database interface {
 	SourceMetadataSchema(writeSchema bool) *jsonschema.Schema
 	// ShouldBackfill returns true if a given table's contents should be backfilled.
 	ShouldBackfill(streamID StreamID) bool
+	// BackfillSignals reports which backfills to bracket with BackfillBegin and
+	// BackfillComplete messages. A connector which doesn't support them yet returns
+	// ErrBackfillSignalsNotImplemented.
+	BackfillSignals() (BackfillSignals, error)
 	// HistoryMode returns whether history mode (non-associative reduction of events) is enabled
 	HistoryMode() bool
 	// ActivateStreamsBeforeCatchup returns true if pending streams should be activated for
@@ -359,6 +367,21 @@ type Database interface {
 
 	// Returns estimated sizes (in rows) for the specified tables. Handles caching internally.
 	EstimatedRowCounts(ctx context.Context, tables []TableID) (map[TableID]int, error)
+}
+
+// ErrBackfillSignalsNotImplemented is returned by the BackfillSignals method of a
+// Database which doesn't support backfill signals yet.
+var ErrBackfillSignalsNotImplemented = errors.New("backfill signals are not implemented")
+
+// BackfillSignals configures which backfills send signals. A BackfillComplete deletes
+// every document which hasn't been restated since the BackfillBegin, so keyless backfills
+// never qualify, since their offset paging can skip rows. The zero value sends none.
+type BackfillSignals struct {
+	// Enabled sends signals for Precise and Unfiltered backfills.
+	Enabled bool
+	// IgnoreBackfillFilter also sends them for bindings with an additional backfill
+	// filter, which deletes the documents of every row that doesn't match the filter.
+	IgnoreBackfillFilter bool
 }
 
 // ReplicationStream represents the process of receiving change events

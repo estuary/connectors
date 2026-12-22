@@ -743,6 +743,11 @@ func (db *mysqlDatabase) ShouldBackfill(streamID sqlcapture.StreamID) bool {
 	return true
 }
 
+// TODO: Implement backfill signals for this connector.
+func (db *mysqlDatabase) BackfillSignals() (sqlcapture.BackfillSignals, error) {
+	return sqlcapture.BackfillSignals{}, sqlcapture.ErrBackfillSignalsNotImplemented
+}
+
 func (db *mysqlDatabase) RequestTxIDs(schema, table string) {
 	if db.includeTxIDs == nil {
 		db.includeTxIDs = make(map[sqlcapture.StreamID]bool)

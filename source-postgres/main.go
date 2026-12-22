@@ -655,6 +655,11 @@ func (db *postgresDatabase) ShouldBackfill(streamID sqlcapture.StreamID) bool {
 	return true
 }
 
+// TODO: Implement backfill signals for this connector.
+func (db *postgresDatabase) BackfillSignals() (sqlcapture.BackfillSignals, error) {
+	return sqlcapture.BackfillSignals{}, sqlcapture.ErrBackfillSignalsNotImplemented
+}
+
 func (db *postgresDatabase) RequestTxIDs(schema, table string) {
 	if db.includeTxIDs == nil {
 		db.includeTxIDs = make(map[sqlcapture.StreamID]bool)
