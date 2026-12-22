@@ -305,27 +305,27 @@ func fieldTruncationThreshold(cfg *Config) int {
 }
 
 func translatePostgresValue(cfg *Config, val any, databaseTypeName string) (any, error) {
-	var truncateColumnThreshold = fieldTruncationThreshold(cfg)
+	var threshold = fieldTruncationThreshold(cfg)
 	switch strings.ToUpper(databaseTypeName) {
 	case "CHAR", "BPCHAR", "TEXT", "VARCHAR":
 		if str, ok := val.(string); ok {
-			if len(str) > truncateColumnThreshold {
-				return str[:truncateColumnThreshold], nil
+			if len(str) > threshold {
+				return str[:threshold], nil
 			}
 			return str, nil
 		}
 		return val, nil
 	case "BYTEA":
 		if bs, ok := val.([]byte); ok {
-			if len(bs) > truncateColumnThreshold {
-				return bs[:truncateColumnThreshold], nil
+			if len(bs) > threshold {
+				return bs[:threshold], nil
 			}
 			return bs, nil
 		}
 		return val, nil
 	case "JSON", "JSONB":
 		if bs, ok := val.([]byte); ok {
-			if len(bs) > truncateColumnThreshold {
+			if len(bs) > threshold {
 				return oversizePlaceholderJSON(bs), nil
 			}
 			return json.RawMessage(bs), nil

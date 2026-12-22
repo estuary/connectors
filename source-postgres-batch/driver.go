@@ -319,16 +319,14 @@ func (drv *BatchSQLDriver) Pull(open *pc.Request_Open, stream *boilerplate.PullO
 	}
 
 	var capture = &capture{
-		Driver:   drv,
-		Config:   &cfg,
-		State:    &state,
-		DB:       db,
-		Bindings: bindings,
-		Output:   stream,
-		TranslateValue: func(val any, databaseTypeName string) (any, error) {
-			return drv.TranslateValue(&cfg, val, databaseTypeName)
-		},
-		Sempahore: semaphore.NewWeighted(maxConcurrentQueries),
+		Driver:         drv,
+		Config:         &cfg,
+		State:          &state,
+		DB:             db,
+		Bindings:       bindings,
+		Output:         stream,
+		TranslateValue: drv.TranslateValue,
+		Sempahore:      semaphore.NewWeighted(maxConcurrentQueries),
 	}
 	return capture.Run(stream.Context())
 }
@@ -423,7 +421,7 @@ type capture struct {
 	DB             *sql.DB
 	Bindings       []bindingInfo
 	Output         *boilerplate.PullOutput
-	TranslateValue func(val any, databaseTypeName string) (any, error)
+	TranslateValue func(cfg *Config, val any, databaseTypeName string) (any, error)
 	Sempahore      *semaphore.Weighted
 
 	shared struct {
@@ -767,7 +765,7 @@ func (c *capture) pollCustomQuery(ctx context.Context, binding *bindingInfo) err
 		watchdog.Reset(pollingWatchdogTimeout) // Reset the no-data watchdog timeout after each row received
 
 		for idx, val := range columnValues {
-			var translatedVal, err = c.TranslateValue(val, columnTypes[idx].DatabaseTypeName())
+			var translatedVal, err = c.TranslateValue(c.Config, val, columnTypes[idx].DatabaseTypeName())
 			if err != nil {
 				return fmt.Errorf("error translating column %q value: %w", columnNames[idx], err)
 			}
@@ -1139,7 +1137,7 @@ func (c *capture) pollIncrementalChunk(ctx context.Context, chunk *incrementalCh
 
 		// Iterate over all values except the CTID, which will not be output
 		for idx := 1; idx < len(columnValues); idx++ {
-			var translatedVal, err = c.TranslateValue(columnValues[idx], columnTypes[idx].DatabaseTypeName())
+			var translatedVal, err = c.TranslateValue(c.Config, columnValues[idx], columnTypes[idx].DatabaseTypeName())
 			if err != nil {
 				return 0, fmt.Errorf("error translating column %q value: %w", columnNames[idx], err)
 			}

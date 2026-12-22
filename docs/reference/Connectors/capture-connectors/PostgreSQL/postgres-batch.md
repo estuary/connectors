@@ -197,7 +197,7 @@ PostgreSQL types are mapped to JSON types as follows:
 | `REAL`, `DOUBLE PRECISION` | `number` or `string` | NaN, Infinity, -Infinity encoded as strings |
 | `VARCHAR`, `TEXT`, `CHAR` | `string` | Truncated if over the [field size limit](#field-size-limit) |
 | `BYTEA` | `string` | Base64 encoded, truncated if over the [field size limit](#field-size-limit) |
-| `JSON`, `JSONB` | Native JSON | Truncated if over the [field size limit](#field-size-limit) |
+| `JSON`, `JSONB` | Native JSON | Replaced with a placeholder if over the [field size limit](#field-size-limit) |
 | `UUID` | `string` | Format: `uuid` |
 | `DATE`, `TIMESTAMP`, `TIMESTAMPTZ` | `string` | Format: `date-time` (RFC3339) |
 | `TIME`, `TIMETZ` | `string` | |
