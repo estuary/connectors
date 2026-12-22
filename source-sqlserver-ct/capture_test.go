@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/bradleyjkemp/cupaloy"
+	"github.com/estuary/connectors/go/common"
 	"github.com/estuary/connectors/sqlcapture"
 	"github.com/stretchr/testify/require"
 )
@@ -100,4 +101,49 @@ func TestKeylessDiscovery(t *testing.T) {
 	db.CreateTableWithoutCT(t, `<NAME>`, `(a INTEGER, b VARCHAR(2000), c REAL NOT NULL, d VARCHAR(255))`)
 	tc.DiscoverFull("Discover Tables")
 	cupaloy.SnapshotT(t, tc.Transcript.String())
+}
+
+// TestBackfillSignals runs a signalled backfill against the real runtime, which fails the
+// capture if a signal isn't alone in its checkpoint. The transcript doesn't show the
+// signals, but the final checkpoint has "awaiting_backfill_complete" set to false, which
+// it only is once a BackfillBegin was sent. The sqlcapture tests cover which backfills
+// send signals.
+func TestBackfillSignals(t *testing.T) {
+	t.Parallel()
+	var db, tc = blackboxTestSetup(t)
+	db.CreateTable(t, `<NAME>`, `(id INTEGER PRIMARY KEY, data VARCHAR(32))`)
+	db.Exec(t, `INSERT INTO <NAME> VALUES (1, 'one'), (2, 'two'), (3, 'three')`)
+	require.NoError(t, tc.Capture.EditConfig("advanced.feature_flags", "emit_backfill_signals"))
+	tc.Discover("Discover Tables")
+	tc.Run("Initial Backfill", -1)
+	db.Exec(t, `INSERT INTO <NAME> VALUES (4, 'four')`)
+	db.Exec(t, `DELETE FROM <NAME> WHERE id = 2`)
+	tc.Run("Replication", -1)
+	cupaloy.SnapshotT(t, tc.Transcript.String())
+}
+
+func TestBackfillSignalsFeatureFlags(t *testing.T) {
+	// Creation dates on either side of the emit_backfill_signals cutoff.
+	const beforeCutoff, afterCutoff = "2026-12-01", "2027-01-09"
+	for _, tc := range []struct {
+		name      string
+		createdAt string
+		flags     string
+		want      sqlcapture.BackfillSignals
+	}{
+		{"task created before the cutoff", beforeCutoff, "", sqlcapture.BackfillSignals{}},
+		{"task created on the cutoff", afterCutoff, "", sqlcapture.BackfillSignals{Enabled: true}},
+		{"task created before the cutoff with emit_backfill_signals", beforeCutoff, "emit_backfill_signals", sqlcapture.BackfillSignals{Enabled: true}},
+		{"task created on the cutoff with no_emit_backfill_signals", afterCutoff, "no_emit_backfill_signals", sqlcapture.BackfillSignals{}},
+		{"ignore_config_for_backfill_signals", afterCutoff, "ignore_config_for_backfill_signals", sqlcapture.BackfillSignals{Enabled: true, IgnoreBackfillFilter: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var createdAt, err = common.ParseCreatedAt(tc.createdAt)
+			require.NoError(t, err)
+			var db = &sqlserverDatabase{featureFlags: common.ResolveFlags(tc.flags, featureFlagDefaults, createdAt)}
+			signals, err := db.BackfillSignals()
+			require.NoError(t, err)
+			require.Equal(t, tc.want, signals)
+		})
+	}
 }
