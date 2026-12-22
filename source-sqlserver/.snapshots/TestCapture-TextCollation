@@ -79,6 +79,7 @@ acmeCo/test_capture/dbo/capture_textcollation_902496
 {
   "bindingStateV1": {
     "dbo%2FCapture_TextCollation_902496": {
+      "awaiting_backfill_complete": false,
       "backfilled": 4,
       "key_columns": [
         "id"

@@ -91,6 +91,7 @@ acmeCo/test_capture/dbo/datatypes_bitnotnulldeletion_222262
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_BitNotNullDeletion_222262": {
+      "awaiting_backfill_complete": false,
       "backfilled": 4,
       "key_columns": [
         "id"
@@ -360,6 +361,7 @@ sql> DELETE FROM dbo.Datatypes_BitNotNullDeletion_222262 WHERE id IN (200, 201, 
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_BitNotNullDeletion_222262": {
+      "awaiting_backfill_complete": false,
       "backfilled": 4,
       "key_columns": [
         "id"

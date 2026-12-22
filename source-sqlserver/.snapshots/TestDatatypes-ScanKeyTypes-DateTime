@@ -61,6 +61,7 @@ acmeCo/test_capture/dbo/datatypes_scankeytypes_datetime_218727
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_ScanKeyTypes_DateTime_218727": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "k"

@@ -313,6 +313,7 @@ acmeCo/test_capture/dbo/partitionedbackfill_nullboundaryleft_352748
 {
   "bindingStateV1": {
     "dbo%2FPartitionedBackfill_NullBoundaryLEFT_352748": {
+      "awaiting_backfill_complete": false,
       "backfilled": 16,
       "key_columns": [
         "a",

@@ -75,6 +75,7 @@ acmeCo/test_capture/dbo/datatypes_binarytypes_241858
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_BinaryTypes_241858": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"
@@ -132,6 +133,7 @@ sql> INSERT INTO dbo.Datatypes_BinaryTypes_241858 VALUES
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_BinaryTypes_241858": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"

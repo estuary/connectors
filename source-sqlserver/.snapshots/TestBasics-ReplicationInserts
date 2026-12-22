@@ -61,6 +61,7 @@ acmeCo/test_capture/dbo/basics_replicationinserts_355882
 {
   "bindingStateV1": {
     "dbo%2FBasics_ReplicationInserts_355882": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"
@@ -130,6 +131,7 @@ sql> INSERT INTO dbo.Basics_ReplicationInserts_355882 VALUES (1002, 'some'), (10
 {
   "bindingStateV1": {
     "dbo%2FBasics_ReplicationInserts_355882": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"
