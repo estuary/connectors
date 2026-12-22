@@ -15,6 +15,7 @@ import (
 	m "github.com/estuary/connectors/go/materialize"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate/testutil"
 	sql "github.com/estuary/connectors/materialize-sql"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	_ "github.com/go-sql-driver/mysql"
@@ -102,6 +103,53 @@ func TestIntegration(t *testing.T) {
 				return client.ExecStatements(ctx, []string{fenceUpdate.String()})
 			},
 		)
+	})
+
+	// A transaction which fails to commit one binding must leave no trace of the
+	// others, or its replay duplicates the rows of delta updates tables. The
+	// fixture's second transaction deletes id 1 and updates id 2, and only the
+	// update of the last binding fails.
+	t.Run("failed commit rolls back every binding", func(t *testing.T) {
+		boilerplate.SkipRuntimeV1(t)
+		boilerplate.RunTestAllTasks(t, "testdata/rollback.flow.yaml", func(t *testing.T, _ []byte, taskName string, cfg config) {
+			t.Run(taskName, func(t *testing.T) {
+				db, err := stdsql.Open("mysql", cfg.ToURI())
+				require.NoError(t, err)
+				t.Cleanup(func() { db.Close() })
+
+				cleanup := func() {
+					db.Exec("DROP TABLE IF EXISTS rollback_blocked, rollback_allowed, rollback_delta, rollback_standard;")
+					db.Exec("DELETE FROM flow_checkpoints_v1 WHERE materialization = ?;", taskName)
+				}
+				cleanup()
+				t.Cleanup(cleanup)
+
+				out, err := exec.Command("flowctl",
+					"raw", "preview-next",
+					"--name", taskName,
+					"--source", "testdata/rollback.flow.yaml",
+					"--fixture", "testdata/rollback.fixture.json",
+					"--network", "flow-test",
+					"--timeout", "2m",
+				).CombinedOutput()
+				require.Error(t, err, string(out))
+				require.Contains(t, string(out), "a foreign key constraint fails")
+
+				for _, table := range []string{"rollback_standard", "rollback_delta", "rollback_blocked"} {
+					rows, err := db.QueryContext(t.Context(), "SELECT CONCAT(id, '=', number) FROM "+table+" ORDER BY id, number;")
+					require.NoError(t, err)
+					var got []string
+					for rows.Next() {
+						var row string
+						require.NoError(t, rows.Scan(&row))
+						got = append(got, row)
+					}
+					require.NoError(t, rows.Err())
+					// Continue past a mismatch, to report every table.
+					assert.Equal(t, []string{"1=1", "2=1"}, got, table)
+				}
+			})
+		})
 	})
 
 	t.Run("additional table create sql", func(t *testing.T) {
