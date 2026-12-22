@@ -97,14 +97,36 @@ func NewTranscoder(ctx context.Context) (*Transcoder, error) {
 	}, nil
 }
 
+// clusterTime is a document's position in the order of the source's changes,
+// emitted as `_meta.source.clusterTime`. Change events use [seconds, increment,
+// ordinal], where the ordinal counts the events before it which share the same
+// cluster time. Backfilled documents use [-1, row offset, 0]. A nil *clusterTime
+// omits the field.
+type clusterTime [3]int64
+
+// clusterTimeLen is the encoded length of a clusterTime: a presence byte and
+// three little-endian i64s, which are zero if it is absent.
+const clusterTimeLen = 1 + 3*8
+
+func (ct *clusterTime) encode() []byte {
+	var buf = make([]byte, clusterTimeLen)
+	if ct != nil {
+		buf[0] = 1
+		for i, v := range ct {
+			binary.LittleEndian.PutUint64(buf[1+i*8:], uint64(v))
+		}
+	}
+	return buf
+}
+
 // flushSignal is a 4-byte zero-length frame that signals the transcoder to flush its output.
 var flushSignal = []byte{0, 0, 0, 0}
 
 // writeChangeEvent writes a change event message to the transcoder.
-// Format: [length: u32 LE][type: u8 = 0x01][bson_doc]
-func (t *Transcoder) writeChangeEvent(raw bson.Raw) error {
-	// Message length = 1 (type byte) + len(bson)
-	msgLen := uint32(1 + len(raw))
+// Format: [length: u32 LE][type: u8 = 0x01][cluster_time][bson_doc]
+func (t *Transcoder) writeChangeEvent(raw bson.Raw, ct *clusterTime) error {
+	// Message length = 1 (type byte) + cluster time + len(bson)
+	msgLen := uint32(1 + clusterTimeLen + len(raw))
 	var lenBuf [4]byte
 	binary.LittleEndian.PutUint32(lenBuf[:], msgLen)
 
@@ -112,6 +134,9 @@ func (t *Transcoder) writeChangeEvent(raw bson.Raw) error {
 		return err
 	}
 	if err := t.stdin.WriteByte(inputTypeChangeEvent); err != nil {
+		return err
+	}
+	if _, err := t.stdin.Write(ct.encode()); err != nil {
 		return err
 	}
 	if _, err := t.stdin.Write(raw); err != nil {
@@ -124,13 +149,13 @@ func (t *Transcoder) writeChangeEvent(raw bson.Raw) error {
 }
 
 // writeRawDocument writes a raw document message to the transcoder.
-// Format: [length: u32 LE][type: u8 = 0x02][db_len: u8][db][coll_len: u8][coll][bson_doc]
-func (t *Transcoder) writeRawDocument(raw bson.Raw, database, collection string) error {
+// Format: [length: u32 LE][type: u8 = 0x02][cluster_time][db_len: u8][db][coll_len: u8][coll][bson_doc]
+func (t *Transcoder) writeRawDocument(raw bson.Raw, database, collection string, ct *clusterTime) error {
 	dbBytes := []byte(database)
 	collBytes := []byte(collection)
 
-	// Message length = 1 (type) + 1 (db_len) + len(db) + 1 (coll_len) + len(coll) + len(bson)
-	msgLen := uint32(1 + 1 + len(dbBytes) + 1 + len(collBytes) + len(raw))
+	// Message length = 1 (type) + cluster time + 1 (db_len) + len(db) + 1 (coll_len) + len(coll) + len(bson)
+	msgLen := uint32(1 + clusterTimeLen + 1 + len(dbBytes) + 1 + len(collBytes) + len(raw))
 	var lenBuf [4]byte
 	binary.LittleEndian.PutUint32(lenBuf[:], msgLen)
 
@@ -138,6 +163,9 @@ func (t *Transcoder) writeRawDocument(raw bson.Raw, database, collection string)
 		return err
 	}
 	if err := t.stdin.WriteByte(inputTypeRawDocument); err != nil {
+		return err
+	}
+	if _, err := t.stdin.Write(ct.encode()); err != nil {
 		return err
 	}
 	if err := t.stdin.WriteByte(uint8(len(dbBytes))); err != nil {
@@ -229,10 +257,11 @@ func (t *Transcoder) transcodeBatch(count int, writeAll func() error) ([]*Transc
 
 // TranscodeBatch sends multiple BSON change event documents and reads all responses.
 // The responses are returned in the same order as the input documents.
-func (t *Transcoder) TranscodeBatch(rawDocs []bson.Raw) ([]*TranscoderResponse, error) {
+// clusterTimes has an entry for each document, which may be nil.
+func (t *Transcoder) TranscodeBatch(rawDocs []bson.Raw, clusterTimes []*clusterTime) ([]*TranscoderResponse, error) {
 	return t.transcodeBatch(len(rawDocs), func() error {
-		for _, raw := range rawDocs {
-			if err := t.writeChangeEvent(raw); err != nil {
+		for i, raw := range rawDocs {
+			if err := t.writeChangeEvent(raw, clusterTimes[i]); err != nil {
 				return fmt.Errorf("writing to transcoder: %w", err)
 			}
 		}
@@ -242,9 +271,10 @@ func (t *Transcoder) TranscodeBatch(rawDocs []bson.Raw) ([]*TranscoderResponse, 
 
 // RawDocumentInput represents a raw document with its metadata for transcoding.
 type RawDocumentInput struct {
-	Raw        bson.Raw
-	Database   string
-	Collection string
+	Raw         bson.Raw
+	Database    string
+	Collection  string
+	ClusterTime *clusterTime
 }
 
 // TranscodeRawDocuments sends multiple raw BSON documents (not change events) and reads all responses.
@@ -253,7 +283,7 @@ type RawDocumentInput struct {
 func (t *Transcoder) TranscodeRawDocuments(docs []RawDocumentInput) ([]*TranscoderResponse, error) {
 	return t.transcodeBatch(len(docs), func() error {
 		for _, doc := range docs {
-			if err := t.writeRawDocument(doc.Raw, doc.Database, doc.Collection); err != nil {
+			if err := t.writeRawDocument(doc.Raw, doc.Database, doc.Collection, doc.ClusterTime); err != nil {
 				return fmt.Errorf("writing raw document to transcoder: %w", err)
 			}
 		}

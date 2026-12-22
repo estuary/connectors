@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-22
+
+### Added
+- Documents of newly discovered collections have a `_meta.source.clusterTime`, which orders the changes of a collection.
+
 ## 2026-12-17
 
 ### Added

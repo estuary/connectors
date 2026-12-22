@@ -210,7 +210,7 @@ func TestPullStream(t *testing.T) {
 					resourceId(testDb, testColl2): bindings[1],
 				},
 				fullDocRequired:      fullDocRequired,
-				state:                captureState{DatabaseResumeTokens: map[string]bson.Raw{}},
+				state:                captureState{DatabaseResumeTokens: map[string]bson.Raw{}, DatabaseEventOrdinals: map[string]int64{}},
 				lastEventClusterTime: map[string]primitive.Timestamp{},
 			}
 			streams, err := c.initializeStreams(ctx, bindings, nil, true, true, false, map[string][]string{}, fullDocRequired)
@@ -435,7 +435,7 @@ func TestSplitEventCheckpointSafety(t *testing.T) {
 			resourceId(testDb, testColl1): bindings[0],
 		},
 		fullDocRequired:      map[string]bool{},
-		state:                captureState{DatabaseResumeTokens: map[string]bson.Raw{}},
+		state:                captureState{DatabaseResumeTokens: map[string]bson.Raw{}, DatabaseEventOrdinals: map[string]int64{}},
 		lastEventClusterTime: map[string]primitive.Timestamp{},
 	}
 
@@ -587,7 +587,7 @@ func TestSplitEventResumedPartway(t *testing.T) {
 				resourceId(testDb, testColl1): bindings[0],
 			},
 			fullDocRequired:      map[string]bool{},
-			state:                captureState{DatabaseResumeTokens: tokens},
+			state:                captureState{DatabaseResumeTokens: tokens, DatabaseEventOrdinals: map[string]int64{}},
 			lastEventClusterTime: map[string]primitive.Timestamp{},
 		}
 	}

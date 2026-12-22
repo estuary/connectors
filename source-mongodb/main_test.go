@@ -763,6 +763,8 @@ func commonSanitizers() map[string]*regexp.Regexp {
 	sanitizers := make(map[string]*regexp.Regexp)
 	sanitizers[`"<TOKEN>"`] = regexp.MustCompile(`"[A-Za-z0-9+/=]{32,}"`)
 	sanitizers[`"last_poll_start":"<LAST_POLLED_TS>"`] = regexp.MustCompile(`"last_poll_start":"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z"`)
+	sanitizers[`"clusterTime":"<CLUSTER_TIME>"`] = regexp.MustCompile(`"clusterTime":\[\d+,\d+,\d+\]`)
+	sanitizers[`"databaseEventOrdinals":"<ORDINALS>"`] = regexp.MustCompile(`"databaseEventOrdinals":\{[^}]*\}`)
 
 	return sanitizers
 }
@@ -782,8 +784,11 @@ func makeBinding(t *testing.T, database string, collection string, mode captureM
 	return &flow.CaptureSpec_Binding{
 		ResourceConfigJson: resourceSpecJson(t, resource{Collection: collection, Database: database, Mode: mode, Cursor: cursor}),
 		ResourcePath:       []string{database, collection},
-		Collection:         flow.CollectionSpec{Name: flow.Collection(fmt.Sprintf("acmeCo/test/%s", collection))},
-		StateKey:           url.QueryEscape(database + "/" + collection),
+		Collection: flow.CollectionSpec{
+			Name:            flow.Collection(fmt.Sprintf("acmeCo/test/%s", collection)),
+			WriteSchemaJson: minimalSchema,
+		},
+		StateKey: url.QueryEscape(database + "/" + collection),
 	}
 }
 

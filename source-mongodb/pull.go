@@ -128,6 +128,14 @@ func (d *driver) Pull(open *pc.Request_Open, stream *boilerplate.PullOutput) err
 			stateKey:     boilerplate.StateKey(binding.StateKey),
 			isTimeseries: timeseriesCollections[resourceId(res.Database, res.Collection)],
 		}
+		if info.emitClusterTime, err = declaresClusterTime(binding.Collection.WriteSchemaJson); err != nil {
+			return fmt.Errorf("reading the write schema of %q: %w", binding.Collection.Name, err)
+		} else if !info.emitClusterTime {
+			log.WithFields(log.Fields{
+				"database":   res.Database,
+				"collection": res.Collection,
+			}).Info("not capturing cluster times, because the collection's schema doesn't have them until it is discovered again")
+		}
 
 		if res.getMode() == captureModeChangeStream {
 			changeStreamBindings = append(changeStreamBindings, info)
@@ -365,20 +373,31 @@ type bindingInfo struct {
 	stateKey     boilerplate.StateKey
 	schedule     schedule.Schedule
 	isTimeseries bool
+	// emitClusterTime is whether documents have a `_meta.source.clusterTime`.
+	emitClusterTime bool
 }
 
 type captureState struct {
 	Resources            map[boilerplate.StateKey]resourceState `json:"bindingStateV1,omitempty"`
 	DatabaseResumeTokens map[string]bson.Raw                    `json:"databaseResumeTokens,omitempty"`
+	// DatabaseEventOrdinals is the clusterTime ordinal of the event at each of
+	// the DatabaseResumeTokens, so that a restart partway through events which
+	// share a cluster time continues counting them. It is -1 if the token is past
+	// the last event, so that the next one is counted from zero. Only databases
+	// with a collection that uses cluster times have one, because connector
+	// versions from before this field fail to read a state which has it.
+	DatabaseEventOrdinals map[string]int64 `json:"databaseEventOrdinals,omitempty"`
 }
 
 func updateResourceStates(prevState captureState, allBindings []bindingInfo) (captureState, error) {
 	var newState = captureState{
-		Resources:            make(map[boilerplate.StateKey]resourceState),
-		DatabaseResumeTokens: make(map[string]bson.Raw),
+		Resources:             make(map[boilerplate.StateKey]resourceState),
+		DatabaseResumeTokens:  make(map[string]bson.Raw),
+		DatabaseEventOrdinals: make(map[string]int64),
 	}
 
 	trackedDatabases := make(map[string]struct{})
+	clusterTimeDatabases := make(map[string]struct{})
 
 	// Only include bindings in the state that are currently active bindings.
 	// This is necessary because the Flow runtime does not yet automatically
@@ -388,6 +407,10 @@ func updateResourceStates(prevState captureState, allBindings []bindingInfo) (ca
 	// ever re-added.
 	if prevState.Resources != nil {
 		for _, binding := range allBindings {
+			// Includes bindings without state, such as one that is being backfilled again.
+			if binding.emitClusterTime && binding.resource.getMode() == captureModeChangeStream {
+				clusterTimeDatabases[binding.resource.Database] = struct{}{}
+			}
 			var sk = binding.stateKey
 			if resState, ok := prevState.Resources[sk]; ok {
 				newState.Resources[sk] = resState
@@ -410,6 +433,11 @@ func updateResourceStates(prevState captureState, allBindings []bindingInfo) (ca
 		}
 
 		newState.DatabaseResumeTokens[db] = tok
+		if n, ok := prevState.DatabaseEventOrdinals[db]; ok {
+			if _, ok := clusterTimeDatabases[db]; ok {
+				newState.DatabaseEventOrdinals[db] = n
+			}
+		}
 	}
 
 	return newState, nil

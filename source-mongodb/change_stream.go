@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -43,6 +45,46 @@ type changeStream struct {
 	// reopenAt reopens this stream at a cluster time, used to reposition a
 	// stream which resumed partway through a split event.
 	reopenAt func(ctx context.Context, at primitive.Timestamp) (*mongo.ChangeStream, error)
+	// savesOrdinal is whether a captured collection of this database uses cluster
+	// times, and checkpoints need the ordinal of the resume token.
+	savesOrdinal bool
+	// position of the last event consumed from this stream.
+	position eventPosition
+	// emitClusterTime is whether the event being read gets a cluster time, which
+	// depends on its binding. Only one fragment of a split event has the namespace,
+	// and the transcoder uses the cluster time sent with the last fragment.
+	emitClusterTime bool
+}
+
+// eventPosition orders the events of a change stream. A cluster time alone does
+// not: every write of a transaction has the same one, as do the inserts of a
+// batch as of MongoDB 8.0.
+type eventPosition struct {
+	at primitive.Timestamp
+	// ordinal counts the prior events of the stream having this cluster time.
+	ordinal int64
+}
+
+// next returns the position of an event with cluster time `at` that follows p.
+func (p eventPosition) next(at primitive.Timestamp) eventPosition {
+	if at.Equal(p.at) {
+		return eventPosition{at: at, ordinal: p.ordinal + 1}
+	}
+	return eventPosition{at: at}
+}
+
+// ordinalAt returns the ordinal to checkpoint with a resume token, given that p
+// is the position of the last event at or before it. A post-batch resume token
+// may be past the cluster time of that event, in which case no event of its own
+// cluster time has been read and the next one is counted from zero.
+func (p eventPosition) ordinalAt(token bson.Raw) (int64, error) {
+	at, err := extractTimestamp(token)
+	if err != nil {
+		return 0, err
+	} else if !at.Equal(p.at) {
+		return -1, nil
+	}
+	return p.ordinal, nil
 }
 
 type streamEvent struct {
@@ -141,7 +183,14 @@ func (c *capture) initializeStreams(
 		}
 		opts := baseOpts()
 
+		var position eventPosition
 		if t, ok := c.state.DatabaseResumeTokens[db]; ok {
+			at, err := extractTimestamp(t)
+			if err != nil {
+				return nil, fmt.Errorf("reading the cluster time of the resume token for database %q: %w", db, err)
+			}
+			position = eventPosition{at: at, ordinal: c.state.DatabaseEventOrdinals[db]}
+
 			logEntry = logEntry.WithField("resumeToken", t)
 			if useStartAfter {
 				opts = opts.SetStartAfter(t)
@@ -158,8 +207,12 @@ func (c *capture) initializeStreams(
 		logEntry.Debug("intialized change stream")
 
 		out = append(out, &changeStream{
-			ms: ms,
-			db: db,
+			ms:       ms,
+			db:       db,
+			position: position,
+			savesOrdinal: slices.ContainsFunc(changeStreamBindings, func(b bindingInfo) bool {
+				return b.resource.Database == db && b.emitClusterTime
+			}),
 			// Reopening uses the same pipeline and options, so a repositioned
 			// stream delivers events exactly as the original would have,
 			// pre-images included.
@@ -525,15 +578,40 @@ func (c *capture) processBatch(
 
 	docsByBinding := make(map[int][]json.RawMessage)
 	var lastResumeToken bson.Raw
+	var lastPosition eventPosition
 	var emittedCount int
 
 	rawDocs := make([]bson.Raw, len(batch.events))
+	positions := make([]eventPosition, len(batch.events))
+	clusterTimes := make([]*clusterTime, len(batch.events))
 	for i, ev := range batch.events {
 		rawDocs[i] = ev.raw
+
+		// Use the event's own token, because the resume token of the last event
+		// in a batch may be a later post-batch token.
+		if fragment, _, ok := splitEventFragment(ev.raw); !ok || fragment == 1 {
+			id, _ := ev.raw.Lookup("_id").DocumentOK()
+			at, err := extractTimestamp(id)
+			if err != nil {
+				return primitive.Timestamp{}, fmt.Errorf("extracting cluster time from event: %w", err)
+			}
+			s.position = s.position.next(at)
+			s.emitClusterTime = false
+		} // Later fragments are part of the same event.
+		positions[i] = s.position
+
+		if ns, ok := ev.raw.Lookup("ns").DocumentOK(); ok {
+			db, _ := ns.Lookup("db").StringValueOK()
+			coll, _ := ns.Lookup("coll").StringValueOK()
+			s.emitClusterTime = c.trackedChangeStreamBindings[resourceId(db, coll)].emitClusterTime
+		}
+		if s.emitClusterTime {
+			clusterTimes[i] = &clusterTime{int64(s.position.at.T), int64(s.position.at.I), s.position.ordinal}
+		}
 	}
 
 	transcodeStart := time.Now()
-	responses, err := c.transcoder.TranscodeBatch(rawDocs)
+	responses, err := c.transcoder.TranscodeBatch(rawDocs, clusterTimes)
 	transcodeDuration := time.Since(transcodeStart)
 	if err != nil {
 		return primitive.Timestamp{}, fmt.Errorf("transcoding batch: %w", err)
@@ -599,6 +677,7 @@ func (c *capture) processBatch(
 
 		docsByBinding[binding.index] = append(docsByBinding[binding.index], resp.Document)
 		lastResumeToken = ev.resumeToken
+		lastPosition = positions[i]
 		emittedCount++
 	}
 
@@ -610,20 +689,12 @@ func (c *capture) processBatch(
 			}
 		}
 
-		stateUpdate := captureState{
-			DatabaseResumeTokens: map[string]bson.Raw{s.db: lastResumeToken},
-		}
-		cpJson, err := json.Marshal(stateUpdate)
-		if err != nil {
-			return primitive.Timestamp{}, fmt.Errorf("serializing batch checkpoint: %w", err)
-		}
-		if err := c.output.Checkpoint(cpJson, true); err != nil {
-			return primitive.Timestamp{}, fmt.Errorf("outputting batch checkpoint: %w", err)
+		if err := c.checkpointResumeToken(s, lastResumeToken, lastPosition); err != nil {
+			return primitive.Timestamp{}, fmt.Errorf("batch checkpoint: %w", err)
 		}
 
 		c.mu.Lock()
 		c.emittedStreamDocs += emittedCount
-		c.state.DatabaseResumeTokens[s.db] = lastResumeToken
 		if !lastOpTime.IsZero() {
 			c.lastEventClusterTime[s.db] = lastOpTime
 		}
@@ -641,21 +712,38 @@ func (c *capture) processBatch(
 
 // emitPbrtCheckpoint emits a post-batch resume token checkpoint.
 func (c *capture) emitPbrtCheckpoint(s *changeStream, token bson.Raw) error {
-	stateUpdate := captureState{
-		DatabaseResumeTokens: map[string]bson.Raw{s.db: token},
-	}
-	cpJson, err := json.Marshal(stateUpdate)
-	if err != nil {
-		return fmt.Errorf("serializing pbrt stream checkpoint: %w", err)
-	}
-	if err := c.output.Checkpoint(cpJson, true); err != nil {
-		return fmt.Errorf("outputting pbrt stream checkpoint: %w", err)
+	if err := c.checkpointResumeToken(s, token, s.position); err != nil {
+		return fmt.Errorf("pbrt stream checkpoint: %w", err)
 	}
 	s.lastPbrtCheckpoint = time.Now()
 
+	return nil
+}
+
+// checkpointResumeToken emits a checkpoint of a stream's resume token, given the
+// position of the last event at or before it. The position's ordinal is included
+// only if it's used, because older connector versions can't read a state having it.
+func (c *capture) checkpointResumeToken(s *changeStream, token bson.Raw, position eventPosition) error {
+	stateUpdate := captureState{DatabaseResumeTokens: map[string]bson.Raw{s.db: token}}
+	if s.savesOrdinal {
+		ordinal, err := position.ordinalAt(token)
+		if err != nil {
+			return fmt.Errorf("extracting timestamp from resume token: %w", err)
+		}
+		stateUpdate.DatabaseEventOrdinals = map[string]int64{s.db: ordinal}
+	}
+	cpJson, err := json.Marshal(stateUpdate)
+	if err != nil {
+		return fmt.Errorf("serializing: %w", err)
+	}
+	if err := c.output.Checkpoint(cpJson, true); err != nil {
+		return fmt.Errorf("outputting: %w", err)
+	}
+
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.state.DatabaseResumeTokens[s.db] = token
-	c.mu.Unlock()
+	maps.Copy(c.state.DatabaseEventOrdinals, stateUpdate.DatabaseEventOrdinals)
 
 	return nil
 }
