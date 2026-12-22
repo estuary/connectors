@@ -20,11 +20,11 @@ The following data resources are supported through the DealHub API:
 
 By default, each resource is mapped to an Estuary collection through a separate binding.
 
-DealHub has no modification timestamp or changed-since filter, so every resource is refreshed in full on each sync, hourly by default. Each collection is keyed on `/_meta/row_id`, the document's position in the snapshot. When a snapshot has fewer rows than the last one, the rows past the new end are deleted.
+DealHub has no modification timestamp or changed-since filter, so every resource is refreshed in full on each sync: once a day by default for quotes and line_items, and hourly for the others. Each collection is keyed on `/_meta/row_id`, the document's position in the snapshot. When a snapshot has fewer rows than the last one, the rows past the new end are deleted.
 
-The quotes and line_items resources make one detail request per quote each. DealHub may call your CRM for each of those requests, so the connector sends at most one every two seconds, across both resources. A sync of both takes about four seconds per quote, or about 1.8 hours for 1,600 quotes. For all but small accounts, set a longer interval for those bindings, such as `P1D` for once a day.
+The quotes and line_items resources make one detail request per quote each. DealHub may call your CRM for each of those requests, so the connector sends at most one every two seconds, across both resources. A sync of both takes at least four seconds per quote, or about 1.8 hours for 1,600 quotes, and longer if DealHub refuses some of them. Keep the interval for those bindings well above that time.
 
-Some quotes are refused by DealHub's detail endpoint, and some drafts that need an upgrade come back without details. The connector keeps their list fields and sets `details_available` to `false`, and they have no line items. If DealHub stops returning details for a quote, that quote's existing line items are removed from the collection. If DealHub refuses, or answers "not found" for, every quote in an account with 10 or more quotes, the sync fails instead of replacing the stored rows, since that points at the token's permissions. The sync also fails if DealHub refuses more than half of those quotes without marking them as needing an upgrade, or returns an empty quote list when the last sync had rows. If every quote really was deleted, backfill the quotes and line_items bindings to accept the empty list. A quote deleted while a sync is running is skipped.
+Some quotes are refused by DealHub's detail endpoint, and some drafts that need an upgrade come back without details. The connector reads refused quotes once more at the end of the sync, at least five minutes later. If DealHub still refuses them, it keeps their list fields and sets `details_available` to `false`, and they have no line items. If DealHub stops returning details for a quote, that quote's existing line items are removed from the collection. If DealHub refuses, or answers "not found" for, every quote in an account with 10 or more quotes, the sync fails instead of replacing the stored rows, since that points at the token's permissions. The sync also fails if DealHub refuses more than half of those quotes without marking them as needing an upgrade, returns an empty quote list when the last sync had rows, or refuses the only quotes that had line items. If every quote really was deleted, backfill the quotes and line_items bindings with a dataflow reset. A quote deleted while a sync is running is skipped.
 
 ## Prerequisites
 
@@ -50,7 +50,7 @@ See [connectors](../../../concepts/connectors.md#using-connectors) to learn more
 | Property | Title | Description | Type | Required/Default |
 |---|---|---|---|---|
 | **`/name`** | Data resource | Resource in DealHub from which collections are captured. | string | Required |
-| `/interval` | Interval | Interval between data syncs. | string | `PT1H` |
+| `/interval` | Interval | Interval between data syncs. Discovery sets `P1D` for quotes and line_items; set it yourself if you write the specification by hand. | string | `PT1H` |
 
 ### Sample
 
@@ -67,9 +67,11 @@ captures:
     bindings:
       - resource:
           name: quotes
+          interval: P1D
         target: ${PREFIX}/quotes
       - resource:
           name: line_items
+          interval: P1D
         target: ${PREFIX}/line_items
       - resource:
           name: users

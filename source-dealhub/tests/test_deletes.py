@@ -241,3 +241,35 @@ async def test_empty_quote_list_is_judged_by_the_checkpointed_count(
             await docs
     else:
         assert await docs == []
+
+
+@pytest.mark.asyncio
+async def test_refusing_the_only_quotes_with_line_items_deletes_nothing():
+    # Too few refusals for the share check, but every stored row would go.
+    others: dict[int, Any] = {i: [] for i in range(2, 11)}
+    current: list[FakeHTTP] = []
+    guarded = _with_had_rows(
+        lambda log, had_rows: api.snapshot_line_items(
+            current[-1],  # type: ignore[arg-type]
+            BASE,
+            log,
+            had_rows=had_rows,
+        ),
+        ResourceState(),
+    )
+
+    def next_account(http: FakeHTTP, _: str, log: logging.Logger):
+        current.append(http)
+        return guarded(log)
+
+    output = io.BytesIO()
+    with pytest.raises(RuntimeError, match="the last snapshot had rows"):
+        await sync(
+            next_account,
+            [
+                account({1: ["a", "b"], **others}),
+                account({1: DETAILS_UNAVAILABLE, **others}),
+            ],
+            output,
+        )
+    assert len(stored(output)) == 2

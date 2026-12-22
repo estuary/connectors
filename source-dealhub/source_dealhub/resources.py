@@ -13,6 +13,7 @@ from estuary_cdk.flow import CaptureBinding
 from estuary_cdk.http import HTTPMixin, TokenSource
 
 from .api import (
+    DealHubRateLimiter,
     DetailsPacer,
     snapshot_line_items,
     snapshot_products,
@@ -23,6 +24,7 @@ from .api import (
 )
 from .models import (
     DEFAULT_INTERVAL,
+    PER_QUOTE_DEFAULT_INTERVAL,
     EndpointConfig,
     ResourceConfig,
 )
@@ -51,17 +53,18 @@ def all_resources(
     http.token_source = TokenSource(oauth_spec=None, credentials=config.credentials)
     base_url = config.advanced.base_url
     pacer = DetailsPacer()
+    http.rate_limiter = DealHubRateLimiter()
 
     return [
         _snapshot_resource(
             "quotes",
             functools.partial(snapshot_quotes, http, base_url, pacer=pacer),
-            reads_quote_list=True,
+            reads_every_quote=True,
         ),
         _snapshot_resource(
             "line_items",
             functools.partial(snapshot_line_items, http, base_url, pacer=pacer),
-            reads_quote_list=True,
+            reads_every_quote=True,
         ),
         _snapshot_resource("users", functools.partial(snapshot_users, http, base_url)),
         _snapshot_resource(
@@ -97,7 +100,7 @@ def _with_had_rows(
 def _snapshot_resource(
     name: str,
     fetch: Callable[..., AsyncGenerator[BaseDocument, None]],
-    reads_quote_list: bool = False,
+    reads_every_quote: bool = False,
 ) -> common.Resource:
     def open(
         binding: CaptureBinding[ResourceConfig],
@@ -111,7 +114,7 @@ def _snapshot_resource(
             binding_index,
             state,
             task,
-            fetch_snapshot=_with_had_rows(fetch, state) if reads_quote_list else fetch,
+            fetch_snapshot=_with_had_rows(fetch, state) if reads_every_quote else fetch,
         )
 
     # The collection schema stays SnapshotResource's default: a typed model would
@@ -119,5 +122,10 @@ def _snapshot_resource(
     return SnapshotResource(
         name=name,
         open=open,
-        initial_config=ResourceConfig(name=name, interval=DEFAULT_INTERVAL),
+        initial_config=ResourceConfig(
+            name=name,
+            interval=PER_QUOTE_DEFAULT_INTERVAL
+            if reads_every_quote
+            else DEFAULT_INTERVAL,
+        ),
     )

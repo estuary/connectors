@@ -26,7 +26,11 @@ class FakeHTTP:
         self.calls: list[tuple[str, dict[str, Any] | None]] = []
 
     async def request(
-        self, log: logging.Logger, url: str, params: dict[str, Any] | None = None
+        self,
+        log: logging.Logger,
+        url: str,
+        params: dict[str, Any] | None = None,
+        should_retry: Any = None,
     ):
         self.calls.append((url, params))
         path = url.removeprefix(BASE)
@@ -93,9 +97,13 @@ async def test_quotes_walk_pages_and_fall_back_per_quote(
         docs = await collect(api.snapshot_quotes(http, BASE, LOG))  # type: ignore[arg-type]
 
     dumped = [d.model_dump(exclude={"meta_"}) for d in docs]
-    assert [d["details_available"] for d in dumped] == [False, True, False]
-    assert dumped[1]["summary"] == {"currency": "USD"}
-    assert "summary" not in dumped[0]
+    assert [d["details_available"] for d in dumped] == [True, False, False]
+    # Refused quotes are read again after the others, so they come last.
+    assert [d["dealhub_quote_id"] for d in dumped] == [
+        rows[i]["dealhub_quote_id"] for i in (1, 0, 2)
+    ]
+    assert dumped[0]["summary"] == {"currency": "USD"}
+    assert "summary" not in dumped[1]
 
     # The list is read without `feature`; details are asked for per quote.
     list_calls = [p for url, p in http.calls if url.endswith(api.QUOTES_PATH)]
@@ -291,33 +299,106 @@ async def test_refusals_for_most_quotes_fail_unless_explained(
 
 
 class FlakyHTTP(FakeHTTP):
-    """Refuses the first `failures` detail requests, then answers normally."""
+    """Fails the first `failures` detail requests, then answers normally."""
 
-    def __init__(self, responses: dict[tuple[str, int | None], Any], failures: int):
+    def __init__(
+        self,
+        responses: dict[tuple[str, int | None], Any],
+        failures: int,
+        error: HTTPError = DETAILS_UNAVAILABLE,
+    ):
         super().__init__(responses)
         self.failures = failures
+        self.error = error
 
     async def request(
-        self, log: logging.Logger, url: str, params: dict[str, Any] | None = None
+        self,
+        log: logging.Logger,
+        url: str,
+        params: dict[str, Any] | None = None,
+        should_retry: Any = None,
     ):
         body = await super().request(log, url, params)
         if "/api/v2/quote/" in url and self.failures:
             self.failures -= 1
-            raise DETAILS_UNAVAILABLE
+            raise self.error
         return body
 
 
-@pytest.mark.parametrize(
-    "failures, available",
-    [(api.DETAILS_ATTEMPTS - 1, True), (api.DETAILS_ATTEMPTS, False)],
-)
+@pytest.mark.parametrize("failures, available", [(1, True), (3, False)])
 @pytest.mark.asyncio
-async def test_refused_details_are_retried(failures: int, available: bool):
-    http = FlakyHTTP(partly_refused(0, 1, False).responses, failures)
+async def test_refused_quotes_are_read_again_after_the_others(
+    failures: int, available: bool
+):
+    # The first two quotes are refused, then (at three failures) one again.
+    http = FlakyHTTP(partly_refused(0, 2, False).responses, failures)
     quotes = await collect(api.snapshot_quotes(http, BASE, LOG))  # type: ignore[arg-type]
-    assert [q.details_available for q in quotes] == [available]
-    # One list request, then the detail attempts.
-    assert len(http.calls) == 1 + api.DETAILS_ATTEMPTS
+    assert all(q.details_available for q in quotes) == available
+    read = [url[-1] for url, _ in http.calls if "/api/v2/quote/" in url]
+    assert read == (["0", "1", "0"] if available else ["0", "1", "0", "1"])
+
+
+@pytest.mark.asyncio
+async def test_a_refused_quote_waits_before_it_is_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # The last quote in the list has no other reads to wait behind.
+    monkeypatch.setattr(api, "REFUSED_REREAD_DELAY_SECONDS", 0.05)
+    http = FlakyHTTP(partly_refused(0, 1, False).responses, 1)
+    started = time.monotonic()
+    quotes = await collect(api.snapshot_quotes(http, BASE, LOG))  # type: ignore[arg-type]
+    assert [q.details_available for q in quotes] == [True]
+    assert time.monotonic() - started >= 0.05
+
+
+SERVER_ERROR = HTTPError("Server error", 503, b"down")
+
+
+@pytest.mark.parametrize("failures", [2, api.SERVER_ERROR_ATTEMPTS])
+@pytest.mark.asyncio
+async def test_server_errors_are_retried_then_fail(
+    failures: int, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(api, "SERVER_ERROR_MAX_BACKOFF_SECONDS", 0)
+    http = FlakyHTTP(partly_refused(0, 1, False).responses, failures, SERVER_ERROR)
+    docs = collect(api.snapshot_quotes(http, BASE, LOG))  # type: ignore[arg-type]
+    if failures == api.SERVER_ERROR_ATTEMPTS:
+        with pytest.raises(HTTPError):
+            await docs
+    else:
+        assert [q.details_available for q in await docs] == [True]
+
+
+def test_rate_limited_retries_keep_the_pace(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(api, "DETAILS_INTERVAL_SECONDS", 2.0)
+    limiter = api.DealHubRateLimiter()
+    for _ in range(3000):
+        limiter.update(LOG, limiter.delay, False)
+    assert limiter.delay < 0.01
+    limiter.update(LOG, limiter.delay, True)
+    assert limiter.delay >= 2.0
+
+
+@pytest.mark.parametrize("body", [{}, {"status": "Won"}, {"summary": None}])
+@pytest.mark.asyncio
+async def test_answer_without_details_is_not_called_details(body: dict[str, Any]):
+    http = partly_refused(0, 2, False)
+    http.responses[(f"/api/v2/quote/{quote_row(0)['dealhub_quote_id']}", None)] = body
+    quotes = await collect(api.snapshot_quotes(http, BASE, LOG))  # type: ignore[arg-type]
+    assert [q.details_available for q in quotes] == [True, False]
+
+
+@pytest.mark.parametrize("snapshot", ["snapshot_quotes", "snapshot_line_items"])
+@pytest.mark.asyncio
+async def test_upgrade_flag_in_the_detail_response_explains_a_refusal(snapshot: str):
+    # The list rows don't have the flag; most detail responses do.
+    http = partly_refused(0, 20, False)
+    for i in range(11):
+        row = quote_row(i)
+        http.responses[(f"/api/v2/quote/{row['dealhub_quote_id']}", None)] = (
+            needs_upgrade(row)
+        )
+    await collect(getattr(api, snapshot)(http, BASE, LOG))
 
 
 @pytest.mark.parametrize("snapshot", ["snapshot_quotes", "snapshot_line_items"])
@@ -567,7 +648,11 @@ async def test_quotes_and_line_items_share_one_paced_request_at_a_time(
 
     class TimedHTTP(FakeHTTP):
         async def request(
-            self, log: logging.Logger, url: str, params: dict[str, Any] | None = None
+            self,
+            log: logging.Logger,
+            url: str,
+            params: dict[str, Any] | None = None,
+            should_retry: Any = None,
         ):
             nonlocal in_flight
             if "/api/v2/quote/" not in url:
@@ -599,8 +684,8 @@ async def test_quotes_and_line_items_share_one_paced_request_at_a_time(
         )
     )
 
-    # Four quotes read twice, plus two retries each for the refused one.
-    assert len(starts) == 2 * (4 + api.DETAILS_ATTEMPTS - 1)
+    # Four quotes per collection, with the refused one read again.
+    assert len(starts) == 2 * (4 + 1)
     gaps = [b[0] - a[0] for a, b in zip(starts, starts[1:])]
     assert min(gaps) >= interval * 0.95
     # They take turns, so neither waits for the other to finish.

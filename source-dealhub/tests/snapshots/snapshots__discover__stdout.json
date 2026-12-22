@@ -3,7 +3,7 @@
     "recommendedName": "line_items",
     "resourceConfig": {
       "name": "line_items",
-      "interval": "PT1H"
+      "interval": "P1D"
     },
     "documentSchema": {
       "$defs": {
@@ -149,7 +149,7 @@
     "recommendedName": "quotes",
     "resourceConfig": {
       "name": "quotes",
-      "interval": "PT1H"
+      "interval": "P1D"
     },
     "documentSchema": {
       "$defs": {

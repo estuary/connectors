@@ -9,6 +9,9 @@ from pydantic import BaseModel, Field, field_validator
 
 DEFAULT_BASE_URL = "https://api.dealhub.io"
 DEFAULT_INTERVAL = timedelta(hours=1)
+# quotes and line_items read every quote at a limited rate (see
+# api.DETAILS_INTERVAL_SECONDS), which takes hours for a large account.
+PER_QUOTE_DEFAULT_INTERVAL = timedelta(days=1)
 
 
 class ApiKey(AccessToken):

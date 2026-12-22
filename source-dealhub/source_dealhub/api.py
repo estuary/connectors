@@ -1,13 +1,13 @@
 import asyncio
 import re
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from logging import Logger
 from typing import Literal
 from urllib.parse import quote as url_quote
 
 from estuary_cdk.flow import ValidationError
-from estuary_cdk.http import HTTPError, HTTPSession
+from estuary_cdk.http import Headers, HTTPError, HTTPSession, RateLimiter
 from pydantic import ValidationError as PydanticValidationError
 
 from .models import (
@@ -48,15 +48,22 @@ QUOTE_FEATURES = ["summary", "approvals", "answers", "deal_room_info"]
 LINE_ITEMS_FEATURE = "line_items"
 # Seen live from the v2 quote detail endpoint (Dec 2026) for some quotes,
 # drafts among them. Its message is only "Something went wrong. Try again or
-# contact DealHub support.", so it can also be a temporary failure: it is
-# retried before the quote counts as refused.
+# contact DealHub support.", so it can also be a temporary failure (see
+# _read_each).
 DETAILS_UNAVAILABLE_ERROR_CODE = 10
-DETAILS_ATTEMPTS = 3
+REFUSED_REREAD_DELAY_SECONDS = 300
+# A failed snapshot starts over, which can cost hours of paced reads, so ride out
+# about five minutes of server errors on one quote before giving up.
+SERVER_ERROR_ATTEMPTS = 10
+SERVER_ERROR_MAX_BACKOFF_SECONDS = 60
 # The detail endpoint's plain-text 400 body for a quote that no longer exists.
 QUOTE_NOT_FOUND = re.compile(r"Entity \(ID = [^)]*\) not found\.")
 # Below this many quotes, refusals for all of them are more likely a few
 # refused drafts than a token problem, so they only warn.
 MIN_QUOTES_TO_FAIL_ON_REFUSAL = 10
+# A backfill alone clears the checkpointed row count, so nothing would delete the
+# rows already in the collection.
+ACCEPT_EMPTY = "backfill this binding with a dataflow reset to accept it."
 
 
 class DetailsPacer:
@@ -80,6 +87,17 @@ class DetailsPacer:
 
     async def __aexit__(self, *_: object) -> None:
         self._lock.release()
+
+
+class DealHubRateLimiter(RateLimiter):
+    """The CDK retries a 429 inside http.request, where DetailsPacer can't space
+    it, after a delay that is close to zero until 429s add up. This keeps those
+    retries at least DETAILS_INTERVAL_SECONDS apart too."""
+
+    def update(self, log: Logger, cur_delay: float, failed: bool) -> None:
+        super().update(log, cur_delay, failed)
+        if failed:
+            self.delay = max(self.delay, DETAILS_INTERVAL_SECONDS)
 
 
 async def validate_credentials(log: Logger, http: HTTPSession, base_url: str) -> None:
@@ -108,17 +126,22 @@ async def snapshot_quotes(
     `had_rows` says whether the last snapshot had any (see _list_quotes).
     Without a shared `pacer`, only this snapshot's own requests are paced."""
     pacer = pacer or DetailsPacer()
+    items = await _list_quotes(http, base_url, log, had_rows)
     quotes_not_gone = refused_quotes = unexplained = gone = 0
-    for item in await _list_quotes(http, base_url, log, had_rows):
-        doc = await _fetch_quote_details(log, http, base_url, item, pacer)
-        if doc == "gone":
+    async for item, result in _read_each(
+        items, lambda item: _fetch_quote_details(log, http, base_url, item, pacer)
+    ):
+        if result == "gone":
             gone += 1
             continue
         quotes_not_gone += 1
-        if not doc.details_available:
-            refused_quotes += 1
+        if result == "refused":
             unexplained += not _needs_upgrade(item)
-        yield doc
+            result = Quote.model_validate(
+                {**item.model_dump(), "details_available": False}
+            )
+        refused_quotes += not result.details_available
+        yield result
 
     _log_gone(log, gone)
     _check_quote_snapshot_outcome(
@@ -144,24 +167,35 @@ async def snapshot_line_items(
     `had_rows` says whether the last snapshot had any (see _list_quotes).
     Without a shared `pacer`, only this snapshot's own requests are paced."""
     pacer = pacer or DetailsPacer()
-    quotes_not_gone = refused_quotes = unexplained = gone = 0
-    for item in await _list_quotes(http, base_url, log, had_rows):
-        line_items = await _fetch_line_items(log, http, base_url, item, pacer)
-        if line_items == "gone":
+    items = await _list_quotes(http, base_url, log, had_rows)
+    quotes_not_gone = refused_quotes = unexplained = gone = lines = 0
+    async for item, result in _read_each(
+        items, lambda item: _fetch_line_items(log, http, base_url, item, pacer)
+    ):
+        if result == "gone":
             gone += 1
             continue
         quotes_not_gone += 1
-        if line_items == "refused":
+        if result == "refused" or result == "needs_upgrade":
             refused_quotes += 1
-            unexplained += not _needs_upgrade(item)
+            unexplained += result == "refused" and not _needs_upgrade(item)
             continue
-        for line_item in line_items:
+        for line_item in result:
+            lines += 1
             yield line_item
 
     _log_gone(log, gone)
     _check_quote_snapshot_outcome(
         log, quotes_not_gone + gone, refused_quotes, unexplained, gone, "line items"
     )
+    if had_rows and refused_quotes and not lines:
+        # A small account passes the check above, but the refused quotes may be
+        # the only ones with line items.
+        raise RuntimeError(
+            f"DealHub refused the line items for {refused_quotes} quotes and returned none "
+            "for the rest, but the last snapshot had rows. If that is right, "
+            f"{ACCEPT_EMPTY}"
+        )
     if refused_quotes and refused_quotes < quotes_not_gone:
         log.warning(
             "DealHub refused the line items request for some quotes; their line items are missing.",
@@ -263,7 +297,7 @@ async def _list_quotes(
         raise RuntimeError(
             "DealHub returned an empty quote list, but the last snapshot had rows. "
             "Check the API token's permissions with a DealHub CPQ administrator. "
-            "If every quote really was deleted, backfill this binding to accept the empty list."
+            f"If every quote really was deleted, {ACCEPT_EMPTY}"
         )
 
     return list(quotes.values())
@@ -271,6 +305,32 @@ async def _list_quotes(
 
 def _needs_upgrade(item: QuoteListItem) -> bool:
     return (item.model_extra or {}).get("quote_upgrade_required") is True
+
+
+async def _read_each[T](
+    items: list[QuoteListItem],
+    fetch: Callable[[QuoteListItem], Awaitable[T | Literal["refused"]]],
+) -> AsyncGenerator[tuple[QuoteListItem, T | Literal["refused"]], None]:
+    """Fetch every quote, then the refused ones once more, each at least
+    REFUSED_REREAD_DELAY_SECONDS after its refusal. A quote refused twice loses
+    its stored details and line items, so a short DealHub outage gets time to
+    pass first. Refused quotes come last, so the ones DealHub always refuses keep
+    their row IDs from one snapshot to the next."""
+    refused: list[tuple[QuoteListItem, float]] = []
+    for item in items:
+        result = await fetch(item)
+        if result == "refused":
+            refused.append((item, time.monotonic()))
+        else:
+            yield item, result
+    for item, refused_at in refused:
+        reread_at = refused_at + REFUSED_REREAD_DELAY_SECONDS
+        await asyncio.sleep(max(0.0, reread_at - time.monotonic()))
+        yield item, await fetch(item)
+
+
+def _never_retry(status: int, headers: Headers, body: bytes, attempt: int) -> bool:
+    return False
 
 
 async def _request_quote_details(
@@ -281,17 +341,28 @@ async def _request_quote_details(
     features: str | list[str],
     pacer: DetailsPacer,
 ) -> bytes:
-    """The quote's detail response, retrying DETAILS_UNAVAILABLE_ERROR_CODE."""
+    """The quote's detail response. The CDK would retry server errors forever and
+    while holding the pacer, so they are retried here instead."""
     url = f"{base_url}/api/v2/quote/{url_quote(item.dealhub_quote_id, safe='')}"
     attempt = 1
     while True:
         try:
             async with pacer:
-                # A list value is sent as a repeated `feature` parameter.
-                return await http.request(log, url, params={"feature": features})
+                return await http.request(
+                    log,
+                    url,
+                    # A list value is sent as a repeated `feature` parameter.
+                    params={"feature": features},
+                    should_retry=_never_retry,
+                )
         except HTTPError as err:
-            if attempt == DETAILS_ATTEMPTS or not _is_details_unavailable(err):
+            if err.code < 500 or attempt == SERVER_ERROR_ATTEMPTS:
                 raise
+            log.warning(
+                "DealHub server error for a quote (will retry)",
+                {"status_code": err.code, "attempt": attempt},
+            )
+        await asyncio.sleep(min(2**attempt, SERVER_ERROR_MAX_BACKOFF_SECONDS))
         attempt += 1
 
 
@@ -301,9 +372,9 @@ async def _fetch_quote_details(
     base_url: str,
     item: QuoteListItem,
     pacer: DetailsPacer,
-) -> Quote | Literal["gone"]:
-    """The quote with its details, or "gone" when it was deleted after the
-    list was read."""
+) -> Quote | Literal["refused", "gone"]:
+    """The quote with its details, "refused" when DealHub refuses them, or "gone"
+    when it was deleted after the list was read."""
     try:
         body = await _request_quote_details(
             log, http, base_url, item, QUOTE_FEATURES, pacer
@@ -312,16 +383,15 @@ async def _fetch_quote_details(
         if _is_quote_gone(err):
             return "gone"
         if _is_details_unavailable(err):
-            return Quote.model_validate(
-                {**item.model_dump(), "details_available": False}
-            )
+            return "refused"
         raise
 
     details = QuoteDetails.model_validate_json(body).model_dump()
     # A draft that needs an upgrade can get a 200 with none of the features in it.
-    details_missing = details.get("quote_upgrade_required") is True and not any(
-        feature in details for feature in QUOTE_FEATURES
-    )
+    # Without the flag, that is an answer we don't know: don't call it details.
+    details_missing = all(details.get(f) is None for f in QUOTE_FEATURES)
+    if details_missing and details.get("quote_upgrade_required") is not True:
+        return "refused"
     return Quote.model_validate(
         {**item.model_dump(), **details, "details_available": not details_missing}
     )
@@ -333,9 +403,10 @@ async def _fetch_line_items(
     base_url: str,
     item: QuoteListItem,
     pacer: DetailsPacer,
-) -> list[LineItem] | Literal["refused", "gone"]:
-    """The quote's line items, "refused" when DealHub refuses its details or
-    leaves them out, or "gone" when it was deleted after the list was read."""
+) -> list[LineItem] | Literal["refused", "needs_upgrade", "gone"]:
+    """The quote's line items, "refused" when DealHub refuses its details,
+    "needs_upgrade" when it leaves them out for that reason, or "gone" when it
+    was deleted after the list was read."""
     try:
         body = await _request_quote_details(
             log, http, base_url, item, LINE_ITEMS_FEATURE, pacer
@@ -354,7 +425,7 @@ async def _fetch_line_items(
         # it is an answer we don't know, and reading it as "no line items" would
         # delete the quote's stored rows.
         if response.quote_upgrade_required:
-            return "refused"
+            return "needs_upgrade"
         raise RuntimeError(
             f"DealHub returned no line_items field for quote {item.dealhub_quote_id}."
         )
