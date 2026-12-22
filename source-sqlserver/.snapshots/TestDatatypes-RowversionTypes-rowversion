@@ -186,6 +186,7 @@ sql> INSERT INTO dbo.Datatypes_RowversionTypes_rowversion_318641 (id, data) VALU
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_RowversionTypes_rowversion_318641": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -259,6 +260,7 @@ sql> UPDATE dbo.Datatypes_RowversionTypes_rowversion_318641 SET data = 'updated'
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_RowversionTypes_rowversion_318641": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"

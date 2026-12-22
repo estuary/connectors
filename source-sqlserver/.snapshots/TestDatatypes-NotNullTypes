@@ -69,6 +69,7 @@ acmeCo/test_capture/dbo/datatypes_notnulltypes_446938
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_NotNullTypes_446938": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -110,6 +111,7 @@ sql> INSERT INTO dbo.Datatypes_NotNullTypes_446938 VALUES
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_NotNullTypes_446938": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"

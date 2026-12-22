@@ -313,6 +313,7 @@ acmeCo/test_capture/dbo/partitionedbackfill_featureflagdisabled_558574
 {
   "bindingStateV1": {
     "dbo%2FPartitionedBackfill_FeatureFlagDisabled_558574": {
+      "awaiting_backfill_complete": false,
       "backfilled": 16,
       "key_columns": [
         "a",

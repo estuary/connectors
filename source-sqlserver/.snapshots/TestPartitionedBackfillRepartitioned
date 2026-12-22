@@ -315,6 +315,7 @@ acmeCo/test_capture/dbo/partitionedbackfillrepartitioned_599225
 {
   "bindingStateV1": {
     "dbo%2FPartitionedBackfillRepartitioned_599225": {
+      "awaiting_backfill_complete": false,
       "backfilled": 16,
       "key_columns": [
         "a",
@@ -637,6 +638,7 @@ sql> DECLARE @pk sysname = (SELECT name FROM sys.key_constraints WHERE parent_ob
 {
   "bindingStateV1": {
     "dbo%2FPartitionedBackfillRepartitioned_599225": {
+      "awaiting_backfill_complete": false,
       "backfilled": 32,
       "key_columns": [
         "a",

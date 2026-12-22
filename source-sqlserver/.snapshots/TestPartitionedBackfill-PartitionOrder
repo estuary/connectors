@@ -313,6 +313,7 @@ acmeCo/test_capture/dbo/partitionedbackfill_partitionorder_220160
 {
   "bindingStateV1": {
     "dbo%2FPartitionedBackfill_PartitionOrder_220160": {
+      "awaiting_backfill_complete": false,
       "backfilled": 16,
       "key_columns": [
         "a",

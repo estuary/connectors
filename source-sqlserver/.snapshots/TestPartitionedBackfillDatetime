@@ -156,6 +156,7 @@ acmeCo/test_capture/dbo/partitionedbackfilldatetime_980596
 {
   "bindingStateV1": {
     "dbo%2FPartitionedBackfillDatetime_980596": {
+      "awaiting_backfill_complete": false,
       "backfilled": 8,
       "key_columns": [
         "a",

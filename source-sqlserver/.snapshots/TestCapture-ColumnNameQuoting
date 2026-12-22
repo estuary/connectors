@@ -70,6 +70,7 @@ acmeCo/test_capture/dbo/capture_columnnamequoting_966896
 {
   "bindingStateV1": {
     "dbo%2FCapture_ColumnNameQuoting_966896": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id",

@@ -111,6 +111,7 @@ acmeCo/test_capture/dbo/datatypes_floatingpointtypes_721974
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_FloatingPointTypes_721974": {
+      "awaiting_backfill_complete": false,
       "backfilled": 5,
       "key_columns": [
         "id"
@@ -166,6 +167,7 @@ sql> INSERT INTO dbo.Datatypes_FloatingPointTypes_721974 VALUES
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_FloatingPointTypes_721974": {
+      "awaiting_backfill_complete": false,
       "backfilled": 5,
       "key_columns": [
         "id"

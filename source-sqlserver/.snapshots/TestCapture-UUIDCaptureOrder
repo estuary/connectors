@@ -311,6 +311,7 @@ acmeCo/test_capture/dbo/capture_uuidcaptureorder_149232
 {
   "bindingStateV1": {
     "dbo%2FCapture_UUIDCaptureOrder_149232": {
+      "awaiting_backfill_complete": false,
       "backfilled": 16,
       "key_columns": [
         "id"
