@@ -26,7 +26,8 @@ import (
 )
 
 const (
-	truncateColumnThreshold = 1 * 1024 * 1024
+	truncateColumnThreshold         = 1 * 1024 * 1024
+	extendedTruncateColumnThreshold = 8 * 1024 * 1024
 
 	infinityTimestamp         = "9999-12-31T23:59:59Z"
 	negativeInfinityTimestamp = "0000-01-01T00:00:00Z"
@@ -40,6 +41,11 @@ var featureFlagDefaults = map[string]common.FlagDefault{
 	// When set, discovered collection schemas will be emitted as SourcedSchema messages
 	// so that Flow can have access to 'official' schema information from the source DB.
 	"emit_sourced_schemas": common.FlagEnabled,
+
+	// Raise the per-field truncation threshold from 1 MiB to 8 MiB. Tasks created
+	// before the cutoff keep 1 MiB, since a row with several values just under 8 MiB
+	// could exceed the 64 MiB document limit where it is captured today.
+	"8mb_field_truncation_threshold": common.FlagEnabledForTasksCreatedAfter("2027-01-05"),
 }
 
 // Config tells the connector how to connect to and interact with the source database.
@@ -291,7 +297,15 @@ func oversizePlaceholderJSON(orig []byte) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"flow_truncated":true,"original_size":%d}`, len(orig)))
 }
 
-func translatePostgresValue(val any, databaseTypeName string) (any, error) {
+func fieldTruncationThreshold(cfg *Config) int {
+	if cfg.Advanced.parsedFeatureFlags["8mb_field_truncation_threshold"] {
+		return extendedTruncateColumnThreshold
+	}
+	return truncateColumnThreshold
+}
+
+func translatePostgresValue(cfg *Config, val any, databaseTypeName string) (any, error) {
+	var truncateColumnThreshold = fieldTruncationThreshold(cfg)
 	switch strings.ToUpper(databaseTypeName) {
 	case "CHAR", "BPCHAR", "TEXT", "VARCHAR":
 		if str, ok := val.(string); ok {

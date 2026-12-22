@@ -73,7 +73,7 @@ type BatchSQLDriver struct {
 	ConfigSchema     json.RawMessage
 
 	Connect             func(ctx context.Context, cfg *Config) (*sql.DB, error)
-	TranslateValue      func(val any, databaseTypeName string) (any, error)
+	TranslateValue      func(cfg *Config, val any, databaseTypeName string) (any, error)
 	GenerateResource    func(cfg *Config, resourceName, schemaName, tableName, tableType string) (*Resource, error)
 	SelectQueryTemplate func(res *Resource) (string, error)
 }
@@ -319,14 +319,16 @@ func (drv *BatchSQLDriver) Pull(open *pc.Request_Open, stream *boilerplate.PullO
 	}
 
 	var capture = &capture{
-		Driver:         drv,
-		Config:         &cfg,
-		State:          &state,
-		DB:             db,
-		Bindings:       bindings,
-		Output:         stream,
-		TranslateValue: drv.TranslateValue,
-		Sempahore:      semaphore.NewWeighted(maxConcurrentQueries),
+		Driver:   drv,
+		Config:   &cfg,
+		State:    &state,
+		DB:       db,
+		Bindings: bindings,
+		Output:   stream,
+		TranslateValue: func(val any, databaseTypeName string) (any, error) {
+			return drv.TranslateValue(&cfg, val, databaseTypeName)
+		},
+		Sempahore: semaphore.NewWeighted(maxConcurrentQueries),
 	}
 	return capture.Run(stream.Context())
 }
