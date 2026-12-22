@@ -452,6 +452,13 @@ class BaseCRMObject(BaseDocument, extra="allow"):
 CRMObject = TypeVar("CRMObject", bound=BaseCRMObject)
 
 
+class ArchivedCRMObject(BaseDocument, extra="allow"):
+    """A record of any CRM object type that was deleted in HubSpot."""
+
+    id: int
+    archivedAt: AwareDatetime
+
+
 class TimestampedId(NamedTuple):
     """An object's id paired with its last-modified timestamp. The unit that the
     ID fetchers return and that flows through the batch-read chunking layer."""
