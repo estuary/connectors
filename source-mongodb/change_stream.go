@@ -207,9 +207,12 @@ func (c *capture) streamChanges(
 			batches := make(chan streamBatch, 4)
 
 			producerCtx, cancelProducer := context.WithCancel(groupCtx)
-			defer cancelProducer()
-
 			producerDone := make(chan struct{})
+			// The stream can't be closed while the producer is still reading it.
+			defer func() {
+				cancelProducer()
+				<-producerDone
+			}()
 			go func() {
 				defer close(producerDone)
 				c.produceStreamBatches(producerCtx, s, batches)
@@ -226,13 +229,10 @@ func (c *capture) streamChanges(
 				}
 
 				if !s.midSplit && coordinator.gotCaughtUp(s.db, opTime) && catchup {
-					cancelProducer()
-					<-producerDone
 					return nil
 				}
 			}
 
-			<-producerDone
 			return nil
 		})
 	}

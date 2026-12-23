@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
 )
 
 // rawValue marshals v into the *bson.RawValue shape that backfillState.LastCursorValue holds.
@@ -93,4 +97,29 @@ func TestBuildResumeFilter(t *testing.T) {
 			require.Error(t, err)
 		}
 	})
+}
+
+func TestIsCausalReadUnsupported(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		// As documented at https://docs.aws.amazon.com/documentdb/latest/developerguide/transactions.html
+		{"Amazon DocumentDB", mongo.CommandError{Code: 303, Message: "Feature not supported: 'causal consistency'"}, true},
+		{"read concern field is rejected", mongo.CommandError{Code: 20, Message: "Field 'afterClusterTime' is currently not supported"}, true},
+		{"no sessions", errors.New("current topology does not support sessions"), true},
+		{"MongoDB rejects the time", mongo.CommandError{Code: 72, Message: "readConcern afterClusterTime value must not be greater than the current clusterTime"}, false},
+		{"unauthorized", mongo.CommandError{Code: 13, Message: "not authorized on test to execute command"}, false},
+		{"canceled", context.Canceled, false},
+		{"no error", nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.err
+			if err != nil {
+				err = fmt.Errorf("wrapped: %w", err)
+			}
+			require.Equal(t, tt.want, isCausalReadUnsupported(err))
+		})
+	}
 }

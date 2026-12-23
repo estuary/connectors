@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-23
+
+### Fixed
+- Documents that change while a capture starts are no longer sometimes captured only as they were before the change.
+- A capture that stops on an error no longer sometimes crashes before reporting it.
+
 ## 2026-12-17
 
 ### Added
