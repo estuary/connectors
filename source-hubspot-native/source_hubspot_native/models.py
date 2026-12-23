@@ -106,12 +106,17 @@ class HubspotResourceConfigWithSchedule(ResourceConfigWithSchedule):
 
 class FeatureFlag(StrEnum):
     CAPTURE_DELETIONS = "capture_deletions"
+    SKIP_UNREACHABLE_CONTACT_LISTS = "skip_unreachable_contact_lists"
 
 
 class Advanced(FeatureFlagsConfig):
     FEATURE_FLAG_DEFAULTS: ClassVar[dict[str, FlagDefault]] = {
         # Captures records deleted in HubSpot as deletions, for every CRM object binding.
         FeatureFlag.CAPTURE_DELETIONS: FLAG_DISABLED,
+        # contact_list_memberships skips a list HubSpot keeps failing to return, and can
+        # miss memberships of that list. When unset, it retries the list until HubSpot
+        # returns it, holding up every other list.
+        FeatureFlag.SKIP_UNREACHABLE_CONTACT_LISTS: FLAG_DISABLED,
     }
 
 
