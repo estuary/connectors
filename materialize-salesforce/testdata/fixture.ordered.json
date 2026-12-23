@@ -1,0 +1,7 @@
+["tests/accounts", {"key":"manual","name":"First","Memo__c":"before"}]
+["tests/accounts", {"key":"manual","_meta":{"op":"d"}}]
+["tests/accounts", {"key":"manual","name":"Recreated"}]
+["tests/accounts", {"key":"A-03","name":"Renamed"}]
+["tests/accounts", {"key":"A-03","Signal__c":"LIVE"}]
+["tests/accounts", {"key":"A-03","Memo__c":"after"}]
+{"commit":true}

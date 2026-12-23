@@ -1,0 +1,20 @@
+services:
+  db:
+    image: python:3.12-slim
+    command: ["python", "-B", "/fixture/salesforce.py"]
+    volumes:
+      - ./testdata:/fixture:ro
+    ports:
+      - "18127:8000"
+    networks:
+      - flow-test
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/_snapshot', timeout=2).read()"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+networks:
+  flow-test:
+    name: flow-test
+    external: true
