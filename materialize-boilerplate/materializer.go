@@ -83,6 +83,10 @@ type MaterializeCfg struct {
 	// result in a resource deletion + re-creation.
 	NoTruncateResources bool
 
+	// NoColumnTypes indicates that PopulateInfoSchema never reports fields other
+	// than keys, so existing resources can't affect how fields are mapped.
+	NoColumnTypes bool
+
 	// KeyChangeInPlace indicates that a backfill with a changed collection key
 	// does not require re-creating the resource.
 	KeyChangeInPlace bool
@@ -939,7 +943,7 @@ func RunNewTransactor[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC
 	is := InitInfoSchema(mCfg)
 	var paths [][]string
 	for _, b := range req.Materialization.Bindings {
-		if selectsFormattedNumeric(b, req.Materialization.BindingCollection(b)) {
+		if !mCfg.NoColumnTypes && selectsFormattedNumeric(b, req.Materialization.BindingCollection(b)) {
 			paths = append(paths, b.ResourcePath)
 		}
 	}

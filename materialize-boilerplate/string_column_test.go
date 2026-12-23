@@ -218,6 +218,13 @@ func TestFormattedNumericKeepsStringColumn(t *testing.T) {
 		require.Equal(t, columnType("long"), mapped(t, mat.opened[1]).Mapped)
 	})
 
+	t.Run("no lookup without column types", func(t *testing.T) {
+		spec, is := load(t, inference("number", "integer", "string"), "string")
+		mat := &columnMaterializer{testMaterializer: &testMaterializer{calls: &testCalls{}, is: is, cfg: MaterializeCfg{NoColumnTypes: true}}, multipleType: "string"}
+		open(t, mat, spec)
+		require.Equal(t, columnType("double"), mapped(t, mat.opened[0]).Mapped)
+	})
+
 	for _, inf := range []pf.Inference{
 		inference("number", "integer", "string"),
 		inference("number", "number", "string"),
