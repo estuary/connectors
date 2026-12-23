@@ -179,6 +179,12 @@ byte each, so a name that contains them has to be shorter than 128 characters.
 | object, array, or a field with multiple types | `CLOB` containing JSON                                                        |
 | the root document (`flow_document`)     | `CLOB` containing JSON                                                              |
 
+A string field with `format: integer` or `format: number` that already has a
+`VARCHAR2` or `CLOB` column keeps it, even after a backfill. To get a numeric
+column, backfill the binding with the
+[`always_drop_tables_on_backfill`](/guides/advanced-usage/feature-flags#always_drop_tables_on_backfill)
+feature flag set, which drops the table and creates it again.
+
 ### Collection keys
 
 Oracle only allows certain types in a primary key, so key fields are mapped

@@ -180,9 +180,9 @@ func TestBuildMappedBindingIndirect(t *testing.T) {
 	require.Len(t, indirect.LinkedCollections, 1)
 
 	for idx := range inline.Bindings {
-		want, err := buildMappedBinding(testEndpointConfiger{}, &testMaterializer{}, *inline, idx)
+		want, err := buildMappedBinding(testEndpointConfiger{}, &testMaterializer{}, *inline, idx, nil)
 		require.NoError(t, err)
-		got, err := buildMappedBinding(testEndpointConfiger{}, &testMaterializer{}, *indirect, idx)
+		got, err := buildMappedBinding(testEndpointConfiger{}, &testMaterializer{}, *indirect, idx, nil)
 		require.NoError(t, err)
 		require.Equal(t, want, got)
 	}

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-23
+
+### Changed
+- Fields with integers and `format: number` strings are now materialized by default.
+
 ## 2026-12-07
 
 ### Added

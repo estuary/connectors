@@ -148,6 +148,7 @@ func (d *materialization) Config() boilerplate.MaterializeCfg {
 		ConcurrentApply:     true,
 		NoCreateNamespaces:  true,
 		NoTruncateResources: true,
+		NoColumnTypes:       true,
 		MultiShard:          false,
 	}
 }

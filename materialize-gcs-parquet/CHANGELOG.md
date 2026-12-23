@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-23
+
+### Changed
+- Fields with integers and `format: number` strings are now materialized by default.
+- Fields with integers and `format: number` strings are now written as `DOUBLE` columns instead of JSON columns.
+
 ## 2026-12-07
 
 ### Added

@@ -81,7 +81,7 @@ func createSqlServerDialect(collation string, defaultSchema string, featureFlags
 			sql.OBJECT:  sql.MapStatic(textType, sql.AlsoCompatibleWith(stringType), sql.UsingConverter(sql.ToJsonString)),
 			sql.ARRAY:   sql.MapStatic(textType, sql.AlsoCompatibleWith(stringType), sql.UsingConverter(sql.ToJsonString)),
 			sql.BINARY:  binaryMapping,
-			sql.MULTIPLE: sql.MapStatic(textType, sql.AlsoCompatibleWith(stringType), sql.UsingConverter(sql.ToJsonString)),
+			sql.MULTIPLE: mapMaxText(stringType, collation, sql.ToJsonString),
 			sql.STRING_INTEGER: sql.MapStringMaxLen(
 				sql.MapStatic("BIGINT", sql.UsingConverter(strToInt)),
 				sql.MapStatic(textType, sql.AlsoCompatibleWith(stringType), sql.UsingConverter(sql.ToStr)),

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-23
+
+### Changed
+- Fields with integers and `format: number` strings are now stored as numbers instead of JSON text, or as plain text if the strings can be longer than 17 characters.
+
 ## 2026-12-08
 
 ### Changed

@@ -153,6 +153,10 @@ when that range fits in a 64-bit integer, as **decimal(38, 0)** when it fits in 
 field's range outgrows its existing column, backfill the binding to re-create the table with the
 wider column.
 
+A `{format: integer}` or `{format: number}` string field that already has a **string** column keeps
+it, and its numbers are written as strings. Backfill the binding to re-create the table with a
+numeric column.
+
 With the advanced option `nanosecond_timestamps` enabled, fields with `{format: date-time}` are
 instead materialized as **timestamptz_ns** columns with nanosecond precision, and tables are created
 using [Iceberg format v3](https://iceberg.apache.org/spec/#version-3-extended-types-and-capabilities).

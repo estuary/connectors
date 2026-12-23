@@ -29,7 +29,7 @@ func AsFormattedNumeric(projection *pf.Projection) (StringWithNumericFormat, boo
 		switch {
 		case projection.Inference.String_.Format == "integer" && typesMatch(projection.Inference.Types, []string{"integer", "null", "string"}):
 			return StringFormatInteger, true
-		case projection.Inference.String_.Format == "number" && typesMatch(projection.Inference.Types, []string{"null", "number", "string"}):
+		case projection.Inference.String_.Format == "number" && typesMatch(projection.Inference.Types, []string{"integer", "null", "number", "string"}):
 			return StringFormatNumber, true
 		default:
 			// Fallthrough.

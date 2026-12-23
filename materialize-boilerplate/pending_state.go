@@ -25,13 +25,14 @@ func drainPendingState[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, E
 	materializer Materializer[EC, FC, RC, MT],
 	req *pm.Request_Apply,
 	endpointCfg EC,
+	is *InfoSchema,
 	stateKeys []string,
 ) (*pf.ConnectorState, error) {
 	lastSpec := req.LastMaterialization
 
 	mapped := make([]MappedBinding[EC, RC, MT], 0, len(lastSpec.Bindings))
 	for idx := range lastSpec.Bindings {
-		if mb, err := buildMappedBinding(endpointCfg, materializer, *lastSpec, idx); err != nil {
+		if mb, err := buildMappedBinding(endpointCfg, materializer, *lastSpec, idx, is.GetResource(lastSpec.Bindings[idx].ResourcePath)); err != nil {
 			return nil, fmt.Errorf("building mapped binding %d of the last-applied specification: %w", idx, err)
 		} else {
 			mapped = append(mapped, *mb)

@@ -156,6 +156,28 @@ func TestAsFormattedNumeric(t *testing.T) {
 			isPrimaryKey: false,
 			want:         "",
 		},
+		{
+			name: "number formatted string with integer",
+			inference: pf.Inference{
+				Exists: pf.Inference_MAY,
+				Types:  []string{"integer", "string"},
+				String_: &pf.Inference_String{
+					Format: "number",
+				},
+			},
+			want: StringFormatNumber,
+		},
+		{
+			name: "nullable number formatted string with integer",
+			inference: pf.Inference{
+				Exists: pf.Inference_MAY,
+				Types:  []string{"integer", "null", "string"},
+				String_: &pf.Inference_String{
+					Format: "number",
+				},
+			},
+			want: StringFormatNumber,
+		},
 	}
 
 	for _, tt := range tests {
