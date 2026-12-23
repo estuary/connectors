@@ -64,6 +64,7 @@ See [connectors](../../../concepts/connectors.md#using-connectors) to learn more
 | **`/credentials/client_secret`** | OAuth Client Secret | The OAuth app's client secret. | string | Required |
 | **`/credentials/refresh_token`** | Refresh Token | The refresh token received from the OAuth app. | string | Required |
 | `/useLegacyNamingForCustomObjects` | Use Legacy Naming for Custom Objects | Controls how custom objects are named to avoid conflicts with standard HubSpot objects. When `false` (default), custom object bindings are prefixed with `custom_` (e.g., `custom_form_submissions`) to prevent naming collisions. When `true`, uses legacy behavior where custom objects can have the same name as standard objects, causing the custom object to shadow the standard object (e.g., a custom "form_submissions" object would replace the standard Form Submissions resource). This field is hidden in the dashboard and can only be edited via `flowctl`. Contact Estuary Support before changing this value, as it affects the names of discovered resources and collections. | boolean | Default: `false` |
+| `/advanced/feature_flags` | Feature Flags | This property is intended for Estuary internal use. You should only modify this field as directed by Estuary support. | string |  |
 
 #### Bindings
 
@@ -103,3 +104,11 @@ HubSpot CRM objects can contain [calculated properties](https://knowledge.hubspo
 To address this challenge, the HubSpot connector is able to refresh the values of calculated properties on a schedule after the initial backfill completes. This is controlled at a binding level by the cron expression in the [`schedule` property](#bindings). When a scheduled calculated property refresh occurs, the connector fetches every record's current calculated property values and merges them into the associated collection using [`merge` reduction strategies](/reference/reduction-strategies/merge).
 
 Note that calculated property refreshes emit partial documents containing only the record's key and calculated property values. By default, these are combined with previously captured complete documents, and this works well for [standard updates materializations](/concepts/materialization/#how-continuous-materialization-works). However, [delta updates materializations](/concepts/materialization/#delta-updates) do not fully reduce documents, so partial documents from calculated property refreshes are materialized as-is with all non-calculated properties as `null`.
+
+## Unreachable Contact Lists
+
+HubSpot can repeatedly fail to return the members of a particular contact list. By default, the connector retries that list until HubSpot returns it, and the `contact_list_memberships` binding doesn't capture new memberships from any list in the meantime.
+
+To keep capturing the other lists, add `skip_unreachable_contact_lists` to the capture's [feature flags](/guides/advanced-usage/feature-flags). The connector then skips a list after several failed attempts and logs a warning with the list's ID.
+
+Memberships of a skipped list can be missed, and they aren't captured automatically when HubSpot starts returning the list again. To capture them, backfill the `contact_list_memberships` binding once the list is available.

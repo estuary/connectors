@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-23
+
+### Added
+- New `skip_unreachable_contact_lists` feature flag, which keeps `contact_list_memberships` capturing other contact lists when HubSpot repeatedly fails to return one of them.
+
 ## 2026-12-22
 
 ### Added
