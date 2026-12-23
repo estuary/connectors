@@ -36,6 +36,9 @@ class OrderReturns(ShopifyGraphQLResource):
                     amountSet {
                         ..._MoneyBagFields
                     }
+                    finalizedTaxAmountSet {
+                        ..._MoneyBagFields
+                    }
                 }
                 # {{ staffMember }}
                 returnLineItems {
