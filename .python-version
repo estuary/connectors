@@ -1,0 +1,4 @@
+# Dependabot updates uv.lock on the newest Python it has unless this file names
+# a version, and the workspace only allows 3.14. Keep this in step with
+# estuary-cdk/*.Dockerfile.
+3.14
