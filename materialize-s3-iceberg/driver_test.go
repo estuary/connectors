@@ -1642,6 +1642,23 @@ func TestMapTypeWideIntegerString(t *testing.T) {
 	require.Nil(t, conv)
 }
 
+// TestMapTypeFormattedNumber checks that a number string maps to double
+// whether its field's JSON numbers are integers or not, and to string if its
+// format is ignored.
+func TestMapTypeFormattedNumber(t *testing.T) {
+	var d = &materialization{}
+	for _, number := range []string{"integer", "number"} {
+		for ignore, want := range map[bool]string{false: "double", true: "string"} {
+			mt, conv := d.MapType(mboilerplate.Projection{Projection: pf.Projection{
+				Field:     "n",
+				Inference: pf.Inference{Types: []string{number, "string"}, String_: &pf.Inference_String{Format: "number"}},
+			}}, fieldConfig{IgnoreStringFormat: ignore})
+			require.Equal(t, want, mt.String())
+			require.Nil(t, conv)
+		}
+	}
+}
+
 func TestCastToStringProperty(t *testing.T) {
 	var fc fieldConfig
 	require.NoError(t, json.Unmarshal(fmt.Appendf(nil, `{%q: true}`, fc.CastToStringProperty()), &fc))
