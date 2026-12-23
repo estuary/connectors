@@ -1,5 +1,6 @@
 import asyncio
 import functools
+import time
 from collections.abc import AsyncGenerator, Callable
 from datetime import UTC, datetime, timedelta
 from logging import Logger
@@ -11,6 +12,7 @@ from estuary_cdk.capture.common import (
     SnapshotResource,
     open_binding,  # pyright: ignore[reportUnknownVariableType]
 )
+from estuary_cdk.cron import next_fire
 from estuary_cdk.flow import CaptureBinding
 from estuary_cdk.http import HTTPMixin, TokenSource
 from estuary_cdk.utils import format_error_message
@@ -33,6 +35,7 @@ from .models import (
     DealHubResourceState,
     EndpointConfig,
     ResourceConfig,
+    ScheduleState,
     SyncHistory,
 )
 
@@ -42,6 +45,17 @@ FIRST_RETRY_DELAY = timedelta(hours=1)
 MAX_RETRY_DELAY = timedelta(hours=16)
 # How long to wait for Flow to store a sync's record.
 SAVE_TIMEOUT_SECONDS = 600
+# A timer can fire slightly early by the clock. Without this margin, a sync that
+# starts just before its scheduled time would be followed by another right at it.
+SCHEDULE_MARGIN = timedelta(seconds=30)
+# How far ahead to look for a scheduled time.
+SCHEDULE_HORIZON = timedelta(days=366)
+# The CDK restarts a capture after 24 hours and cancels a sync still running 30
+# minutes later. So this long before a scheduled quote sync, a capture that has been
+# running longer than FRESH_FOR restarts, which gives the sync almost a full day.
+RESTART_LEAD = timedelta(minutes=1)
+FRESH_FOR = timedelta(hours=1)
+EPOCH = datetime.fromtimestamp(0, tz=UTC)
 # How often a failed binding checks whether the quotes being read are done.
 HOLD_ERROR_POLL_SECONDS = 1
 
@@ -110,8 +124,11 @@ class SyncRecorder:
         task: Task,
         pacer: DetailsPacer,
     ) -> None:
+        self._config = binding.resourceConfig
         self._interval = binding.resourceConfig.interval
+        self._state = state
         self._state_key = binding.stateKey
+        self._opened_at = time.monotonic()
         self._stopping = task.stopping
         self._pacer = pacer
         self._history = state.sync_history or SyncHistory()
@@ -133,15 +150,37 @@ class SyncRecorder:
             requires_ack=task.requires_ack,
         )
 
-    def delay_after_failure(self, state: DealHubResourceState) -> None:
-        """Make the CDK wait before it tries a failed snapshot again.
+    async def plan_first_sync(self) -> datetime | None:
+        """Set when the CDK starts this run's first snapshot. Returns that time if it
+        comes from a failure or schedule, or None if it is just the interval's.
 
         The CDK's next snapshot is due at `updated_at` plus the interval, so move
         `updated_at` for this run only. It is never saved: the CDK sets it to the
         current time before the snapshot, and saves it only if that succeeds."""
-        if self._history.failed_at is None:
-            return
-        retry_at = self._history.failed_at + self._retry_delay()
+        due = await self._first_scheduled()
+        if self._history.failed_at is not None:
+            retry_at = self._history.failed_at + self._retry_delay()
+            self._log_wait(retry_at)
+            schedule = self._state.schedule_state
+            if due is None or (schedule and schedule.since <= self._history.failed_at):
+                # A failed sync is tried again before the next scheduled time.
+                due = retry_at
+            else:
+                due = max(due, retry_at)
+        if due is None:
+            return None
+
+        if not isinstance(self._state.snapshot, ResourceState.Snapshot):
+            self._state.snapshot = ResourceState.Snapshot(
+                updated_at=EPOCH, last_count=0, last_digest=""
+            )
+        updated_at = due - self._interval
+        if not self._config.schedule:
+            updated_at = max(updated_at, self._state.snapshot.updated_at)
+        self._state.snapshot.updated_at = updated_at
+        return due
+
+    def _log_wait(self, retry_at: datetime) -> None:
         self._task.log.warning(
             "The last sync failed, so the next one waits.",
             {
@@ -150,20 +189,72 @@ class SyncRecorder:
                 "retry_at": retry_at.isoformat(),
             },
         )
-        if not isinstance(state.snapshot, ResourceState.Snapshot):
-            state.snapshot = ResourceState.Snapshot(
-                updated_at=datetime.fromtimestamp(0, tz=UTC),
-                last_count=0,
-                last_digest="",
+
+    async def _first_scheduled(self) -> datetime | None:
+        """The first scheduled time since the last good sync, or None without a
+        schedule. It is in the past if the capture missed it, and however many it
+        missed, there is one sync to catch up. A binding that has never synced is
+        due at once."""
+        schedule = self._config.schedule
+        saved = self._state.schedule_state
+        if (saved.schedule if saved else "") != schedule:
+            now = datetime.now(tz=UTC)
+            saved = ScheduleState(schedule=schedule, since=now) if schedule else None
+            self._state.schedule_state = saved
+            await self._task.checkpoint(
+                ConnectorState(
+                    bindingStateV1={
+                        self._state_key: DealHubResourceState(schedule_state=saved)
+                    }
+                )
             )
-        state.snapshot.updated_at = max(
-            state.snapshot.updated_at, retry_at - self._interval
+        if saved is None:
+            return None
+        if not isinstance(self._state.snapshot, ResourceState.Snapshot):
+            return EPOCH
+        return self._scheduled_after(
+            max(self._state.snapshot.updated_at + SCHEDULE_MARGIN, saved.since)
         )
+
+    def _scheduled_after(self, after: datetime) -> datetime:
+        horizon = after + SCHEDULE_HORIZON
+        return next_fire(self._config.schedule, after, horizon) or horizon
+
+    def _plan_next_sync(self) -> None:
+        """With a schedule, make the CDK start the snapshot after this one at the next
+        scheduled time. The CDK adds the interval to this one's start."""
+        if self._config.schedule:
+            assert isinstance(self._state.snapshot, ResourceState.Snapshot)
+            started = self._state.snapshot.updated_at
+            self._config.interval = (
+                self._scheduled_after(started + SCHEDULE_MARGIN) - started
+            )
+
+    async def restart_before_syncs(self, due: datetime, task: Task) -> None:
+        """Restart an idle capture just before each scheduled quote sync, so that the
+        CDK's daily restart doesn't cut the sync off. The new process starts it."""
+        while True:
+            wait = due - RESTART_LEAD - datetime.now(tz=UTC)
+            try:
+                await asyncio.wait_for(
+                    task.stopping.event.wait(), max(0.0, wait.total_seconds())
+                )
+                return
+            except TimeoutError:
+                pass
+            fresh = time.monotonic() - self._opened_at < FRESH_FOR.total_seconds()
+            if not fresh and not self._pacer.snapshots:
+                task.log.info("Restarting before the next scheduled sync.")
+                task.stopping.event.set()
+                return
+            due = self._scheduled_after(max(due, datetime.now(tz=UTC) + RESTART_LEAD))
 
     def _retry_delay(self) -> timedelta:
         """FIRST_RETRY_DELAY after the first failure, doubling after each one that
-        follows, up to MAX_RETRY_DELAY or the binding's interval."""
-        longest = min(MAX_RETRY_DELAY, self._interval)
+        follows, up to MAX_RETRY_DELAY or, without a schedule, the interval."""
+        longest = MAX_RETRY_DELAY
+        if not self._config.schedule:
+            longest = min(longest, self._interval)
         delay = min(FIRST_RETRY_DELAY, longest)
         for _ in range(self._history.failures - 1):
             if delay == longest:
@@ -175,6 +266,7 @@ class SyncRecorder:
         self, fetch: Callable[[Logger], AsyncGenerator[BaseDocument, None]], log: Logger
     ) -> AsyncGenerator[BaseDocument, None]:
         """A snapshot of a binding that doesn't read quotes."""
+        self._plan_next_sync()
         try:
             async for doc in fetch(log):
                 yield doc
@@ -191,6 +283,7 @@ class SyncRecorder:
         """A snapshot of a binding that reads every quote. It is told whether the
         one before had rows and how many quotes it was refused, so that an unexpected
         empty list or a jump in refusals fails it."""
+        self._plan_next_sync()
         refused = RefusedQuotes(
             last_good=self._history.refused,
             last_listed=self._history.listed,
@@ -267,7 +360,7 @@ def _snapshot_resource(
     pacer: DetailsPacer,
     reads_every_quote: bool = False,
 ) -> common.Resource:
-    def open(
+    async def open(
         binding: CaptureBinding[ResourceConfig],
         binding_index: int,
         state: ResourceState,
@@ -280,7 +373,7 @@ def _snapshot_resource(
         # the record of the failure itself.
         task.requires_ack = True
         recorder = SyncRecorder(binding, state, task, pacer)
-        recorder.delay_after_failure(state)
+        due = await recorder.plan_first_sync()
         run = recorder.quote_snapshot if reads_every_quote else recorder.snapshot
         open_binding(
             binding,
@@ -289,6 +382,11 @@ def _snapshot_resource(
             task,
             fetch_snapshot=functools.partial(run, fetch),
         )
+        if reads_every_quote and binding.resourceConfig.schedule:
+            assert due is not None
+            task.spawn_child(
+                f"{name}.restart", functools.partial(recorder.restart_before_syncs, due)
+            )
 
     # The collection schema stays SnapshotResource's default: a typed model would
     # make its fields required, and the CDK's delete tombstones carry only _meta.

@@ -37,12 +37,28 @@ def merge_patch(target: Any, patch: Any) -> Any:
     return merged
 
 
+class Output(io.BytesIO):
+    """The connector's stdout, which says when something was written."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.written = asyncio.Event()
+        self._loop = asyncio.get_running_loop()
+
+    def flush(self) -> None:
+        # The CDK writes from a thread.
+        self._loop.call_soon_threadsafe(self.written.set)
+
+
 class Capture:
     """One capture's saved state and stored rows, kept across restarts."""
 
-    def __init__(self, *bindings: str, interval: str = "P1D"):
+    def __init__(self, *bindings: str, interval: str = "P1D", schedule: str = ""):
         self.bindings = bindings
         self.interval = interval
+        self.schedule = schedule
+        # For a binding with one of its own.
+        self.schedules: dict[str, str] = {}
         self.state: dict[str, Any] = {}
         self.rows: dict[str, dict[int, dict[str, Any]]] = {b: {} for b in bindings}
 
@@ -53,7 +69,7 @@ class Capture:
         If it is still running after `seconds`, it is killed. Like the runtime, this
         stores each checkpoint and then acknowledges it, and drops what the connector
         sent but didn't wait for."""
-        output = io.BytesIO()
+        output = Output()
         connector = Connector()
         connector.output = output
         connector.request = http.request  # type: ignore[method-assign]
@@ -65,7 +81,8 @@ class Capture:
             read = 0
             pending: list[dict[str, Any]] = []
             while stores:
-                await asyncio.sleep(0.005)
+                await output.written.wait()
+                output.written.clear()
                 new = output.getvalue()[read:]
                 new = new[: new.rfind(b"\n") + 1]
                 read += len(new)
@@ -116,6 +133,7 @@ class Capture:
                                     "resourceConfig": {
                                         "name": name,
                                         "interval": self.interval,
+                                        **self._schedule(name),
                                     },
                                     "resourcePath": [name],
                                     "stateKey": name,
@@ -150,6 +168,11 @@ class Capture:
         """A backfill with a dataflow reset."""
         self.state["backfillRequests"] = {binding: True}
         self.rows[binding] = {}
+
+    def _schedule(self, name: str) -> dict[str, str]:
+        # Left out when there is none, as in captures from before the setting.
+        schedule = self.schedules.get(name, self.schedule)
+        return {"schedule": schedule} if schedule else {}
 
     def saved(self, binding: str) -> dict[str, Any]:
         return self.state["bindingStateV1"][binding]

@@ -26,7 +26,13 @@ The quotes and line_items resources make one detail request per quote each. Deal
 
 Some quotes are refused by DealHub's detail endpoint, and some drafts that need an upgrade come back without details. The connector reads refused quotes once more at the end of the sync, at least five minutes later. If DealHub still refuses them, it keeps their list fields and sets `details_available` to `false`, and they have no line items. If DealHub stops returning details for a quote, that quote's existing line items are removed from the collection. If DealHub refuses, or answers "not found" for, every quote in an account with 10 or more quotes, the sync fails instead of replacing the stored rows, since that points at the token's permissions. An account with only drafts that need an upgrade syncs normally. The sync also fails, and keeps the stored rows, if DealHub refuses clearly more quotes than in the last good sync (over 5 more, or over 5% of all quotes if that is higher), newly refuses more than half of them, returns an empty quote list when the last sync had rows, or no longer returns any line items because of refusals or needed upgrades. These are usually temporary. If DealHub confirms that the change is lasting, backfill the binding with a dataflow reset to accept it. A quote deleted while a sync is running is skipped.
 
-When a sync fails, the stored rows stay as they were, and the next attempt waits: one hour after the first failure, then two, four and so on, up to 16 hours or the binding's interval, whichever is shorter.
+When a sync fails, the stored rows stay as they were, and the next attempt waits: one hour after the first failure, then two, four and so on, up to 16 hours or the binding's interval, whichever is shorter. With a schedule, the limit is 16 hours.
+
+### Schedules
+
+To start syncs at a set time, give a binding a `schedule`: a cron expression in UTC. For example, `0 23 * * *` starts a sync every day at 23:00 UTC. The time doesn't follow daylight saving changes. The binding's interval is then not used.
+
+A new binding still syncs once right away. Adding a schedule to a capture that is already running keeps its data, and the next sync starts at the next scheduled time. If a sync is still running at a scheduled time, or the capture was stopped, one sync starts as soon as it can, however many times were missed. Give quotes and line_items the same schedule, and leave more time between their syncs than a sync of both takes. Otherwise, the connector's daily restart can cut a long sync off, and it starts over. Publishing a change to the capture while a sync is running stops that sync.
 
 ## Prerequisites
 
@@ -52,7 +58,8 @@ See [connectors](../../../concepts/connectors.md#using-connectors) to learn more
 | Property | Title | Description | Type | Required/Default |
 |---|---|---|---|---|
 | **`/name`** | Data resource | Resource in DealHub from which collections are captured. | string | Required |
-| `/interval` | Interval | Interval between data syncs. Discovery sets `P1D` for quotes and line_items; set it yourself if you write the specification by hand. | string | `PT1H` |
+| `/interval` | Interval | Interval between data syncs. Discovery sets `P1D` for quotes and line_items; set it yourself if you write the specification by hand. Not used when a schedule is set. | string | `PT1H` |
+| `/schedule` | Schedule | When to start each sync, as a cron expression in UTC. Leave empty to use the interval. | string | |
 
 ### Sample
 

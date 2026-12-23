@@ -1,9 +1,11 @@
-from datetime import timedelta
+import re
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 from urllib.parse import urlsplit
 
 from estuary_cdk.capture import common
-from estuary_cdk.capture.common import BaseDocument, ResourceState
+from estuary_cdk.capture.common import CRON_REGEX, BaseDocument, ResourceState
+from estuary_cdk.cron import next_fire
 from estuary_cdk.flow import AccessToken
 from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
@@ -55,13 +57,46 @@ class EndpointConfig(BaseModel):
     )
 
 
+# Just before 2028, a year with every date in it.
+LEAP_YEAR = datetime(2027, 12, 31, 23, 59, tzinfo=UTC)
+
+
 class ResourceConfig(common.ResourceConfig):
     interval: timedelta = Field(
         default=DEFAULT_INTERVAL,
         gt=timedelta(),
-        description="Interval between updates for this resource",
+        description="Interval between updates for this resource. Not used when a schedule is set.",
         json_schema_extra={"nonsensitive": True},
     )
+    # The CDK's ResourceConfigWithSchedule has the same field, but it starts a
+    # backfill at each scheduled time. That clears the row count, so deleted rows
+    # would stay in the collection, and SyncHistory with it.
+    schedule: str = Field(
+        default="",
+        title="Schedule",
+        description="When to start each sync, as a cron expression in UTC. For example, 0 23 * * * starts a sync every day at 23:00 UTC. Leave empty to use the interval.",
+        pattern=CRON_REGEX,
+        json_schema_extra={"nonsensitive": True},
+    )
+
+    @field_validator("schedule")
+    @classmethod
+    def _validate_schedule(cls, v: str) -> str:
+        """Refuse what the pattern lets through but the scheduler can't use. An error
+        there later would stop the whole capture."""
+        # The scheduler splits on single spaces.
+        v = " ".join(v.split())
+        for start, end in re.findall(r"(\d+)-(\d+)", v):
+            if int(start) > int(end):
+                raise ValueError(
+                    f"The schedule {v!r} has a range that runs backwards: {start}-{end}. "
+                    "Write it as two ranges."
+                )
+        if re.search(r"/0+(?!\d)", v):
+            raise ValueError(f"The schedule {v!r} has a step of zero.")
+        if v and not next_fire(v, LEAP_YEAR, LEAP_YEAR + timedelta(days=366)):
+            raise ValueError(f"The schedule {v!r} has no match in 2028.")
+        return v
 
 
 class SyncHistory(BaseModel, extra="forbid"):
@@ -88,8 +123,17 @@ class SyncHistory(BaseModel, extra="forbid"):
     )
 
 
+class ScheduleState(BaseModel, extra="forbid"):
+    """The schedule a binding last ran with, and since when. Scheduled times before
+    `since` weren't missed: the schedule didn't exist yet."""
+
+    schedule: str
+    since: AwareDatetime
+
+
 class DealHubResourceState(ResourceState):
     sync_history: SyncHistory | None = None
+    schedule_state: ScheduleState | None = None
 
 
 ConnectorState = common.ConnectorState[DealHubResourceState]
