@@ -45,17 +45,24 @@ docs: |-
   | 2026-09-02 | 2026-09-02 | `404`, empty |
   | 2026-09-02 | 2026-09-03 | `200`, both reviews |
 
-  **LIMITATION — this is a data-loss bug in the connector.** `fetch_changes`
-  sets `end_date = min(start_date + 1 day, now - LAG)`. On the last window both
-  bounds fall on today and format to the same date, so the request returns
-  nothing. The function then commits `_dt_to_ts(end_date)` — a *mid-day*
-  timestamp — as the new cursor. The next day the window spans
-  `2026-09-02` -> `2026-09-03` and does return the reviews, but they are then
-  dropped by the `doc.cursor_value < log_cursor` guard, because their review
-  times are earlier in the day than the committed cursor. Fetched, filtered,
-  gone for good.
+  **Fixed (estuary/connectors#5169) — this was a data-loss bug in the
+  connector.** `fetch_changes` set `end_date = min(start_date + 1 day, now -
+  LAG)`. On the last window both bounds fell on today and formatted to the
+  same date, so the request returned nothing. The function then committed
+  `_dt_to_ts(end_date)` — a *mid-day* timestamp — as the new cursor. The next
+  day the window spanned `2026-09-02` -> `2026-09-03` and did return the
+  reviews, but they were then dropped by the `doc.cursor_value < log_cursor`
+  guard, because their review times were earlier in the day than the
+  committed cursor. Fetched, filtered, gone for good.
 
   Root cause: a timestamp-precision cursor driving a date-precision server
-  filter. Any review submitted after the cursor's time-of-day on the day it
-  advances is unreachable. A fix has to day-align the cursor for
-  `DateFormat.DATE` resources rather than patching the window bounds alone.
+  filter. `fetch_changes_by_day` now drives `DateFormat.DATE` resources: it
+  fetches one whole date per checkpoint, emits everything the filter returns
+  for it, and commits the next midnight. A cursor left mid-day by the old code
+  counts from that date's midnight, so the date is fetched again in full.
+
+  **DOCUMENTED (2026-12-02):** both dates are in the company's Gong time zone,
+  not UTC ("in the time zone set for the company in Gong"; the zone is
+  `timeZone` in `POST /v2/stats/activity/aggregate`). The connector doesn't
+  look the zone up: it waits until a date is over in every zone, 12 hours
+  after it ends in UTC, before fetching it.
