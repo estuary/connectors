@@ -18,7 +18,6 @@ Table Data:
 {"_meta":{"op":"c","uuid":"39670e80-1deb-11b2-8000-071353030311"},"_meta/op":"c","canary":"roaches","flow_published_at":"1970-01-01T03:00:01Z","id":8,"val":8}
 {"_meta":{"op":"c","uuid":"39ffa500-1deb-11b2-8000-071353030311"},"_meta/op":"c","canary":"devilish","flow_published_at":"1970-01-01T03:00:02Z","id":9,"val":9}
 {"_meta":{"op":"c","uuid":"3a983b80-1deb-11b2-8000-071353030311"},"_meta/op":"c","canary":"glucose's","flow_published_at":"1970-01-01T03:00:03Z","id":10,"val":10}
-{"_meta":{"op":"d","uuid":"3b30d200-1deb-11b2-8000-071353030311"},"_meta/op":"d","canary":"asteroid","flow_published_at":"1970-01-01T03:00:04Z","id":11,"val":11}
 
 Resource: simple_delta
 
