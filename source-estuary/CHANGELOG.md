@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-08
+
+### Fixed
+- Retry Estuary API `pool timed out` errors instead of failing the task.
+
 ## 2026-11-14
 
 ### Fixed
