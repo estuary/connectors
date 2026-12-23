@@ -1,0 +1,245 @@
+{
+  "config_schema_json": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://github.com/estuary/connectors/materialize-salesforce/config",
+    "anyOf": [
+      {
+        "required": [
+          "my_domain"
+        ]
+      },
+      {
+        "properties": {
+          "advanced": {
+            "type": "object",
+            "required": [
+              "endpoint"
+            ]
+          }
+        },
+        "required": [
+          "advanced"
+        ]
+      }
+    ],
+    "properties": {
+      "my_domain": {
+        "type": "string",
+        "minLength": 1,
+        "title": "My Domain",
+        "description": "Enter your Salesforce hostname without a scheme or path (such as acme.my.salesforce.com).",
+        "order": 0
+      },
+      "credentials": {
+        "oneOf": [
+          {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "https://github.com/estuary/connectors/materialize-salesforce/grant",
+            "properties": {
+              "auth_type": {
+                "type": "string",
+                "const": "client_credentials",
+                "title": "Authentication Type",
+                "description": "How you authenticate with Salesforce.",
+                "default": "client_credentials",
+                "order": 0
+              },
+              "client_id": {
+                "type": "string",
+                "minLength": 1,
+                "title": "Client ID",
+                "description": "The consumer key of your Salesforce app.",
+                "order": 1,
+                "secret": true
+              },
+              "client_secret": {
+                "type": "string",
+                "minLength": 1,
+                "title": "Client Secret",
+                "description": "The consumer secret of your Salesforce app.",
+                "order": 2,
+                "secret": true
+              }
+            },
+            "type": "object",
+            "required": [
+              "auth_type",
+              "client_id",
+              "client_secret"
+            ],
+            "title": "Client Credentials"
+          }
+        ],
+        "type": "object",
+        "title": "Authentication",
+        "description": "Credentials for your Salesforce app.",
+        "default": {
+          "auth_type": "client_credentials"
+        },
+        "discriminator": {
+          "propertyName": "auth_type"
+        },
+        "order": 1
+      },
+      "advanced": {
+        "properties": {
+          "endpoint": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Endpoint",
+            "description": "Override My Domain and the instance URL with a trusted server that receives your credentials and data."
+          },
+          "api_version": {
+            "type": "string",
+            "const": "62.0",
+            "title": "API Version",
+            "description": "The Salesforce REST API version used for your materialization.",
+            "default": "62.0",
+            "readOnly": true,
+            "nonsensitive": true
+          },
+          "batch_size": {
+            "type": "integer",
+            "maximum": 200,
+            "minimum": 1,
+            "title": "Batch Size",
+            "description": "The maximum number of records you send per request.",
+            "default": 200,
+            "nonsensitive": true
+          },
+          "max_batch_bytes": {
+            "type": "integer",
+            "minimum": 1,
+            "title": "Maximum Batch Bytes",
+            "description": "The largest PATCH request you allow in bytes.",
+            "default": 1048576,
+            "nonsensitive": true
+          },
+          "requests_per_second": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "title": "Requests Per Second",
+            "description": "The maximum request rate you allow across all bindings.",
+            "default": 5,
+            "nonsensitive": true
+          },
+          "api_request_reserve": {
+            "type": "integer",
+            "minimum": 0,
+            "title": "API Request Reserve",
+            "description": "The number of daily API requests you reserve for other applications.",
+            "default": 1000,
+            "nonsensitive": true
+          },
+          "feature_flags": {
+            "type": "string",
+            "title": "Feature Flags",
+            "description": "Only change these flags if Estuary support asks you to.",
+            "nonsensitive": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "Advanced Options",
+        "description": "Settings you can use to control the API connection and request limits.",
+        "advanced": true,
+        "order": 2
+      }
+    },
+    "type": "object",
+    "required": [
+      "credentials"
+    ],
+    "title": "Salesforce"
+  },
+  "resource_config_schema_json": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://github.com/estuary/connectors/materialize-salesforce/resource",
+    "properties": {
+      "object": {
+        "type": "string",
+        "minLength": 1,
+        "title": "Object",
+        "description": "The API name of the existing Salesforce object you want to write to.",
+        "order": 0,
+        "x-collection-name": true
+      },
+      "external_id_field": {
+        "type": "string",
+        "minLength": 1,
+        "title": "External ID Field",
+        "description": "Enter the API name of your unique Text, Email or Number External ID. Number fields must have zero decimal places. You can use Id with Update Only.",
+        "order": 1
+      },
+      "null_values": {
+        "type": "string",
+        "enum": [
+          "keep",
+          "clear"
+        ],
+        "title": "Null Values",
+        "description": "Choose whether explicit nulls keep or clear your existing field values.",
+        "default": "keep",
+        "nonsensitive": true,
+        "order": 2
+      },
+      "delete_mode": {
+        "type": "string",
+        "enum": [
+          "ignore",
+          "flag"
+        ],
+        "title": "Deletes",
+        "description": "Choose whether to ignore deletions or mark the record as deleted in your Deleted Field. The connector never removes records from Salesforce.",
+        "default": "ignore",
+        "nonsensitive": true,
+        "order": 3
+      },
+      "deleted_field": {
+        "type": "string",
+        "title": "Deleted Field",
+        "description": "The API name of a Salesforce checkbox. The connector checks it when a document is deleted and clears it on every other write. Required when Deletes is flag.",
+        "nonsensitive": true,
+        "order": 4
+      },
+      "rejected_records": {
+        "type": "string",
+        "enum": [
+          "fail",
+          "skip"
+        ],
+        "title": "Rejected Records",
+        "description": "Choose whether to stop your task or skip permanently rejected records with a warning.",
+        "default": "fail",
+        "nonsensitive": true,
+        "order": 5
+      },
+      "update_only": {
+        "type": "boolean",
+        "title": "Update Only",
+        "description": "Update existing records and skip keys that do not match a record in your Salesforce object.",
+        "default": false,
+        "nonsensitive": true,
+        "order": 6
+      },
+      "delta_updates": {
+        "type": "boolean",
+        "const": true,
+        "title": "Delta Updates",
+        "description": "Your documents always apply partial updates to Salesforce records.",
+        "default": true,
+        "readOnly": true,
+        "nonsensitive": true,
+        "order": 7,
+        "x-delta-updates": true
+      }
+    },
+    "type": "object",
+    "required": [
+      "object",
+      "external_id_field"
+    ],
+    "title": "Salesforce Object"
+  },
+  "documentation_url": "https://go.estuary.dev/materialize-salesforce"
+}

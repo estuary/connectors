@@ -1,0 +1,63 @@
+materializations:
+  acmeCo/tests/materialize-salesforce:
+    endpoint:
+      local:
+        command: ["go", "run", "./cmd/connector"]
+        protobuf: true
+        config: config.local.yaml
+    bindings:
+      - source: tests/accounts
+        resource:
+          object: Account
+          external_id_field: External_Key__c
+          null_values: clear
+          delete_mode: flag
+          deleted_field: Deleted__c
+        fields:
+          recommended: false
+          include:
+            Name: {}
+            Signal__c: {}
+            Memo__c: {}
+            Serial__c: {}
+      - source: tests/items
+        resource:
+          object: Item__c
+          external_id_field: External_Key__c
+        fields:
+          recommended: false
+          include:
+            Signal__c: {}
+            Memo__c: {}
+            Units__c: {}
+
+collections:
+  tests/accounts:
+    key: [/key]
+    schema:
+      type: object
+      reduce: {strategy: lastWriteWins, associative: false}
+      required: [key]
+      properties:
+        key: {type: string}
+        name: {type: string}
+        Signal__c: {type: string}
+        Memo__c: {type: [string, "null"]}
+        Serial__c: {type: integer}
+        Phone: {type: string}
+        _meta: {type: object, properties: {op: {type: string}}}
+    projections:
+      Name: /name
+      root_a: ""
+      root_b: ""
+  tests/items:
+    key: [/key]
+    schema:
+      type: object
+      required: [key]
+      properties:
+        key: {type: string}
+        Signal__c: {type: boolean}
+        Memo__c: {type: [string, "null"]}
+        Units__c: {type: integer}
+        _meta: {type: object, properties: {op: {type: string}}}

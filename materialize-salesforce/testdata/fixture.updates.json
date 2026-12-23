@@ -1,0 +1,13 @@
+["tests/children", {"key":"one","parent":"manual","Memo__c":"original"}]
+["tests/children", {"key":"bad","parent":"missing"}]
+["tests/lookups", {"key":"I-01","account":"manual"}]
+["tests/lookups", {"key":"missing","account":"manual"}]
+["tests/phones", {"key":"001000000000001","Phone":"555-0108"}]
+["tests/phones", {"key":"001000000000099AAA","Phone":"555-0109"}]
+["tests/phones", {"key":"001000000000098","_meta":{"op":"d"}}]
+{"commit":true}
+["tests/children", {"key":"one","parent":"A-03","Memo__c":"rejected"}]
+["tests/children", {"key":"two","parent":"manual","Memo__c":"new"}]
+{"commit":true}
+["tests/children", {"key":"two","Memo__c":"updated"}]
+{"commit":true}
