@@ -1,0 +1,590 @@
+import functools
+from datetime import UTC, datetime, timedelta
+from logging import Logger
+from typing import Any, cast
+
+from estuary_cdk.capture import Task
+from estuary_cdk.capture.common import Resource, open_binding
+from estuary_cdk.flow import CaptureBinding, ValidationError
+from estuary_cdk.http import HTTPError, HTTPMixin, TokenSource
+
+from .api import (
+    ALL_ORDERS_LAG,
+    ALL_ORDERS_MIN_INTERVAL,
+    ALL_ORDERS_OVERLAP,
+    CATALOG_INTERVAL_ERROR,
+    CATALOG_MIN_INTERVAL,
+    EPOCH,
+    TICK,
+    TRANSACTIONS_LATE_LAG,
+    TRANSACTIONS_REALTIME_LAG,
+    TRANSACTIONS_RELEASE_LAGS,
+    backfill_all_orders,
+    backfill_financial_transactions,
+    backfill_orders,
+    backfill_sales_and_traffic_by_date,
+    backfill_settlement_reports,
+    ceil_to_tick,
+    fetch_all_orders,
+    fetch_catalog_items,
+    fetch_financial_transactions,
+    fetch_orders,
+    fetch_orders_sweep,
+    fetch_sales_and_traffic_by_date,
+    fetch_settlement_reports,
+    floor_to_day,
+    floor_to_tick,
+)
+from .client import SPAPIClient
+from .models import (
+    OAUTH2_SPEC,
+    AllOrdersRow,
+    AmazonResourceConfig,
+    CatalogItem,
+    ConnectorState,
+    EndpointConfig,
+    FinancialTransaction,
+    Order,
+    ResourceState,
+    SalesAndTrafficByDate,
+    SettlementReportRow,
+    lwa_credentials,
+)
+from .reports import REPORT_MARKETPLACE_LIMIT, RecentReports
+
+# Far more than an interval in the past, so the first poll refreshes at once.
+CATALOG_INITIAL_CURSOR = EPOCH
+
+ACCESS_TOKEN_HEADER = "x-amz-access-token"
+
+# Subtasks of the financial transactions stream. The realtime pass reads
+# transactions soon after they post; the late pass reads the same time again
+# for transactions Amazon posts late (it says up to 48 hours); the release
+# passes (TRANSACTIONS_RELEASE_LAGS) and the lookback pass, a final read a
+# configured distance behind, find deferred transactions Amazon has released.
+REALTIME = "realtime"
+LATE = "late"
+LOOKBACK = "lookback"
+
+# Orders re-read recent updates independently of their realtime cursor.
+SWEEP = "sweep"
+
+
+def _client(http: HTTPMixin, config: EndpointConfig) -> SPAPIClient:
+    http.token_source = TokenSource(
+        oauth_spec=OAUTH2_SPEC,
+        credentials=lwa_credentials(config.credentials),
+        authorization_header=ACCESS_TOKEN_HEADER,
+    )
+    return SPAPIClient(
+        http=http, base_url=config.region.host(config.advanced.sandbox)
+    )
+
+
+async def validate_credentials(log: Logger, http: HTTPMixin, config: EndpointConfig):
+    client = _client(http, config)
+
+    try:
+        participating = await client.participating_marketplaces(log)
+    except HTTPError as err:
+        # Login with Amazon rejects bad client credentials or refresh tokens
+        # with 400 or 401; SP-API rejects an unauthorized application with 403.
+        if err.code not in (400, 401, 403):
+            raise
+        raise ValidationError(
+            [
+                "Invalid credentials. Please confirm the client ID, client secret and refresh token "
+                "are correct, and that the selling account authorized this application in the "
+                f"selected region.\n\n{err.message}"
+            ]
+        )
+
+    if config.advanced.sandbox:
+        log.warning("sandbox mode: skipping the marketplace participation check")
+        return
+
+    missing = [m for m in config.marketplace_ids if m not in participating]
+    if missing:
+        raise ValidationError(
+            [
+                f"The selling account does not participate in marketplace(s) {', '.join(missing)} in the {config.region} region. "
+                f"Marketplaces it participates in: {', '.join(sorted(participating)) or 'none'}."
+            ]
+        )
+
+
+def raw_orders(
+    log: Logger, client: SPAPIClient, config: EndpointConfig
+) -> Resource:
+    # createdTime has whole seconds, so the first one counted is start_date's
+    # second, rounded up.
+    first_page = ceil_to_tick(config.start_date).isoformat()
+
+    async def open(
+        binding: CaptureBinding[AmazonResourceConfig],
+        binding_index: int,
+        state: ResourceState,
+        task: Task,
+        all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
+    ):
+        await _extend_scheduled_backfill(task, binding, state, first_page)
+        open_binding(
+            binding,
+            binding_index,
+            state,
+            task,
+            fetch_changes={
+                REALTIME: functools.partial(
+                    fetch_orders,
+                    client,
+                    config.marketplace_ids,
+                    config.advanced.window_size,
+                    config.advanced.overlap,
+                ),
+                SWEEP: functools.partial(
+                    fetch_orders_sweep,
+                    client,
+                    config.marketplace_ids,
+                    config.advanced.orders_lookback,
+                    config.advanced.window_size,
+                ),
+            },
+            fetch_page=functools.partial(
+                backfill_orders,
+                client,
+                config.marketplace_ids,
+                config.start_date,
+                config.advanced.window_size,
+            ),
+        )
+
+    cutoff = datetime.now(tz=UTC).replace(microsecond=0)
+
+    # Each backfill's first page is start_date, saved with the initial state
+    # before any work: a blank start_date moves on every restart, so a restart
+    # inside the first window would otherwise skip the days it moved past.
+    #
+    # The sweep starts its lookback before the cutoff, for orders updated just
+    # before the capture started that Amazon made searchable after the backfill
+    # had read them. Never before start_date.
+    sweep_start = max(
+        cutoff - config.advanced.orders_lookback,
+        min(ceil_to_tick(config.start_date), cutoff),
+    )
+    return Resource(
+        name="raw_orders",
+        key=["/orderId"],
+        model=Order,
+        open=open,
+        initial_state=ResourceState(
+            inc={
+                REALTIME: ResourceState.Incremental(cursor=cutoff - TICK),
+                SWEEP: ResourceState.Incremental(cursor=sweep_start),
+            },
+            backfill=ResourceState.Backfill(
+                next_page=first_page, cutoff=cutoff
+            ),
+        ),
+        initial_config=AmazonResourceConfig(
+            name="raw_orders", interval=timedelta(minutes=15)
+        ),
+        schema_inference=True,
+    )
+
+
+def financial_transactions(
+    log: Logger, client: SPAPIClient, config: EndpointConfig
+) -> Resource:
+    lookback = config.advanced.financial_transactions_lookback
+    lags = {
+        REALTIME: TRANSACTIONS_REALTIME_LAG,
+        LATE: TRANSACTIONS_LATE_LAG,
+        # The lookback is the final read, so no other pass reads after it.
+        **{name: min(lag, lookback) for name, lag in TRANSACTIONS_RELEASE_LAGS.items()},
+        LOOKBACK: lookback,
+    }
+    first_page = floor_to_tick(config.start_date).isoformat()
+
+    async def open(
+        binding: CaptureBinding[AmazonResourceConfig],
+        binding_index: int,
+        state: ResourceState,
+        task: Task,
+        all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
+    ):
+        await _extend_scheduled_backfill(task, binding, state, first_page)
+        await _rewind_raised_lags(log, task, binding, state, lags, config.start_date)
+        open_binding(
+            binding,
+            binding_index,
+            state,
+            task,
+            fetch_changes={
+                name: functools.partial(
+                    fetch_financial_transactions,
+                    client,
+                    lag,
+                    config.advanced.window_size,
+                )
+                for name, lag in lags.items()
+            },
+            fetch_page=functools.partial(
+                backfill_financial_transactions,
+                client,
+                config.start_date,
+                config.advanced.window_size,
+            ),
+        )
+
+    # The cursor is the next window's inclusive start, so incremental begins
+    # exactly where the backfill's exclusive end leaves off.
+    cutoff = datetime.now(tz=UTC).replace(microsecond=0)
+
+    # A re-reading pass starts its lag before the cutoff, but never before
+    # start_date. A start_date after the cutoff starts it at the cutoff,
+    # where the realtime pass also starts; as with orders, transactions
+    # posted between the cutoff and a later start_date are still captured.
+    def rereading_cursor(lag: timedelta) -> datetime:
+        return max(cutoff - lag, min(floor_to_tick(config.start_date), cutoff))
+
+    return Resource(
+        name="financial_transactions",
+        key=["/transactionId"],
+        model=FinancialTransaction,
+        open=open,
+        initial_state=ResourceState(
+            inc={
+                name: ResourceState.Incremental(
+                    cursor=cutoff if name == REALTIME else rereading_cursor(lag)
+                )
+                for name, lag in lags.items()
+            },
+            backfill=ResourceState.Backfill(
+                next_page=first_page, cutoff=cutoff
+            ),
+        ),
+        initial_config=AmazonResourceConfig(
+            name="financial_transactions", interval=timedelta(minutes=15)
+        ),
+        schema_inference=True,
+    )
+
+
+async def _rewind_raised_lags(
+    log: Logger,
+    task: Task,
+    binding: CaptureBinding[AmazonResourceConfig],
+    state: ResourceState,
+    lags: dict[str, timedelta],
+    start_date: datetime,
+) -> None:
+    # A lookback raised on a running capture leaves the stored cursors of the
+    # passes that follow it ahead of their new horizons. Move each back so the
+    # newly covered time is read again at its new lag, rather than skipped while
+    # the horizon catches up. Never before start_date. The rewound cursors are
+    # checkpointed before any pass runs: the first poll after a rewind
+    # finds no full window and saves nothing, so a restart before the
+    # next one would otherwise rewind again from a later now.
+    assert isinstance(state.inc, dict)
+    rewound: dict[str, ResourceState.Incremental | None] = {}
+    for name in (*TRANSACTIONS_RELEASE_LAGS, LOOKBACK):
+        inc = state.inc[name]
+        assert inc is not None
+        cursor = cast(datetime, inc.cursor)
+        earliest = max(
+            floor_to_tick(datetime.now(tz=UTC) - lags[name]),
+            floor_to_tick(start_date),
+        )
+        if earliest < cursor:
+            log.info(
+                "financial transactions lookback raised, re-reading from earlier",
+                {"pass": name, "cursor": cursor, "rewound_to": earliest},
+            )
+            inc.cursor = earliest
+            rewound[name] = inc
+    if rewound:
+        await task.checkpoint(
+            ConnectorState(bindingStateV1={binding.stateKey: ResourceState(inc=rewound)})
+        )
+
+
+async def _extend_scheduled_backfill(
+    task: Task,
+    binding: CaptureBinding[AmazonResourceConfig],
+    state: ResourceState,
+    first_page: str,
+) -> None:
+    """
+    Ends a new scheduled backfill where the realtime pass has reached. The CDK
+    ends it at the oldest incremental cursor, which here is a re-reading pass's,
+    so it would skip the recent records it was scheduled to refresh, or read
+    nothing at all. Must run before any cursor is moved. The new end is saved,
+    so a backfill that takes many restarts doesn't chase the present.
+    `first_page` is where a new backfill starts.
+    """
+    if not (state.is_connector_initiated and isinstance(state.backfill, ResourceState.Backfill)):
+        return
+    assert isinstance(state.inc, dict)
+    cursors = {name: cast(datetime, inc.cursor) for name, inc in state.inc.items() if inc}
+    # Later opens find the cutoff already moved past the oldest cursor. That
+    # cursor can catch up with it before a long backfill ends, but by then the
+    # backfill is past its first page.
+    is_new = state.backfill.next_page == first_page and state.backfill.cutoff == min(cursors.values())
+    if is_new and state.backfill.cutoff != cursors[REALTIME]:
+        state.backfill.cutoff = cursors[REALTIME]
+        await task.checkpoint(
+            ConnectorState(bindingStateV1={binding.stateKey: ResourceState(backfill=state.backfill)})
+        )
+
+
+def settlement_reports(
+    log: Logger, client: SPAPIClient, config: EndpointConfig
+) -> Resource:
+    def open(
+        binding: CaptureBinding[AmazonResourceConfig],
+        binding_index: int,
+        state: ResourceState,
+        task: Task,
+        all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
+    ):
+        # Shared by both tasks, so a report either has read is not
+        # downloaded again by the other.
+        recent = RecentReports()
+        open_binding(
+            binding,
+            binding_index,
+            state,
+            task,
+            fetch_changes=functools.partial(
+                fetch_settlement_reports,
+                client,
+                recent,
+                config.start_date,
+            ),
+            fetch_page=functools.partial(
+                backfill_settlement_reports,
+                client,
+                recent,
+                config.start_date,
+            ),
+        )
+
+    cutoff = datetime.now(tz=UTC).replace(microsecond=0)
+
+    # Settlement reports aren't filtered by the configured marketplaces:
+    # whether Amazon sets marketplaceIds on the reports it generates is
+    # unverified, and filtering on it could drop them. Rows carry the
+    # report's marketplaceIds instead.
+    #
+    # The binding has no backfill schedule. A scheduled backfill restarts
+    # the capture and reads every report Amazon still keeps again, which is
+    # 90 days of settlements each time it runs.
+    return Resource(
+        name="settlement_reports",
+        key=["/reportId", "/rowNumber"],
+        model=SettlementReportRow,
+        open=open,
+        initial_state=ResourceState(
+            inc=ResourceState.Incremental(cursor=cutoff - TICK),
+            backfill=ResourceState.Backfill(
+                # Saved as a watermark just before start_date, so a restart
+                # before the first checkpoint keeps the original start even
+                # when start_date is the default that moves forward daily.
+                next_page=(
+                    floor_to_tick(config.start_date) - timedelta(microseconds=1)
+                ).isoformat(),
+                cutoff=cutoff,
+            ),
+        ),
+        initial_config=AmazonResourceConfig(
+            name="settlement_reports", interval=timedelta(hours=1)
+        ),
+        schema_inference=True,
+    )
+
+
+def all_orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Resource:
+    def open(
+        binding: CaptureBinding[AmazonResourceConfig],
+        binding_index: int,
+        state: ResourceState,
+        task: Task,
+        all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
+    ):
+        open_binding(
+            binding,
+            binding_index,
+            state,
+            task,
+            fetch_changes=functools.partial(
+                fetch_all_orders,
+                client,
+                config.marketplace_ids,
+            ),
+            fetch_page=functools.partial(
+                backfill_all_orders,
+                client,
+                config.marketplace_ids,
+                config.start_date,
+            ),
+        )
+
+    # The cutoff is ALL_ORDERS_LAG in the past, so no window, backfill or
+    # incremental, ends where Amazon may still be recording updates.
+    cutoff = datetime.now(tz=UTC).replace(microsecond=0) - ALL_ORDERS_LAG
+
+    # Polled daily: each poll requests a report, and the raw_orders binding
+    # already captures orders within minutes.
+    return Resource(
+        name="all_orders",
+        key=["/reportId", "/rowNumber"],
+        model=AllOrdersRow,
+        open=open,
+        initial_state=ResourceState(
+            inc=ResourceState.Incremental(cursor=cutoff),
+            backfill=ResourceState.Backfill(
+                next_page=floor_to_tick(config.start_date).isoformat(), cutoff=cutoff
+            ),
+        ),
+        initial_config=AmazonResourceConfig(
+            name="all_orders", interval=timedelta(days=1)
+        ),
+        schema_inference=True,
+    )
+
+
+def catalog_items(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Resource:
+    def open(
+        binding: CaptureBinding[AmazonResourceConfig],
+        binding_index: int,
+        state: ResourceState,
+        task: Task,
+        all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
+    ):
+        open_binding(
+            binding,
+            binding_index,
+            state,
+            task,
+            fetch_changes=functools.partial(
+                fetch_catalog_items,
+                client,
+                config.marketplace_ids,
+                binding.resourceConfig.interval,
+            ),
+        )
+
+    return Resource(
+        name="catalog_items",
+        key=["/asin", "/marketplaceId"],
+        model=CatalogItem,
+        open=open,
+        initial_state=ResourceState(
+            inc=ResourceState.Incremental(cursor=CATALOG_INITIAL_CURSOR),
+        ),
+        initial_config=AmazonResourceConfig(
+            name="catalog_items", interval=timedelta(days=1)
+        ),
+        schema_inference=True,
+    )
+
+
+def sales_and_traffic_by_date(
+    log: Logger, client: SPAPIClient, config: EndpointConfig
+) -> Resource:
+    def open(
+        binding: CaptureBinding[AmazonResourceConfig],
+        binding_index: int,
+        state: ResourceState,
+        task: Task,
+        all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
+    ):
+        open_binding(
+            binding,
+            binding_index,
+            state,
+            task,
+            fetch_changes=functools.partial(
+                fetch_sales_and_traffic_by_date,
+                client,
+                config.marketplace_ids,
+                config.start_date,
+            ),
+            fetch_page=functools.partial(
+                backfill_sales_and_traffic_by_date,
+                client,
+                config.marketplace_ids,
+                config.start_date,
+            ),
+        )
+
+    # Days are read whole, so the backfill ends with yesterday and
+    # incremental's first new day is today, once it is over.
+    cutoff = floor_to_day(datetime.now(tz=UTC))
+
+    # Polled daily: a new day completes once a day.
+    return Resource(
+        name="sales_and_traffic_by_date",
+        key=["/marketplaceId", "/date"],
+        model=SalesAndTrafficByDate,
+        open=open,
+        initial_state=ResourceState(
+            inc=ResourceState.Incremental(cursor=cutoff),
+            backfill=ResourceState.Backfill(
+                next_page=floor_to_day(config.start_date).isoformat(), cutoff=cutoff
+            ),
+        ),
+        initial_config=AmazonResourceConfig(
+            name="sales_and_traffic_by_date", interval=timedelta(days=1)
+        ),
+        schema_inference=True,
+        # Discovered disabled: the report needs the Brand Analytics role,
+        # which most applications lack.
+        disable=True,
+    )
+
+
+def validate_bindings(config: EndpointConfig, resolved: list[tuple[Any, Resource]]) -> None:
+    """
+    Rejects catalog intervals that prevent report reuse and all_orders
+    bindings the capture could not run. Orders-only captures
+    may still use up to 50 marketplaces.
+    """
+    errors: list[str] = []
+    for binding, resource in resolved:
+        if resource.name == "catalog_items" and binding.resourceConfig.interval < CATALOG_MIN_INTERVAL:
+            errors.append(CATALOG_INTERVAL_ERROR)
+        if resource.name != "all_orders":
+            continue
+        if len(config.marketplace_ids) > REPORT_MARKETPLACE_LIMIT:
+            errors.append(
+                f"all_orders: createReport accepts at most {REPORT_MARKETPLACE_LIMIT} marketplace IDs; "
+                f"{len(config.marketplace_ids)} are configured. Disable the all_orders binding or capture fewer marketplaces."
+            )
+        if binding.resourceConfig.interval < ALL_ORDERS_MIN_INTERVAL:
+            errors.append(
+                f"all_orders needs an interval of at least {ALL_ORDERS_MIN_INTERVAL}: each poll reads "
+                f"the last {ALL_ORDERS_OVERLAP} again under new keys, so every row is emitted about "
+                f"1 + {ALL_ORDERS_OVERLAP} / interval times."
+            )
+        if binding.resourceConfig.schedule:
+            errors.append(
+                "all_orders cannot be re-backfilled on a schedule: each re-backfill adds new copies "
+                "of every row (rows are keyed by reportId, rowNumber)."
+            )
+    if errors:
+        raise ValidationError(errors)
+
+
+async def all_resources(
+    log: Logger, http: HTTPMixin, config: EndpointConfig
+) -> list[Resource]:
+    client = _client(http, config)
+    return [
+        raw_orders(log, client, config),
+        financial_transactions(log, client, config),
+        settlement_reports(log, client, config),
+        all_orders(log, client, config),
+        sales_and_traffic_by_date(log, client, config),
+        catalog_items(log, client, config),
+    ]

@@ -1,0 +1,40 @@
+# Changelog
+
+## 2026-12-21
+
+### Added
+
+- `financial_transactions` reads each transaction again 14 and 30 days after it
+  posts, so released deferred transactions show sooner than the final lookback.
+
+### Fixed
+
+- `raw_orders` captures orders updated shortly before the capture started that Amazon
+  made searchable only after the backfill had read them.
+- `raw_orders` windows share their edge second, so no order falls between two windows.
+- A scheduled backfill of `financial_transactions` or `raw_orders` reads up to where
+  the incremental sync has reached, instead of ending days earlier.
+- `financial_transactions` keeps the copy of each transaction read last, by the
+  new `readAt` field, so a backfill can't undo a released status.
+- A report file that names no text encoding and isn't UTF-8 no longer stops the
+  capture. It is read in the likeliest encoding, with a warning.
+- `catalog_items` requests a new listings report when a reused one has translated
+  headers, instead of failing until Amazon's copy expires.
+- The connection test rejects marketplaces the account is listed in but doesn't
+  sell in.
+
+## 2026-11-13
+
+### Added
+
+- `catalog_items` refreshes listed ASIN summaries and seller SKUs per marketplace daily.
+- `raw_orders` captures orders from the Orders API as Amazon updates them.
+- `financial_transactions` captures transactions from the Finances API.
+- `settlement_reports` captures each row of the settlement reports Amazon
+  generates for the account.
+- `all_orders` captures each row of Amazon's all-orders report with every
+  column, including the buyer's shipping city, state, postal code and country
+  and `cpf`.
+- `sales_and_traffic_by_date` is discovered disabled and captures daily sales
+  and traffic figures for each marketplace from Amazon's Sales and Traffic
+  report.
