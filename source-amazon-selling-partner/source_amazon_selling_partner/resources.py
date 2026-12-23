@@ -113,7 +113,9 @@ async def validate_credentials(log: Logger, http: HTTPMixin, config: EndpointCon
         )
 
 
-def orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Resource:
+def raw_orders(
+    log: Logger, client: SPAPIClient, config: EndpointConfig
+) -> Resource:
     # createdTime has whole seconds, so the first one counted is start_date's
     # second, rounded up.
     first_page = ceil_to_tick(config.start_date).isoformat()
@@ -170,7 +172,7 @@ def orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Resource
         min(ceil_to_tick(config.start_date), cutoff),
     )
     return Resource(
-        name="orders",
+        name="raw_orders",
         key=["/orderId"],
         model=Order,
         open=open,
@@ -184,7 +186,7 @@ def orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Resource
             ),
         ),
         initial_config=AmazonResourceConfig(
-            name="orders", interval=timedelta(minutes=15)
+            name="raw_orders", interval=timedelta(minutes=15)
         ),
         schema_inference=True,
     )
@@ -431,7 +433,7 @@ def all_orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Reso
     # incremental, ends where Amazon may still be recording updates.
     cutoff = datetime.now(tz=UTC).replace(microsecond=0) - ALL_ORDERS_LAG
 
-    # Polled daily: each poll requests a report, and the orders binding
+    # Polled daily: each poll requests a report, and the raw_orders binding
     # already captures orders within minutes.
     return Resource(
         name="all_orders",
@@ -579,7 +581,7 @@ async def all_resources(
 ) -> list[Resource]:
     client = _client(http, config)
     return [
-        orders(log, client, config),
+        raw_orders(log, client, config),
         financial_transactions(log, client, config),
         settlement_reports(log, client, config),
         all_orders(log, client, config),

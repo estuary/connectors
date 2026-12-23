@@ -205,7 +205,7 @@ async def test_fake_clock_backfill_then_incremental(kind: str, expected_count: i
     amazon = SimulationAmazon(clock, kind)
     runtime = Runtime(amazon)
     config = make_config(MARKETPLACES, start_date=api.to_iso(START), advanced={"financial_transactions_lookback": "P7D"})
-    resource = resources.orders if kind == "orders" else resources.financial_transactions
+    resource = resources.raw_orders if kind == "orders" else resources.financial_transactions
     state = resource(LOG, runtime.client, config).initial_state
     assert state.backfill.cutoff == cutoff
     page = cast(str, state.backfill.next_page)

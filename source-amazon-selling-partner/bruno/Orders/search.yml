@@ -34,7 +34,7 @@ docs:
   content: |-
     **REFERENCE:** https://developer-docs.amazon.com/sp-api/reference/searchorders
 
-    **WHY:** the `orders` stream's incremental request (`fetch_orders`): one
+    **WHY:** the `raw_orders` stream's incremental request (`fetch_orders`): one
     window of `lastUpdatedAfter`..`lastUpdatedBefore` with the data sections
     `Order.INCLUDED_DATA` asks for. The backfill sends `createdAfter` and
     `createdBefore` instead. BUYER and RECIPIENT are left out: they carry

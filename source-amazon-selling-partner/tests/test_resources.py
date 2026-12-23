@@ -72,7 +72,7 @@ async def test_every_resource_opens_and_its_fetch_functions_run(monkeypatch: pyt
 
     all_resources: list[Resource] = await resources.all_resources(LOG, fake, config)  # type: ignore[arg-type]
     assert [r.name for r in all_resources] == [
-        "orders",
+        "raw_orders",
         "financial_transactions",
         "settlement_reports",
         "all_orders",
@@ -106,9 +106,9 @@ async def test_every_resource_opens_and_its_fetch_functions_run(monkeypatch: pyt
 
 # Guards that a hand-written binding without an interval does not poll nonstop.
 def test_interval_defaults_to_15_minutes_and_must_be_positive():
-    assert AmazonResourceConfig(name="orders").interval == timedelta(minutes=15)
+    assert AmazonResourceConfig(name="raw_orders").interval == timedelta(minutes=15)
     with pytest.raises(ValidationError):
-        AmazonResourceConfig(name="orders", interval=timedelta(0))
+        AmazonResourceConfig(name="raw_orders", interval=timedelta(0))
 
 
 # Guards which setting feeds which orders pass: every value differs, so a swap shows.
@@ -122,7 +122,7 @@ async def test_orders_passes_get_their_own_settings(monkeypatch: pytest.MonkeyPa
         advanced={"window_size": "PT6H", "overlap": "PT20M", "orders_lookback": "PT30H"},
     )
     client = SPAPIClient(http=FakeAmazon(now=NOW, orders=[]), base_url="https://fake")  # type: ignore[arg-type]
-    resource = resources.orders(LOG, client, config)
+    resource = resources.raw_orders(LOG, client, config)
     await resource.open(None, 0, resource.initial_state, None, [])  # type: ignore[arg-type,misc]
 
     def bound(fetch: functools.partial) -> dict:

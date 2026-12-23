@@ -997,7 +997,7 @@ async def test_all_orders_refuses_more_marketplaces_than_create_report_takes(mon
         await validate(monkeypatch, marketplaces, AmazonResourceConfig(name="all_orders", interval=DAY))
 
     # Without all_orders, the same marketplaces are accepted.
-    await validate(monkeypatch, marketplaces, AmazonResourceConfig(name="orders"))
+    await validate(monkeypatch, marketplaces, AmazonResourceConfig(name="raw_orders"))
 
 
 @pytest.mark.asyncio

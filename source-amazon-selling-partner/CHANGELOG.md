@@ -9,10 +9,10 @@
 
 ### Fixed
 
-- `orders` captures orders updated shortly before the capture started that Amazon
+- `raw_orders` captures orders updated shortly before the capture started that Amazon
   made searchable only after the backfill had read them.
-- `orders` windows share their edge second, so no order falls between two windows.
-- A scheduled backfill of `financial_transactions` or `orders` reads up to where
+- `raw_orders` windows share their edge second, so no order falls between two windows.
+- A scheduled backfill of `financial_transactions` or `raw_orders` reads up to where
   the incremental sync has reached, instead of ending days earlier.
 - `financial_transactions` keeps the copy of each transaction read last, by the
   new `readAt` field, so a backfill can't undo a released status.
@@ -28,7 +28,7 @@
 ### Added
 
 - `catalog_items` refreshes listed ASIN summaries and seller SKUs per marketplace daily.
-- `orders` captures orders from the Orders API as Amazon updates them.
+- `raw_orders` captures orders from the Orders API as Amazon updates them.
 - `financial_transactions` captures transactions from the Finances API.
 - `settlement_reports` captures each row of the settlement reports Amazon
   generates for the account.

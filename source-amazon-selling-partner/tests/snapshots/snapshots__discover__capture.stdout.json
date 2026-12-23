@@ -346,9 +346,9 @@
     ]
   },
   {
-    "recommendedName": "orders",
+    "recommendedName": "raw_orders",
     "resourceConfig": {
-      "name": "orders",
+      "name": "raw_orders",
       "interval": "PT15M"
     },
     "documentSchema": {
@@ -442,7 +442,7 @@
       "/orderId"
     ],
     "resourcePath": [
-      "orders"
+      "raw_orders"
     ]
   },
   {

@@ -196,7 +196,7 @@ async def test_first_sweep_reads_updates_indexed_after_the_backfill(monkeypatch:
     monkeypatch.setattr(resources, "datetime", FrozenDatetime(cutoff))
     monkeypatch.setattr(api, "now", lambda: fake.now)
     client = client_for(fake)
-    state = resources.orders(LOG, client, make_config(MARKETPLACES, start_date="2026-01-01T00:00:00Z")).initial_state
+    state = resources.raw_orders(LOG, client, make_config(MARKETPLACES, start_date="2026-01-01T00:00:00Z")).initial_state
 
     fake.now = cutoff + timedelta(minutes=5)
     first = await collect(api.backfill_orders(
@@ -223,7 +223,7 @@ async def test_first_sweep_reads_updates_indexed_after_the_backfill(monkeypatch:
 def test_initial_sweep_starts_at_its_lower_bound(monkeypatch: pytest.MonkeyPatch, start_offset: timedelta, sweep_offset: timedelta):
     monkeypatch.setattr(resources, "datetime", FrozenDatetime(NOW))
     config = make_config(MARKETPLACES, start_date=(NOW + start_offset).isoformat())
-    state = resources.orders(LOG, client_for(FakeAmazon(now=NOW, orders=[])), config).initial_state
+    state = resources.raw_orders(LOG, client_for(FakeAmazon(now=NOW, orders=[])), config).initial_state
     assert state.inc[resources.SWEEP].cursor == NOW + sweep_offset
     assert state.inc[resources.REALTIME].cursor == NOW - api.TICK
 
@@ -239,7 +239,7 @@ async def test_scheduled_orders_backfill_reads_up_to_realtime(monkeypatch: pytes
     monkeypatch.setattr(resources, "datetime", FrozenDatetime(NOW - timedelta(hours=1)))
     monkeypatch.setattr(api, "now", lambda: NOW)
     fake = FakeAmazon(now=NOW, orders=[order("o", start + timedelta(hours=1), start + timedelta(hours=1))])
-    resource = resources.orders(LOG, client_for(fake), make_config(MARKETPLACES, start_date=api.to_iso(start)))
+    resource = resources.raw_orders(LOG, client_for(fake), make_config(MARKETPLACES, start_date=api.to_iso(start)))
     state = resource.initial_state.model_copy(deep=True)
     state.is_connector_initiated = True
     state.backfill.cutoff = state.inc[resources.SWEEP].cursor

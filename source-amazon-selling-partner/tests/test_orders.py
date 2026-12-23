@@ -102,7 +102,7 @@ async def test_seam_between_backfill_and_incremental_misses_nothing(monkeypatch:
         page_size=10,
     )
     client = client_for(fake)
-    state = resources.orders(LOG, client, config).initial_state
+    state = resources.raw_orders(LOG, client, config).initial_state
     assert state.backfill.cutoff == cutoff
 
     backfilled = await collect(
@@ -123,7 +123,7 @@ async def test_backfill_resumes_from_the_saved_start_when_a_blank_start_date_has
     # A blank start_date is 30 days before each start, so a restart the next
     # day passes a later one; the saved page keeps the first.
     config = make_config(["ATVPDKIKX0DER"])
-    saved = resources.orders(LOG, client_for(FakeAmazon(now=NOW, orders=[])), config).initial_state.backfill
+    saved = resources.raw_orders(LOG, client_for(FakeAmazon(now=NOW, orders=[])), config).initial_state.backfill
     assert saved.next_page == api.ceil_to_tick(config.start_date).isoformat()
 
     first_start = datetime(2026, 1, 1, tzinfo=UTC)

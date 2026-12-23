@@ -12,14 +12,15 @@ Login with Amazon credentials: the Orders API, Finances API, Reports API and Cat
 
 | Stream                      | Description                                                                                  | Replication            | Key                         |
 | --------------------------- | -------------------------------------------------------------------------------------------- | ---------------------- | --------------------------- |
-| `orders`                    | Orders, with their items, proceeds, expenses, promotions, cancellation, fulfillment, packages, tax and payment sections. | Incremental + backfill | `/orderId`                  |
+| `raw_orders`                | Orders, with their items, proceeds, expenses, promotions, cancellation, fulfillment, packages, tax and payment sections. | Incremental + backfill | `/orderId`                  |
 | `financial_transactions`    | Transactions from the Finances API.                                                          | Incremental + backfill | `/transactionId`            |
 | `settlement_reports`        | Each row of the settlement reports Amazon generates for the account.                         | Incremental + backfill | `/reportId`, `/rowNumber`   |
 | `all_orders`                | Each row of Amazon's all-orders report (orders by last update), with every column.           | Incremental + backfill | `/reportId`, `/rowNumber`   |
 | `catalog_items`             | Listed ASIN catalog summaries, seller SKUs and listing status for each marketplace. | Full refresh | `/asin`, `/marketplaceId` |
 | `sales_and_traffic_by_date` | Daily catalog-wide sales and traffic totals for each marketplace, from the Sales and Traffic report. Discovered disabled. | Incremental + backfill | `/marketplaceId`, `/date`   |
 
-`orders` keeps the copy of each order with the latest `lastUpdatedTime`.
+`raw_orders` holds each order as one document, as Amazon returns it, with its items nested inside.
+`raw_orders` keeps the copy of each order with the latest `lastUpdatedTime`.
 `sales_and_traffic_by_date` keeps each day's copy from the newest report.
 These rules apply regardless of when backfill and incremental syncs commit.
 
@@ -48,7 +49,7 @@ Schema inference fills in other fields.
 - **Settlement reports are kept by Amazon for 90 days.** Older reports cannot be captured, whatever the start date.
   Each poll lists the last three days of reports again, to catch reports Amazon lists late.
   Reports listed later require backfilling the binding while Amazon still keeps them.
-- **`orders` does not request the `BUYER`, `RECIPIENT` or `FULFILLMENT_ORDERS` sections.**
+- **`raw_orders` does not request the `BUYER`, `RECIPIENT` or `FULFILLMENT_ORDERS` sections.**
   Buyer and recipient sections carry personal data, which Amazon releases only to applications approved for restricted roles.
   The fulfillment-orders section holds fulfillment order IDs for Easy Ship and Seller Flex orders.
 - Amazon serves about two years of order history, all-orders reports and Sales and Traffic reports.
@@ -125,7 +126,7 @@ Shorter binding intervals use more of each budget.
 
 - An Amazon seller account (Seller Central) and its marketplace IDs.
 - A Selling Partner API application authorized by that account, with these roles:
-  - **Inventory and Order Tracking** for `orders` and `all_orders`. Amazon also accepts some
+  - **Inventory and Order Tracking** for `raw_orders` and `all_orders`. Amazon also accepts some
     other roles for the Orders API.
   - **Finance and Accounting** for `financial_transactions` and `settlement_reports`.
   - **Brand Analytics** for `sales_and_traffic_by_date`.
@@ -210,9 +211,9 @@ captures:
           start_date: "2026-01-01T00:00:00Z"
     bindings:
       - resource:
-          name: orders
+          name: raw_orders
           interval: PT15M
-        target: ${PREFIX}/orders
+        target: ${PREFIX}/raw_orders
       - resource:
           name: financial_transactions
           interval: PT15M
