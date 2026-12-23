@@ -1,5 +1,10 @@
 # materialize-dynamodb
 
+## 2026-12-23
+
+### Changed
+- Fields with integers and `format: number` strings are now stored as numbers instead of a mix of numbers and strings.
+
 ## 2026-12-07
 
 ### Added

@@ -784,6 +784,9 @@ Estuary collection fields with `{type: string, format: time}` and `{type: string
 materialized as **string** columns rather than **time** and **uuid** columns for compatibility with
 Apache Spark.
 
+A `{format: integer}` or `{format: number}` string field that already has a **string** or
+**variant** column keeps it. Backfill the binding to re-create the table with a numeric column.
+
 ## Partitioning
 
 Set a binding's `partition_by` to partition its table. It lists the partition fields in the form

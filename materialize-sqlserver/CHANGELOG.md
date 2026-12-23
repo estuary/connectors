@@ -1,5 +1,14 @@
 # materialize-sqlserver
 
+## 2026-12-23
+
+### Changed
+- New columns for fields with integers and `format: number` strings are now numeric.
+
+### Fixed
+- A `varchar` or `nvarchar` column shorter than `MAX` is now widened when its field starts to allow multiple types.
+- An existing string or JSON column no longer needs a backfill when its field's schema widens to numbers and numeric strings.
+
 ## 2026-12-17
 
 ### Added

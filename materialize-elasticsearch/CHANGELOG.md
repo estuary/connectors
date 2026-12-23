@@ -1,5 +1,13 @@
 # materialize-elasticsearch
 
+## 2026-12-23
+
+### Changed
+- Fields with integers and `format: number` strings are now materialized as `double` fields in new indices.
+
+### Fixed
+- An existing `flattened` field no longer needs a backfill when its schema widens to numbers and numeric strings.
+
 ## 2026-12-17
 
 ### Added
