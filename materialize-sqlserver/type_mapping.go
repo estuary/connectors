@@ -108,6 +108,15 @@ func MapSizedText(stringType string, limit int, collation string) sql.MapProject
 	}
 }
 
+// mapMaxText creates a mapping function for values of unknown size, which only
+// a MAX size column is certain to hold.
+func mapMaxText(stringType string, collation string, converter sql.ElementConverter) sql.MapProjectionFn {
+	column := &SizedText{ColumnType: stringType, Size: MaxStringSize, Collation: collation}
+	return func(*sql.Projection) (sql.DDLer, sql.CompatibleColumnTypes, sql.ElementConverter) {
+		return column, []sql.CompatibleColumnType{column}, converter
+	}
+}
+
 type StringSizeMigrationTarget struct{}
 
 func (*StringSizeMigrationTarget) CanMigrate(existing boilerplate.ExistingField, desired sql.MappedType) bool {

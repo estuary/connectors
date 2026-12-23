@@ -571,3 +571,31 @@ func TestCanMigrateTextType(t *testing.T) {
 		})
 	}
 }
+
+// TestMultipleTypeColumnSize checks that a multiple-type field, whose JSON can
+// be of any length, needs a column of MAX size and can widen a smaller one.
+func TestMultipleTypeColumnSize(t *testing.T) {
+	for columnType, collation := range map[string]string{
+		"varchar":  "Latin1_General_100_BIN2_UTF8",
+		"nvarchar": "Latin1_General_100_BIN2",
+	} {
+		t.Run(columnType, func(t *testing.T) {
+			var dialect = createSqlServerDialect(collation, "dbo", common.ResolveFlagDefaults(featureFlagDefaults, common.CreatedAt{}))
+			var mapped = dialect.MapType(&sql.Projection{Projection: pf.Projection{
+				Inference: pf.Inference{Types: []string{"number", "string"}, String_: &pf.Inference_String{}},
+			}}, sql.FieldConfig{})
+			mapped.MigratableTypes = dialect.MigratableTypes
+
+			require.Equal(t, columnType+"(MAX) COLLATE "+collation, mapped.BareDDL)
+			require.True(t, mapped.Compatible(boilerplate.ExistingField{Type: columnType, CharacterMaxLength: MaxStringSize}))
+
+			var sized = boilerplate.ExistingField{Type: columnType, CharacterMaxLength: 5}
+			require.False(t, mapped.Compatible(sized))
+			require.True(t, mapped.CanMigrate(sized))
+
+			converted, err := mapped.Converter("8.5")
+			require.NoError(t, err)
+			require.Equal(t, `"8.5"`, converted)
+		})
+	}
+}
