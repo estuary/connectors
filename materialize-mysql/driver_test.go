@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bradleyjkemp/cupaloy"
 	m "github.com/estuary/connectors/go/materialize"
@@ -192,6 +193,95 @@ func TestIntegration(t *testing.T) {
 				require.Equal(t, []string{"1=3", "2=2"}, got)
 			})
 		})
+	})
+
+	// A commit must outlast a row lock which another session holds for longer
+	// than the server's own lock wait timeout.
+	t.Run("commit waits for a locked row", func(t *testing.T) {
+		boilerplate.SkipRuntimeV1(t)
+		for _, variant := range []string{"mysql", "mariadb"} {
+			t.Run(variant, func(t *testing.T) {
+				var taskName = "acmeCo/tests/materialize-mysql-staging/" + variant
+				raw, err := boilerplate.ReadConfigFile("testdata/config." + variant + ".yaml")
+				require.NoError(t, err)
+				var cfg config
+				require.NoError(t, json.Unmarshal(raw, &cfg))
+				// Setting a global variable requires root.
+				cfg.User = "root"
+
+				db, err := stdsql.Open("mysql", cfg.ToURI())
+				require.NoError(t, err)
+				t.Cleanup(func() { db.Close() })
+
+				cleanup := func() {
+					db.Exec("DROP TABLE IF EXISTS staging;")
+					db.Exec("DELETE FROM flow_checkpoints_v1 WHERE materialization = ?;", taskName)
+				}
+				cleanup()
+				t.Cleanup(cleanup)
+
+				var serverTimeout int
+				require.NoError(t, db.QueryRowContext(t.Context(), "SELECT @@GLOBAL.innodb_lock_wait_timeout;").Scan(&serverTimeout))
+				_, err = db.ExecContext(t.Context(), "SET GLOBAL innodb_lock_wait_timeout = 1;")
+				require.NoError(t, err)
+				t.Cleanup(func() { db.Exec(fmt.Sprintf("SET GLOBAL innodb_lock_wait_timeout = %d;", serverTimeout)) })
+
+				preview := func(fixture string) *exec.Cmd {
+					return exec.CommandContext(t.Context(), "flowctl",
+						"raw", "preview-next",
+						"--name", taskName,
+						"--source", "testdata/staging.flow.yaml",
+						"--fixture", fixture,
+						"--network", "flow-test",
+						"--timeout", "2m",
+					)
+				}
+
+				out, err := preview("testdata/staging.fixture.json").CombinedOutput()
+				require.NoError(t, err, string(out))
+				// A new preview does not resume from the checkpoint of a prior one.
+				_, err = db.ExecContext(t.Context(), "DELETE FROM flow_checkpoints_v1 WHERE materialization = ?;", taskName)
+				require.NoError(t, err)
+
+				locker, err := db.BeginTx(t.Context(), nil)
+				require.NoError(t, err)
+				defer locker.Rollback()
+				var id int
+				require.NoError(t, locker.QueryRowContext(t.Context(), "SELECT id FROM staging WHERE id = 1 FOR UPDATE;").Scan(&id))
+
+				type result struct {
+					out []byte
+					err error
+				}
+				var done = make(chan result, 1)
+				go func() {
+					out, err := preview("testdata/lock-wait.fixture.json").CombinedOutput()
+					done <- result{out, err}
+				}()
+
+				// Release the lock once the REPLACE has waited beyond the server's timeout.
+				var ticker = time.NewTicker(200 * time.Millisecond)
+				defer ticker.Stop()
+				for blocked := 0; blocked == 0; {
+					select {
+					case r := <-done:
+						t.Fatalf("task exited while the row was locked: %v\n%s", r.err, r.out)
+					case <-ticker.C:
+						require.NoError(t, db.QueryRowContext(t.Context(),
+							"SELECT COUNT(*) FROM information_schema.processlist WHERE info LIKE '%REPLACE INTO staging%' AND id <> CONNECTION_ID() AND time >= 4;",
+						).Scan(&blocked))
+					}
+				}
+				require.NoError(t, locker.Rollback())
+
+				var r = <-done
+				require.NoError(t, r.err, string(r.out))
+
+				var number int
+				require.NoError(t, db.QueryRowContext(t.Context(), "SELECT number FROM staging WHERE id = 1;").Scan(&number))
+				require.Equal(t, 4, number)
+			})
+		}
 	})
 
 	t.Run("additional table create sql", func(t *testing.T) {
