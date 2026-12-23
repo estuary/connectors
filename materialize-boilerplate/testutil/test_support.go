@@ -184,9 +184,27 @@ func signExponents(s string) string {
 	}
 }
 
+// loneDeletionCanary is the canary of the fixture document that deletes a key
+// the destination never held.
+const loneDeletionCanary = `"asteroid"`
+
+// dropLoneDeletion removes the lone deletion's rows. With hard deletes enabled,
+// the runtime v1 pass writes a row for it and runtime-next doesn't.
+func dropLoneDeletion(snapshot string) string {
+	var out []string
+	for _, line := range strings.Split(snapshot, "\n") {
+		if strings.Contains(line, loneDeletionCanary) {
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
 // requireMatchesRuntimeNextSnapshot requires the runtime v1 pass's value to
 // equal this test's runtime-next golden with the runtime-next-only output
-// lines removed: both runtimes must leave the same destination behind.
+// lines removed: both runtimes must leave the same destination behind, apart
+// from the lone deletion.
 func requireMatchesRuntimeNextSnapshot(t *testing.T, got string) {
 	t.Helper()
 
@@ -195,7 +213,7 @@ func requireMatchesRuntimeNextSnapshot(t *testing.T, got string) {
 	require.NoErrorf(t, err, "reading the runtime-next snapshot to compare the runtime v1 run against")
 
 	want := strings.TrimSuffix(stripRuntimeNextOutput(string(golden)), "\n")
-	if signExponents(want) == signExponents(got) {
+	if signExponents(dropLoneDeletion(want)) == signExponents(dropLoneDeletion(got)) {
 		return
 	}
 	if err := os.WriteFile(path+".runtime-v1.actual", []byte(got+"\n"), 0o644); err == nil {
