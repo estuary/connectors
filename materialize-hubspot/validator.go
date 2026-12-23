@@ -115,6 +115,14 @@ func (v *Validator) NewConstraint(
 		}, nil
 	}
 
+	if projection.IsPrimaryKey && isNumberString(projection) {
+		return &pm.Response_Validated_Constraint{
+			Type:        pm.Response_Validated_Constraint_FIELD_FORBIDDEN,
+			Reason:      "Strings with format: number are not supported as the primary key",
+			FoldedField: name,
+		}, nil
+	}
+
 	// The Record ID is read-only, it can't be written but in update only mode
 	// it can be used to match existing records.
 	if projection.IsPrimaryKey && name == RecordIDProperty {
@@ -199,6 +207,15 @@ func (v *Validator) NewConstraint(
 			FoldedField: name,
 		}, nil
 	}
+}
+
+// isNumberString is true if the field is a string holding a number, which is
+// mapped to a number property and may be fractional.
+func isNumberString(projection pf.Projection) bool {
+	types := slices.DeleteFunc(slices.Clone(projection.Inference.Types), func(s string) bool { return s == "null" })
+	return slices.Equal(types, []string{"string"}) &&
+		projection.Inference.String_ != nil &&
+		projection.Inference.String_.Format == "number"
 }
 
 // recordIDKeyConstraint is the constraint for a key field matching records by
