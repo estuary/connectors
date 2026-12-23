@@ -3,7 +3,7 @@
 ## 2026-12-23
 
 ### Added
-- The `32mb_field_truncation_threshold` feature flag raises the per-field size limit for text, bytea, and JSON values to 32 MiB, matching source-postgres's `extended_field_truncation_threshold`. It is off by default. Enable it in `advanced.feature_flags` for captures with a single large column per row. Documents remain subject to the platform's 64 MiB message limit.
+- The `extended_field_truncation_threshold` feature flag raises the per-field size limit for text, bytea, and JSON values to 32 MiB, the same flag and limit as source-postgres. It is off by default. Enable it in `advanced.feature_flags` for captures with a single large column per row. Documents remain subject to the platform's 64 MiB message limit.
 
 ## 2026-12-22
 

@@ -76,9 +76,9 @@ func TestFieldTruncationThreshold(t *testing.T) {
 		{"task created before the cutoff", beforeCutoff, "", truncateColumnThreshold},
 		{"task created before the cutoff with the flag", beforeCutoff, "8mb_field_truncation_threshold", extendedTruncateColumnThreshold},
 		{"task created after the cutoff with no_ flag", afterCutoff, "no_8mb_field_truncation_threshold", truncateColumnThreshold},
-		{"task created before the cutoff with the 32mb flag", beforeCutoff, "32mb_field_truncation_threshold", maxTruncateColumnThreshold},
-		{"task created after the cutoff with the 32mb flag", afterCutoff, "32mb_field_truncation_threshold", maxTruncateColumnThreshold},
-		{"32mb flag with 8mb disabled", afterCutoff, "32mb_field_truncation_threshold,no_8mb_field_truncation_threshold", maxTruncateColumnThreshold},
+		{"task created before the cutoff with the extended flag", beforeCutoff, "extended_field_truncation_threshold", maxTruncateColumnThreshold},
+		{"task created after the cutoff with the extended flag", afterCutoff, "extended_field_truncation_threshold", maxTruncateColumnThreshold},
+		{"extended flag with 8mb disabled", afterCutoff, "extended_field_truncation_threshold,no_8mb_field_truncation_threshold", maxTruncateColumnThreshold},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var createdAt, err = common.ParseCreatedAt(tt.createdAt)
