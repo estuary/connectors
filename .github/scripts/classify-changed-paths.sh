@@ -132,6 +132,9 @@ while IFS= read -r path || [ -n "$path" ]; do
         # The shared ruff config builds no connector, since connector lint only
         # reports, but estuary-cdk's lint gates on it.
         ruff.toml) lane="none"; cdk=true ;;
+        # Connector tests set UV_PYTHON and images don't copy this file, so only
+        # estuary-cdk's checks use it.
+        .python-version) lane="none"; cdk=true ;;
 
         # The Python connector matrix, which python.yaml reads as data.
         .github/python-connectors.yaml) lane="python" ;;
