@@ -70,7 +70,12 @@ func (f *fakeHubSpot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			matched := false
 			for id, props := range f.records {
 				merged := strings.Split(props[MergedObjectIDsProperty], ";")
+				// Emails match in any case, and by a contact's secondary
+				// emails.
+				email := strings.ToLower(input["id"])
+				emails := append(strings.Split(props[AdditionalEmailsProperty], ";"), props["email"])
 				if (read.IDProperty == "" && (id == input["id"] || slices.Contains(merged, input["id"]))) ||
+					(read.IDProperty == "email" && slices.Contains(emails, email)) ||
 					(read.IDProperty != "" && props[read.IDProperty] == input["id"]) {
 					matched = true
 					if !found[id] {
@@ -437,10 +442,37 @@ func TestStoreUpdateOnly(t *testing.T) {
 		require.Len(t, fake.reads, 1)
 		require.Equal(t, "email", fake.reads[0].IDProperty)
 		require.Equal(t, [][]*BatchUpdateInput{{
-			{ID: "102", Properties: map[string]any{"email": "hank@globex.com", "firstname": "Hank"}},
+			{ID: "102", Properties: map[string]any{"firstname": "Hank"}},
 		}}, fake.updates)
 		require.Zero(t, fake.upserts)
 		require.Zero(t, fake.creates)
+	})
+
+	t.Run("email matches any case and secondary emails", func(t *testing.T) {
+		fake, tr := newFakeHubSpot(t, map[string]map[string]string{
+			"101": {"email": "bill@initech.net"},
+			"102": {"email": "hank@globex.com", AdditionalEmailsProperty: "h.scorpio@globex.com;scorpio@globex.com"},
+		})
+		b := &binding{
+			object:     contacts,
+			idProperty: contactsProperties["email"],
+			updateOnly: true,
+		}
+		batch := &Batch{Items: []BatchItem{
+			{ID: "Bill@Initech.net", Properties: map[string]any{"email": "Bill@Initech.net", "firstname": "Bill"}},
+			{ID: "Scorpio@globex.com", Properties: map[string]any{"email": "Scorpio@globex.com", "firstname": "Hank"}},
+			{ID: "hank@globex.com", Properties: map[string]any{"email": "hank@globex.com", "city": "Cypress Creek"}},
+			{ID: "nobody@example.com", Properties: map[string]any{"email": "nobody@example.com", "firstname": "Nobody"}},
+		}}
+
+		counts, err := tr.storeUpdateOnly(t.Context(), b, batch)
+		require.NoError(t, err)
+		require.Equal(t, updateOnlyCounts{updated: 2, unmatched: 1, combined: 1}, counts)
+		// The email isn't written, a secondary email would become the primary.
+		require.Equal(t, [][]*BatchUpdateInput{{
+			{ID: "101", Properties: map[string]any{"firstname": "Bill"}},
+			{ID: "102", Properties: map[string]any{"firstname": "Hank", "city": "Cypress Creek"}},
+		}}, fake.updates)
 	})
 
 	t.Run("non-unique property", func(t *testing.T) {

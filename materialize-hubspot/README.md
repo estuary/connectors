@@ -84,6 +84,10 @@ batch read API, and those matching a non-unique property use the search API
 with its limitations described above.  Searches for a string property ignore
 case, and prefer a record with the same case if there is one.
 
+Contacts matched by `email` are found by their primary email or any secondary
+email, ignoring case.  The email itself is not written, because writing a
+secondary email would make it the contact's primary email.
+
 More than one document can match the same record, for example by the old Record
 IDs of records that were merged.  All of them update the record, but the order
 is not guaranteed, so if they have different values for a property any one of

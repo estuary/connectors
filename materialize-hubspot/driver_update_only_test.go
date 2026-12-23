@@ -24,8 +24,9 @@ import (
 // By default it creates a new test-account, which requires interactively
 // authorizing the app.  Set HUBSPOT_SERVICE_KEY_FILE to a file containing a
 // service key for an existing test-account to use that account instead.  The
-// key needs the crm.objects.companies.read, crm.objects.companies.write and
-// crm.schemas.companies.read scopes.
+// key needs the crm.objects.companies.read, crm.objects.companies.write,
+// crm.schemas.companies.read, crm.objects.contacts.read and
+// crm.objects.contacts.write scopes.
 func TestIntegrationUpdateOnly(t *testing.T) {
 	if !*integration {
 		t.Skip("skipping integration test; add -interactive to enable")
@@ -68,8 +69,8 @@ func TestIntegrationUpdateOnly(t *testing.T) {
 	require.Equal(t, pm.Response_Validated_Constraint_FIELD_FORBIDDEN, constraints["hs_object_id"][0].Type)
 
 	// Existing companies to update.
-	initech := createCompany(t, client, companies, map[string]any{"name": "Initech", "domain": "initech.example"})
-	globex := createCompany(t, client, companies, map[string]any{"name": "Globex", "domain": "globex.example"})
+	initech := createRecord(t, client, companies, map[string]any{"name": "Initech", "domain": "initech.example"})
+	globex := createRecord(t, client, companies, map[string]any{"name": "Globex", "domain": "globex.example"})
 	before := listCompanies(t, client, companies)
 
 	tr := &transactor{client: client}
@@ -110,9 +111,9 @@ func TestIntegrationUpdateOnly(t *testing.T) {
 	// Companies merged together are replaced by a company with a new Record
 	// ID.  The old Record IDs, written with or without leading zeros, match
 	// the new company and their documents are combined into one update.
-	hooli := createCompany(t, client, companies, map[string]any{"name": "Hooli", "domain": "hooli.example"})
-	piedPiper := createCompany(t, client, companies, map[string]any{"name": "Pied Piper", "domain": "piedpiper.example"})
-	merged := mergeCompanies(t, client, companies, hooli, piedPiper)
+	hooli := createRecord(t, client, companies, map[string]any{"name": "Hooli", "domain": "hooli.example"})
+	piedPiper := createRecord(t, client, companies, map[string]any{"name": "Pied Piper", "domain": "piedpiper.example"})
+	merged := mergeRecords(t, client, companies, hooli, piedPiper)
 	t.Logf("merged %s and %s into %s", hooli, piedPiper, merged)
 
 	before = map[string]string{}
@@ -138,8 +139,8 @@ func TestIntegrationUpdateOnly(t *testing.T) {
 
 	// A record deleted after it was read is skipped by the update, which
 	// still updates the other records, while a default mode update fails.
-	umbrella := createCompany(t, client, companies, map[string]any{"name": "Umbrella", "domain": "umbrella.example"})
-	archiveCompany(t, client, companies, umbrella)
+	umbrella := createRecord(t, client, companies, map[string]any{"name": "Umbrella", "domain": "umbrella.example"})
+	archiveRecord(t, client, companies, umbrella)
 
 	notFound, err := client.BatchUpdateExisting(ctx, companies, []*BatchUpdateInput{
 		{ID: initech, Properties: map[string]any{"name": "Initech Again"}},
@@ -154,10 +155,138 @@ func TestIntegrationUpdateOnly(t *testing.T) {
 	})
 	require.Error(t, err)
 	t.Logf("default mode update of a deleted record: %v", err)
+
+	t.Run("contacts by email", func(t *testing.T) { testUpdateOnlyContacts(t, client) })
+	t.Run("companies by name", func(t *testing.T) { testUpdateOnlySearch(t, client, companies) })
 }
 
-// archiveCompany archives a company.
-func archiveCompany(t *testing.T, client *Client, object ObjectTypeID, id string) {
+// testUpdateOnlyContacts matches contacts by primary and secondary emails in
+// any case.
+func testUpdateOnlyContacts(t *testing.T, client *Client) {
+	ctx := t.Context()
+	contacts := ObjectTypeID(ContactsObject.String())
+	domain := uuid.NewString()[:8] + ".example.com"
+
+	hank := createRecord(t, client, contacts, map[string]any{"email": "hank@" + domain})
+	primary := createRecord(t, client, contacts, map[string]any{"email": "primary@" + domain})
+	second := createRecord(t, client, contacts, map[string]any{"email": "second@" + domain})
+	merged := mergeRecords(t, client, contacts, primary, second)
+
+	tr := &transactor{client: client}
+	b := &binding{
+		object:     contacts,
+		idProperty: &Property{Name: EmailProperty, Type: StringPropertyType, HasUniqueValue: true},
+		updateOnly: true,
+	}
+	item := func(email, name string) BatchItem {
+		return BatchItem{ID: email, Properties: map[string]any{EmailProperty: email, "firstname": name}}
+	}
+
+	// Reads of a just merged contact may briefly not find it.
+	want := updateOnlyCounts{updated: 2, unmatched: 3}
+	var counts updateOnlyCounts
+	var err error
+	require.Eventually(t, func() bool {
+		counts, err = tr.storeUpdateOnly(ctx, b, &Batch{Items: []BatchItem{
+			item("HANK@"+domain, "Hank"),
+			item("Second@"+domain, "Merged"),
+			item("nobody@"+domain, "Missing"),
+			item("not-an-email", "Malformed"),
+			item("", "Empty"),
+		}})
+		return err == nil && counts == want
+	}, 30*time.Second, 2*time.Second, "contacts not updated")
+
+	read := &BatchReadRequest{Inputs: NewBatchReadInputs([]string{hank, merged}), Properties: []string{EmailProperty, "firstname"}}
+	results, err := client.BatchRead(ctx, contacts, read)
+	require.NoError(t, err)
+	got := map[string][2]any{}
+	for _, raw := range results {
+		var record SearchResult
+		require.NoError(t, json.Unmarshal(raw, &record))
+		got[record.ID] = [2]any{record.Properties[EmailProperty], record.Properties["firstname"]}
+	}
+	// The secondary email did not replace the primary email.
+	require.Equal(t, map[string][2]any{
+		hank:   {"hank@" + domain, "Hank"},
+		merged: {"primary@" + domain, "Merged"},
+	}, got)
+}
+
+// testUpdateOnlySearch matches companies by a non-unique property in any case,
+// with enough duplicates that a search can't return every record.
+func testUpdateOnlySearch(t *testing.T, client *Client, companies ObjectTypeID) {
+	ctx := t.Context()
+	suffix := uuid.NewString()[:8]
+
+	inputs := make([]*BatchCreateInput, 0, MaxBatchRecords)
+	for i := range MaxBatchRecords {
+		// HubSpot creates only one record for identical inputs.
+		inputs = append(inputs, &BatchCreateInput{Properties: map[string]any{
+			"name": "Duplicate " + suffix,
+			"city": fmt.Sprintf("City %d", i),
+		}})
+	}
+	require.NoError(t, client.BatchCreate(ctx, companies, inputs))
+	names := []any{"duplicate " + suffix}
+	for _, name := range []string{"Initech ", "Globex ", "Hooli "} {
+		createRecord(t, client, companies, map[string]any{"name": name + suffix})
+		names = append(names, strings.ToLower(name+suffix))
+	}
+
+	search := &SearchRequest{FilterGroups: NewFilterGroupsIn("name", names), Properties: []string{"name"}, Limit: MaxSearchPageLimit}
+	var found *SearchResponse
+	t.Cleanup(func() {
+		if found == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		ids := make([]string, 0, len(found.Results))
+		for _, record := range found.Results {
+			if record.Properties["name"] == "Duplicate "+suffix {
+				ids = append(ids, record.ID)
+			}
+		}
+		data, err := json.Marshal(map[string]any{"inputs": NewBatchReadInputs(ids)})
+		if err != nil {
+			t.Logf("unable to archive duplicates: %v", err)
+			return
+		}
+		req, err := client.newRequest(ctx, "POST", baseURL.JoinPath(objectPath, companies.String(), "batch/archive"), bytes.NewReader(data))
+		if err != nil {
+			t.Logf("unable to archive duplicates: %v", err)
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.httpClient.Do(req)
+		if err != nil {
+			t.Logf("unable to archive duplicates: %v", err)
+			return
+		}
+		resp.Body.Close()
+		t.Logf("archived %d duplicates: %s", len(ids), resp.Status)
+	})
+	// Search doesn't return new records right away.
+	require.Eventually(t, func() bool {
+		var err error
+		found, err = client.Search(ctx, companies, search)
+		return err == nil && len(found.Results) == MaxBatchRecords+3
+	}, 90*time.Second, 3*time.Second, "companies not searchable")
+
+	tr := &transactor{client: client}
+	b := &binding{object: companies, idProperty: &Property{Name: "name", Type: StringPropertyType}, updateOnly: true}
+	batch := &Batch{}
+	for _, name := range []string{"DUPLICATE ", "INITECH ", "globex ", "Hooli ", "Missing "} {
+		batch.Items = append(batch.Items, BatchItem{ID: name + suffix, Properties: map[string]any{"city": "Austin"}})
+	}
+	counts, err := tr.storeUpdateOnly(ctx, b, batch)
+	require.NoError(t, err)
+	require.Equal(t, updateOnlyCounts{updated: 4, unmatched: 1}, counts)
+}
+
+// archiveRecord archives a record.
+func archiveRecord(t *testing.T, client *Client, object ObjectTypeID, id string) {
 	t.Helper()
 
 	req, err := client.newRequest(t.Context(), "DELETE", baseURL.JoinPath(objectPath, object.String(), id), nil)
@@ -168,9 +297,9 @@ func archiveCompany(t *testing.T, client *Client, object ObjectTypeID, id string
 	require.Equal(t, http.StatusNoContent, resp.StatusCode)
 }
 
-// mergeCompanies merges two companies and returns the Record ID of the company
+// mergeRecords merges two records and returns the Record ID of the record
 // replacing them, which is archived when the test completes.
-func mergeCompanies(t *testing.T, client *Client, object ObjectTypeID, primary, merge string) string {
+func mergeRecords(t *testing.T, client *Client, object ObjectTypeID, primary, merge string) string {
 	t.Helper()
 
 	data, err := json.Marshal(map[string]string{"primaryObjectId": primary, "objectIdToMerge": merge})
@@ -196,16 +325,16 @@ func mergeCompanies(t *testing.T, client *Client, object ObjectTypeID, primary, 
 		defer cancel()
 		req, err := client.newRequest(ctx, "DELETE", baseURL.JoinPath(objectPath, object.String(), merged.ID), nil)
 		if err != nil {
-			t.Logf("unable to archive company %s: %v", merged.ID, err)
+			t.Logf("unable to archive record %s: %v", merged.ID, err)
 			return
 		}
 		resp, err := client.httpClient.Do(req)
 		if err != nil {
-			t.Logf("unable to archive company %s: %v", merged.ID, err)
+			t.Logf("unable to archive record %s: %v", merged.ID, err)
 			return
 		}
 		resp.Body.Close()
-		t.Logf("archived company %s: %s", merged.ID, resp.Status)
+		t.Logf("archived record %s: %s", merged.ID, resp.Status)
 	})
 	return merged.ID
 }
@@ -259,9 +388,9 @@ func updateOnlyTestClient(t *testing.T) *Client {
 	return client
 }
 
-// createCompany creates a company and returns its Record ID.  The company is
+// createRecord creates a record and returns its Record ID.  The record is
 // archived when the test completes.
-func createCompany(t *testing.T, client *Client, object ObjectTypeID, properties map[string]any) string {
+func createRecord(t *testing.T, client *Client, object ObjectTypeID, properties map[string]any) string {
 	t.Helper()
 
 	data, err := json.Marshal(map[string]any{"properties": properties})
@@ -287,16 +416,16 @@ func createCompany(t *testing.T, client *Client, object ObjectTypeID, properties
 		defer cancel()
 		req, err := client.newRequest(ctx, "DELETE", baseURL.JoinPath(objectPath, object.String(), created.ID), nil)
 		if err != nil {
-			t.Logf("unable to archive company %s: %v", created.ID, err)
+			t.Logf("unable to archive record %s: %v", created.ID, err)
 			return
 		}
 		resp, err := client.httpClient.Do(req)
 		if err != nil {
-			t.Logf("unable to archive company %s: %v", created.ID, err)
+			t.Logf("unable to archive record %s: %v", created.ID, err)
 			return
 		}
 		resp.Body.Close()
-		t.Logf("archived company %s: %s", created.ID, resp.Status)
+		t.Logf("archived record %s: %s", created.ID, resp.Status)
 	})
 	return created.ID
 }

@@ -30,6 +30,13 @@ const (
 	// MergedObjectIDsProperty is the property listing the Record IDs of the
 	// records merged into a record, separated by semicolons.
 	MergedObjectIDsProperty = "hs_merged_object_ids"
+
+	// EmailProperty is the property holding the primary email of a contact.
+	EmailProperty = "email"
+
+	// AdditionalEmailsProperty is the property listing the secondary emails
+	// of a contact, separated by semicolons.
+	AdditionalEmailsProperty = "hs_additional_emails"
 )
 
 type binding struct {
@@ -48,6 +55,13 @@ type binding struct {
 // than by the value of a property.
 func (b binding) matchesRecordID() bool {
 	return b.idProperty.Name == RecordIDProperty
+}
+
+// matchesContactEmail is true if records are contacts matched by email.
+// HubSpot matches a contact by its primary email or any secondary email, and
+// ignores case.
+func (b binding) matchesContactEmail() bool {
+	return b.object == ObjectTypeID(ContactsObject.String()) && b.idProperty.Name == EmailProperty
 }
 
 // searchesAnyCase is true if a search by the idProperty matches its values
@@ -256,12 +270,18 @@ func (t *transactor) searchRecordIDs(ctx context.Context, b *binding, batch *Bat
 		return recordIDs, err
 	}
 
-	// Match the remaining items to a record with the value in another case.
+	matchAnyCase(recordIDs, batch.Items)
+	return recordIDs, nil
+}
+
+// matchAnyCase adds the items missing from recordIDs, which maps values of the
+// idProperty to Record IDs, that have the same value in another case.
+func matchAnyCase(recordIDs map[string]string, items []BatchItem) {
 	lower := make(map[string]string, len(recordIDs))
 	for value, id := range recordIDs {
 		lower[strings.ToLower(value)] = id
 	}
-	for _, item := range batch.Items {
+	for _, item := range items {
 		if _, ok := recordIDs[item.ID]; ok {
 			continue
 		}
@@ -269,7 +289,6 @@ func (t *transactor) searchRecordIDs(ctx context.Context, b *binding, batch *Bat
 			recordIDs[item.ID] = id
 		}
 	}
-	return recordIDs, nil
 }
 
 // recordIDsByProperty maps the value of the idProperty of each record to its
@@ -331,6 +350,9 @@ func (t *transactor) readRecordIDs(ctx context.Context, b *binding, batch *Batch
 		read.Properties = append(read.Properties, MergedObjectIDsProperty)
 	} else {
 		read.IDProperty = b.idProperty.Name
+		if b.matchesContactEmail() {
+			read.Properties = append(read.Properties, AdditionalEmailsProperty)
+		}
 	}
 
 	results, err := t.client.BatchRead(ctx, b.object, read)
@@ -348,7 +370,21 @@ func (t *transactor) readRecordIDs(ctx context.Context, b *binding, batch *Batch
 	}
 
 	if !b.matchesRecordID() {
-		return recordIDsByProperty(b.idProperty.Name, records)
+		recordIDs, err := recordIDsByProperty(b.idProperty.Name, records)
+		if err != nil || !b.matchesContactEmail() {
+			return recordIDs, err
+		}
+
+		for _, record := range records {
+			additional, _ := record.Properties[AdditionalEmailsProperty].(string)
+			for _, email := range strings.Split(additional, ";") {
+				if email != "" {
+					recordIDs[email] = record.ID
+				}
+			}
+		}
+		matchAnyCase(recordIDs, batch.Items)
+		return recordIDs, nil
 	}
 
 	// A record merged into another is read as the record it was merged into,
@@ -443,6 +479,11 @@ func (t *transactor) storeUpdateOnly(ctx context.Context, b *binding, batch *Bat
 		if b.matchesRecordID() {
 			// The Record ID is read-only and can't be included in an update.
 			delete(properties, RecordIDProperty)
+		}
+		if b.matchesContactEmail() {
+			// The item may have matched a secondary email, and writing it
+			// would make it the contact's primary email.
+			delete(properties, EmailProperty)
 		}
 
 		// More than one item can match the same record, for example the
