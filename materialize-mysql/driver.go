@@ -459,6 +459,11 @@ func (t *transactor) Acknowledge(ctx context.Context, statePatches []json.RawMes
 	return nil, nil
 }
 
+// extendLockWaitSQL makes the session wait at least 150 seconds for a row
+// locked by another session, so that a lock which is released within that time
+// does not fail the transaction. A longer timeout set on the server is kept.
+const extendLockWaitSQL = "SET SESSION innodb_lock_wait_timeout = GREATEST(@@SESSION.innodb_lock_wait_timeout, 150);"
+
 func prepareNewTransactor(
 	templates templates,
 	product string,
@@ -497,6 +502,11 @@ func prepareNewTransactor(
 			return nil, fmt.Errorf("store sql.Open: %w", err)
 		} else if d.store.conn, err = db.Conn(ctx); err != nil {
 			return nil, fmt.Errorf("store db.Conn: %w", err)
+		}
+		if product != "singlestore" {
+			if _, err := d.store.conn.ExecContext(ctx, extendLockWaitSQL); err != nil {
+				return nil, fmt.Errorf("extending the store lock wait timeout: %w", err)
+			}
 		}
 
 		for _, binding := range bindings {
