@@ -235,6 +235,10 @@ func (d *driver) Pull(open *pc.Request_Open, stream *boilerplate.PullOutput) err
 		"supportsStartAfter":    serverInfo.supportsStartAfter,
 	}).Info("checked database capabilities")
 
+	if err := checkChangeStreamsEnabled(ctx, client, changeStreamBindings); err != nil {
+		return err
+	}
+
 	coordinator := newBatchStreamCoordinator(changeStreamBindings, func(ctx context.Context) (primitive.Timestamp, error) {
 		return getClusterOpTime(ctx, client)
 	})
@@ -632,6 +636,93 @@ func probeChangeStreamSupport(ctx context.Context, client *mongo.Client, databas
 	out.supportsStartAfter = true
 
 	return out, nil
+}
+
+// checkChangeStreamsEnabled returns an error naming the collections of
+// |bindings| for which Amazon DocumentDB does not have change streams enabled,
+// as is its default. A database's stream opens anyway and silently leaves those
+// collections out. Only opening a stream on the collection itself fails.
+func checkChangeStreamsEnabled(ctx context.Context, client *mongo.Client, bindings []bindingInfo) error {
+	if len(bindings) == 0 {
+		return nil
+	} else if ok, err := mustEnableChangeStreams(ctx, client); err != nil {
+		return fmt.Errorf("checking whether change streams must be enabled: %w", err)
+	} else if !ok {
+		return nil
+	}
+
+	notEnabled := make([]bool, len(bindings))
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(10)
+	for i, b := range bindings {
+		group.Go(func() error {
+			cs, err := client.Database(b.resource.Database).Collection(b.resource.Collection).Watch(groupCtx, mongo.Pipeline{})
+			if err == nil {
+				return cs.Close(groupCtx)
+			}
+
+			cmdErr, ok := errors.AsType[mongo.CommandError](err)
+			if !ok || mongo.IsNetworkError(err) {
+				return fmt.Errorf("opening change stream on %s: %w", resourceId(b.resource.Database, b.resource.Collection), err)
+			}
+			// The capture doesn't use this stream, so its other errors don't matter.
+			notEnabled[i] = isChangeStreamsNotEnabled(cmdErr)
+			if !notEnabled[i] {
+				log.WithFields(log.Fields{
+					"database":   b.resource.Database,
+					"collection": b.resource.Collection,
+					"error":      err,
+				}).Warn("could not check whether change streams are enabled for collection")
+			}
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return err
+	}
+
+	var names []string
+	for i, b := range bindings {
+		if notEnabled[i] {
+			names = append(names, resourceId(b.resource.Database, b.resource.Collection))
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf(
+		"change streams are not enabled in Amazon DocumentDB for %d collection(s), so their changes can't be captured: %s. "+
+			"Enable them for each database with "+
+			`db.adminCommand({modifyChangeStreams: 1, database: "<name>", collection: "", enable: true})`+
+			". If this capture has run before, then backfill these bindings to capture the changes it missed",
+		len(names), strings.Join(names, ", "),
+	)
+}
+
+// mustEnableChangeStreams returns true if the server is Amazon DocumentDB, whose
+// address doesn't always tell. It alone knows the $listChangeStreams stage, and
+// runs it or reports that the user lacks the privilege.
+func mustEnableChangeStreams(ctx context.Context, client *mongo.Client) (bool, error) {
+	cursor, err := client.Database("admin").Aggregate(ctx, mongo.Pipeline{{{Key: "$listChangeStreams", Value: 1}}})
+	if err == nil {
+		return true, cursor.Close(ctx)
+	}
+
+	cmdErr, ok := errors.AsType[mongo.CommandError](err)
+	if !ok || mongo.IsNetworkError(err) {
+		return false, err
+	}
+	log.WithField("error", err).Debug("server's answer to $listChangeStreams")
+	const unauthorized = 13
+	return cmdErr.Code == unauthorized, nil
+}
+
+// isChangeStreamsNotEnabled also looks at the message, because MongoDB uses the
+// same code for a lost position in a capped collection.
+func isChangeStreamsNotEnabled(err mongo.CommandError) bool {
+	const notEnabled = 136
+	return err.Code == notEnabled && strings.Contains(err.Message, "modifyChangeStreams")
 }
 
 // supportsPreImages returns true if the server supports pre-images. To support
