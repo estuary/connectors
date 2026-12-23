@@ -191,3 +191,9 @@ func TestVariantMigrations(t *testing.T) {
 	require.False(t, allowedMigrations.CanMigrate("variant", iceberg.Int64Type{}))
 	require.False(t, allowedMigrations.CanMigrate("variant", iceberg.BinaryType{}))
 }
+
+func TestCastToStringProperty(t *testing.T) {
+	var fc fieldConfig
+	require.NoError(t, json.Unmarshal(fmt.Appendf(nil, `{%q: true}`, fc.CastToStringProperty()), &fc))
+	require.True(t, fc.CastToString())
+}

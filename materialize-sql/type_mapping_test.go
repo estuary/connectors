@@ -1,6 +1,8 @@
 package sql
 
 import (
+	"encoding/json"
+	"fmt"
 	"testing"
 
 	pf "github.com/estuary/flow/go/protocols/flow"
@@ -245,4 +247,10 @@ func TestMapString_WithContentType(t *testing.T) {
 		}}})
 		require.Equal(t, tc.want, ddl.DDL(), tc.contentType)
 	}
+}
+
+func TestCastToStringProperty(t *testing.T) {
+	var fc FieldConfig
+	require.NoError(t, json.Unmarshal(fmt.Appendf(nil, `{%q: true}`, fc.CastToStringProperty()), &fc))
+	require.True(t, fc.CastToString())
 }

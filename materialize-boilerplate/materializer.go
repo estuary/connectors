@@ -575,7 +575,7 @@ func RunApply[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT Ma
 	drainBindings := make(map[int]bool)
 
 	for _, bindingIdx := range updates.newBindings {
-		if mapped, err := buildMappedBinding(endpointCfg, materializer, *req.Materialization, bindingIdx); err != nil {
+		if mapped, err := buildMappedBinding(endpointCfg, materializer, *req.Materialization, bindingIdx, nil); err != nil {
 			return nil, err
 		} else if desc, action, err := materializer.CreateResource(ctx, *mapped); err != nil {
 			return nil, fmt.Errorf("getting CreateResource action: %w", err)
@@ -587,7 +587,8 @@ func RunApply[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT Ma
 	validator := NewValidator(&constrainterAdapter[EC, FC, RC, MT]{m: materializer}, is, mCfg.MaxFieldLength, mCfg.CaseInsensitiveFields, parsedFlags)
 	validator.fieldLengthInBytes = mCfg.FieldLengthInBytes
 	for _, bindingIdx := range updates.backfillBindings {
-		mapped, err := buildMappedBinding(endpointCfg, materializer, *req.Materialization, bindingIdx)
+		existing := is.GetResource(req.Materialization.Bindings[bindingIdx].ResourcePath)
+		mapped, err := buildMappedBinding(endpointCfg, materializer, *req.Materialization, bindingIdx, existing)
 		if err != nil {
 			return nil, err
 		}
@@ -613,7 +614,6 @@ func RunApply[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT Ma
 		if lastCollection == nil {
 			return nil, fmt.Errorf("resolving last collection of binding %q", thisBinding.ResourcePath)
 		}
-		existing := is.GetResource(thisBinding.ResourcePath)
 		if _, err := validator.ValidateBinding(
 			thisBinding.ResourcePath,
 			thisBinding.DeltaUpdates,
@@ -675,9 +675,12 @@ func RunApply[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT Ma
 				return nil, fmt.Errorf("backfill for binding %q requires dropping and re-creating the table, but the 'retain_existing_data_on_backfill' feature flag is enabled. Disable the feature flag by removing 'retain_existing_data_on_backfill' from 'advanced.feature_flags' in the endpoint configuration", thisBinding.ResourcePath)
 			}
 
-			if deleteDesc, deleteAction, err := materializer.DeleteResource(ctx, thisBinding.ResourcePath); err != nil {
+			// The new resource's columns don't depend on those it replaces.
+			if replacement, err := buildMappedBinding(endpointCfg, materializer, *req.Materialization, bindingIdx, nil); err != nil {
+				return nil, err
+			} else if deleteDesc, deleteAction, err := materializer.DeleteResource(ctx, thisBinding.ResourcePath); err != nil {
 				return nil, fmt.Errorf("getting DeleteResource action to replace resource: %w", err)
-			} else if createDesc, createAction, err := materializer.CreateResource(ctx, *mapped); err != nil {
+			} else if createDesc, createAction, err := materializer.CreateResource(ctx, *replacement); err != nil {
 				return nil, fmt.Errorf("getting CreateResource action to replace resource: %w", err)
 			} else {
 				destructiveBindings[bindingIdx] = true
@@ -707,7 +710,7 @@ func RunApply[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT Ma
 	}
 
 	for bindingIdx, commonUpdates := range updates.updatedBindings {
-		mb, err := buildMappedBinding(endpointCfg, materializer, *req.Materialization, bindingIdx)
+		mb, err := buildMappedBinding(endpointCfg, materializer, *req.Materialization, bindingIdx, is.GetResource(req.Materialization.Bindings[bindingIdx].ResourcePath))
 		if err != nil {
 			return nil, err
 		}
@@ -818,7 +821,7 @@ func RunApply[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT Ma
 		slices.Sort(commitKeys)
 
 		if len(commitKeys) > 0 {
-			if patch, err := drainPendingState(ctx, materializer, req, endpointCfg, commitKeys); err != nil {
+			if patch, err := drainPendingState(ctx, materializer, req, endpointCfg, is, commitKeys); err != nil {
 				return nil, fmt.Errorf("committing pending transaction before applying schema updates: %w", err)
 			} else if patch != nil {
 				return &pm.Response_Applied{
@@ -931,9 +934,24 @@ func RunNewTransactor[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC
 	}
 	mCfg := materializer.Config()
 
+	// Columns are only looked up if a field's mapping depends on them, since
+	// that can be slow for a materialization with many bindings.
+	is := InitInfoSchema(mCfg)
+	var paths [][]string
+	for _, b := range req.Materialization.Bindings {
+		if selectsFormattedNumeric(b, req.Materialization.BindingCollection(b)) {
+			paths = append(paths, b.ResourcePath)
+		}
+	}
+	if len(paths) > 0 {
+		if err := materializer.PopulateInfoSchema(ctx, is, paths); err != nil {
+			return nil, nil, nil, fmt.Errorf("looking up existing columns: %w", err)
+		}
+	}
+
 	mapped := make([]MappedBinding[EC, RC, MT], 0, len(req.Materialization.Bindings))
-	for bindingIdx := range req.Materialization.Bindings {
-		if m, err := buildMappedBinding(epCfg, materializer, *req.Materialization, bindingIdx); err != nil {
+	for bindingIdx, b := range req.Materialization.Bindings {
+		if m, err := buildMappedBinding(epCfg, materializer, *req.Materialization, bindingIdx, is.GetResource(b.ResourcePath)); err != nil {
 			return nil, nil, nil, err
 		} else {
 			mapped = append(mapped, *m)
@@ -998,11 +1016,14 @@ func InitInfoSchema(cfg MaterializeCfg) *InfoSchema {
 	return NewInfoSchema(locatePath, translateNamespace, translateField, cfg.CaseInsensitiveFields, cfg.CaseInsensitiveResources)
 }
 
+// buildMappedBinding maps the selected fields of a binding. The existing
+// resource is the one the binding will write to, or nil if it will be created.
 func buildMappedBinding[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, EC], MT MappedTyper](
 	endpointCfg EC,
 	materializer Materializer[EC, FC, RC, MT],
 	spec pf.MaterializationSpec,
 	idx int,
+	existing *ExistingResource,
 ) (*MappedBinding[EC, RC, MT], error) {
 	binding := *spec.Bindings[idx]
 	resolved := spec.BindingCollection(spec.Bindings[idx])
@@ -1011,6 +1032,11 @@ func buildMappedBinding[EC EndpointConfiger, FC FieldConfiger, RC Resourcer[RC, 
 	}
 	binding.Collection = *resolved
 	binding.CollectionIndex = 0
+	if existing != nil {
+		if err := keepStringColumns(materializer, &binding, *existing); err != nil {
+			return nil, err
+		}
+	}
 
 	var resCfg RC
 	if err := UnmarshalStrict(binding.ResourceConfigJson, &resCfg); err != nil {
@@ -1116,7 +1142,12 @@ func (c *constrainterAdapter[EC, FC, RC, MT]) Compatible(existing ExistingField,
 	}
 
 	mt, _ := c.m.MapType(MapProjection(*p, fieldCfg), fieldCfg)
-	return mustRecreateTypeChange(p, mt, existing), nil
+	if mustRecreateTypeChange(p, mt, existing) {
+		return true, nil
+	}
+
+	kept, err := keepStringColumn(c.m, *p, rawFieldConfig, existing)
+	return kept != nil, err
 }
 
 // mustRecreateTypeChange returns true if the proposed projection requires a

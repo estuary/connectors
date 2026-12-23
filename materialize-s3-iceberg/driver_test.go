@@ -1642,6 +1642,12 @@ func TestMapTypeWideIntegerString(t *testing.T) {
 	require.Nil(t, conv)
 }
 
+func TestCastToStringProperty(t *testing.T) {
+	var fc fieldConfig
+	require.NoError(t, json.Unmarshal(fmt.Appendf(nil, `{%q: true}`, fc.CastToStringProperty()), &fc))
+	require.True(t, fc.CastToString())
+}
+
 func TestToDecimal128(t *testing.T) {
 	var fromString = func(s string) decimal128.Num {
 		n, err := decimal128.FromString(s, 38, 0)

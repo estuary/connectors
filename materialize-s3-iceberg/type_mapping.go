@@ -44,6 +44,8 @@ func (fc fieldConfig) CastToString() bool {
 	return fc.IgnoreStringFormat
 }
 
+func (fc fieldConfig) CastToStringProperty() string { return "ignoreStringFormat" }
+
 func parquetSchema(fields []string, collection pf.CollectionSpec, fieldConfigJsonMap map[string]json.RawMessage, cfg config) (writer.ParquetSchema, error) {
 	out := make(writer.ParquetSchema, 0, len(fields))
 

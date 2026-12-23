@@ -459,6 +459,8 @@ func (fc FieldConfig) CastToString() bool {
 	return fc.CastToString_ || fc.IgnoreStringFormat
 }
 
+func (fc FieldConfig) CastToStringProperty() string { return "castToString" }
+
 func (fc FieldConfig) Validate() error {
 	return nil
 }

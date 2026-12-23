@@ -21,6 +21,8 @@ func (fc fieldConfig) Validate() error { return nil }
 
 func (fc fieldConfig) CastToString() bool { return fc.CastToString_ }
 
+func (fc fieldConfig) CastToStringProperty() string { return "castToString" }
+
 type mapped struct {
 	type_ iceberg.Type
 	// Name of the table column, which may be different than the Flow field
