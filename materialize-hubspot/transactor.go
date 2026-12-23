@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -46,6 +47,13 @@ type binding struct {
 // than by the value of a property.
 func (b binding) matchesRecordID() bool {
 	return b.idProperty.Name == RecordIDProperty
+}
+
+// searchesAnyCase is true if a search by the idProperty matches its values
+// without regard to case.  It is limited to update only bindings, because they
+// combine the items which match the same record.
+func (b binding) searchesAnyCase() bool {
+	return b.updateOnly && b.idProperty.Type == StringPropertyType
 }
 
 func (b binding) convertKey(ts tuple.Tuple) (string, error) {
@@ -177,7 +185,14 @@ func (t *transactor) storeNonUniqueProperty(ctx context.Context, b *binding, bat
 func (t *transactor) searchRecordIDs(ctx context.Context, b *binding, batch *Batch) (map[string]string, error) {
 	ids := make([]any, 0, len(batch.Items))
 	for _, item := range batch.Items {
-		ids = append(ids, item.ID)
+		id := item.ID
+		if b.searchesAnyCase() {
+			// The IN operator requires lowercase values for string properties.
+			id = strings.ToLower(id)
+		}
+		if !slices.Contains(ids, any(id)) {
+			ids = append(ids, id)
+		}
 	}
 
 	// Batches are no more than 100 items so this should never happen.  We
@@ -207,7 +222,25 @@ func (t *transactor) searchRecordIDs(ctx context.Context, b *binding, batch *Bat
 		}).Warn("duplicate records matched")
 	}
 
-	return recordIDsByProperty(b.idProperty.Name, response.Results)
+	recordIDs, err := recordIDsByProperty(b.idProperty.Name, response.Results)
+	if err != nil || !b.searchesAnyCase() {
+		return recordIDs, err
+	}
+
+	// Match the remaining items to a record with the value in another case.
+	lower := make(map[string]string, len(recordIDs))
+	for value, id := range recordIDs {
+		lower[strings.ToLower(value)] = id
+	}
+	for _, item := range batch.Items {
+		if _, ok := recordIDs[item.ID]; ok {
+			continue
+		}
+		if id, ok := lower[strings.ToLower(item.ID)]; ok {
+			recordIDs[item.ID] = id
+		}
+	}
+	return recordIDs, nil
 }
 
 // recordIDsByProperty maps the value of the idProperty of each record to its

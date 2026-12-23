@@ -80,7 +80,8 @@ read-only so it is used to match the record but not written.  Records are
 looked up with the batch read API and then updated by Record ID with the batch
 update API.  Bindings matching a unique property look up records with the
 batch read API, and those matching a non-unique property use the search API
-with its limitations described above.
+with its limitations described above.  Searches for a string property ignore
+case, and prefer a record with the same case if there is one.
 
 ## Tests
 

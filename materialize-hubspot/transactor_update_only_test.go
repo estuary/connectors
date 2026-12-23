@@ -113,11 +113,13 @@ func (f *fakeHubSpot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.searches++
 
+		// Like HubSpot, the IN operator only matches lowercase values, to
+		// records with the value in any case.
 		filter := search.FilterGroups[0].Filters[0]
 		results := []SearchResult{}
 		for id, props := range f.records {
 			for _, v := range filter.Values {
-				if props[filter.PropertyName] == v {
+				if strings.ToLower(props[filter.PropertyName]) == v {
 					results = append(results, f.result(id, search.Properties))
 				}
 			}
@@ -452,6 +454,40 @@ func TestStoreUpdateOnly(t *testing.T) {
 		require.Empty(t, fake.reads)
 		require.Equal(t, [][]*BatchUpdateInput{{
 			{ID: "101", Properties: map[string]any{"domain": "initech.net", "name": "Initech LLC"}},
+		}}, fake.updates)
+		require.Zero(t, fake.creates)
+	})
+
+	t.Run("non-unique property matches any case", func(t *testing.T) {
+		fake, tr := newFakeHubSpot(t, map[string]map[string]string{
+			"101": {"domain": "Initech.net"},
+			"102": {"domain": "globex.com"},
+			"103": {"domain": "HOOLI.com"},
+			"104": {"domain": "hooli.com"},
+		})
+		b := &binding{
+			object:     companies,
+			idProperty: companiesProperties["domain"],
+			updateOnly: true,
+		}
+		batch := &Batch{Items: []BatchItem{
+			// The same record twice, in cases other than the record's.
+			{ID: "INITECH.net", Properties: map[string]any{"name": "Initech", "city": "Austin"}},
+			{ID: "initech.net", Properties: map[string]any{"name": "Initech LLC"}},
+			{ID: "Globex.com", Properties: map[string]any{"name": "Globex"}},
+			// Records which differ only by case are matched by the same case.
+			{ID: "HOOLI.com", Properties: map[string]any{"name": "Upper"}},
+			{ID: "hooli.com", Properties: map[string]any{"name": "Lower"}},
+		}}
+
+		updated, err := tr.storeUpdateOnly(t.Context(), b, batch)
+		require.NoError(t, err)
+		require.Equal(t, 4, updated)
+		require.Equal(t, [][]*BatchUpdateInput{{
+			{ID: "101", Properties: map[string]any{"name": "Initech LLC", "city": "Austin"}},
+			{ID: "102", Properties: map[string]any{"name": "Globex"}},
+			{ID: "103", Properties: map[string]any{"name": "Upper"}},
+			{ID: "104", Properties: map[string]any{"name": "Lower"}},
 		}}, fake.updates)
 		require.Zero(t, fake.creates)
 	})
