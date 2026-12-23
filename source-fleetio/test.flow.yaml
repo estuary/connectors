@@ -1,0 +1,54 @@
+captures:
+  acmeCo/source-fleetio:
+    endpoint:
+      local:
+        command:
+        - python
+        - -m
+        - source_fleetio
+        config: config.yaml
+    bindings:
+    - resource:
+        name: accidents
+        interval: PT5M
+      target: acmeCo/accidents
+    - resource:
+        name: fuel_entries
+        interval: PT5M
+      target: acmeCo/fuel_entries
+    - resource:
+        name: issues
+        interval: PT5M
+      target: acmeCo/issues
+    - resource:
+        name: service_entries
+        interval: PT5M
+      target: acmeCo/service_entries
+    - resource:
+        name: expense_entries
+        interval: PT5M
+      target: acmeCo/expense_entries
+    - resource:
+        name: purchase_orders
+        interval: PT5M
+      target: acmeCo/purchase_orders
+    - resource:
+        name: vehicle_assignments
+        interval: PT5M
+      target: acmeCo/vehicle_assignments
+    - resource:
+        name: submitted_inspection_forms
+        interval: PT5M
+      target: acmeCo/submitted_inspection_forms
+    - resource:
+        name: vehicles
+        interval: PT5M
+      target: acmeCo/vehicles
+    - resource:
+        name: contacts
+        interval: PT5M
+      target: acmeCo/contacts
+    - resource:
+        name: parts
+        interval: PT5M
+      target: acmeCo/parts

@@ -1,0 +1,22 @@
+info:
+  name: List vehicles
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "https://secure.fleetio.com/api/vehicles?per_page=100"
+  params:
+    - name: "per_page"
+      value: "100"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  followRedirects: false
+
+docs: |-
+  **REFERENCE:** https://developer.fleetio.com/docs/overview/pagination
+
+  **PENDING:** Compare IDs across all pages with the active and archived vehicles in the account.

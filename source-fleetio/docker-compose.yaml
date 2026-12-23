@@ -1,0 +1,21 @@
+services:
+  # The shared test infrastructure expects the service to be named db.
+  db:
+    image: python:3.12-slim
+    command: ["python", "-B", "/fixture/mock_fleetio.py"]
+    volumes:
+      - ../tests/source-fleetio/mock_fleetio.py:/fixture/mock_fleetio.py:ro
+    networks:
+      flow-test:
+        aliases:
+          - source-fleetio-db
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/_health', timeout=2).read()"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+networks:
+  flow-test:
+    name: flow-test
+    external: true

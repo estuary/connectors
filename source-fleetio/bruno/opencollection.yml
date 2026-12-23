@@ -1,0 +1,22 @@
+opencollection: 1.0.0
+
+info:
+  name: Fleetio
+
+request:
+  scripts:
+    - type: before-request
+      code: |-
+        const key = bru.getProcessEnv("FLEETIO_API_KEY");
+        const account = bru.getProcessEnv("FLEETIO_ACCOUNT_TOKEN");
+        if (!key || !account) throw new Error("Set FLEETIO_API_KEY and FLEETIO_ACCOUNT_TOKEN");
+        req.setHeader("Authorization", "Token " + key);
+        req.setHeader("Account-Token", account);
+        req.setHeader("Accept", "application/json");
+        req.setHeader("X-Api-Version", "2025-05-05");
+
+docs: |-
+  **REFERENCE:** https://developer.fleetio.com/blog/release-2025-05-05
+
+  **VERIFIED (2026-12-15):** List requests under /api/v1 also return 200 with the 2025-05-05 header. Record contents were not compared with /api.
+  **VERIFIED (2026-12-15):** Passing next_cursor unchanged as start_cursor with the same filters and sort returns the next page. The same cursor returned the same rows 100 seconds later, after another record was created. Checked with small pages on a trial account.

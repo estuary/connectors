@@ -1,0 +1,103 @@
+[
+  {
+    "protocol": 3032023,
+    "configSchema": {
+      "$defs": {
+        "AccessToken": {
+          "properties": {
+            "credentials_title": {
+              "const": "Private App Credentials",
+              "default": "Private App Credentials",
+              "title": "Credentials Title",
+              "type": "string"
+            },
+            "access_token": {
+              "secret": true,
+              "title": "Access Token",
+              "type": "string"
+            }
+          },
+          "required": [
+            "access_token"
+          ],
+          "title": "AccessToken",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "account_token": {
+          "description": "The Account Token (also called Account ID) from the API Keys page in Fleetio's settings.",
+          "secret": true,
+          "title": "Account Token",
+          "type": "string"
+        },
+        "credentials": {
+          "$ref": "#/$defs/AccessToken",
+          "description": "A Fleetio API key, created on the API Keys page in Fleetio's settings.",
+          "title": "API Key"
+        },
+        "start_date": {
+          "default": "2010-01-01T00:00:00Z",
+          "description": "For incremental streams, capture records last updated on or after the date and time you specify. Include a time zone.",
+          "format": "date-time",
+          "title": "Start Date",
+          "type": "string"
+        },
+        "api_base_url": {
+          "advanced": true,
+          "default": "https://secure.fleetio.com/api",
+          "description": "The base URL for your Fleetio API requests. Include the /api path without a version number.",
+          "title": "API Base URL",
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_token",
+        "credentials"
+      ],
+      "title": "EndpointConfig",
+      "type": "object"
+    },
+    "resourceConfigSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "_meta": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Meta"
+        },
+        "name": {
+          "description": "The Fleetio resource you want to capture.",
+          "title": "Name",
+          "type": "string"
+        },
+        "interval": {
+          "advanced": true,
+          "default": "PT5M",
+          "description": "How often you want to check this resource for updates.",
+          "format": "duration",
+          "nonsensitive": true,
+          "title": "Interval",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ResourceConfig",
+      "type": "object"
+    },
+    "documentationUrl": "https://go.estuary.dev/source-fleetio",
+    "resourcePathPointers": [
+      "/name"
+    ]
+  }
+]
