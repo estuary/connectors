@@ -1,5 +1,11 @@
 # materialize-mysql
 
+## 2026-12-22
+
+### Fixed
+- A transaction that fails while committing no longer leaves some tables
+  updated. Previously, retrying it could duplicate rows in delta updates tables.
+
 ## 2026-12-21
 
 ### Fixed

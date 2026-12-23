@@ -1,0 +1,45 @@
+collections:
+  tests/staging:
+    schema:
+      type: object
+      if: { properties: { _meta: { properties: { op: { const: d } } } } }
+      then: { reduce: { strategy: lastWriteWins, delete: true } }
+      properties:
+        id: { type: integer }
+        number: { type: integer }
+        _meta:
+          type: object
+          properties:
+            op: { type: string }
+          required: [op]
+      required: [id, _meta]
+    key: [/id]
+
+materializations:
+  acmeCo/tests/materialize-mysql-staging/mysql:
+    endpoint:
+      local:
+        command: ["go", "run", "./cmd/connector"]
+        protobuf: true
+        config: config.mysql.yaml
+    bindings: &bindings
+      - source: tests/staging
+        resource: { table: staging }
+        fields:
+          recommended: true
+
+  acmeCo/tests/materialize-mysql-staging/mariadb:
+    endpoint:
+      local:
+        command: ["go", "run", "./cmd/connector"]
+        protobuf: true
+        config: config.mariadb.yaml
+    bindings: *bindings
+
+  acmeCo/tests/materialize-mysql-staging/singlestore:
+    endpoint:
+      local:
+        command: ["go", "run", "./cmd/connector"]
+        protobuf: true
+        config: config.singlestore.yaml
+    bindings: *bindings

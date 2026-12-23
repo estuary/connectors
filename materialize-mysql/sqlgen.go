@@ -352,7 +352,7 @@ func renderTemplates(dialect sql.Dialect, product string) templates {
 	var updateTableDDL = "DDL"
 	if product == "singlestore" {
 		jsonBuildFunction = "JSON_BUILD_OBJECT"
-		tempTruncateCommand = "DELETE FROM "
+		tempTruncateCommand = "DELETE FROM"
 		loadDataModifier = " REPLACE"
 		updateTableDDL = "NullableDDL"
 	}

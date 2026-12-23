@@ -562,6 +562,7 @@ type binding struct {
 	// column.
 	inferredDeletesPrecision time.Duration
 
+	// Whether the update and delete staging tables hold rows.
 	mustMerge  bool
 	mustDelete bool
 
@@ -830,6 +831,24 @@ func (d *transactor) Load(it *m.LoadIterator, loaded func(int, json.RawMessage) 
 
 func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error) {
 	ctx := it.Context()
+
+	// Clear the rows staged by the prior round. This must precede BeginTx,
+	// because TRUNCATE implicitly commits the open transaction.
+	for _, b := range d.bindings {
+		if b.mustDelete {
+			if _, err := d.store.conn.ExecContext(ctx, b.deleteTruncateSQL); err != nil {
+				return nil, fmt.Errorf("truncating delete table for %q: %w", b.target.Identifier, err)
+			}
+			b.mustDelete = false
+		}
+		if b.mustMerge {
+			if _, err := d.store.conn.ExecContext(ctx, b.updateTruncateSQL); err != nil {
+				return nil, fmt.Errorf("truncating update table for %q: %w", b.target.Identifier, err)
+			}
+			b.mustMerge = false
+		}
+	}
+
 	txn, err := d.store.conn.BeginTx(ctx, &stdsql.TxOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("DB.BeginTx: %w", err)
@@ -972,11 +991,6 @@ func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 				} else if n, err := res.RowsAffected(); err == nil {
 					affected += n
 				}
-				if _, err := txn.ExecContext(ctx, b.deleteTruncateSQL); err != nil {
-					return nil, m.FinishedOperation(fmt.Errorf("truncating delete table for %q: %w", b.target.Identifier, err))
-				}
-
-				b.mustDelete = false
 			}
 
 			if b.mustMerge {
@@ -987,12 +1001,6 @@ func (d *transactor) Store(it *m.StoreIterator) (_ m.StartCommitFunc, err error)
 				} else if n, err := res.RowsAffected(); err == nil {
 					affected += n - b.updateStaged
 				}
-				if _, err := txn.ExecContext(ctx, b.updateTruncateSQL); err != nil {
-					return nil, m.FinishedOperation(fmt.Errorf("truncating update table for %q: %w", b.target.Identifier, err))
-				}
-
-				// Reset for the next round.
-				b.mustMerge = false
 			}
 
 			// The inferred deletes follow the binding's stores, so they remove

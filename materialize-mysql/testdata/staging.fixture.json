@@ -1,0 +1,12 @@
+["tests/staging", {"id": 1, "number": 1, "_meta": {"op": "c"}}]
+["tests/staging", {"id": 2, "number": 1, "_meta": {"op": "c"}}]
+{"commit": true}
+["tests/staging", {"id": 1, "number": 2, "_meta": {"op": "u"}}]
+["tests/staging", {"id": 2, "number": 1, "_meta": {"op": "d"}}]
+{"commit": true}
+["tests/staging", {"id": 2, "number": 2, "_meta": {"op": "c"}}]
+["tests/staging", {"id": 3, "number": 1, "_meta": {"op": "c"}}]
+{"commit": true}
+["tests/staging", {"id": 1, "number": 3, "_meta": {"op": "u"}}]
+["tests/staging", {"id": 3, "number": 1, "_meta": {"op": "d"}}]
+{"commit": true}
