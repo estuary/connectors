@@ -36,6 +36,7 @@ import (
 	"github.com/estuary/connectors/go/writer"
 	mboilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate/testutil"
+	"github.com/estuary/flow/go/protocols/fdb/tuple"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/google/uuid"
@@ -317,6 +318,10 @@ func TestIntegration(t *testing.T) {
 
 	t.Run("wide-int-create", func(t *testing.T) {
 		runWideIntegerCreateTest(t, cfg)
+	})
+
+	t.Run("string-column-numeric-widening", func(t *testing.T) {
+		runStringColumnNumericWideningTest(t, cfg)
 	})
 
 	t.Run("variant-create-v3", func(t *testing.T) {
@@ -1242,6 +1247,86 @@ func runWideIntegerCreateTest(t *testing.T, cfg config) {
 	require.ElementsMatch(t, []any{int64(42), int64(-42), int64(math.MaxInt64)}, scanColumn(t, ctx, rt, "unbounded"))
 	require.ElementsMatch(t, []any{"18446744073709551615", maxDecimal, minDecimal}, scanColumn(t, ctx, rt, "u64"))
 	require.ElementsMatch(t, []any{huge, "-" + huge, "0"}, scanColumn(t, ctx, rt, "wide"))
+}
+
+// runStringColumnNumericWideningTest re-validates, re-applies and re-opens a
+// table that has a string column after the column's field becomes a formatted
+// numeric. The binding must not need a backfill, and rows written afterwards
+// must land in the string column in the same form as earlier ones.
+func runStringColumnNumericWideningTest(t *testing.T, cfg config) {
+	boilerplate.SkipRuntimeV1(t)
+	t.Helper()
+	ctx := context.Background()
+
+	cfgJSON, err := json.Marshal(cfg)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name, format string
+		types        []string
+		values       []any
+		want         []any
+	}{
+		{"integer_string", "number", []string{"integer", "string"}, []any{int64(7), "8.5"}, []any{"7", "8.5"}},
+		{"number_string", "number", []string{"number", "string"}, []any{1.25, "8.5"}, []any{"1.25", "8.5"}},
+		{"integer_format", "integer", []string{"integer", "string"}, []any{int64(7), "8"}, []any{"7", "8"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := newRegressionTable(t, ctx, cfg, "string_widening_"+tc.name, nil,
+				iceberg.NestedField{ID: 1, Name: "key", Type: iceberg.PrimitiveTypes.String, Required: true},
+				iceberg.NestedField{ID: 2, Name: "optionalVal1", Type: iceberg.PrimitiveTypes.String},
+			)
+
+			specBytes, err := os.ReadFile("../materialize-boilerplate/testdata/materializer/generated_specs/base.flow.proto")
+			require.NoError(t, err)
+			spec := new(pf.MaterializationSpec)
+			require.NoError(t, spec.Unmarshal(specBytes))
+			spec.ConfigJson = cfgJSON
+			binding := spec.Bindings[0]
+			binding.ResourceConfigJson = json.RawMessage(fmt.Sprintf(`{"table":%q}`, rt.ident[len(rt.ident)-1]))
+			binding.ResourcePath = rt.ident
+			binding.DeltaUpdates = true
+			binding.FieldSelection = pf.FieldSelection{Keys: []string{"key"}, Values: []string{"optionalVal1"}}
+			binding.Collection.GetProjection("optionalVal1").Inference = pf.Inference{
+				Types: tc.types, Exists: pf.Inference_MAY, String_: &pf.Inference_String{Format: tc.format},
+			}
+
+			validated, err := mboilerplate.RunValidate(ctx, &pm.Request_Validate{
+				Name:          spec.Name,
+				ConnectorType: pf.MaterializationSpec_IMAGE,
+				ConfigJson:    cfgJSON,
+				Bindings: []*pm.Request_Validate_Binding{{
+					ResourceConfigJson: binding.ResourceConfigJson,
+					Collection:         binding.Collection,
+				}},
+			}, NewMaterializer)
+			require.NoError(t, err)
+			for _, c := range validated.Bindings[0].ProjectionConstraints {
+				require.NotEqual(t, pm.Response_Validated_Constraint_INCOMPATIBLE, c.Constraint.Type, "%s: %s", c.Field, c.Constraint.Reason)
+			}
+
+			_, err = driver{}.Apply(ctx, &pm.Request_Apply{Materialization: spec, Version: "v2", LastMaterialization: spec, LastVersion: "v1"})
+			require.NoError(t, err)
+
+			opened, _, _, err := driver{}.NewTransactor(ctx, pm.Request_Open{
+				Materialization: spec,
+				Version:         "v2",
+				Range:           &pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32},
+			}, m.NewBindingEvents())
+			require.NoError(t, err)
+			b := opened.(*transactor).bindings[0]
+
+			var rows [][]any
+			for i, v := range tc.values {
+				row, err := b.mapped.ConvertAll(tuple.Tuple{strconv.Itoa(i)}, tuple.Tuple{v}, nil)
+				require.NoError(t, err)
+				rows = append(rows, row)
+			}
+			path, _ := rt.uploadParquetRows(t, ctx, b.pqSchema, rows...)
+			require.NoError(t, rt.cat.appendFiles(ctx, spec.Name.String(), rt.ident, []string{path}, "", "checkpoint-1"))
+			require.ElementsMatch(t, tc.want, scanColumn(t, ctx, rt, "optionalVal1"))
+		})
+	}
 }
 
 // scanColumn reads the named column of every row through iceberg-go's scanner,
