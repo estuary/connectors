@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -385,10 +386,38 @@ func canonicalRecordID(id string) (string, bool) {
 	return strconv.FormatUint(n, 10), true
 }
 
+// updateOnlyCounts are the outcomes of the documents of an update only
+// binding.
+type updateOnlyCounts struct {
+	// updated is the number of records updated.
+	updated int
+	// unmatched is the number of documents with no matching record.
+	unmatched int
+	// notFound is the number of records which were matched, but did not exist
+	// when they were updated.
+	notFound int
+	// combined is the number of documents folded into the update of another
+	// document matching the same record.
+	combined int
+}
+
+func (c *updateOnlyCounts) add(o updateOnlyCounts) {
+	c.updated += o.updated
+	c.unmatched += o.unmatched
+	c.notFound += o.notFound
+	c.combined += o.combined
+}
+
+// skipped is the number of documents that were not written as a record of
+// their own.
+func (c updateOnlyCounts) skipped() int {
+	return c.unmatched + c.notFound + c.combined
+}
+
 // storeUpdateOnly updates the records matching the batch's items and skips
-// the items that do not match a record.  It returns the number of records
-// updated.
-func (t *transactor) storeUpdateOnly(ctx context.Context, b *binding, batch *Batch) (int, error) {
+// the items that do not match a record.
+func (t *transactor) storeUpdateOnly(ctx context.Context, b *binding, batch *Batch) (updateOnlyCounts, error) {
+	var counts updateOnlyCounts
 	var recordIDs map[string]string
 	var err error
 	if b.matchesRecordID() || b.idProperty.HasUniqueValue {
@@ -397,19 +426,18 @@ func (t *transactor) storeUpdateOnly(ctx context.Context, b *binding, batch *Bat
 		recordIDs, err = t.searchRecordIDs(ctx, b, batch)
 	}
 	if err != nil {
-		return 0, err
+		return updateOnlyCounts{}, err
 	}
 
 	updates := make([]*BatchUpdateInput, 0, len(batch.Items))
 	// updateIdx is the index in updates of the update for each Record ID.
 	updateIdx := make(map[string]int, len(batch.Items))
-	matched, combined := 0, 0
 	for _, item := range batch.Items {
 		id, ok := recordIDs[item.ID]
 		if !ok {
+			counts.unmatched++
 			continue
 		}
-		matched++
 
 		properties := item.Properties
 		if b.matchesRecordID() {
@@ -423,7 +451,7 @@ func (t *transactor) storeUpdateOnly(ctx context.Context, b *binding, batch *Bat
 		// combined with the later item's values taking precedence.
 		if idx, ok := updateIdx[id]; ok {
 			maps.Copy(updates[idx].Properties, properties)
-			combined++
+			counts.combined++
 			continue
 		}
 		updateIdx[id] = len(updates)
@@ -434,44 +462,20 @@ func (t *transactor) storeUpdateOnly(ctx context.Context, b *binding, batch *Bat
 		})
 	}
 
-	if combined != 0 {
-		log.WithFields(log.Fields{
-			"object":      b.object,
-			"id_property": b.idProperty.Name,
-			"combined":    combined,
-			"updated":     len(updates),
-		}).Warn("combined documents matching the same record")
-	}
-
-	if skipped := len(batch.Items) - matched; skipped != 0 {
-		log.WithFields(log.Fields{
-			"object":      b.object,
-			"id_property": b.idProperty.Name,
-			"skipped":     skipped,
-			"updated":     len(updates),
-		}).Warn("skipped documents with no matching record")
-	}
-
 	if len(updates) == 0 {
-		return 0, nil
+		return counts, nil
 	}
 
 	// Records deleted or merged since they were read are not found, and are
 	// skipped like the documents which did not match a record.
 	notFound, err := t.client.BatchUpdateExisting(ctx, b.object, updates)
 	if err != nil {
-		return 0, err
+		return updateOnlyCounts{}, err
 	}
-	if len(notFound) != 0 {
-		log.WithFields(log.Fields{
-			"object":      b.object,
-			"id_property": b.idProperty.Name,
-			"skipped":     len(notFound),
-			"updated":     len(updates) - len(notFound),
-		}).Warn("skipped records which were not found when updated")
-	}
+	counts.notFound = len(notFound)
+	counts.updated = len(updates) - len(notFound)
 
-	return len(updates) - len(notFound), nil
+	return counts, nil
 }
 
 func (t *transactor) Store(it *materialize.StoreIterator) (materialize.StartCommitFunc, error) {
@@ -480,11 +484,12 @@ func (t *transactor) Store(it *materialize.StoreIterator) (materialize.StartComm
 	batches := make(chan *Batch)
 	group, groupCtx := errgroup.WithContext(ctx)
 	round := it.Round
-	// stored counts the records HubSpot accepted per binding, and skipped
-	// the documents of update only bindings that were not written as a record
-	// of their own, for the transaction health report.
+	// stored counts the records HubSpot accepted per binding, for the
+	// transaction health report.  Update only bindings are counted by
+	// updateOnly instead, which is guarded by mu.
 	stored := make([]atomic.Int64, len(t.bindings))
-	skipped := make([]atomic.Int64, len(t.bindings))
+	updateOnly := make([]updateOnlyCounts, len(t.bindings))
+	var mu sync.Mutex
 
 	for range MaxConcurrentRequests {
 		group.Go(func() error {
@@ -492,12 +497,13 @@ func (t *transactor) Store(it *materialize.StoreIterator) (materialize.StartComm
 				b := t.bindings[batch.BindingIdx]
 
 				if b.updateOnly {
-					updated, err := t.storeUpdateOnly(groupCtx, b, batch)
+					counts, err := t.storeUpdateOnly(groupCtx, b, batch)
 					if err != nil {
 						return err
 					}
-					stored[batch.BindingIdx].Add(int64(updated))
-					skipped[batch.BindingIdx].Add(int64(len(batch.Items) - updated))
+					mu.Lock()
+					updateOnly[batch.BindingIdx].add(counts)
+					mu.Unlock()
 					continue
 				}
 
@@ -539,11 +545,26 @@ func (t *transactor) Store(it *materialize.StoreIterator) (materialize.StartComm
 		return nil, err
 	}
 	for i, b := range t.bindings {
-		n, s := stored[i].Load(), skipped[i].Load()
-		switch {
-		case b.updateOnly && n+s > 0:
-			t.be.ReportRowStats(round, b.path, materialize.TotalRowStats(n).WithSkipped(s))
-		case n > 0:
+		if b.updateOnly {
+			counts := updateOnly[i]
+			skipped := counts.skipped()
+			if skipped > 0 {
+				log.WithFields(log.Fields{
+					"object":      b.object,
+					"id_property": b.idProperty.Name,
+					"updated":     counts.updated,
+					"unmatched":   counts.unmatched,
+					"not_found":   counts.notFound,
+					"combined":    counts.combined,
+				}).Warn("skipped or combined documents of update only binding")
+			}
+			if counts.updated+skipped > 0 {
+				t.be.ReportRowStats(round, b.path, materialize.TotalRowStats(int64(counts.updated)).WithSkipped(int64(skipped)))
+			}
+			continue
+		}
+
+		if n := stored[i].Load(); n > 0 {
 			t.be.ReportRowStats(round, b.path, materialize.TotalRowStats(n))
 		}
 	}

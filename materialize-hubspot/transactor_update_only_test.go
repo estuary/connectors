@@ -11,6 +11,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/estuary/connectors/go/materialize"
+	"github.com/estuary/flow/go/protocols/fdb/tuple"
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 )
 
@@ -262,9 +266,9 @@ func TestStoreUpdateOnly(t *testing.T) {
 			{ID: "not-an-id", Properties: map[string]any{RecordIDProperty: "not-an-id", "name": "Invalid"}},
 		}}
 
-		updated, err := tr.storeUpdateOnly(t.Context(), b, batch)
+		counts, err := tr.storeUpdateOnly(t.Context(), b, batch)
 		require.NoError(t, err)
-		require.Equal(t, 1, updated)
+		require.Equal(t, 1, counts.updated)
 
 		// Read by Record ID, without an idProperty, and only for possible
 		// Record IDs.
@@ -291,9 +295,9 @@ func TestStoreUpdateOnly(t *testing.T) {
 			{ID: "000101", Properties: map[string]any{RecordIDProperty: "000101", "name": "Initech LLC"}},
 		}}
 
-		updated, err := tr.storeUpdateOnly(t.Context(), b, batch)
+		counts, err := tr.storeUpdateOnly(t.Context(), b, batch)
 		require.NoError(t, err)
-		require.Equal(t, 1, updated)
+		require.Equal(t, 1, counts.updated)
 
 		require.Equal(t, NewBatchReadInputs([]string{"101"}), fake.reads[0].Inputs)
 		require.Equal(t, [][]*BatchUpdateInput{{
@@ -317,9 +321,9 @@ func TestStoreUpdateOnly(t *testing.T) {
 			{ID: "202", Properties: map[string]any{RecordIDProperty: int64(202), "city": "Cleveland"}},
 		}}
 
-		updated, err := tr.storeUpdateOnly(t.Context(), b, batch)
+		counts, err := tr.storeUpdateOnly(t.Context(), b, batch)
 		require.NoError(t, err)
-		require.Equal(t, 1, updated)
+		require.Equal(t, 1, counts.updated)
 
 		require.Equal(t, []string{RecordIDProperty, MergedObjectIDsProperty}, fake.reads[0].Properties)
 		// One update for the record, with the properties of every item
@@ -343,9 +347,9 @@ func TestStoreUpdateOnly(t *testing.T) {
 			{ID: "102", Properties: map[string]any{"name": "Globex Corp"}},
 		}}
 
-		updated, err := tr.storeUpdateOnly(t.Context(), b, batch)
+		counts, err := tr.storeUpdateOnly(t.Context(), b, batch)
 		require.NoError(t, err)
-		require.Equal(t, 1, updated)
+		require.Equal(t, 1, counts.updated)
 		require.Equal(t, [][]*BatchUpdateInput{{
 			{ID: "101", Properties: map[string]any{"name": "Initech LLC"}},
 		}}, fake.updates)
@@ -407,9 +411,9 @@ func TestStoreUpdateOnly(t *testing.T) {
 			{ID: "999", Properties: map[string]any{"name": "Missing"}},
 		}}
 
-		updated, err := tr.storeUpdateOnly(t.Context(), b, batch)
+		counts, err := tr.storeUpdateOnly(t.Context(), b, batch)
 		require.NoError(t, err)
-		require.Zero(t, updated)
+		require.Zero(t, counts.updated)
 		require.Empty(t, fake.updates)
 		require.Zero(t, fake.creates)
 	})
@@ -426,9 +430,9 @@ func TestStoreUpdateOnly(t *testing.T) {
 			{ID: "nobody@example.com", Properties: map[string]any{"email": "nobody@example.com", "firstname": "Nobody"}},
 		}}
 
-		updated, err := tr.storeUpdateOnly(t.Context(), b, batch)
+		counts, err := tr.storeUpdateOnly(t.Context(), b, batch)
 		require.NoError(t, err)
-		require.Equal(t, 1, updated)
+		require.Equal(t, 1, counts.updated)
 
 		require.Len(t, fake.reads, 1)
 		require.Equal(t, "email", fake.reads[0].IDProperty)
@@ -451,9 +455,9 @@ func TestStoreUpdateOnly(t *testing.T) {
 			{ID: "vandelayindustries.com", Properties: map[string]any{"domain": "vandelayindustries.com", "name": "Vandelay"}},
 		}}
 
-		updated, err := tr.storeUpdateOnly(t.Context(), b, batch)
+		counts, err := tr.storeUpdateOnly(t.Context(), b, batch)
 		require.NoError(t, err)
-		require.Equal(t, 1, updated)
+		require.Equal(t, 1, counts.updated)
 
 		require.Equal(t, 1, fake.searches)
 		require.Empty(t, fake.reads)
@@ -485,9 +489,9 @@ func TestStoreUpdateOnly(t *testing.T) {
 			{ID: "hooli.com", Properties: map[string]any{"name": "Lower"}},
 		}}
 
-		updated, err := tr.storeUpdateOnly(t.Context(), b, batch)
+		counts, err := tr.storeUpdateOnly(t.Context(), b, batch)
 		require.NoError(t, err)
-		require.Equal(t, 4, updated)
+		require.Equal(t, 4, counts.updated)
 		require.Equal(t, [][]*BatchUpdateInput{{
 			{ID: "101", Properties: map[string]any{"name": "Initech LLC", "city": "Austin"}},
 			{ID: "102", Properties: map[string]any{"name": "Globex"}},
@@ -517,9 +521,9 @@ func TestStoreUpdateOnly(t *testing.T) {
 			updateOnly: true,
 		}
 
-		updated, err := tr.storeUpdateOnly(t.Context(), b, batch)
+		counts, err := tr.storeUpdateOnly(t.Context(), b, batch)
 		require.NoError(t, err)
-		require.Equal(t, MaxBatchRecords-1, updated)
+		require.Equal(t, MaxBatchRecords-1, counts.updated)
 		require.Greater(t, fake.searches, 1)
 		require.Zero(t, fake.creates)
 	})
@@ -556,4 +560,56 @@ func TestCanonicalRecordID(t *testing.T) {
 		_, ok := canonicalRecordID(id)
 		require.False(t, ok, id)
 	}
+}
+
+func TestStoreUpdateOnlyLogsOncePerTransaction(t *testing.T) {
+	// 102 is deleted before it is updated, and 201 was merged into 103.
+	fake, tr := newFakeHubSpot(t, map[string]map[string]string{
+		"101": {},
+		"102": {},
+		"103": {MergedObjectIDsProperty: "201"},
+	})
+	fake.deleteAfterRead = []string{"102"}
+	tr.be = materialize.NewBindingEvents()
+	tr.bindings = []*binding{{
+		object:     ObjectTypeID(CompaniesObject.String()),
+		path:       []string{"crm", "companies"},
+		properties: companiesProperties,
+		idProperty: companiesProperties[RecordIDProperty],
+		fields: []*MappedField{
+			{Property: companiesProperties[RecordIDProperty]},
+			{Property: companiesProperties["name"]},
+		},
+		updateOnly: true,
+	}}
+
+	// Several batches of documents, most of which match no record.
+	var items []StoreIteratorItem
+	for _, id := range []int64{101, 102, 103, 201} {
+		items = append(items, StoreIteratorItem{Key: tuple.Tuple{id}, Values: tuple.Tuple{"Updated"}})
+	}
+	const unmatched = 3 * MaxBatchRecords
+	for i := range unmatched {
+		items = append(items, StoreIteratorItem{Key: tuple.Tuple{int64(1000 + i)}, Values: tuple.Tuple{"Missing"}})
+	}
+
+	hook := logtest.NewGlobal()
+	t.Cleanup(func() { log.StandardLogger().ReplaceHooks(make(log.LevelHooks)) })
+
+	_, err := tr.Store(NewStoreIterator(t, items))
+	require.NoError(t, err)
+	require.Greater(t, len(fake.reads), 1)
+
+	var warnings []log.Fields
+	for _, entry := range hook.AllEntries() {
+		if entry.Level == log.WarnLevel {
+			warnings = append(warnings, entry.Data)
+		}
+	}
+	require.Len(t, warnings, 1)
+	require.Equal(t, 2, warnings[0]["updated"])
+	require.Equal(t, 1, warnings[0]["combined"])
+	// 102 is either unmatched or not found, depending on which batch was
+	// read first.
+	require.Equal(t, unmatched+1, warnings[0]["unmatched"].(int)+warnings[0]["not_found"].(int))
 }

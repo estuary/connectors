@@ -86,9 +86,9 @@ func TestIntegrationUpdateOnly(t *testing.T) {
 		{ID: "not-an-id", Properties: map[string]any{RecordIDProperty: "not-an-id", "name": "Invalid"}},
 	}}
 
-	updated, err := tr.storeUpdateOnly(ctx, b, batch)
+	counts, err := tr.storeUpdateOnly(ctx, b, batch)
 	require.NoError(t, err)
-	require.Equal(t, 2, updated)
+	require.Equal(t, 2, counts.updated)
 
 	after := listCompanies(t, client, companies)
 	require.Len(t, after, len(before), "update only must not create records")
@@ -100,11 +100,11 @@ func TestIntegrationUpdateOnly(t *testing.T) {
 	}
 
 	// A batch where nothing matches sends no update and succeeds.
-	updated, err = tr.storeUpdateOnly(ctx, b, &Batch{Items: []BatchItem{
+	counts, err = tr.storeUpdateOnly(ctx, b, &Batch{Items: []BatchItem{
 		{ID: "999999999998", Properties: map[string]any{"name": "Missing"}},
 	}})
 	require.NoError(t, err)
-	require.Zero(t, updated)
+	require.Zero(t, counts.updated)
 	require.Len(t, listCompanies(t, client, companies), len(before))
 
 	// Companies merged together are replaced by a company with a new Record
@@ -128,9 +128,9 @@ func TestIntegrationUpdateOnly(t *testing.T) {
 	}}
 	// Reads of a just merged company may briefly not find it.
 	require.Eventually(t, func() bool {
-		updated, err = tr.storeUpdateOnly(ctx, b, mergedBatch)
-		return err == nil && updated == 1
-	}, 60*time.Second, 2*time.Second, "merged company not updated: updated=%d err=%v", updated, err)
+		counts, err = tr.storeUpdateOnly(ctx, b, mergedBatch)
+		return err == nil && counts.updated == 1
+	}, 60*time.Second, 2*time.Second, "merged company not updated: updated=%d err=%v", counts.updated, err)
 
 	after = listCompanies(t, client, companies)
 	require.Len(t, after, len(before), "update only must not create records")
