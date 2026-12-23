@@ -76,6 +76,8 @@ func projectionToParquetSchemaElement(p pf.Projection, fc fieldConfig, cfg confi
 	// the option is off, where such a field maps to a JSON string regardless.
 	if fc.IgnoreStringFormat {
 		if p.Inference.String_ != nil {
+			// Copied because p's inference is shared with its collection.
+			p.Inference.String_ = new(*p.Inference.String_)
 			p.Inference.String_.Format = ""
 		} else if !variants {
 			return writer.ParquetSchemaElement{}, fmt.Errorf("cannot set ignoreStringFormat on non-string field %q", p.Field)
