@@ -30,6 +30,9 @@ type fakeHubSpot struct {
 	// deleteAfterRead are Record IDs of records deleted after the next batch
 	// read, as if they were deleted between a read and an update.
 	deleteAfterRead []string
+	// readErrorCategory, if set, fails every batch read input with this error
+	// category.
+	readErrorCategory string
 	// updateErrorCategory, if set, fails every batch update input with this
 	// error category.
 	updateErrorCategory string
@@ -53,8 +56,12 @@ func (f *fakeHubSpot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// into.
 		results := []SearchResult{}
 		found := map[string]bool{}
-		missing := false
+		missing := []string{}
 		for _, input := range read.Inputs {
+			if f.readErrorCategory != "" {
+				missing = append(missing, input["id"])
+				continue
+			}
 			matched := false
 			for id, props := range f.records {
 				merged := strings.Split(props[MergedObjectIDsProperty], ";")
@@ -67,20 +74,36 @@ func (f *fakeHubSpot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			missing = missing || !matched
+			if !matched {
+				missing = append(missing, input["id"])
+			}
 		}
 		for _, id := range f.deleteAfterRead {
 			delete(f.records, id)
 		}
 		f.deleteAfterRead = nil
 
-		status := http.StatusOK
-		if missing {
-			// HubSpot responds with a 207 when some inputs are not found.
-			status = http.StatusMultiStatus
+		if len(missing) == 0 {
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "COMPLETE", "results": results})
+			return
 		}
-		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "COMPLETE", "results": results})
+		// HubSpot responds with a 207 when some inputs are not found.
+		category := objectNotFoundCategory
+		if f.readErrorCategory != "" {
+			category = f.readErrorCategory
+		}
+		w.WriteHeader(http.StatusMultiStatus)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status":  "COMPLETE",
+			"results": results,
+			"errors": []map[string]any{{
+				"status":   "error",
+				"category": category,
+				"message":  "Could not get some objects.",
+				"context":  map[string]any{"ids": missing},
+			}},
+			"numErrors": 1,
+		})
 
 	case strings.HasSuffix(r.URL.Path, "/search"):
 		var search SearchRequest
@@ -320,6 +343,23 @@ func TestStoreUpdateOnly(t *testing.T) {
 			{ID: "101", Properties: map[string]any{"name": "Initech LLC"}},
 		}}, fake.updates)
 		require.Zero(t, fake.creates)
+	})
+
+	t.Run("partial read failures are errors", func(t *testing.T) {
+		fake, tr := newFakeHubSpot(t, records())
+		fake.readErrorCategory = "INTERNAL_ERROR"
+		b := &binding{
+			object:     companies,
+			idProperty: companiesProperties[RecordIDProperty],
+			updateOnly: true,
+		}
+		batch := &Batch{Items: []BatchItem{
+			{ID: "101", Properties: map[string]any{"name": "Initech LLC"}},
+		}}
+
+		_, err := tr.storeUpdateOnly(t.Context(), b, batch)
+		require.ErrorContains(t, err, "INTERNAL_ERROR")
+		require.Empty(t, fake.updates)
 	})
 
 	t.Run("other partial update failures are errors", func(t *testing.T) {

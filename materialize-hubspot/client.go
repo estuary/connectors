@@ -425,7 +425,8 @@ func (c *Client) Close() {
 
 // BatchRead uses the Batch API to retrieve a list of objects with the
 // idProperty set to one of the values.  The idProperty must be a unique
-// property.
+// property.  Values with no matching object are absent from the results, any
+// other failure to read an object is an error.
 func (c *Client) BatchRead(
 	ctx context.Context,
 	object ObjectTypeID,
@@ -442,6 +443,7 @@ func (c *Client) BatchRead(
 
 	type Response struct {
 		Results []json.RawMessage `json:"results"`
+		batchPartialResponse
 	}
 	var value Response
 	err = idempotentRetry.Do(ctx, "batch read", func(ctx context.Context) error {
@@ -474,6 +476,11 @@ func (c *Client) BatchRead(
 		err = parseBody(resp, &value, MaxResponseBytes)
 		if err != nil {
 			return err
+		}
+		for _, e := range value.Errors {
+			if e.Category != objectNotFoundCategory {
+				return fmt.Errorf("unable to read some records: %s: %s", e.Category, e.Message)
+			}
 		}
 		return nil
 	})
