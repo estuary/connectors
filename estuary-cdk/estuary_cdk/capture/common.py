@@ -58,7 +58,7 @@ from .document import (
     BaseDocument as BaseDocument,
 )
 
-LogCursor = tuple[str | int] | AwareDatetime | NonNegativeInt
+LogCursor = tuple[str | int, ...] | AwareDatetime | NonNegativeInt
 """LogCursor is a cursor into a logical log of changes.
 The two predominant strategies for accessing logs are:
  a) fetching entities which were created / updated / deleted since a given datetime.
