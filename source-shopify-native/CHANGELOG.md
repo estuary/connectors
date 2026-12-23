@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-23
+
+### Added
+- `order_returns` return shipping fees now include `finalizedTaxAmountSet`, the tax charged on each fee.
+
+### Changed
+- Data is captured from version 2026-10 of Shopify's Admin API instead of 2026-01.
+- `orders` and `order_refunds` documents' `displayFulfillmentStatus` is `FULFILLMENT_NOT_REQUIRED` instead of `UNFULFILLED` for orders with nothing left to fulfill.
+- `order_transactions` documents' `errorCode` gives more specific decline reasons and reports suspected fraud as `FRAUD_SUSPECTED` instead of `RISKY`.
+- `balance_transactions` documents' `type` is `CURRENCY_CONVERSION` instead of `ADJUSTMENT` for currency conversions.
+- `disputes` documents' `status` can be `PREVENTED`.
+- `disputes` documents' `evidenceDueBy`, `evidenceSentOn`, and `finalizedOn` are in UTC instead of the store's time zone.
+
 ## 2026-12-02
 
 ### Added
