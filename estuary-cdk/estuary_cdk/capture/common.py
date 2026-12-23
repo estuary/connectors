@@ -58,7 +58,7 @@ from .document import (
     BaseDocument as BaseDocument,
 )
 
-LogCursor = tuple[str | int] | AwareDatetime | NonNegativeInt
+LogCursor = tuple[str | int, ...] | AwareDatetime | NonNegativeInt
 """LogCursor is a cursor into a logical log of changes.
 The two predominant strategies for accessing logs are:
  a) fetching entities which were created / updated / deleted since a given datetime.
@@ -1680,6 +1680,14 @@ async def _binding_incremental_task(
                 await task.checkpoint(requested)
                 return
             else:
+                if isinstance(item, tuple) and not all(
+                    isinstance(value, (str, int))  # pyright: ignore[reportUnnecessaryIsInstance]
+                    for value in item
+                ):
+                    raise RuntimeError(
+                        f"Implementation error: FetchChangesFn yielded LogCursor {item}, but a tuple LogCursor can only hold str and int values",
+                    )
+
                 # Ensure LogCursor types match
                 # and that they're strictly increasing when appropriate.
                 is_larger = False
