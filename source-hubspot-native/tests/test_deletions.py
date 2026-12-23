@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from estuary_cdk.capture.common import _get_min_incremental_cursor
+from estuary_cdk.capture.common import LogCursor, _get_min_incremental_cursor
 
 from source_hubspot_native import resources
 from source_hubspot_native.api import deletions
@@ -15,7 +15,7 @@ from source_hubspot_native.api.deletions import (
     MIN_DELETION_WINDOW,
     fetch_deletions,
 )
-from source_hubspot_native.api.shared import HUB, dt_to_ms
+from source_hubspot_native.api.shared import HUB, dt_to_ms, dt_to_str
 from source_hubspot_native.models import (
     ArchivedCRMObject,
     EndpointConfig,
@@ -25,12 +25,15 @@ from source_hubspot_native.models import (
 log = getLogger("test_deletions")
 
 NOW = datetime(2026, 12, 1, tzinfo=UTC)
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 class FrozenDatetime(datetime):
+    instant = NOW
+
     @classmethod
     def now(cls, tz=None):
-        return NOW
+        return cls.instant
 
 
 class FakeHTTP:
@@ -66,31 +69,59 @@ def _page(records: list[tuple[int, datetime]], next_after: str | None) -> bytes:
     return json.dumps(body).encode()
 
 
+def _cursor(
+    since: datetime, until: datetime | None = None, next_page_token: str = ""
+) -> LogCursor:
+    return (dt_to_str(since), dt_to_str(until) if until else "", next_page_token)
+
+
+def _restart(cursor: LogCursor) -> LogCursor:
+    """Returns `cursor` as a restarted capture would load it from its state."""
+    saved = ResourceState.Incremental(cursor=cursor).model_dump_json()
+    return ResourceState.Incremental.model_validate_json(saved).cursor
+
+
 @pytest.mark.asyncio
-async def test_fetch_deletions_emits_records_archived_within_the_window(monkeypatch):
+async def test_a_sweep_that_restarts_after_every_page_keeps_its_window(monkeypatch):
     monkeypatch.setattr(deletions, "datetime", FrozenDatetime)
-    cursor = NOW - timedelta(days=2)
-    horizon = NOW - DELETION_LAG
+    since = NOW - timedelta(days=2)
+    until = NOW - DELETION_LAG
     tick = timedelta(milliseconds=1)
     http = FakeHTTP(
         [
             # HubSpot orders archived records by id, so records from inside and
             # outside the window are interleaved.
-            _page([(5, horizon + tick), (4, horizon)], next_after="token"),
-            _page([(3, cursor), (2, cursor + tick)], None),
+            _page([(6, until + tick), (5, until)], next_after="token-1"),
+            _page([(4, since), (3, since + tick)], next_after="token-2"),
+            # Archived while the sweep was running.
+            _page([(2, NOW + timedelta(hours=1)), (1, until)], next_after=None),
         ]
     )
 
-    items = [i async for i in fetch_deletions("contacts", http, log, dt_to_ms(cursor))]
+    cursor = _cursor(since)
+    cursors: list[LogCursor] = []
+    documents: list[ArchivedCRMObject] = []
+    for restarts in range(3):
+        monkeypatch.setattr(FrozenDatetime, "instant", NOW + timedelta(days=restarts))
+        items = [
+            i async for i in fetch_deletions("contacts", http, log, _restart(cursor))
+        ]
+        documents.extend(i for i in items if isinstance(i, ArchivedCRMObject))
+        assert isinstance(items[-1], tuple)
+        cursor = items[-1]
+        cursors.append(cursor)
 
-    documents = [i for i in items if isinstance(i, ArchivedCRMObject)]
-    assert [(d.id, d.meta_.op) for d in documents] == [(4, "d"), (2, "d")]
-    assert items[-1] == dt_to_ms(horizon)
+    assert [(d.id, d.meta_.op) for d in documents] == [(5, "d"), (3, "d"), (1, "d")]
+    assert cursors == [
+        _cursor(since, until, "token-1"),
+        _cursor(since, until, "token-2"),
+        _cursor(until),
+    ]
 
-    assert [p["archived"] for p in http.params] == ["true", "true"]
+    assert [p["archived"] for p in http.params] == ["true"] * 3
     # Requesting one property keeps a deletion from overwriting captured values.
-    assert [p["properties"] for p in http.params] == ["hs_object_id", "hs_object_id"]
-    assert [p.get("after") for p in http.params] == [None, "token"]
+    assert [p["properties"] for p in http.params] == ["hs_object_id"] * 3
+    assert [p.get("after") for p in http.params] == [None, "token-1", "token-2"]
 
 
 @pytest.mark.asyncio
@@ -102,9 +133,9 @@ async def test_fetch_deletions_waits_until_its_window_covers_a_day(monkeypatch):
 
     monkeypatch.setattr(deletions.asyncio, "sleep", fake_sleep)
     http = FakeHTTP([])
-    cursor = datetime.now(tz=UTC) - DELETION_LAG - MIN_DELETION_WINDOW + timedelta(hours=1)
+    since = datetime.now(tz=UTC) - DELETION_LAG - MIN_DELETION_WINDOW + timedelta(hours=1)
 
-    items = [i async for i in fetch_deletions("contacts", http, log, dt_to_ms(cursor))]
+    items = [i async for i in fetch_deletions("contacts", http, log, _cursor(since))]
 
     assert items == []
     assert http.params == []
@@ -162,7 +193,7 @@ async def _open(
     return opened
 
 
-def _existing_state(**cursors: int) -> ResourceState:
+def _existing_state(**cursors: LogCursor) -> ResourceState:
     return ResourceState(
         inc={
             "realtime": ResourceState.Incremental(cursor=NOW),
@@ -191,23 +222,36 @@ async def test_flag_adds_deletions_to_an_existing_capture(
     )
 
     assert list(fetch_changes) == ["realtime", "delayed", "deletions"]
-    assert state == _existing_state(deletions=0)
+    assert state == _existing_state(deletions=_cursor(EPOCH))
     # The daily refresh's cutoff has to stay at the delayed cursor. Otherwise,
     # the refresh skips every record updated since the deletions cursor.
     assert _get_min_incremental_cursor(state) == NOW - timedelta(hours=1)
 
-    async for _ in fetch_changes["deletions"](log, 0):
+    async for _ in fetch_changes["deletions"](log, _cursor(EPOCH)):
         pass
     assert http.urls == [f"{HUB}/crm/v3/objects/{path_component}"]
 
 
 @pytest.mark.asyncio
-async def test_deletions_resume_from_their_cursor(monkeypatch):
-    state = _existing_state(deletions=1_790_000_000_000)
+@pytest.mark.parametrize(
+    "saved, resumed",
+    [
+        pytest.param(
+            _cursor(NOW - timedelta(days=1), NOW, "token"),
+            _cursor(NOW - timedelta(days=1), NOW, "token"),
+            id="partway through a sweep",
+        ),
+        pytest.param(dt_to_ms(NOW), _cursor(NOW), id="integer cursor"),
+    ],
+)
+async def test_deletions_resume_from_their_cursor(
+    monkeypatch, saved: LogCursor, resumed: LogCursor
+):
+    state = _existing_state(deletions=saved)
 
     await _open(monkeypatch, "capture_deletions", "contacts", state)
 
-    assert state == _existing_state(deletions=1_790_000_000_000)
+    assert state == _existing_state(deletions=resumed)
 
 
 @pytest.mark.asyncio

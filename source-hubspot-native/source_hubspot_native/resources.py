@@ -34,6 +34,7 @@ from .api import (
     check_products_access,
     check_tickets_access,
     dt_to_ms,
+    dt_to_str,
     probe_associations,
     is_missing_scope_error,
     fetch_contact_list_memberships_page,
@@ -84,6 +85,7 @@ from .api import (
     fetch_recent_workflows,
     fetch_workflows_page,
     list_custom_objects,
+    ms_to_dt,
 )
 from .models import (
     OAUTH2_SPEC,
@@ -97,6 +99,7 @@ from .models import (
     CustomObject,
     Deal,
     DealPipeline,
+    DeletionsCursor,
     EmailEvent,
     EndpointConfig,
     Engagement,
@@ -435,11 +438,18 @@ def crm_object_with_associations(
         if should_capture_deletions:
             assert isinstance(state.inc, dict)
 
-            # The daily calculated properties refresh skips records updated since
-            # the binding's oldest datetime cursor. The deletions cursor is an
-            # integer so that the refresh doesn't take it into account.
-            if DELETIONS not in state.inc:
-                state.inc[DELETIONS] = ResourceState.Incremental(cursor=0)
+            deletions = state.inc.get(DELETIONS)
+            cursor = deletions.cursor if deletions else 0
+
+            # Older versions of the connector saved this cursor as epoch milliseconds.
+            if isinstance(cursor, int):
+                state.inc[DELETIONS] = ResourceState.Incremental(
+                    cursor=DeletionsCursor(
+                        since=dt_to_str(ms_to_dt(cursor)),
+                        until="",
+                        next_page_token="",
+                    )
+                )
 
             fetch_changes[DELETIONS] = functools.partial(
                 fetch_deletions, path_component, http

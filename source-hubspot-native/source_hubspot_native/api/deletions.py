@@ -6,20 +6,20 @@ from typing import AsyncGenerator
 from estuary_cdk.capture.common import LogCursor
 from estuary_cdk.http import HTTPSession
 
-from ..models import ArchivedCRMObject, PageResult
-from .shared import HUB, dt_to_ms, ms_to_dt
+from ..models import ArchivedCRMObject, DeletionsCursor, PageResult
+from .shared import HUB, dt_to_str, str_to_dt
 
 # HubSpot can take several seconds to list a record after it's archived. Reading
 # 30 minutes behind the present also gives an update to the same record that was
 # already being read time to be emitted before the deletion.
 DELETION_LAG = timedelta(minutes=30)
 
-# Each run reads every page of archived records, which can take thousands of
-# requests. So a run only happens once its window covers a day.
+# Each sweep reads every page of archived records, which can take thousands of
+# requests. So a sweep only starts once its window covers a day.
 MIN_DELETION_WINDOW = timedelta(days=1)
 
 # A capture can't stop until its fetch functions return, so the wait for the
-# next run is split into short sleeps.
+# next sweep is split into short sleeps.
 MAX_DELETION_SLEEP = timedelta(seconds=30)
 
 
@@ -30,35 +30,51 @@ async def fetch_deletions(
     log_cursor: LogCursor,
 ) -> AsyncGenerator[ArchivedCRMObject | LogCursor, None]:
     """
-    Yields a deletion document for each record archived after `log_cursor` and
-    at or before the horizon, then the horizon. Both are epoch milliseconds.
+    Reads one page of a sweep. Yields a deletion document for each record on it
+    archived after `since` and at or before `until`, then the cursor for the
+    next page. After the last page, `until` becomes the next sweep's `since`.
 
-              log_cursor     log_cursor + 1ms       horizon
-    ───────────────┼─────────────────┼──────────────────┼──────▶ time (1ms ticks)
-                   │                 │                  │
-    listed ════════╪═════════════════╪══════════════════╪══════▶
-    emitted ───────┼─────────────────[══════════════════]
-                   │                 │                  └─ now - 30 minutes.
-                   │                 │                     Later deletions wait
-                   │                 │                     for a later run
-                   │                 └─ first millisecond emitted
-                   └─ deletions at or before this millisecond
-                      were emitted by an earlier run
+                since   first ms after since       until
+    ──────────────┼──────────────┼───────────────────┼──────▶ time (1ms ticks)
+                  │              │                   │
+    listed ═══════╪══════════════╪═══════════════════╪══════▶
+    emitted ──────┼──────────────[═══════════════════]
+                  │              │                   └─ 30 minutes before the
+                  │              │                      sweep started. Later
+                  │              │                      deletions wait for the
+                  │              │                      next sweep
+                  │              └─ first millisecond emitted
+                  └─ deletions at or before this time
+                     were emitted by earlier sweeps
 
-    HubSpot can't filter or sort archived records by `archivedAt`, so each run
-    lists every archived record and filters here. We assume HubSpot lists them
-    for the 90 days that it lets users restore them, so a run whose window
-    starts earlier than that misses the older ones.
+    HubSpot lists archived records by id and can't filter or sort them by
+    `archivedAt`. A record archived during a sweep can land on a page that was
+    already read, so `until` stays fixed for the whole sweep and the next sweep
+    emits that record.
+
+    We assume HubSpot lists archived records for the 90 days that it lets users
+    restore them, so a sweep whose window starts earlier than that misses the
+    older ones.
     """
-    assert isinstance(log_cursor, int)
+    assert isinstance(log_cursor, tuple)
+    cursor = DeletionsCursor(*(str(value) for value in log_cursor))
+    since = str_to_dt(cursor.since)
 
-    horizon = dt_to_ms(datetime.now(tz=UTC) - DELETION_LAG)
+    if cursor.until:
+        until = str_to_dt(cursor.until)
+    else:
+        until = datetime.now(tz=UTC) - DELETION_LAG
 
-    window = timedelta(milliseconds=horizon - log_cursor)
-    if window < MIN_DELETION_WINDOW:
-        remaining = MIN_DELETION_WINDOW - window
-        await asyncio.sleep(min(remaining, MAX_DELETION_SLEEP).total_seconds())
-        return
+        window = until - since
+        if window < MIN_DELETION_WINDOW:
+            remaining = MIN_DELETION_WINDOW - window
+            await asyncio.sleep(min(remaining, MAX_DELETION_SLEEP).total_seconds())
+            return
+
+        log.info(
+            "started reading archived records",
+            {"object_name": object_name, "since": since, "until": until},
+        )
 
     url = f"{HUB}/crm/v3/objects/{object_name}"
 
@@ -69,37 +85,28 @@ async def fetch_deletions(
         "limit": 100,
         "properties": "hs_object_id",
     }
+    if cursor.next_page_token:
+        params["after"] = cursor.next_page_token
 
-    listed = 0
-    emitted = 0
-
-    while True:
-        page = PageResult[ArchivedCRMObject].model_validate_json(
-            await http.request(log, url, params=params)
-        )
-
-        for record in page.results:
-            listed += 1
-
-            if log_cursor < dt_to_ms(record.archivedAt) <= horizon:
-                record.meta_ = ArchivedCRMObject.Meta(op="d")
-                yield record
-                emitted += 1
-
-        if page.paging is None:
-            break
-
-        params["after"] = page.paging.next.after
-
-    log.info(
-        "listed archived records",
-        {
-            "object_name": object_name,
-            "since": ms_to_dt(log_cursor),
-            "until": ms_to_dt(horizon),
-            "listed": listed,
-            "emitted": emitted,
-        },
+    page = PageResult[ArchivedCRMObject].model_validate_json(
+        await http.request(log, url, params=params)
     )
 
-    yield horizon
+    for record in page.results:
+        if since < record.archivedAt <= until:
+            record.meta_ = ArchivedCRMObject.Meta(op="d")
+            yield record
+
+    if page.paging is not None:
+        yield DeletionsCursor(
+            since=cursor.since,
+            until=dt_to_str(until),
+            next_page_token=page.paging.next.after,
+        )
+        return
+
+    log.info(
+        "finished reading archived records",
+        {"object_name": object_name, "since": since, "until": until},
+    )
+    yield DeletionsCursor(since=dt_to_str(until), until="", next_page_token="")
