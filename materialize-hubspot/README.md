@@ -47,8 +47,9 @@ transactor.Store: unexpected response: 400 Bad Request: HOWDY was not one of the
 
 Record IDs cannot be controlled by the connector, they are created
 automatically when the record is created and are not editable.  Because of this
-a separate property for the record must be used to match the record to the
-documents in your collection.
+a binding which creates records must use a separate property to match the
+records to the documents in your collection.  Only an update only binding can
+match records by their Record ID, see [Update Only](#update-only).
 
 Properties in HubSpot can be unique or non-unique.  It is highly recommended to
 use a unique property as the match property.  If you use a non-unique property
@@ -82,6 +83,11 @@ update API.  Bindings matching a unique property look up records with the
 batch read API, and those matching a non-unique property use the search API
 with its limitations described above.  Searches for a string property ignore
 case, and prefer a record with the same case if there is one.
+
+More than one document can match the same record, for example by the old Record
+IDs of records that were merged.  All of them update the record, but the order
+is not guaranteed, so if they have different values for a property any one of
+them may be kept.
 
 ## Tests
 
