@@ -1,5 +1,11 @@
 # materialize-mysql
 
+## 2026-12-23
+
+### Fixed
+- Commits no longer fail when another session locks rows in a destination table
+  for up to 150 seconds, except on SingleStore.
+
 ## 2026-12-22
 
 ### Fixed
