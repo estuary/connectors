@@ -6,5 +6,5 @@ import (
 )
 
 func main() {
-	boilerplate.RunMain(connector.NewRuntimePrereqDriver())
+	boilerplate.RunMain(connector.NewDriver())
 }
