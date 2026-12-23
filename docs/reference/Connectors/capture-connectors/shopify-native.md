@@ -10,21 +10,21 @@ This connector captures data from [Shopify's GraphQL Admin API](https://shopify.
 
 The following data resources are supported through the Shopify API:
 
-* [Abandoned Checkouts](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/abandonedCheckouts?example=Retrieves+a+list+of+abandoned+checkouts)
-* [Balance Transactions](https://shopify.dev/docs/api/admin-graphql/2026-01/objects/ShopifyPaymentsBalanceTransaction)
-* [Custom Collections](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/collections?example=Retrieves+a+list+of+custom+collections)
+* [Abandoned Checkouts](https://shopify.dev/docs/api/admin-graphql/2026-10/queries/abandonedCheckouts?example=Retrieves+a+list+of+abandoned+checkouts)
+* [Balance Transactions](https://shopify.dev/docs/api/admin-graphql/2026-10/objects/ShopifyPaymentsBalanceTransaction)
+* [Custom Collections](https://shopify.dev/docs/api/admin-graphql/2026-10/queries/collections?example=Retrieves+a+list+of+custom+collections)
    * Custom Collection Metafields
-* [Customers](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/customers)
+* [Customers](https://shopify.dev/docs/api/admin-graphql/2026-10/queries/customers)
    * Customer Metafields
-* [Disputes](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/disputes)
-* [Fulfillment Orders](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/fulfillmentorders)
-* [Fulfillments](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/fulfillment)
-* [Inventory Items](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/inventoryItems?example=Retrieves+a+detailed+list+for+inventory+items+by+IDs)
+* [Disputes](https://shopify.dev/docs/api/admin-graphql/2026-10/queries/disputes)
+* [Fulfillment Orders](https://shopify.dev/docs/api/admin-graphql/2026-10/queries/fulfillmentorders)
+* [Fulfillments](https://shopify.dev/docs/api/admin-graphql/2026-10/queries/fulfillment)
+* [Inventory Items](https://shopify.dev/docs/api/admin-graphql/2026-10/queries/inventoryItems?example=Retrieves+a+detailed+list+for+inventory+items+by+IDs)
    * Inventory Levels
-* [Locations](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/locations?example=Retrieve+a+list+of+locations)
+* [Locations](https://shopify.dev/docs/api/admin-graphql/2026-10/queries/locations?example=Retrieve+a+list+of+locations)
    * Location Metafields
 * [Markets](https://shopify.dev/docs/api/admin-graphql/latest/queries/markets)
-* [Orders](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/orders?example=Retrieve+a+list+of+orders)
+* [Orders](https://shopify.dev/docs/api/admin-graphql/2026-10/queries/orders?example=Retrieve+a+list+of+orders)
    * Order Agreements
    * Order Metafields
    * Order Refunds
@@ -32,18 +32,18 @@ The following data resources are supported through the Shopify API:
    * Order Risks
    * Order Shipping Lines
    * Order Transactions
-* [Payouts](https://shopify.dev/docs/api/admin-graphql/2026-01/objects/ShopifyPaymentsPayout)
-* [Price Lists](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/priceLists)
+* [Payouts](https://shopify.dev/docs/api/admin-graphql/2026-10/objects/ShopifyPaymentsPayout)
+* [Price Lists](https://shopify.dev/docs/api/admin-graphql/2026-10/queries/priceLists)
    * Price List Prices
-* [Product Variants](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/productvariants)
+* [Product Variants](https://shopify.dev/docs/api/admin-graphql/2026-10/queries/productvariants)
    * Product Variant Contextual Pricing
-* [Products](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/products)
+* [Products](https://shopify.dev/docs/api/admin-graphql/2026-10/queries/products)
    * Product Media
    * Product Metafields
-* [Smart Collections](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/collections)
+* [Smart Collections](https://shopify.dev/docs/api/admin-graphql/2026-10/queries/collections)
    * Smart Collection Metafields
-* [Staff Members](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/staffMembers)
-* [Subscription Contracts](https://shopify.dev/docs/api/admin-graphql/2026-01/queries/subscriptioncontracts)
+* [Staff Members](https://shopify.dev/docs/api/admin-graphql/2026-10/queries/staffMembers)
+* [Subscription Contracts](https://shopify.dev/docs/api/admin-graphql/2026-10/queries/subscriptioncontracts)
 
 
 By default, each resource is mapped to an Estuary collection through a separate binding.
@@ -109,7 +109,7 @@ If the app also has the optional `read_shopify_payments_dispute_evidences` permi
 
 ### Bulk Query Operation Limitations
 
-This connector submits and processes the results of [bulk query operations](https://shopify.dev/docs/api/admin-graphql/2026-01/mutations/bulkoperationrunquery) to capture data. As of API version 2026-01, Shopify supports up to [5 concurrent bulk query operations](https://shopify.dev/docs/api/usage/bulk-operations/queries#limitations). The connector takes advantage of this to run multiple bulk queries in parallel for improved performance.
+This connector submits and processes the results of [bulk query operations](https://shopify.dev/docs/api/admin-graphql/2026-10/mutations/bulkoperationrunquery) to capture data. As of API version 2026-01, Shopify supports up to [5 concurrent bulk query operations](https://shopify.dev/docs/api/usage/bulk-operations/queries#limitations). The connector takes advantage of this to run multiple bulk queries in parallel for improved performance.
 
 The limit of 5 applies to each app on each store, so bulk queries submitted through a different app don't compete with the connector. If another system submits bulk queries through the same app as the connector, lower `/advanced/max_concurrent_bulk_ops` to leave slots free for it. The connector can't count that system's queries, so keep its usage within the slots you leave free, or the connector's bulk queries will be rejected. When a capture starts, it cancels bulk queries still running from its previous session and leaves other systems' bulk queries running. It recognises its own by a `# Estuary Flow Managed Bulk Query` comment it adds to each one.
 
