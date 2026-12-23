@@ -1,0 +1,91 @@
+info:
+  name: campaign default fields
+  type: http
+  seq: 2
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=campaign&time_granularity=daily&time_ranges[]={\"type\":\"date_range\",\"since\":\"2026-12-10\",\"until\":\"2026-12-16\"}&attribution_time_basis=ad_event_time&attribution_window_days=30&view_through_attribution_window_days=1&includes[]=zero_impression_items&limit=20"
+  params:
+    - name: aggregation_level
+      value: campaign
+      type: query
+    - name: time_granularity
+      value: daily
+      type: query
+    - name: time_ranges[]
+      value: '{"type":"date_range","since":"2026-12-10","until":"2026-12-16"}'
+      type: query
+    - name: attribution_time_basis
+      value: ad_event_time
+      type: query
+    - name: attribution_window_days
+      value: "30"
+      type: query
+    - name: view_through_attribution_window_days
+      value: "1"
+      type: query
+    - name: includes[]
+      value: zero_impression_items
+      type: query
+    - name: limit
+      value: "20"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account_insights
+
+  **WHY:** Follow-up to `_insights-comparison / campaign conversion fields`, which rejected every
+  conversion field name. With `fields[]` omitted, do the default metrics include
+  `conversions` or `click_through_conversions` anyway? Also checks whether
+  `zero_impression_items` yields a row for a paused, never-delivered campaign.
+
+  **VERIFIED (2026-12-17):** The default field set has no conversion key: each row is
+  `id`, `campaign_name`, `start_time`, `end_time`, `readable_time`, `impressions`.
+  `zero_impression_items` produced 7 zero rows for the 7 requested days, newest first. The day
+  buckets are account-local: `start_time` 1797397200 is 2026-12-16T05:00Z, which is midnight in
+  America/New_York. Row `id`s are long opaque strings embedding start, end and entity.
+
+examples:
+  - name: 200 - 7 zero-impression daily rows, no conversion keys (projection)
+    request:
+      url: "{{base_url}}/ad_account/insights?aggregation_level=campaign&time_granularity=daily&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222026-12-10%22%2C%22until%22%3A%222026-12-16%22%7D&attribution_time_basis=ad_event_time&attribution_window_days=30&view_through_attribution_window_days=1&includes%5B%5D=zero_impression_items&limit=20"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "count": 7,
+            "has_more": false,
+            "data": [
+              {
+                "campaign_name": "REDACTED",
+                "start_time": 1797397200,
+                "end_time": 1797483600,
+                "readable_time": "2026-12-16",
+                "impressions": 0
+              },
+              {
+                "campaign_name": "REDACTED",
+                "start_time": 1797310800,
+                "end_time": 1797397200,
+                "readable_time": "2026-12-15",
+                "impressions": 0
+              }
+            ],
+            "_projection": "2 of 7 rows; opaque row ids and first_id/last_id dropped"
+          }

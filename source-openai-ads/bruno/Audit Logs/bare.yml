@@ -1,0 +1,140 @@
+info:
+  name: bare
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/audit_logs?limit=100"
+  params:
+    - name: limit
+      value: "100"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/audit_logs/methods/list_audit_logs
+
+  **WHY:** Evaluates whether `/audit_logs` could drive incremental capture of campaigns /
+  ad groups / ads.
+
+  **VERIFIED (2026-12-17):** entries are user/API actions only: `create_campaign`, `archive_campaign`,
+  `create_ad_group`, `archive_ad_group`, `create_ad`, `create_client_data_source`,
+  `create_conversion_event_setting`, account events. **Missing:** the system-driven ad
+  review change (`in_review` → `approved`, visible as an `updated_at` bump in
+  `Ads / bare`), the custom audience create and status change, and the feed create.
+  `id`s are mixed formats (hex and `AuditLog_…`). `actor_type` was `sofa` for every entry.
+  Conclusion: the audit log cannot drive a sound incremental for the entity streams.
+
+examples:
+  - name: "200 - all entries (14 item(s); projection: ids/status/timestamps)"
+    request:
+      url: "https://api.ads.openai.com/v1/audit_logs?limit=100"
+      method: GET
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "data": [
+              {
+                "id": "6b2463225b34819a92aee2cbb7d8cb5b",
+                "ts": 1797546786,
+                "audit_log_type": "create_ad_group",
+                "obj_id": "adgrp_bc5a0e53fc3c81949a5bdefd0b2822ed"
+              },
+              {
+                "id": "6b2462e6ca08819493b4f2988ebfc559",
+                "ts": 1797546726,
+                "audit_log_type": "create_campaign",
+                "obj_id": "cmpn_6b2462e5ccc0819889ad1984ac832ee5"
+              },
+              {
+                "id": "6b24628ac954819dbc548388317a6654",
+                "ts": 1797546634,
+                "audit_log_type": "create_ad",
+                "obj_id": "ad_f65aef17a16c81999238b59e6a9cb710"
+              },
+              {
+                "id": "6b246267e78c819385f39d9eb4728727",
+                "ts": 1797546599,
+                "audit_log_type": "archive_ad_group",
+                "obj_id": "adgrp_a445d39c99f481a0930fc8fd2b222ae1"
+              },
+              {
+                "id": "6b24625a4ad48192891cdb30e3ddad62",
+                "ts": 1797546586,
+                "audit_log_type": "archive_campaign",
+                "obj_id": "cmpn_9653d4c778908194b8a3bc89a007eb75"
+              },
+              {
+                "id": "6b246258261c81918b9558aec9134cfc",
+                "ts": 1797546584,
+                "audit_log_type": "create_ad_group",
+                "obj_id": "adgrp_9af3c2c3b0b48194bc5914370dcd0e1c"
+              },
+              {
+                "id": "6b24625537c4819787bc92b569547927",
+                "ts": 1797546581,
+                "audit_log_type": "create_campaign",
+                "obj_id": "cmpn_9653d4c778908194b8a3bc89a007eb75"
+              },
+              {
+                "id": "6b24624ea06c81938ad96615fa39160d",
+                "ts": 1797546574,
+                "audit_log_type": "create_conversion_event_setting",
+                "obj_id": "6b24624e8d788199bdf0ffede1577f3c"
+              },
+              {
+                "id": "6b24624de0108197a896c0395cd9287a",
+                "ts": 1797546573,
+                "audit_log_type": "create_client_data_source",
+                "obj_id": "cds_6b24624d5b308199b8e398e8624690d7"
+              },
+              {
+                "id": "6b2461902a20819e819136868205e603",
+                "ts": 1797546384,
+                "audit_log_type": "create_ad_group",
+                "obj_id": "adgrp_a445d39c99f481a0930fc8fd2b222ae1"
+              },
+              {
+                "id": "6b24618e0df481a3aef235e843669200",
+                "ts": 1797546382,
+                "audit_log_type": "create_campaign",
+                "obj_id": "cmpn_000a5cabbe2881a0839e95247546820a"
+              },
+              {
+                "id": "6b24606b75d081a0b77975e4006f3828",
+                "ts": 1797546091,
+                "audit_log_type": "create_ads_manager_api_key",
+                "obj_id": "REDACTED"
+              },
+              {
+                "id": "AuditLog_339757fc334c8195b3ddd3ff2b700b01",
+                "ts": 1797545658,
+                "audit_log_type": "apply_ads_promotion",
+                "obj_id": "adacct_6b245eb4b7fc8199a79007e015f294d0"
+              },
+              {
+                "id": "6b245eb6ddb88199b89982c053a039fb",
+                "ts": 1797545654,
+                "audit_log_type": "create_ad_account",
+                "obj_id": "adacct_6b245eb4b7fc8199a79007e015f294d0"
+              }
+            ],
+            "first_id": "6b2463225b34819a92aee2cbb7d8cb5b",
+            "has_more": false,
+            "last_id": "6b245eb6ddb88199b89982c053a039fb"
+          }

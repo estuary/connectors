@@ -1,0 +1,59 @@
+info:
+  name: "limit 2001"
+  type: http
+  seq: 23
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=ad_account&time_granularity=daily&time_ranges[]={\"type\":\"date_range\",\"since\":\"2026-12-01\",\"until\":\"2026-12-16\"}&limit=2001"
+  params:
+    - name: "aggregation_level"
+      value: "ad_account"
+      type: query
+    - name: "time_granularity"
+      value: "daily"
+      type: query
+    - name: "time_ranges[]"
+      value: "{\"type\":\"date_range\",\"since\":\"2026-12-01\",\"until\":\"2026-12-16\"}"
+      type: query
+    - name: "limit"
+      value: "2001"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account_insights
+
+  **WHY:** Over-limit page size (documented max 2000).
+
+  **LIMITATION (VERIFIED (2026-12-17)):** 400 `integer_above_max_value`: rejected, not clamped.
+  The connector sends `limit=2000`.
+
+examples:
+  - name: "400 - Invalid 'limit': integer above maximum value. Expected a val"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_account/insights?aggregation_level=ad_account&time_granularity=daily&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222026-12-01%22%2C%22until%22%3A%222026-12-16%22%7D&limit=2001"
+      method: GET
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "error": {
+              "message": "Invalid 'limit': integer above maximum value. Expected a value <= 2000, but got 2001 instead.",
+              "type": "invalid_request_error",
+              "param": "limit",
+              "code": "integer_above_max_value"
+            }
+          }

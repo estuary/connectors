@@ -1,0 +1,173 @@
+info:
+  name: "zero impression items campaign hourly"
+  type: http
+  seq: 18
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=campaign&time_granularity=hourly&time_ranges[]={\"type\":\"date_range\",\"since\":\"2026-12-16\",\"until\":\"2026-12-16\"}&includes[]=zero_impression_items&attribution_window_days=30&view_through_attribution_window_days=1&attribution_time_basis=ad_event_time&fields[]=metadata.readable_time&fields[]=metadata.timezone&fields[]=ad_account.id&fields[]=campaign.id&fields[]=campaign.name&fields[]=campaign.description&fields[]=campaign.status&fields[]=campaign.start_time&fields[]=campaign.end_time&fields[]=campaign.budget.daily&fields[]=campaign.budget.lifetime&fields[]=campaign.impressions&fields[]=campaign.clicks&fields[]=campaign.spend&fields[]=campaign.spend_micros&fields[]=campaign.ctr&fields[]=campaign.cpc&fields[]=campaign.cpm&limit=2000"
+  params:
+    - name: "aggregation_level"
+      value: "campaign"
+      type: query
+    - name: "time_granularity"
+      value: "hourly"
+      type: query
+    - name: "time_ranges[]"
+      value: "{\"type\":\"date_range\",\"since\":\"2026-12-16\",\"until\":\"2026-12-16\"}"
+      type: query
+    - name: "includes[]"
+      value: "zero_impression_items"
+      type: query
+    - name: "attribution_window_days"
+      value: "30"
+      type: query
+    - name: "view_through_attribution_window_days"
+      value: "1"
+      type: query
+    - name: "attribution_time_basis"
+      value: "ad_event_time"
+      type: query
+    - name: "fields[]"
+      value: "metadata.readable_time"
+      type: query
+    - name: "fields[]"
+      value: "metadata.timezone"
+      type: query
+    - name: "fields[]"
+      value: "ad_account.id"
+      type: query
+    - name: "fields[]"
+      value: "campaign.id"
+      type: query
+    - name: "fields[]"
+      value: "campaign.name"
+      type: query
+    - name: "fields[]"
+      value: "campaign.description"
+      type: query
+    - name: "fields[]"
+      value: "campaign.status"
+      type: query
+    - name: "fields[]"
+      value: "campaign.start_time"
+      type: query
+    - name: "fields[]"
+      value: "campaign.end_time"
+      type: query
+    - name: "fields[]"
+      value: "campaign.budget.daily"
+      type: query
+    - name: "fields[]"
+      value: "campaign.budget.lifetime"
+      type: query
+    - name: "fields[]"
+      value: "campaign.impressions"
+      type: query
+    - name: "fields[]"
+      value: "campaign.clicks"
+      type: query
+    - name: "fields[]"
+      value: "campaign.spend"
+      type: query
+    - name: "fields[]"
+      value: "campaign.spend_micros"
+      type: query
+    - name: "fields[]"
+      value: "campaign.ctr"
+      type: query
+    - name: "fields[]"
+      value: "campaign.cpc"
+      type: query
+    - name: "fields[]"
+      value: "campaign.cpm"
+      type: query
+    - name: "limit"
+      value: "2000"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/api-reference/insights#includes
+
+  **WHY:** Hourly row shape over a one-day `date_range`.
+
+  **VERIFIED (2026-12-17):** 24 buckets per campaign (72 rows for 3 campaigns), `readable_time`
+  `2026-12-16T00`..`2026-12-16T23`, each `start_time` 3600 s apart from
+  1797397200 (05:00Z = local midnight). A one-day `date_range` yields the full
+  account-local day of hours, so hourly shares the daily day-window builder.
+
+  **UNOBSERVABLE:** the DST fall-back hour. `readable_time` carries no offset, so the
+  repeated local 01:00 would render twice; the plan keys hourly rows on `start_time`
+  for that reason.
+
+examples:
+  - name: "200 - rows (first 2 of 72 rows shown)"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_account/insights?aggregation_level=campaign&time_granularity=hourly&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222026-12-16%22%2C%22until%22%3A%222026-12-16%22%7D&includes%5B%5D=zero_impression_items&attribution_window_days=30&view_through_attribution_window_days=1&attribution_time_basis=ad_event_time&fields%5B%5D=metadata.readable_time&fields%5B%5D=metadata.timezone&fields%5B%5D=ad_account.id&fields%5B%5D=campaign.id&fields%5B%5D=campaign.name&fields%5B%5D=campaign.description&fields%5B%5D=campaign.status&fields%5B%5D=campaign.start_time&fields%5B%5D=campaign.end_time&fields%5B%5D=campaign.budget.daily&fields%5B%5D=campaign.budget.lifetime&fields%5B%5D=campaign.impressions&fields%5B%5D=campaign.clicks&fields%5B%5D=campaign.spend&fields%5B%5D=campaign.spend_micros&fields%5B%5D=campaign.ctr&fields%5B%5D=campaign.cpc&fields%5B%5D=campaign.cpm&limit=2000"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "count": 72,
+            "data": [
+              {
+                "id": "start=1797480000:end=1797483600:entity_id=cmpn_000a5cabbe2881a0839e95247546820a:plan=z1_eNpdkNtqxiAQhN9lrw14NuY5evcTxHj4EzAajEkppe9e21IovdtlP2Z25h0WD9PjATcxa7lqejOuJG_OZmsDBBRTORAyEPyCMczoL7iW9o-jAxG_3HnYegbT8ZuaK28ld4zAPCOIC0zRpjP08YAJmNaKsRhGQSMTwkYusfNCKSspZzJEtxCCleMj4wsViw7WyeidiFhbS3wXjhWmfKWEYLt7nm6yd-Gb9FPfKYLX_ScmNTU0u-XgTaxlB0SUlrq7YPz19ZFszlt-9hb2I4UWTFtruZ7rN6gE52MH549PTFldtg",
+                "ad_account_id": "adacct_6b245eb4b7fc8199a79007e015f294d0",
+                "campaign_budget_lifetime": 1,
+                "campaign_description": "Estuary connector test seed; paused, never activated.",
+                "campaign_id": "cmpn_000a5cabbe2881a0839e95247546820a",
+                "campaign_name": "estuary-seed conversions campaign",
+                "campaign_start_time": "1797546380",
+                "campaign_status": "paused",
+                "clicks": 0,
+                "cpc": 0,
+                "cpm": 0,
+                "ctr": 0,
+                "end_time": 1797483600,
+                "impressions": 0,
+                "readable_time": "2026-12-16T23",
+                "spend": 0,
+                "spend_micros": 0,
+                "start_time": 1797480000,
+                "timezone": "UTC"
+              },
+              {
+                "id": "start=1797480000:end=1797483600:entity_id=cmpn_6b2462e5ccc0819889ad1984ac832ee5:plan=z1_eNpdkNtqxiAQhN9lrw14NuY5evcTxHj4EzAajEkppe9e21IovdtlP2Z25h0WD9PjATcxa7lqejOuJG_OZmsDBBRTORAyEPyCMczoL7iW9o-jAxG_3HnYegbT8ZuaK28ld4zAPCOIC0zRpjP08YAJmNaKsRhGQSMTwkYusfNCKSspZzJEtxCCleMj4wsViw7WyeidiFhbS3wXjhWmfKWEYLt7nm6yd-Gb9FPfKYLX_ScmNTU0u-XgTaxlB0SUlrq7YPz19ZFszlt-9hb2I4UWTFtruZ7rN6gE52MH549PTFldtg",
+                "ad_account_id": "adacct_6b245eb4b7fc8199a79007e015f294d0",
+                "campaign_budget_lifetime": 1,
+                "campaign_id": "cmpn_6b2462e5ccc0819889ad1984ac832ee5",
+                "campaign_name": "estuary insights seed campaign",
+                "campaign_start_time": "1797546725",
+                "campaign_status": "paused",
+                "clicks": 0,
+                "cpc": 0,
+                "cpm": 0,
+                "ctr": 0,
+                "end_time": 1797483600,
+                "impressions": 0,
+                "readable_time": "2026-12-16T23",
+                "spend": 0,
+                "spend_micros": 0,
+                "start_time": 1797480000,
+                "timezone": "UTC"
+              }
+            ],
+            "first_id": "start=1797480000:end=1797483600:entity_id=cmpn_000a5cabbe2881a0839e95247546820a:plan=z1_eNpdkNtqxiAQhN9lrw14NuY5evcTxHj4EzAajEkppe9e21IovdtlP2Z25h0WD9PjATcxa7lqejOuJG_OZmsDBBRTORAyEPyCMczoL7iW9o-jAxG_3HnYegbT8ZuaK28ld4zAPCOIC0zRpjP08YAJmNaKsRhGQSMTwkYusfNCKSspZzJEtxCCleMj4wsViw7WyeidiFhbS3wXjhWmfKWEYLt7nm6yd-Gb9FPfKYLX_ScmNTU0u-XgTaxlB0SUlrq7YPz19ZFszlt-9hb2I4UWTFtruZ7rN6gE52MH549PTFldtg",
+            "has_more": false,
+            "last_id": "start=1797397200:end=1797400800:entity_id=cmpn_9653d4c778908194b8a3bc89a007eb75:plan=z1_eNpdkNtqxiAQhN9lrw14NuY5evcTxHj4EzAajEkppe9e21IovdtlP2Z25h0WD9PjATcxa7lqejOuJG_OZmsDBBRTORAyEPyCMczoL7iW9o-jAxG_3HnYegbT8ZuaK28ld4zAPCOIC0zRpjP08YAJmNaKsRhGQSMTwkYusfNCKSspZzJEtxCCleMj4wsViw7WyeidiFhbS3wXjhWmfKWEYLt7nm6yd-Gb9FPfKYLX_ScmNTU0u-XgTaxlB0SUlrq7YPz19ZFszlt-9hb2I4UWTFtruZ7rN6gE52MH549PTFldtg"
+          }

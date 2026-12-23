@@ -1,0 +1,88 @@
+info:
+  name: "product 40 days back"
+  type: http
+  seq: 28
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=ad&time_granularity=daily&segments[]=product&time_ranges[]={\"type\":\"date_range\",\"since\":\"2026-11-01\",\"until\":\"2026-11-05\"}&fields[]=metadata.readable_time&fields[]=metadata.timezone&fields[]=ad_account.id&fields[]=campaign.id&fields[]=ad_group.id&fields[]=ad.id&fields[]=product.feed_id&fields[]=product.item_id&fields[]=product.impressions&limit=2000"
+  params:
+    - name: "aggregation_level"
+      value: "ad"
+      type: query
+    - name: "time_granularity"
+      value: "daily"
+      type: query
+    - name: "segments[]"
+      value: "product"
+      type: query
+    - name: "time_ranges[]"
+      value: "{\"type\":\"date_range\",\"since\":\"2026-11-01\",\"until\":\"2026-11-05\"}"
+      type: query
+    - name: "fields[]"
+      value: "metadata.readable_time"
+      type: query
+    - name: "fields[]"
+      value: "metadata.timezone"
+      type: query
+    - name: "fields[]"
+      value: "ad_account.id"
+      type: query
+    - name: "fields[]"
+      value: "campaign.id"
+      type: query
+    - name: "fields[]"
+      value: "ad_group.id"
+      type: query
+    - name: "fields[]"
+      value: "ad.id"
+      type: query
+    - name: "fields[]"
+      value: "product.feed_id"
+      type: query
+    - name: "fields[]"
+      value: "product.item_id"
+      type: query
+    - name: "fields[]"
+      value: "product.impressions"
+      type: query
+    - name: "limit"
+      value: "2000"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account_insights
+
+  **WHY:** Product retention (~30 days, DOCUMENTED https://developers.openai.com/ads/reporting).
+
+  **VERIFIED (2026-12-17):** 200 empty, not an error.
+
+examples:
+  - name: "200 - empty list"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_account/insights?aggregation_level=ad&time_granularity=daily&segments%5B%5D=product&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222026-11-01%22%2C%22until%22%3A%222026-11-05%22%7D&fields%5B%5D=metadata.readable_time&fields%5B%5D=metadata.timezone&fields%5B%5D=ad_account.id&fields%5B%5D=campaign.id&fields%5B%5D=ad_group.id&fields%5B%5D=ad.id&fields%5B%5D=product.feed_id&fields%5B%5D=product.item_id&fields%5B%5D=product.impressions&limit=2000"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "count": 0,
+            "data": [],
+            "first_id": null,
+            "has_more": false,
+            "last_id": null
+          }

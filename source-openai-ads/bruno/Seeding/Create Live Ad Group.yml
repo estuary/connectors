@@ -1,0 +1,62 @@
+info:
+  name: Create Live Ad Group
+  type: http
+  seq: 11
+
+http:
+  method: POST
+  url: "{{base_url}}/ad_groups"
+  headers:
+    - name: Idempotency-Key
+      value: "estuary-seed-entities-live-ad-group-001"
+    - name: Content-Type
+      value: application/json
+  body:
+    type: json
+    data: |-
+      {
+        "campaign_id": "{{live_campaign_id}}",
+        "name": "estuary-seed entities live ad group",
+        "status": "paused",
+        "context_hints": [
+          "estuary connector test"
+        ],
+        "bidding_config": {
+          "billing_event_type": "click"
+        }
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const pinned = bru.getEnvVar('live_campaign_id');
+        if (!pinned || pinned.startsWith('PIN_')) throw new Error('pin live_campaign_id to a non-archived campaign from Campaigns/bare');
+    - type: after-response
+      code: |-
+        const b = res.getBody();
+        if (b && b.id) bru.setVar('live_ad_group_id', b.id);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_groups/methods/create_ad_group
+
+  SEEDING REQUEST — run by the assistant under `seeding: assistant`, or by the user.
+  Creates a clearly-labelled `estuary-seed entities …` test object; nothing is activated
+  and no spend can occur. The `Idempotency-Key` header makes a re-run return the original
+  object instead of creating a duplicate.
+
+  **WHY:** The connector's `ad_groups` / `ads` streams fan out over **listed** campaigns,
+  and every earlier seeded ad group and ad sits under archived `cmpn_9653…`. This ad group
+  goes under a non-archived campaign, so the fan-out (and the capture snapshot test) has a
+  child to emit. `live_campaign_id` (env) is the conversions collection's paused campaign
+  `cmpn_000a…`, reused per that session's request instead of seeding another campaign.
+  Captures `id` into `live_ad_group_id`.
+
+  Outcome: ran 2026-12-17 by the assistant (`seeding: assistant`); created `adgrp_7e350011…` under `cmpn_000a…` (run as the chained prerequisite of `Seeding / Create Live Ad`, so its response is in `Ad Groups / by live campaign`).

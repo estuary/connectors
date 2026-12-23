@@ -1,0 +1,60 @@
+info:
+  name: "daily 400 days back"
+  type: http
+  seq: 26
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=ad_account&time_granularity=daily&time_ranges[]={\"type\":\"date_range\",\"since\":\"2025-11-12\",\"until\":\"2025-11-20\"}&limit=2000"
+  params:
+    - name: "aggregation_level"
+      value: "ad_account"
+      type: query
+    - name: "time_granularity"
+      value: "daily"
+      type: query
+    - name: "time_ranges[]"
+      value: "{\"type\":\"date_range\",\"since\":\"2025-11-12\",\"until\":\"2025-11-20\"}"
+      type: query
+    - name: "limit"
+      value: "2000"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account_insights
+
+  **WHY:** Daily retention (365 days, DOCUMENTED https://developers.openai.com/ads/reporting).
+
+  **VERIFIED (2026-12-17):** 200 empty, not an error. The empty account can't distinguish "beyond
+  retention" from "no data", so the connector clamps backfill to retention to save
+  requests, not to avoid errors.
+
+examples:
+  - name: "200 - empty list"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_account/insights?aggregation_level=ad_account&time_granularity=daily&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222025-11-12%22%2C%22until%22%3A%222025-11-20%22%7D&limit=2000"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "count": 0,
+            "data": [],
+            "first_id": null,
+            "has_more": false,
+            "last_id": null
+          }

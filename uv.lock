@@ -60,6 +60,7 @@ members = [
     "source-navan",
     "source-notion",
     "source-okta",
+    "source-openai-ads",
     "source-outreach",
     "source-pendo",
     "source-posthog",
@@ -2546,6 +2547,23 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "estuary-cdk", editable = "estuary-cdk" },
+    { name = "pydantic", specifier = ">=2,<3" },
+]
+
+[[package]]
+name = "source-openai-ads"
+version = "0.1.0"
+source = { editable = "source-openai-ads" }
+dependencies = [
+    { name = "async-lru" },
+    { name = "estuary-cdk" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "async-lru", specifier = ">=2.0.5,<3.0.0" },
     { name = "estuary-cdk", editable = "estuary-cdk" },
     { name = "pydantic", specifier = ">=2,<3" },
 ]

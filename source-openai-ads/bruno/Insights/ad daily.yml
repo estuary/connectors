@@ -1,0 +1,153 @@
+info:
+  name: "ad daily"
+  type: http
+  seq: 5
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=ad&time_granularity=daily&time_ranges[]={\"type\":\"date_range\",\"since\":\"2026-11-18\",\"until\":\"2026-12-16\"}&attribution_window_days=30&view_through_attribution_window_days=1&attribution_time_basis=ad_event_time&fields[]=metadata.readable_time&fields[]=metadata.timezone&fields[]=ad_account.id&fields[]=campaign.id&fields[]=ad_group.id&fields[]=ad.id&fields[]=ad.name&fields[]=ad.title&fields[]=ad.copy&fields[]=ad.link&fields[]=ad.status&fields[]=ad.review_status&fields[]=ad.impressions&fields[]=ad.clicks&fields[]=ad.spend&fields[]=ad.spend_micros&fields[]=ad.ctr&fields[]=ad.cpc&fields[]=ad.cpm&fields[]=conversions&fields[]=cpa&fields[]=post_click_cvr&fields[]=order_created_attributed_sales&fields[]=order_created_attributed_sales_currency&fields[]=order_created_roas&limit=2000"
+  params:
+    - name: "aggregation_level"
+      value: "ad"
+      type: query
+    - name: "time_granularity"
+      value: "daily"
+      type: query
+    - name: "time_ranges[]"
+      value: "{\"type\":\"date_range\",\"since\":\"2026-11-18\",\"until\":\"2026-12-16\"}"
+      type: query
+    - name: "attribution_window_days"
+      value: "30"
+      type: query
+    - name: "view_through_attribution_window_days"
+      value: "1"
+      type: query
+    - name: "attribution_time_basis"
+      value: "ad_event_time"
+      type: query
+    - name: "fields[]"
+      value: "metadata.readable_time"
+      type: query
+    - name: "fields[]"
+      value: "metadata.timezone"
+      type: query
+    - name: "fields[]"
+      value: "ad_account.id"
+      type: query
+    - name: "fields[]"
+      value: "campaign.id"
+      type: query
+    - name: "fields[]"
+      value: "ad_group.id"
+      type: query
+    - name: "fields[]"
+      value: "ad.id"
+      type: query
+    - name: "fields[]"
+      value: "ad.name"
+      type: query
+    - name: "fields[]"
+      value: "ad.title"
+      type: query
+    - name: "fields[]"
+      value: "ad.copy"
+      type: query
+    - name: "fields[]"
+      value: "ad.link"
+      type: query
+    - name: "fields[]"
+      value: "ad.status"
+      type: query
+    - name: "fields[]"
+      value: "ad.review_status"
+      type: query
+    - name: "fields[]"
+      value: "ad.impressions"
+      type: query
+    - name: "fields[]"
+      value: "ad.clicks"
+      type: query
+    - name: "fields[]"
+      value: "ad.spend"
+      type: query
+    - name: "fields[]"
+      value: "ad.spend_micros"
+      type: query
+    - name: "fields[]"
+      value: "ad.ctr"
+      type: query
+    - name: "fields[]"
+      value: "ad.cpc"
+      type: query
+    - name: "fields[]"
+      value: "ad.cpm"
+      type: query
+    - name: "fields[]"
+      value: "conversions"
+      type: query
+    - name: "fields[]"
+      value: "cpa"
+      type: query
+    - name: "fields[]"
+      value: "post_click_cvr"
+      type: query
+    - name: "fields[]"
+      value: "order_created_attributed_sales"
+      type: query
+    - name: "fields[]"
+      value: "order_created_attributed_sales_currency"
+      type: query
+    - name: "fields[]"
+      value: "order_created_roas"
+      type: query
+    - name: "limit"
+      value: "2000"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account_insights
+
+  **WHY:** The exact request `ad_insights_daily` sends: the row's id and its
+  parent ids, `ad` metadata, every delivery metric and every conversion
+  metric, with attribution sent explicitly over a whole-day `date_range`.
+
+  **VERIFIED (2026-12-17):** 200: every field name is accepted at `aggregation_level=ad`.
+  Response is an empty list: the account has never served, so delivery rows
+  can't exist (brand review `rejected: missing_favicon`). Row shape is proven by
+  `Insights / zero impression items <level>`.
+
+  **LIMITATION (VERIFIED (2026-12-17)):** the field allow-list (returned verbatim in a 400 when a
+  name is rejected) omits `click_through_conversions` and
+  `view_through_conversions`; see `Insights / click_through_conversions not projectable`.
+  `ad.avg_measured_ad_view_time_seconds` / `ad.ad_view_time_status` are listed but
+  403 on accounts without viewer-time reporting; see `Insights / view time fields gated`.
+
+examples:
+  - name: "200 - empty list"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_account/insights?aggregation_level=ad&time_granularity=daily&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222026-11-18%22%2C%22until%22%3A%222026-12-16%22%7D&attribution_window_days=30&view_through_attribution_window_days=1&attribution_time_basis=ad_event_time&fields%5B%5D=metadata.readable_time&fields%5B%5D=metadata.timezone&fields%5B%5D=ad_account.id&fields%5B%5D=campaign.id&fields%5B%5D=ad_group.id&fields%5B%5D=ad.id&fields%5B%5D=ad.name&fields%5B%5D=ad.title&fields%5B%5D=ad.copy&fields%5B%5D=ad.link&fields%5B%5D=ad.status&fields%5B%5D=ad.review_status&fields%5B%5D=ad.impressions&fields%5B%5D=ad.clicks&fields%5B%5D=ad.spend&fields%5B%5D=ad.spend_micros&fields%5B%5D=ad.ctr&fields%5B%5D=ad.cpc&fields%5B%5D=ad.cpm&fields%5B%5D=conversions&fields%5B%5D=cpa&fields%5B%5D=post_click_cvr&fields%5B%5D=order_created_attributed_sales&fields%5B%5D=order_created_attributed_sales_currency&fields%5B%5D=order_created_roas&limit=2000"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "count": 0,
+            "data": [],
+            "first_id": null,
+            "has_more": false,
+            "last_id": null
+          }

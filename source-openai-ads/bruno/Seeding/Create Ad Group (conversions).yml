@@ -1,0 +1,91 @@
+info:
+  name: Create Ad Group (conversions)
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: "{{base_url}}/ad_groups"
+  headers:
+    - name: Idempotency-Key
+      value: estuary-seed-conversions-ad-group-001
+  body:
+    type: json
+    data: |-
+      {
+        "campaign_id": "{{seed_campaign_id}}",
+        "name": "estuary-seed conversions ad group",
+        "status": "paused",
+        "bidding_config": {
+          "billing_event_type": "click",
+          "strategy": "fixed_bid",
+          "max_bid_micros": 1000000
+        }
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const pinned = bru.getEnvVar('seed_campaign_id');
+        if (!bru.getVar('seed_campaign_id') && (!pinned || pinned.startsWith('PIN_'))) {
+          await bru.runRequest('Seeding/Create Campaign');
+        }
+    - type: after-response
+      code: |-
+        const id = res.getBody()?.id;
+        if (id) bru.setVar('seed_ad_group_id', id);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_groups/methods/create_ad_group
+
+  **WHY:** Provides an ad-group entity id for `Conversions / ad_group daily`. Chains to
+  `Seeding / Create Campaign` for its parent.
+
+  Prerequisites: `seeding: assistant`. Paused under a paused campaign; cannot deliver.
+
+  Outcome: ran 2026-12-17 and created `adgrp_a445d39c99f481a0930fc8fd2b222ae1`. Listed
+  in `_entities / ad_groups`. The API stored `strategy: fixed_bid` as
+  `target_strategy: target_cpc`; the account is enrolled in target bidding.
+
+examples:
+  - name: 200 - paused ad group created
+    request:
+      url: "{{base_url}}/ad_groups"
+      method: POST
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "id": "adgrp_a445d39c99f481a0930fc8fd2b222ae1",
+            "created_at": 1797546383,
+            "status": "paused",
+            "agent_destination_id": null,
+            "bidding_config": {
+              "billing_event_type": "click",
+              "target_micros": 1000000,
+              "target_strategy": "target_cpc"
+            },
+            "context_hints": [],
+            "description": null,
+            "hide_product_prices": false,
+            "hide_product_sale_prices": false,
+            "landing_page_configuration": null,
+            "name": "REDACTED",
+            "product_set": null,
+            "updated_at": 1797546383,
+            "user_external_id": "estuary-seed-conversions-ad-group-001"
+          }

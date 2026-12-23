@@ -1,0 +1,66 @@
+info:
+  name: after page
+  type: http
+  seq: 6
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_groups?limit=1&after={{ad_groups_after}}"
+  params:
+    - name: limit
+      value: "1"
+      type: query
+    - name: after
+      value: "{{ad_groups_after}}"
+      type: query
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const pinned = bru.getEnvVar('ad_groups_after');
+        if (!bru.getVar('ad_groups_after') && (!pinned || pinned.startsWith('PIN_'))) await bru.runRequest('Ad Groups/limit 1 page');
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_groups/methods/list_ad_groups
+
+  **WHY:** Second half of the walk; `has_more=false` is the completion signal the shared
+  fetcher stops on.
+
+  **VERIFIED (2026-12-17):** returns the older ad group with `has_more: false`; the two pages equal
+  `Ad Groups / bare` in order, no gap or overlap.
+
+examples:
+  - name: "200 - page 2 of 2, has_more false (1 item(s); projection: ids/status/timestamps)"
+    request:
+      url: "https://api.ads.openai.com/v1/ad_groups?limit=1&after=adgrp_bc5a0e53fc3c81949a5bdefd0b2822ed"
+      method: GET
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "data": [
+              {
+                "id": "adgrp_9af3c2c3b0b48194bc5914370dcd0e1c",
+                "status": "paused",
+                "created_at": 1797546582
+              }
+            ],
+            "first_id": "adgrp_9af3c2c3b0b48194bc5914370dcd0e1c",
+            "has_more": false,
+            "last_id": "adgrp_9af3c2c3b0b48194bc5914370dcd0e1c"
+          }

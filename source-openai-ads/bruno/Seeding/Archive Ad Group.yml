@@ -1,0 +1,73 @@
+info:
+  name: Archive Ad Group
+  type: http
+  seq: 4
+
+http:
+  method: POST
+  url: "{{base_url}}/ad_groups/{{seed_ad_group_id}}/archive"
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const pinned = bru.getEnvVar('seed_ad_group_id');
+        if (!bru.getVar('seed_ad_group_id') && (!pinned || pinned.startsWith('PIN_'))) {
+          await bru.runRequest('Seeding/Create Ad Group');
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_groups/methods/archive_ad_group
+
+  **WHY:** Feeds `_entities / ad_groups`: does an archived ad group stay in the bare list?
+  The conversions streams take their `entity_ids` from these lists. An entity archived
+  inside the lookback window can still accrue attributed conversions for its past days,
+  so a list that hides archived entities would silently drop those late conversions.
+
+  Prerequisites: `seeding: assistant`. Irreversible per the docs ("Archiving is irreversible"). It
+  targets only the seeded test ad group, never a pre-existing one.
+
+  Outcome: ran 2026-12-17 and archived `adgrp_a445…`. Finding VERIFIED in
+  `_entities / ad_groups` (archived entities leave the list) and
+  `_entities / ad_group ids incl archived` (the reporting layer keeps them).
+
+examples:
+  - name: "200 - ad group archived"
+    request:
+      url: "{{base_url}}/ad_groups/adgrp_a445d39c99f481a0930fc8fd2b222ae1/archive"
+      method: POST
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "id": "adgrp_a445d39c99f481a0930fc8fd2b222ae1",
+            "created_at": 1797546383,
+            "status": "archived",
+            "agent_destination_id": null,
+            "bidding_config": {
+              "billing_event_type": "click",
+              "target_micros": 1000000,
+              "target_strategy": "target_cpc"
+            },
+            "context_hints": [],
+            "description": null,
+            "hide_product_prices": false,
+            "hide_product_sale_prices": false,
+            "landing_page_configuration": null,
+            "name": "REDACTED",
+            "updated_at": 1797546384,
+            "user_external_id": "estuary-seed-conversions-ad-group-001"
+          }

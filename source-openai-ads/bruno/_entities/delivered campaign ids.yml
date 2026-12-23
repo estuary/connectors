@@ -1,0 +1,83 @@
+info:
+  name: delivered campaign ids
+  type: http
+  seq: 5
+
+http:
+  method: GET
+  url: "{{base_url}}/ad_account/insights?aggregation_level=campaign&time_granularity=none&time_ranges[]={\"type\":\"date_range\",\"since\":\"2026-11-15\",\"until\":\"2026-12-17\"}&limit=2000&fields[]=campaign.id&fields[]=campaign.impressions"
+  params:
+    - name: aggregation_level
+      value: campaign
+      type: query
+    - name: time_granularity
+      value: none
+      type: query
+    - name: time_ranges[]
+      value: '{"type":"date_range","since":"2026-11-15","until":"2026-12-17"}'
+      type: query
+    - name: limit
+      value: "2000"
+      type: query
+    - name: fields[]
+      value: campaign.id
+      type: query
+    - name: fields[]
+      value: campaign.impressions
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ad_account/methods/get_ad_account_insights
+
+  **WHY:** Candidate `entity_ids` source for the conversions streams. Under
+  `attribution_time_basis=ad_event_time`, a conversion row for entity E on day D needs an
+  ad interaction with E on D. The entities that can carry conversions in a window are
+  therefore exactly those with delivery in it. This request asks for the period total
+  (`time_granularity=none`) without `zero_impression_items`, so it should list only
+  entities that delivered, archived ones included. The seeded campaign never delivered,
+  so the expected result is an empty list. The window ends on the current account-local
+  day (2026-12-17), which also tests whether a range may include today.
+
+  **VERIFIED (2026-12-17):** The never-delivered campaign is excluded: 0 rows, `has_more: false`.
+  Without `zero_impression_items`, the period-total report lists only entities that delivered.
+  A `date_range` ending on the current account-local day is accepted for delivery fields.
+  Whether the same holds for conversion metrics on `POST /conversions/insights` is
+  `Conversions / current day probe`.
+
+  **UNOBSERVABLE:** A delivering entity appearing here. The account review is rejected, so
+  nothing can serve. The positive case rests on the documented contract ("Zero-impression
+  rows excluded unless `includes[]=zero_impression_items`") and on
+  `_entities / ad_group ids incl archived`, which showed the row shape and archived-entity
+  coverage. Fallback if delivering entities were ever missing: add
+  `includes[]=zero_impression_items`, which lists every entity the report covers, archived
+  included, at the cost of zero rows.
+
+examples:
+  - name: "200 - no delivering campaigns, empty list"
+    request:
+      url: "{{base_url}}/ad_account/insights?aggregation_level=campaign&time_granularity=none&time_ranges%5B%5D=%7B%22type%22%3A%22date_range%22%2C%22since%22%3A%222026-11-15%22%2C%22until%22%3A%222026-12-17%22%7D&limit=2000&fields%5B%5D=campaign.id&fields%5B%5D=campaign.impressions"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "count": 0,
+            "data": [],
+            "first_id": null,
+            "has_more": false,
+            "last_id": null
+          }

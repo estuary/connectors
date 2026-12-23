@@ -1,0 +1,77 @@
+info:
+  name: Create Custom Audience
+  type: http
+  seq: 3
+
+http:
+  method: POST
+  url: "{{base_url}}/custom_audiences"
+  headers:
+    - name: Idempotency-Key
+      value: "estuary-seed-entities-audience-001"
+    - name: Content-Type
+      value: application/json
+  body:
+    type: json
+    data: |-
+      {
+        "name": "estuary-seed entities audience",
+        "description": "Estuary connector test seed; empty audience."
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        const b = res.getBody();
+        if (b && b.id) bru.setVar('seed_audience_id', b.id);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/custom_audiences/methods/create_custom_audience
+
+  SEEDING REQUEST — run by the assistant under `seeding: assistant`, or by the user.
+  Creates a clearly-labelled `estuary-seed entities …` test object; nothing is activated
+  and no spend can occur. The `Idempotency-Key` header makes a re-run return the original
+  object instead of creating a duplicate.
+
+  **WHY:** `Custom Audiences / bare` was empty. An empty audience (no file) is allowed
+  "when small audiences are enabled for the account" (DOCUMENTED 2026-12-17). Shows the
+  item shape. Captures `id` into `seed_audience_id`.
+
+  Outcome: ran 2026-12-17 by the assistant (`seeding: assistant`); small audiences are enabled on this account, so the empty audience was accepted (`caud_6b246250…`); finding VERIFIED in `Custom Audiences / bare`.
+
+examples:
+  - name: "200 - empty audience created"
+    request:
+      url: "https://api.ads.openai.com/v1/custom_audiences"
+      method: POST
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "id": "caud_6b24625067488199bad7707ca7bb140e",
+            "created_at": 1797546576,
+            "status": "rockset_ingest_pending",
+            "description": "Estuary connector test seed; empty audience.",
+            "hash_spec_version": "custom_audience_join_hash_v1",
+            "invalid_identifier_count_range": "none",
+            "matched_identifier_count_range": "under_25k",
+            "matched_user_count_range": "under_25k",
+            "membership_revision": 0,
+            "name": "estuary-seed entities audience",
+            "updated_at": 1797546576,
+            "uploaded_identifier_count_range": "none"
+          }

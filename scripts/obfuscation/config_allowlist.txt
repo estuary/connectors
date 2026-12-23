@@ -120,6 +120,11 @@ conversion_window_days
 attribution_window
 report_window_size
 report_lookback_days
+insights_lookback_days
+hourly_insights_lookback_days
+attribution_window_days
+view_through_attribution_window_days
+attribution_time_basis
 time_increment
 fastSyncStartTime
 fastSyncStopTime

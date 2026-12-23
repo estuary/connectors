@@ -1,0 +1,159 @@
+[
+  {
+    "protocol": 3032023,
+    "configSchema": {
+      "$defs": {
+        "Advanced": {
+          "properties": {
+            "insights_lookback_days": {
+              "default": 32,
+              "description": "Number of days re-read on every sweep for daily and segmented insights reports and for conversions reports, which restate as conversions attribute and spend finalizes. Values below the click attribution window + 2 days can miss late conversions.",
+              "maximum": 365,
+              "minimum": 1,
+              "title": "Insights Lookback (Days)",
+              "type": "integer"
+            },
+            "hourly_insights_lookback_days": {
+              "default": 3,
+              "description": "Number of days re-read on every sweep for hourly insights reports. Hourly reports carry delivery metrics only, whose spend finalizes within days.",
+              "maximum": 30,
+              "minimum": 1,
+              "title": "Hourly Insights Lookback (Days)",
+              "type": "integer"
+            },
+            "attribution_window_days": {
+              "default": 30,
+              "description": "Click attribution window for conversion metrics. Changing it restates conversions; re-backfill the daily insights and conversions collections afterwards.",
+              "enum": [
+                7,
+                14,
+                30
+              ],
+              "title": "Attribution Window (Days)",
+              "type": "integer"
+            },
+            "view_through_attribution_window_days": {
+              "default": 1,
+              "description": "View attribution window for conversion metrics. Changing it restates conversions; re-backfill the daily insights and conversions collections afterwards.",
+              "enum": [
+                0,
+                1
+              ],
+              "title": "View-Through Attribution Window (Days)",
+              "type": "integer"
+            },
+            "attribution_time_basis": {
+              "default": "ad_event_time",
+              "description": "Whether conversions are dated by the ad interaction (ad_event_time) or by the conversion itself (conversion_time). Changing it restates conversions; re-backfill the daily insights and conversions collections afterwards.",
+              "enum": [
+                "ad_event_time",
+                "conversion_time"
+              ],
+              "title": "Attribution Time Basis",
+              "type": "string"
+            }
+          },
+          "title": "Advanced",
+          "type": "object"
+        },
+        "ApiKey": {
+          "properties": {
+            "credentials_title": {
+              "const": "API Key",
+              "default": "API Key",
+              "order": 0,
+              "title": "Credentials Title",
+              "type": "string"
+            },
+            "access_token": {
+              "description": "An OpenAI Ads Advertiser API key, created in Ads Manager under Settings. Each key is scoped to a single ad account.",
+              "order": 1,
+              "secret": true,
+              "title": "API Key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "access_token"
+          ],
+          "title": "ApiKey",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "start_date": {
+          "description": "UTC date and time in the format YYYY-MM-DDTHH:MM:SSZ. Any data generated before this date will not be replicated. If left blank, the start date will be set to 30 days before the present. Daily reports serve the most recent 365 days, hourly and product reports about 30 days; earlier dates are skipped.",
+          "format": "date-time",
+          "title": "Start Date",
+          "type": "string"
+        },
+        "credentials": {
+          "discriminator": {
+            "mapping": {
+              "API Key": "#/$defs/ApiKey"
+            },
+            "propertyName": "credentials_title"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ApiKey"
+            }
+          ],
+          "title": "Authentication"
+        },
+        "advanced": {
+          "$ref": "#/$defs/Advanced",
+          "advanced": true,
+          "description": "Advanced settings for the connector.",
+          "title": "Advanced Config"
+        }
+      },
+      "required": [
+        "credentials"
+      ],
+      "title": "EndpointConfig",
+      "type": "object"
+    },
+    "resourceConfigSchema": {
+      "additionalProperties": false,
+      "description": "ResourceConfig is a common resource configuration shape.",
+      "properties": {
+        "_meta": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Meta"
+        },
+        "name": {
+          "description": "Name of this resource",
+          "title": "Name",
+          "type": "string"
+        },
+        "interval": {
+          "default": "PT0S",
+          "description": "Interval between updates for this resource",
+          "format": "duration",
+          "nonsensitive": true,
+          "title": "Interval",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ResourceConfig",
+      "type": "object"
+    },
+    "documentationUrl": "https://go.estuary.dev/source-openai-ads",
+    "resourcePathPointers": [
+      "/name"
+    ]
+  }
+]

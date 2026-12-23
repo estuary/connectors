@@ -1,0 +1,107 @@
+info:
+  name: Create Live Ad
+  type: http
+  seq: 12
+
+http:
+  method: POST
+  url: "{{base_url}}/ads"
+  headers:
+    - name: Idempotency-Key
+      value: "estuary-seed-entities-live-ad-001"
+    - name: Content-Type
+      value: application/json
+  body:
+    type: json
+    data: |-
+      {
+        "ad_group_id": "{{live_ad_group_id}}",
+        "name": "estuary-seed entities live ad",
+        "status": "paused",
+        "creative": {
+          "type": "chat_card",
+          "title": "Estuary connector test",
+          "body": "Test seed; paused, never activated.",
+          "target_url": "https://estuary.dev",
+          "file_id": "{{seed_file_id}}"
+        }
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        {
+          const pinned = bru.getEnvVar('live_ad_group_id');
+          if (!bru.getVar('live_ad_group_id') && (!pinned || pinned.startsWith('PIN_'))) await bru.runRequest('Seeding/Create Live Ad Group');
+        }
+        {
+          const pinned = bru.getEnvVar('seed_file_id');
+          if (!bru.getVar('seed_file_id') && (!pinned || pinned.startsWith('PIN_'))) await bru.runRequest('Seeding/Upload Image');
+        }
+    - type: after-response
+      code: |-
+        const b = res.getBody();
+        if (b && b.id) bru.setVar('live_ad_id', b.id);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/ads/methods/create_ad
+
+  SEEDING REQUEST — run by the assistant under `seeding: assistant`, or by the user.
+  Creates a clearly-labelled `estuary-seed entities …` test object; nothing is activated
+  and no spend can occur. The `Idempotency-Key` header makes a re-run return the original
+  object instead of creating a duplicate.
+
+  **WHY:** One ad under `Seeding / Create Live Ad Group`, so `Ads / by ad group` has a
+  positive result and the `ads` fan-out emits a document in the capture snapshot test.
+  Prerequisites: `Seeding / Create Live Ad Group` and `Seeding / Upload Image` (chained).
+
+  Outcome: ran 2026-12-17 by the assistant (`seeding: assistant`); created `ad_0e759ae4…`; finding VERIFIED in `Ads / by live ad group`.
+
+examples:
+  - name: "200 - live ad created"
+    request:
+      url: "https://api.ads.openai.com/v1/ads"
+      method: POST
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "id": "ad_0e759ae499308197a719af7318dc2b56",
+            "created_at": 1797547132,
+            "status": "paused",
+            "creative": {
+              "type": "chat_card",
+              "body": "Test seed; paused, never activated.",
+              "file_id": "file_00000000d27c81f6888bbc5bba116f21",
+              "image_crop": {
+                "height": 1,
+                "width": 1,
+                "x": 0,
+                "y": 0
+              },
+              "target_url": "https://estuary.dev",
+              "title": "Estuary connector test"
+            },
+            "landing_page_configuration": null,
+            "name": "estuary-seed entities live ad",
+            "review": {
+              "status": "in_review"
+            },
+            "review_status": "in_review",
+            "updated_at": 1797547132,
+            "user_external_id": "estuary-seed-entities-live-ad-001"
+          }

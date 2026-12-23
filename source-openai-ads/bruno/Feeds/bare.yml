@@ -1,0 +1,67 @@
+info:
+  name: bare
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/feeds?limit=500"
+  params:
+    - name: limit
+      value: "500"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/feeds/methods/list_product_feeds
+
+  **WHY:** Backs `feeds`. `inventory_type` defaults to `product` — see
+  `Feeds / hotel inventory` for the hidden partition.
+
+  **VERIFIED (2026-12-17):** standard envelope. Items keyed by `feed_id` (`fd_…`, no `id`); `created_at` /
+  `updated_at` are RFC3339 strings with microseconds (`2026-12-17T22:29:37.640478Z`), not
+  unix ints. `inventory_type` is **absent** from product-feed items, so the connector
+  stamps the sweep's inventory type. Count fields (`product_count`, `item_count`,
+  `campaign_count`) appear only with `include=` and are not requested. The feed create
+  produced no `Audit Logs / bare` entry.
+
+examples:
+  - name: "200 - 1 product feed (1 item(s); full shape)"
+    request:
+      url: "https://api.ads.openai.com/v1/feeds?limit=500"
+      method: GET
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "data": [
+              {
+                "created_at": "2026-12-17T22:29:37.640478Z",
+                "countries": [
+                  "US"
+                ],
+                "currencies": [],
+                "feed_id": "fd_8579f6ff92253adc2b6a4d01c8aa54c3",
+                "hosted_url_configured": false,
+                "name": "estuary-seed entities feed",
+                "sftp_configured": true,
+                "updated_at": "2026-12-17T22:29:39.107420Z"
+              }
+            ],
+            "first_id": "fd_8579f6ff92253adc2b6a4d01c8aa54c3",
+            "has_more": false,
+            "last_id": "fd_8579f6ff92253adc2b6a4d01c8aa54c3"
+          }

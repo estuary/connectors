@@ -1,0 +1,82 @@
+info:
+  name: by ad group
+  type: http
+  seq: 3
+
+http:
+  method: GET
+  url: "{{base_url}}/audit_logs?ad_group_id={{orphan_ad_group_id}}&order=asc&limit=1"
+  params:
+    - name: ad_group_id
+      value: "{{orphan_ad_group_id}}"
+      type: query
+    - name: order
+      value: "asc"
+      type: query
+    - name: limit
+      value: "1"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/audit_logs/methods/list_audit_logs
+
+  **WHY:** Ad-group items carry no `campaign_id`, and an ad group whose campaign is
+  archived is listed by `Ad Groups / bare` but reached by no `campaign_id=` fan-out over
+  `Campaigns / bare` (archived campaigns are unlisted). Tests the connector's fallback:
+  the oldest audit entry for the ad group (its `create_ad_group`) names the parent in its
+  top-level `campaign_id`. Pinned `orphan_ad_group_id` = `adgrp_9af3…`, a paused ad group
+  under archived `cmpn_9653…`.
+
+  **VERIFIED (2026-12-18):** the `ad_group_id` filter narrows to the ad group's entries;
+  with `order=asc&limit=1` the single entry is its `create_ad_group`, whose top-level
+  `campaign_id` (also `hierarchy_info.campaign_id`) is the archived parent `cmpn_9653…`.
+  `has_more: true` (the entries for the ad group's ads follow), so one request is enough.
+  The connector resolves an orphan ad group this way, then lists
+  `/ad_groups?campaign_id=<parent>` once, which stamps all its siblings in one call.
+
+  **UNOBSERVABLE:** audit-log retention. The docs state none, and this account is one day
+  old. If an ad group's history has aged out, the lookup returns `data: []`; the connector
+  then emits the ad group with `campaign_id: null` and logs a warning rather than drop it.
+
+examples:
+  - name: "200 - oldest entry is create_ad_group, names campaign_id (projection: parent fields)"
+    request:
+      url: "https://api.ads.openai.com/v1/audit_logs?ad_group_id=adgrp_9af3c2c3b0b48194bc5914370dcd0e1c&order=asc&limit=1"
+      method: GET
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "data": [
+              {
+                "id": "6b246258261c81918b9558aec9134cfc",
+                "ts": 1797546584,
+                "audit_log_type": "create_ad_group",
+                "obj_id": "adgrp_9af3c2c3b0b48194bc5914370dcd0e1c",
+                "obj_type": "AdGroup",
+                "campaign_id": "cmpn_9653d4c778908194b8a3bc89a007eb75",
+                "ad_group_id": null,
+                "hierarchy_info": {
+                  "obj_type": "AdGroup",
+                  "campaign_id": "cmpn_9653d4c778908194b8a3bc89a007eb75"
+                }
+              }
+            ],
+            "first_id": "6b246258261c81918b9558aec9134cfc",
+            "has_more": true,
+            "last_id": "6b246258261c81918b9558aec9134cfc"
+          }

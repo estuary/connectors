@@ -1,0 +1,74 @@
+info:
+  name: by ad
+  type: http
+  seq: 4
+
+http:
+  method: GET
+  url: "{{base_url}}/audit_logs?ad_id={{orphan_ad_id}}&order=asc&limit=1"
+  params:
+    - name: ad_id
+      value: "{{orphan_ad_id}}"
+      type: query
+    - name: order
+      value: "asc"
+      type: query
+    - name: limit
+      value: "1"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/audit_logs/methods/list_audit_logs
+
+  **WHY:** Ad items carry no `ad_group_id`. Tests the same parent-resolution fallback as
+  `Audit Logs / by ad group` for an ad: its oldest audit entry (`create_ad`) names the
+  parent in top-level `ad_group_id`. Pinned `orphan_ad_id` = `ad_f65a…`, the ad under
+  `adgrp_9af3…`.
+
+  **VERIFIED (2026-12-18):** the `ad_id` filter narrows to the ad's single entry,
+  `create_ad`, whose top-level `ad_group_id` is `adgrp_9af3…` (plus `campaign_id`). Same
+  orphan fallback, and the same retention caveat, as `Audit Logs / by ad group`.
+
+examples:
+  - name: "200 - oldest entry is create_ad, names ad_group_id (projection: parent fields)"
+    request:
+      url: "https://api.ads.openai.com/v1/audit_logs?ad_id=ad_f65aef17a16c81999238b59e6a9cb710&order=asc&limit=1"
+      method: GET
+    response:
+      status: 200
+      statusText: "OK"
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "object": "list",
+            "data": [
+              {
+                "id": "6b24628ac954819dbc548388317a6654",
+                "ts": 1797546634,
+                "audit_log_type": "create_ad",
+                "obj_id": "ad_f65aef17a16c81999238b59e6a9cb710",
+                "obj_type": "Ad",
+                "campaign_id": "cmpn_9653d4c778908194b8a3bc89a007eb75",
+                "ad_group_id": "adgrp_9af3c2c3b0b48194bc5914370dcd0e1c",
+                "hierarchy_info": {
+                  "ad_group_id": "adgrp_9af3c2c3b0b48194bc5914370dcd0e1c",
+                  "campaign_id": "cmpn_9653d4c778908194b8a3bc89a007eb75",
+                  "obj_type": "Ad"
+                }
+              }
+            ],
+            "first_id": "6b24628ac954819dbc548388317a6654",
+            "has_more": false,
+            "last_id": "6b24628ac954819dbc548388317a6654"
+          }

@@ -1,0 +1,94 @@
+info:
+  name: Create Campaign (conversions)
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{base_url}}/campaigns"
+  headers:
+    - name: Idempotency-Key
+      value: estuary-seed-conversions-campaign-001
+  body:
+    type: json
+    data: |-
+      {
+        "name": "estuary-seed conversions campaign",
+        "description": "Estuary connector test seed; paused, never activated.",
+        "status": "paused",
+        "bidding_type": "clicks",
+        "budget": { "lifetime_spend_limit_micros": 1000000 }
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        const id = res.getBody()?.id;
+        if (id) bru.setVar('seed_campaign_id', id);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://developers.openai.com/ads/reference/resources/campaigns/methods/create_campaign
+
+  **WHY:** The ad account held no campaigns, and `POST /conversions/insights` needs real
+  `entity_ids` at the requested aggregation level. This paused campaign is the campaign
+  entity that `Conversions / campaign daily` and the batching and 413 probes report on.
+
+  Prerequisites: `seeding: assistant` for this run. The campaign is paused with a $1 lifetime
+  budget, and the account's own review is rejected, so it can never deliver or spend.
+  Cleanup: `POST /campaigns/{id}/archive` (not authored; archiving would also hide whether
+  archived entities still report).
+
+  Outcome: ran 2026-12-17 and created `cmpn_000a5cabbe2881a0839e95247546820a`. Listed
+  in `_entities / campaigns`.
+
+examples:
+  - name: 200 - paused campaign created
+    request:
+      url: "{{base_url}}/campaigns"
+      method: POST
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "id": "cmpn_000a5cabbe2881a0839e95247546820a",
+            "created_at": 1797546380,
+            "status": "paused",
+            "agent_destination_id": null,
+            "agent_destination_source": null,
+            "bidding_type": "clicks",
+            "billing_event_type": "click",
+            "budget": {
+              "lifetime_spend_limit_micros": 1000000
+            },
+            "business_agent_id": null,
+            "conversion_event_setting_ids": [],
+            "conversion_event_settings_automatically_attached": false,
+            "description": "REDACTED",
+            "end_time": null,
+            "landing_page_configuration": null,
+            "mode": null,
+            "name": "REDACTED",
+            "objective": "clicks",
+            "pause_context": null,
+            "product_feed_id": null,
+            "review_resume_confirmation": null,
+            "scheduled_restart": null,
+            "start_time": 1797546380,
+            "targeting": {},
+            "updated_at": 1797546380,
+            "user_external_id": "estuary-seed-conversions-campaign-001"
+          }
