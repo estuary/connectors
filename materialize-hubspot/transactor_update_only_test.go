@@ -2,6 +2,7 @@ package hubspot
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -124,7 +125,11 @@ func (f *fakeHubSpot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		_ = json.NewEncoder(w).Encode(SearchResponse{Total: len(results), Results: results})
+		total := len(results)
+		if search.Limit > 0 && total > search.Limit {
+			results = results[:search.Limit]
+		}
+		_ = json.NewEncoder(w).Encode(SearchResponse{Total: total, Results: results})
 
 	case strings.HasSuffix(r.URL.Path, "/batch/update"):
 		var update struct {
@@ -489,6 +494,33 @@ func TestStoreUpdateOnly(t *testing.T) {
 			{ID: "103", Properties: map[string]any{"name": "Upper"}},
 			{ID: "104", Properties: map[string]any{"name": "Lower"}},
 		}}, fake.updates)
+		require.Zero(t, fake.creates)
+	})
+
+	t.Run("non-unique property with more records than the search limit", func(t *testing.T) {
+		records := map[string]map[string]string{}
+		batch := &Batch{}
+		for i := range MaxBatchRecords {
+			domain := fmt.Sprintf("Company%d.example", i)
+			for j := range 3 {
+				records[fmt.Sprintf("%d%03d", j+1, i)] = map[string]string{"domain": domain}
+			}
+			batch.Items = append(batch.Items, BatchItem{ID: domain, Properties: map[string]any{"name": "Updated"}})
+		}
+		// The last item has no record.
+		batch.Items[MaxBatchRecords-1].ID = "missing.example"
+
+		fake, tr := newFakeHubSpot(t, records)
+		b := &binding{
+			object:     companies,
+			idProperty: companiesProperties["domain"],
+			updateOnly: true,
+		}
+
+		updated, err := tr.storeUpdateOnly(t.Context(), b, batch)
+		require.NoError(t, err)
+		require.Equal(t, MaxBatchRecords-1, updated)
+		require.Greater(t, fake.searches, 1)
 		require.Zero(t, fake.creates)
 	})
 

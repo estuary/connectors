@@ -202,27 +202,55 @@ func (t *transactor) searchRecordIDs(ctx context.Context, b *binding, batch *Bat
 		panic("search limit too large")
 	}
 
-	searchRequest := &SearchRequest{
-		FilterGroups: NewFilterGroupsIn(b.idProperty.Name, ids),
-		Properties:   []string{"id", b.idProperty.Name},
-		Limit:        101, // One more than the largest batch; for duplicate detection below.
-	}
-	response, err := t.client.Search(ctx, b.object, searchRequest)
-	if err != nil {
-		return nil, err
+	var results []SearchResult
+	for remaining := ids; ; {
+		searchRequest := &SearchRequest{
+			FilterGroups: NewFilterGroupsIn(b.idProperty.Name, remaining),
+			Properties:   []string{"id", b.idProperty.Name},
+			Limit:        101, // One more than the largest batch; for duplicate detection below.
+		}
+		response, err := t.client.Search(ctx, b.object, searchRequest)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, response.Results...)
+
+		if !b.updateOnly || response.Total <= len(response.Results) {
+			break
+		}
+
+		// Duplicate records can fill the results, leaving out the records of
+		// other ids.  Search again for only the ids which were not found.
+		found := make(map[string]bool, len(response.Results))
+		for _, record := range response.Results {
+			if value, ok := record.Properties[b.idProperty.Name].(string); ok {
+				found[strings.ToLower(value)] = true
+			}
+		}
+		notFound := slices.DeleteFunc(slices.Clone(remaining), func(id any) bool {
+			return found[strings.ToLower(id.(string))]
+		})
+		if len(notFound) == 0 {
+			break
+		}
+		if len(notFound) == len(remaining) {
+			return nil, fmt.Errorf("search by %q was cut off at %d of %d records, none matching the values searched for",
+				b.idProperty.Name, len(response.Results), response.Total)
+		}
+		remaining = notFound
 	}
 
 	// If we received more results than we have ids, there are duplicate
 	// records with this idProperty.  A user will need to go in and merge the
 	// records to fix this, or better yet switch to a unique property.
-	if len(response.Results) > len(ids) {
+	if len(results) > len(ids) {
 		log.WithFields(log.Fields{
 			"object":      b.object,
 			"id_property": b.idProperty.Name,
 		}).Warn("duplicate records matched")
 	}
 
-	recordIDs, err := recordIDsByProperty(b.idProperty.Name, response.Results)
+	recordIDs, err := recordIDsByProperty(b.idProperty.Name, results)
 	if err != nil || !b.searchesAnyCase() {
 		return recordIDs, err
 	}
