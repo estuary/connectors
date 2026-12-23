@@ -215,7 +215,8 @@ captures created on or after 2027-01-05, and 1 MiB for captures created before
 that date. Text and `BYTEA` values over the limit are truncated to it. A JSON
 value over the limit is replaced with
 `{"flow_truncated":true,"original_size":N}`, where `N` is the value's size in
-bytes. To raise the limit of an older capture to 8 MiB, contact Estuary support.
+bytes. To raise the limit of an older capture to 8 MiB, or of any capture to
+32 MiB for tables with a single large column per row, contact Estuary support.
 
 ## Query templates
 

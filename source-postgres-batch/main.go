@@ -28,6 +28,7 @@ import (
 const (
 	truncateColumnThreshold         = 1 * 1024 * 1024
 	extendedTruncateColumnThreshold = 8 * 1024 * 1024
+	maxTruncateColumnThreshold      = 32 * 1024 * 1024
 
 	infinityTimestamp         = "9999-12-31T23:59:59Z"
 	negativeInfinityTimestamp = "0000-01-01T00:00:00Z"
@@ -46,6 +47,11 @@ var featureFlagDefaults = map[string]common.FlagDefault{
 	// before the cutoff keep 1 MiB, since a row with several values just under 8 MiB
 	// could exceed the 64 MiB document limit where it is captured today.
 	"8mb_field_truncation_threshold": common.FlagEnabledForTasksCreatedAfter("2027-01-05"),
+
+	// Raise the per-field truncation threshold to 32 MiB. Same name and limit as the
+	// source-postgres flag. Off by default, for captures with a single large column
+	// per row. The 64 MiB document limit still applies.
+	"extended_field_truncation_threshold": common.FlagDisabled,
 }
 
 // Config tells the connector how to connect to and interact with the source database.
@@ -298,6 +304,9 @@ func oversizePlaceholderJSON(orig []byte) json.RawMessage {
 }
 
 func fieldTruncationThreshold(cfg *Config) int {
+	if cfg.Advanced.parsedFeatureFlags["extended_field_truncation_threshold"] {
+		return maxTruncateColumnThreshold
+	}
 	if cfg.Advanced.parsedFeatureFlags["8mb_field_truncation_threshold"] {
 		return extendedTruncateColumnThreshold
 	}
