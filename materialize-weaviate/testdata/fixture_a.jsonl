@@ -1,0 +1,8 @@
+["factory/materialize-weaviate/articles", {"doc_key": 1, "title": "Copper kite", "canary": "wv-a1", "note": "replace-me", "active": true, "details": {"city": "Zürich", "rank": 2}}]
+["factory/materialize-weaviate/articles", {"doc_key": 2, "title": "Paper moon", "canary": "wv-a2-delete"}]
+["factory/materialize-weaviate/embeddings", {"region": "us", "seq": 7, "canary": "wv-us7", "note": "replace-me", "embedding": [0.25, 0.5, 0.75]}]
+["factory/materialize-weaviate/embeddings", {"region": "us", "seq": 8, "canary": "wv-us8-delete", "embedding": [0.5, 0.25, 0.125]}]
+{"commit": true}
+["factory/materialize-weaviate/articles", {"doc_key": 3, "title": "Glass fern", "canary": "wv-a3-keep", "details": {"city": "Oslo", "rank": 3}}]
+["factory/materialize-weaviate/embeddings", {"region": "eu", "seq": 7, "canary": "wv-eu7-keep", "embedding": [0.125, 0.25, 0.5]}]
+{"commit": true}
