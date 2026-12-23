@@ -72,7 +72,7 @@ func (v *Validator) ValidateBinding(
 	constraints := make(map[string][]*pm.Response_Validated_Constraint)
 	keys := []string{}
 	for _, projection := range collection.Projections {
-		constraint, err := v.NewConstraint(projection, objectName, binding, lastBinding, keys)
+		constraint, err := v.NewConstraint(projection, objectName, resource.UpdateOnly, binding, lastBinding, keys)
 		if err != nil {
 			return nil, err
 		}
@@ -89,6 +89,7 @@ func (v *Validator) ValidateBinding(
 func (v *Validator) NewConstraint(
 	projection pf.Projection,
 	objectName ObjectName,
+	updateOnly bool,
 	binding *pm.Request_Validate_Binding,
 	lastBinding *pf.MaterializationSpec_Binding,
 	keys []string,
@@ -110,6 +111,27 @@ func (v *Validator) NewConstraint(
 		return &pm.Response_Validated_Constraint{
 			Type:        pm.Response_Validated_Constraint_FIELD_FORBIDDEN,
 			Reason:      fmt.Sprintf("A property for this field does not exist: %q", name),
+			FoldedField: name,
+		}, nil
+	}
+
+	if projection.IsPrimaryKey && isNumberString(projection) {
+		return &pm.Response_Validated_Constraint{
+			Type:        pm.Response_Validated_Constraint_FIELD_FORBIDDEN,
+			Reason:      "Strings with format: number are not supported as the primary key",
+			FoldedField: name,
+		}, nil
+	}
+
+	// The Record ID is read-only, it can't be written but in update only mode
+	// it can be used to match existing records.
+	if projection.IsPrimaryKey && name == RecordIDProperty {
+		if updateOnly {
+			return recordIDKeyConstraint(projection, name, keys), nil
+		}
+		return &pm.Response_Validated_Constraint{
+			Type:        pm.Response_Validated_Constraint_FIELD_FORBIDDEN,
+			Reason:      "The Record ID is read-only, enable Update Only on the binding to match existing records by Record ID",
 			FoldedField: name,
 		}, nil
 	}
@@ -184,5 +206,41 @@ func (v *Validator) NewConstraint(
 			Reason:      "This field is able to be materialized",
 			FoldedField: name,
 		}, nil
+	}
+}
+
+// isNumberString is true if the field is a string holding a number, which is
+// mapped to a number property and may be fractional.
+func isNumberString(projection pf.Projection) bool {
+	types := slices.DeleteFunc(slices.Clone(projection.Inference.Types), func(s string) bool { return s == "null" })
+	return slices.Equal(types, []string{"string"}) &&
+		projection.Inference.String_ != nil &&
+		projection.Inference.String_.Format == "number"
+}
+
+// recordIDKeyConstraint is the constraint for a key field matching records by
+// their Record ID, which is only possible in update only mode.
+func recordIDKeyConstraint(projection pf.Projection, name string, keys []string) *pm.Response_Validated_Constraint {
+	if len(keys) != 0 {
+		return &pm.Response_Validated_Constraint{
+			Type:        pm.Response_Validated_Constraint_FIELD_FORBIDDEN,
+			Reason:      "Only one key field may be selected for record matching",
+			FoldedField: name,
+		}
+	}
+
+	types := slices.DeleteFunc(slices.Clone(projection.Inference.Types), func(s string) bool { return s == "null" })
+	if !slices.Equal(types, []string{"integer"}) && !slices.Equal(types, []string{"string"}) {
+		return &pm.Response_Validated_Constraint{
+			Type:        pm.Response_Validated_Constraint_FIELD_FORBIDDEN,
+			Reason:      "The Record ID can only be matched by an integer or string field",
+			FoldedField: name,
+		}
+	}
+
+	return &pm.Response_Validated_Constraint{
+		Type:        pm.Response_Validated_Constraint_FIELD_REQUIRED,
+		Reason:      "The Record ID is used to match existing records",
+		FoldedField: name,
 	}
 }

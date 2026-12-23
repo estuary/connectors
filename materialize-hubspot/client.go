@@ -425,7 +425,8 @@ func (c *Client) Close() {
 
 // BatchRead uses the Batch API to retrieve a list of objects with the
 // idProperty set to one of the values.  The idProperty must be a unique
-// property.
+// property.  Values with no matching object are absent from the results, any
+// other failure to read an object is an error.
 func (c *Client) BatchRead(
 	ctx context.Context,
 	object ObjectTypeID,
@@ -442,6 +443,7 @@ func (c *Client) BatchRead(
 
 	type Response struct {
 		Results []json.RawMessage `json:"results"`
+		batchPartialResponse
 	}
 	var value Response
 	err = idempotentRetry.Do(ctx, "batch read", func(ctx context.Context) error {
@@ -474,6 +476,11 @@ func (c *Client) BatchRead(
 		err = parseBody(resp, &value, MaxResponseBytes)
 		if err != nil {
 			return err
+		}
+		for _, e := range value.Errors {
+			if e.Category != objectNotFoundCategory {
+				return fmt.Errorf("unable to read some records: %s: %s", e.Category, e.Message)
+			}
 		}
 		return nil
 	})
@@ -538,13 +545,52 @@ func (c *Client) BatchUpsert(
 	return nil
 }
 
+// BatchUpdate uses the Batch API to update records.  It is an error if any of
+// the records do not exist.
 func (c *Client) BatchUpdate(
 	ctx context.Context,
 	object ObjectTypeID,
 	inputs []*BatchUpdateInput,
 ) error {
+	_, err := c.batchUpdate(ctx, object, inputs, false)
+	return err
+}
+
+// BatchUpdateExisting uses the Batch API to update records, skipping records
+// that do not exist, for example records deleted since they were read.  It
+// returns the IDs of the records that were not found.
+func (c *Client) BatchUpdateExisting(
+	ctx context.Context,
+	object ObjectTypeID,
+	inputs []*BatchUpdateInput,
+) ([]string, error) {
+	return c.batchUpdate(ctx, object, inputs, true)
+}
+
+// batchPartialResponse is the response of a batch request for which some of
+// the inputs failed.
+type batchPartialResponse struct {
+	Errors []struct {
+		Category string `json:"category"`
+		Message  string `json:"message"`
+		Context  struct {
+			IDs []string `json:"ids"`
+		} `json:"context"`
+	} `json:"errors"`
+}
+
+// objectNotFoundCategory is the error category of batch inputs for records
+// that don't exist.
+const objectNotFoundCategory = "OBJECT_NOT_FOUND"
+
+func (c *Client) batchUpdate(
+	ctx context.Context,
+	object ObjectTypeID,
+	inputs []*BatchUpdateInput,
+	allowNotFound bool,
+) ([]string, error) {
 	if len(inputs) > MaxBatchRecords {
-		return fmt.Errorf("exceeded request record limit: %d", MaxBatchRecords)
+		return nil, fmt.Errorf("exceeded request record limit: %d", MaxBatchRecords)
 	}
 
 	update := struct {
@@ -554,8 +600,10 @@ func (c *Client) BatchUpdate(
 	}
 	data, err := json.Marshal(&update)
 	if err != nil {
-		return fmt.Errorf("unable to marshal request: %w", err)
+		return nil, fmt.Errorf("unable to marshal request: %w", err)
 	}
+
+	var notFound []string
 
 	err = idempotentRetry.Do(ctx, "batch update", func(ctx context.Context) error {
 		uri := baseURL.JoinPath(objectPath, object.String(), "batch/update")
@@ -578,6 +626,24 @@ func (c *Client) BatchUpdate(
 		defer resp.Body.Close()
 		defer logExchange(resp, start, delay)
 
+		// Returns 207 if some of the records were not updated.  The other
+		// records were updated.
+		if resp.StatusCode == http.StatusMultiStatus && allowNotFound {
+			var partial batchPartialResponse
+			if err := parseBody(resp, &partial, MaxResponseBytes); err != nil {
+				return fmt.Errorf("unable to parse batch update response: %w", err)
+			}
+
+			notFound = notFound[:0]
+			for _, e := range partial.Errors {
+				if e.Category != objectNotFoundCategory {
+					return fmt.Errorf("unable to update some records: %s: %s", e.Category, e.Message)
+				}
+				notFound = append(notFound, e.Context.IDs...)
+			}
+			return nil
+		}
+
 		if resp.StatusCode != 200 {
 			apiError := parseAPIError(resp)
 			return fmt.Errorf("unexpected response: %w", apiError)
@@ -586,10 +652,10 @@ func (c *Client) BatchUpdate(
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	return nil
+	return notFound, nil
 }
 
 func (c *Client) BatchCreate(
