@@ -2,6 +2,9 @@
 
 ## 2026-12-23
 
+### Changed
+- When the `capture_deletions` feature flag is on, deletions are captured after each page of HubSpot's deleted records is read, and the daily read continues where it left off if the capture restarts.
+
 ### Fixed
 - The `contact_list_memberships` binding no longer stalls when HubSpot repeatedly fails to return one of the contact lists.
 
