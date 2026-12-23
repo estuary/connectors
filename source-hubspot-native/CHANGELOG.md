@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-23
+
+### Fixed
+- The `contact_list_memberships` binding no longer stalls when HubSpot repeatedly fails to return one of the contact lists.
+
 ## 2026-12-22
 
 ### Added
