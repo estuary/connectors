@@ -159,6 +159,11 @@ class TestLanes(unittest.TestCase):
         # this rule it would fall through to the Go & Rust lane like go.mod.
         self.assertEqual(classify("ruff.toml"), (False, False, []))
 
+    def test_python_version_file_triggers_neither_connector_lane(self):
+        # Without this rule it would fall through to the Go & Rust lane and
+        # build every connector there.
+        self.assertEqual(classify(".python-version"), (False, False, []))
+
     def test_dependabot_config_triggers_neither_connector_lane(self):
         # Without this rule it would fall through to the Go & Rust lane and
         # build every connector there.
@@ -283,6 +288,11 @@ class TestCdk(unittest.TestCase):
     def test_ruff_config_runs_cdk_checks(self):
         # It builds no connector, but estuary-cdk's lint gates on it.
         self.assertTrue(cdk("ruff.toml"))
+
+    def test_python_version_file_runs_cdk_checks(self):
+        # It builds no connector, but estuary-cdk's jobs pick their Python
+        # from it.
+        self.assertTrue(cdk(".python-version"))
 
     def test_python_workflow_runs_cdk_checks(self):
         self.assertTrue(cdk(".github/workflows/python.yaml"))
