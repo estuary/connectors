@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 from estuary_cdk.capture import common
 from estuary_cdk.capture.common import BaseDocument, ResourceState
 from estuary_cdk.flow import AccessToken
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
 DEFAULT_BASE_URL = "https://api.dealhub.io"
 DEFAULT_INTERVAL = timedelta(hours=1)
@@ -64,14 +64,40 @@ class ResourceConfig(common.ResourceConfig):
     )
 
 
-ConnectorState = common.ConnectorState[ResourceState]
+class SyncHistory(BaseModel, extra="forbid"):
+    """How a binding's last syncs went. It is kept apart from the CDK's snapshot
+    state, whose `updated_at` only moves when a sync succeeds.
+
+    Checkpoints are merge patches, where a null deletes the field. So every write
+    has to set all of these, and every optional one needs a default to load."""
+
+    # None for bindings that don't read quotes.
+    refused: int | None = Field(
+        default=None, description="Refused quotes in the last good sync"
+    )
+    unexplained: int | None = Field(
+        default=None,
+        description="Of those, the ones not marked as needing an upgrade",
+    )
+    listed: int = Field(default=0, description="Listed quotes in the last good sync")
+    failures: int = Field(
+        default=0, description="Failed syncs in a row since the last good one"
+    )
+    failed_at: AwareDatetime | None = Field(
+        default=None, description="Time of the last failure"
+    )
+
+
+class DealHubResourceState(ResourceState):
+    sync_history: SyncHistory | None = None
+
+
+ConnectorState = common.ConnectorState[DealHubResourceState]
 
 
 # Response envelopes. List endpoints wrap their rows in an object, and the
 # paged ones put their paging flags under `info`.
 class PageInfo(BaseModel, extra="allow"):
-    offset: int
-    limit: int
     more_results_matching_the_request: bool
 
 
