@@ -12,7 +12,8 @@ RUN cargo install cargo-auditable --version 0.7.7 --locked
 
 COPY bson-transcoder ./bson-transcoder
 
-RUN cargo auditable build --release --manifest-path bson-transcoder/Cargo.toml
+RUN cargo test --release --manifest-path bson-transcoder/Cargo.toml \
+    && cargo auditable build --release --manifest-path bson-transcoder/Cargo.toml
 
 # Go Build Stage
 ################################################################################
