@@ -28,6 +28,7 @@ from estuary_cdk.capture.common import (
 from estuary_cdk.capture.common import (
     ConnectorState as GenericConnectorState,
 )
+from estuary_cdk.feature_flags import FLAG_DISABLED, FeatureFlagsConfig, FlagDefault
 from pydantic import AwareDatetime, BaseModel, Field, model_validator, ValidationInfo
 
 OBJECT_TYPE_IDS = {"contact": "0-1", "contact_list": "0-45"}
@@ -103,6 +104,17 @@ class HubspotResourceConfigWithSchedule(ResourceConfigWithSchedule):
     )
 
 
+class FeatureFlag(StrEnum):
+    CAPTURE_DELETIONS = "capture_deletions"
+
+
+class Advanced(FeatureFlagsConfig):
+    FEATURE_FLAG_DEFAULTS: ClassVar[dict[str, FlagDefault]] = {
+        # Captures records deleted in HubSpot as deletions, for every CRM object binding.
+        FeatureFlag.CAPTURE_DELETIONS: FLAG_DISABLED,
+    }
+
+
 class EndpointConfig(BaseModel):
     credentials: OAuth2Credentials | AccessToken = Field(
         discriminator="credentials_title",
@@ -119,6 +131,12 @@ class EndpointConfig(BaseModel):
         description="If selected, the legacy naming convention for custom objects is used. Otherwise, all discovered bindings for custom objects will have 'custom_' prepended to their names.",
         default=False,
         json_schema_extra={"nonsensitive": True, "x-hidden-field": True},
+    )
+    advanced: Advanced = Field(
+        default_factory=Advanced,
+        title="Advanced Config",
+        description="Advanced settings for the connector.",
+        json_schema_extra={"advanced": True},
     )
 
     # In order to publish this connector in the HubSpot marketplace, HubSpot requires
@@ -432,6 +450,13 @@ class BaseCRMObject(BaseDocument, extra="allow"):
 
 # CRMObject is a generic, concrete subclass of BaseCRMObject.
 CRMObject = TypeVar("CRMObject", bound=BaseCRMObject)
+
+
+class ArchivedCRMObject(BaseDocument, extra="allow"):
+    """A record of any CRM object type that was deleted in HubSpot."""
+
+    id: int
+    archivedAt: AwareDatetime
 
 
 class TimestampedId(NamedTuple):

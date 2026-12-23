@@ -220,6 +220,39 @@ Tables whose partition column is computed, or of a floating-point, `money`, or b
 
 This applies to captures created on or after 2026-11-18. Older captures keep backfilling partitioned tables in primary key order unless `partition_aware_backfill` is added to the capture's [feature flags](/guides/advanced-usage/feature-flags), and adding `no_partition_aware_backfill` turns it off for newer captures.
 
+### Large Column Values
+
+The connector truncates large string and binary column values to their first 8 MiB. To find the largest value in a column to check if it would fit within these parameters, run `SELECT MAX(DATALENGTH(<column>)) FROM <table>` on the source database.
+
+### Inferred deletes
+
+This connector supports [inferred deletes](/reference/deletions/#inferred-deletes):
+rows deleted from SQL Server are removed from the destination when the connector
+reads a whole table again. This repairs deletes that change capture missed, for
+example while its change data aged out or the table was dropped and recreated.
+A row deleted while change capture is working is already removed by the delete
+event the connector captures.
+
+- Bindings with the automatic, **Normal**, or **Precise** backfill mode do this
+  for their first backfill and each time they are
+  [backfilled](/reference/backfilling-data/) again.
+- Bindings with the **Without Primary Key** backfill mode don't do this, because
+  the backfill can skip rows. Bindings with the **Only Changes** backfill mode
+  don't either, because they never backfill.
+- Bindings with an additional backfill filter don't do this, because the backfill
+  only reads the rows matching the filter. Adding the
+  [`ignore_config_for_backfill_signals`](/guides/advanced-usage/feature-flags/#ignore_config_for_backfill_signals)
+  feature flag turns it on for them. A backfill then removes every destination
+  row that doesn't match the filter, even if it still exists in SQL Server.
+- Tables listed in the `skip_backfills` advanced option don't do this. Adding a
+  table to it during a backfill stops the backfill without removing anything.
+
+This is on by default for captures created on or after 2027-01-09. Older
+captures keep their existing behavior unless the
+[`emit_backfill_signals`](/guides/advanced-usage/feature-flags/#emit_backfill_signals--no_emit_backfill_signals)
+feature flag is added, and adding `no_emit_backfill_signals` turns it off for
+newer captures.
+
 ## Restricting which data the connector reads
 
 To keep specific columns, such as sensitive fields, out of a capture, use [redaction](/features/redaction/) rather than database-side column grants. If a value must never leave the source database, capture a table that contains only the permitted columns. See [Keeping a column out of a capture](#keeping-a-column-out-of-a-capture).

@@ -195,9 +195,9 @@ PostgreSQL types are mapped to JSON types as follows:
 | `SMALLINT`, `INTEGER`, `BIGINT` | `integer` | |
 | `NUMERIC`, `DECIMAL` | `string` | Formatted as number string to preserve precision |
 | `REAL`, `DOUBLE PRECISION` | `number` or `string` | NaN, Infinity, -Infinity encoded as strings |
-| `VARCHAR`, `TEXT`, `CHAR` | `string` | |
-| `BYTEA` | `string` | Base64 encoded |
-| `JSON`, `JSONB` | Native JSON | Passed through without modification |
+| `VARCHAR`, `TEXT`, `CHAR` | `string` | Truncated if over the [field size limit](#field-size-limit) |
+| `BYTEA` | `string` | Base64 encoded, truncated if over the [field size limit](#field-size-limit) |
+| `JSON`, `JSONB` | Native JSON | Replaced with a placeholder if over the [field size limit](#field-size-limit) |
 | `UUID` | `string` | Format: `uuid` |
 | `DATE`, `TIMESTAMP`, `TIMESTAMPTZ` | `string` | Format: `date-time` (RFC3339) |
 | `TIME`, `TIMETZ` | `string` | |
@@ -207,6 +207,15 @@ PostgreSQL types are mapped to JSON types as follows:
 | Geometric types | `string` | `POINT`, `LINE`, `BOX`, etc. |
 | Network types | `string` | `INET`, `CIDR`, `MACADDR` |
 | Range types | `string` | |
+
+### Field size limit
+
+Text, `BYTEA`, and JSON values have a per-field size limit of 8 MiB for
+captures created on or after 2027-01-05, and 1 MiB for captures created before
+that date. Text and `BYTEA` values over the limit are truncated to it. A JSON
+value over the limit is replaced with
+`{"flow_truncated":true,"original_size":N}`, where `N` is the value's size in
+bytes. To raise the limit of an older capture to 8 MiB, contact Estuary support.
 
 ## Query templates
 

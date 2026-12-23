@@ -1,5 +1,25 @@
 # materialize-postgres
 
+## 2026-12-21
+
+### Changed
+- Postgres JIT compilation is now turned off for the connector's own sessions.
+  It could add seconds to every transaction of tasks with many bindings or
+  large tables.
+
+### Fixed
+- A binding whose destination table or column was changed outside of Estuary
+  now fails with an error naming the missing table or column instead of
+  crashing.
+
+## 2026-12-17
+
+### Added
+- New `skipHostKeyVerification` network tunnel option connects without verifying the SSH server's host key.
+
+### Changed
+- Network tunnels now require `knownHosts` unless `skipHostKeyVerification` is set.
+
 ## 2026-12-07
 
 ### Added

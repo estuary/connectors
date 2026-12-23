@@ -1,5 +1,28 @@
 # Changelog
 
+## 2026-12-18
+
+### Fixed
+- The connector can capture tables whose `numeric` key columns hold `NaN`,
+  `Infinity`, or `-Infinity`.
+- The connector can capture tables whose `timestamp`, `timestamptz`, or
+  `date` key columns hold `infinity` or `-infinity`.
+
+## 2026-12-17
+
+### Added
+- New optional `aws_rds_endpoint` field in the AWS IAM authentication
+  option makes the connector generate its tokens for the given host and
+  port instead of `address`.
+- New `skipHostKeyVerification` network tunnel option connects without verifying the SSH server's host key.
+
+### Changed
+- Network tunnels now require `knownHosts` unless `skipHostKeyVerification` is set.
+
+### Fixed
+- If PostgreSQL doesn't answer `START_REPLICATION` within two minutes, the
+  capture now fails and restarts instead of waiting indefinitely.
+
 ## 2026-12-09
 
 ### Added

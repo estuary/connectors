@@ -187,6 +187,7 @@ sql> INSERT INTO dbo.Capture_ComputedPrimaryKey_812546 (actual_id, data) VALUES 
 {
   "bindingStateV1": {
     "dbo%2FCapture_ComputedPrimaryKey_812546": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"
@@ -253,6 +254,7 @@ sql> INSERT INTO dbo.Capture_ComputedPrimaryKey_812546 (actual_id, data) VALUES 
 {
   "bindingStateV1": {
     "dbo%2FCapture_ComputedPrimaryKey_812546": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"
@@ -298,6 +300,7 @@ sql> DELETE FROM dbo.Capture_ComputedPrimaryKey_812546 WHERE id = 1 OR id = 4
 {
   "bindingStateV1": {
     "dbo%2FCapture_ComputedPrimaryKey_812546": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"

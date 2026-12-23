@@ -45,6 +45,7 @@ acmeCo/test_capture/dbo/prerequisites_validateexistingtables_875237_b
 {
   "bindingStateV1": {
     "dbo%2FPrerequisites_validateExistingTables_875237_a": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -52,6 +53,7 @@ acmeCo/test_capture/dbo/prerequisites_validateexistingtables_875237_b
       "mode": "Active"
     },
     "dbo%2FPrerequisites_validateExistingTables_875237_b": {
+      "awaiting_backfill_complete": false,
       "backfilled": 0,
       "key_columns": [
         "id"

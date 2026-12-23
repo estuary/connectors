@@ -46,7 +46,7 @@ docs: |-
   **REFERENCE:** [Retrieve contacts](https://developers.hubspot.com/docs/api-reference/legacy/crm/objects/contacts/get-contacts)
 
   **WHY:** silent-data-loss audit. `archived` defaults to `false` and the connector
-  never sends it, on the backfill list or on batch reads, and search never returns
+  doesn't send it on the backfill list or on batch reads, and search never returns
   archived records. This shows whether the test account hides any archived contacts,
   and records the request shape that would reach them.
 
@@ -59,11 +59,8 @@ docs: |-
   `paging`. The request shape is accepted, and the test account has no archived
   contacts.
 
-  **LIMITATION (DOCUMENTED 2026-10-20):** every v3 object read the connector makes (this list,
-  `batch/read` and search) excludes archived records, so a record archived (deleted) in
-  HubSpot is neither backfilled nor emitted as a deletion. Capturing deletions would
-  need a separate `archived=true` sweep.
-
-  **UNOBSERVABLE:** what an archived record looks like on this endpoint. Producing one
-  means deleting a contact in the test account, which this read-only collection doesn't
-  do. `Products / archived audit` and `Line Items / archived audit` are empty too.
+  **LIMITATION (DOCUMENTED 2026-10-20):** the connector's other v3 object reads (this
+  list without `archived`, `batch/read`, and search) exclude archived records. Deletions
+  are captured only when the `capture_deletions` flag is on, by `fetch_deletions`, which
+  reads this list with `archived=true`. `Tickets / archived list` shows what an archived
+  record looks like.

@@ -61,6 +61,7 @@ acmeCo/test_capture/dbo/capture_primarykeyupdate_486359
 {
   "bindingStateV1": {
     "dbo%2FCapture_PrimaryKeyUpdate_486359": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"
@@ -130,6 +131,7 @@ sql> INSERT INTO dbo.Capture_PrimaryKeyUpdate_486359 VALUES (3, 'three'), (4, 'f
 {
   "bindingStateV1": {
     "dbo%2FCapture_PrimaryKeyUpdate_486359": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"
@@ -216,6 +218,7 @@ sql> UPDATE dbo.Capture_PrimaryKeyUpdate_486359 SET id = 7 WHERE id = 4
 {
   "bindingStateV1": {
     "dbo%2FCapture_PrimaryKeyUpdate_486359": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"

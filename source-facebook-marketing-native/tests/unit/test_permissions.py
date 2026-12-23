@@ -2,8 +2,11 @@
 
 import pytest
 
+from source_facebook_marketing_native.graph_api_client import (
+    GraphAPIClient,
+    RateLimitWaitExceededError,
+)
 from source_facebook_marketing_native.permissions import PermissionManager
-from source_facebook_marketing_native.rate_limit import RateLimitWaitExceededError
 
 from tests.factories import MockHTTPSession, create_facebook_api_http_error
 
@@ -16,7 +19,7 @@ class TestGetAccountPermissions:
         """An empty permission set would filter fields out of every later request."""
         http = MockHTTPSession()
         http.add_handler(r"/me/business_users", lambda request: create_facebook_api_http_error(code=613))
-        manager = PermissionManager(http, "https://graph.facebook.com/v21.0", mock_log)  # type: ignore[arg-type]
+        manager = PermissionManager(GraphAPIClient(http, "https://graph.facebook.com/v21.0"))  # type: ignore[arg-type]
 
         with pytest.raises(RateLimitWaitExceededError):
-            await manager.get_account_permissions("123")
+            await manager.get_account_permissions(mock_log, "123")

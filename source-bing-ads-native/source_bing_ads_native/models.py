@@ -87,8 +87,8 @@ OAUTH2_SPEC = OAuth2Spec(
 # Microsoft returns a new refresh token with every access token, and users of
 # the Airbyte-based connector have had to sign in again about every 90 days.
 # Rotating credentials save each new refresh token back to the config, so
-# the stored one never gets that old. The cost: the CDK only rotates at startup, so the task
-# restarts each time its hour-long access token expires.
+# the stored one never gets that old. The CDK does that only at startup; between
+# restarts, `BingAdsTokenSource` refreshes the access token in memory.
 def _secret_without_default(schema: dict[str, Any]) -> None:
     schema.pop("default", None)
     schema["secret"] = True
@@ -127,6 +127,12 @@ MAX_LOOKBACK_WINDOW_DAYS = 90
 def utc_now() -> datetime:
     """The current time. Tests patch it to pin "now"."""
     return datetime.now(tz=UTC)
+
+
+# An RFC 3339 date-time: a date, a time and a UTC offset.
+START_DATE_PATTERN = (
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?([Zz]|[+-][0-9]{2}:[0-9]{2})$"
+)
 
 
 def default_start_date():
@@ -249,6 +255,10 @@ class EndpointConfig(BaseModel):
         title="Start Date",
         default_factory=default_start_date,
         ge=EPOCH,
+        # The web app's form doesn't check `format`, but it does check
+        # `pattern`. Without one, a date with no time gets past the form
+        # and fails at save with an error that doesn't name the field.
+        json_schema_extra={"pattern": START_DATE_PATTERN},
     )
     account_ids: list[AccountId] = Field(
         default=[],

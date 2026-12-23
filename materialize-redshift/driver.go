@@ -525,7 +525,10 @@ func (t *transactor) addBinding(target sql.Table, is *boilerplate.InfoSchema) er
 	allColumns := target.Columns()
 	columnMetas := make([]VarcharColumnMeta, len(allColumns))
 	for idx, col := range allColumns {
-		existing := is.GetResource(target.Path).GetField(col.Field)
+		existing, err := sql.ExistingColumn(is, target, *col)
+		if err != nil {
+			return err
+		}
 		if existing.Type == "character varying" {
 			columnMetas[idx] = VarcharColumnMeta{
 				Identifier: col.Identifier,

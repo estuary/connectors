@@ -121,6 +121,22 @@ func TestScanKeyTypes(t *testing.T) {
 			`(1.333, 'Data 8')`, `(1.444, 'Data 9')`, `(1.555, 'Data 10')`, `(1.666, 'Data 11')`,
 			`(1.777, 'Data 12')`, `(1.888, 'Data 13')`, `(1.999, 'Data 14')`, `(2.000, 'Data 15')`,
 		}},
+		{"NumericSpecialValues", "NUMERIC", []string{
+			`('NaN', 'Data 0')`, `(2, 'Data 1')`, `('-Infinity', 'Data 2')`, `(0, 'Data 3')`,
+			`('Infinity', 'Data 4')`, `(-1.5, 'Data 5')`,
+		}},
+		{"TimestampInfinity", "TIMESTAMP", []string{
+			`('infinity', 'Data 0')`, `('2026-12-16 00:00:00.5', 'Data 1')`,
+			`('-infinity', 'Data 2')`, `('1991-08-31 12:34:56', 'Data 3')`,
+		}},
+		{"TimestamptzInfinity", "TIMESTAMPTZ", []string{
+			`('infinity', 'Data 0')`, `('2026-12-16 00:00:00.5+00', 'Data 1')`,
+			`('-infinity', 'Data 2')`, `('1991-08-31 12:34:56-07', 'Data 3')`,
+		}},
+		{"DateInfinity", "DATE", []string{
+			`('infinity', 'Data 0')`, `('2026-12-16', 'Data 1')`,
+			`('-infinity', 'Data 2')`, `('1991-08-31', 'Data 3')`,
+		}},
 		{"VarChar", "VARCHAR(10)", []string{
 			`('', 'Data 0')`, `('   ', 'Data 1')`, `('a', 'Data 2')`, `('b', 'Data 3')`,
 			`('c', 'Data 4')`, `('A', 'Data 5')`, `('B', 'Data 6')`, `('C', 'Data 7')`,

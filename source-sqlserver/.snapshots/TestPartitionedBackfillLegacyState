@@ -313,6 +313,7 @@ acmeCo/test_capture/dbo/partitionedbackfilllegacystate_587437
 {
   "bindingStateV1": {
     "dbo%2FPartitionedBackfillLegacyState_587437": {
+      "awaiting_backfill_complete": false,
       "backfilled": 16,
       "key_columns": [
         "a",
@@ -518,6 +519,7 @@ acmeCo/test_capture/dbo/partitionedbackfilllegacystate_587437
 {
   "bindingStateV1": {
     "dbo%2FPartitionedBackfillLegacyState_587437": {
+      "awaiting_backfill_complete": false,
       "backfilled": 26,
       "key_columns": [
         "a",

@@ -6,7 +6,7 @@ from typing import Any
 from estuary_cdk.capture import Task, common
 from estuary_cdk.capture.common import ResourceConfig, ResourceState
 from estuary_cdk.flow import CaptureBinding, ValidationError
-from estuary_cdk.http import HTTPError, TokenSource
+from estuary_cdk.http import HTTPError
 
 from .api import (
     AccountAccessError,
@@ -28,7 +28,7 @@ from .custom_reports import (
     reports_to_check,
 )
 from .errors import CredentialsRejected
-from .http import BingAdsHTTPMixin
+from .http import BingAdsHTTPMixin, BingAdsTokenSource
 from .models import ConnectorState, EndpointConfig, OAUTH2_SPEC, ReportRow, utc_now
 from .reports import (
     MONTHLY,
@@ -64,7 +64,7 @@ def _configure_http(log: Logger, http: BingAdsHTTPMixin, config: EndpointConfig)
             }
         }
     )
-    http.token_source = TokenSource(oauth_spec=oauth_spec, credentials=config.credentials)
+    http.token_source = BingAdsTokenSource(oauth_spec=oauth_spec, credentials=config.credentials)
     developer_token = config.credentials.developer_token
     if not developer_token:
         # Flow adds the token from the connector's `oauth2_injected_values`
@@ -94,7 +94,7 @@ async def validate_credentials(
     # lost by not saving the new one here.
     credentials = config.credentials
     if credentials.access_token_expires_at < utc_now() + timedelta(minutes=5):
-        assert isinstance(http.token_source, TokenSource)
+        assert isinstance(http.token_source, BingAdsTokenSource)
         try:
             token = await http.token_source.initialize_oauth2_tokens(log, http)
         except HTTPError as err:

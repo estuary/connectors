@@ -37,8 +37,8 @@ import (
 //
 // A range only identifies a partition of the function and column it was recorded under,
 // so it names both. When the table has moved to another partition function or column, or
-// the function has changed its range direction, the backfill starts over from the first
-// partition.
+// the function has changed its range direction, the backfill restarts from the first
+// partition, in a new chunk.
 
 // partitionedIndex describes an index on a partition scheme. Only those which pass
 // discoverPartitionedIndexes can be backfilled one partition at a time.
@@ -326,16 +326,10 @@ func (l *partitionLayout) canLocate(r partitionRange) bool {
 
 // locatePartitionNumber returns the number of the partition which begins at r's lower bound,
 // and whether that partition still has range r. ok is false when the bound is no longer a boundary,
-// which is when the partition was merged into the one before it.
-//
-// When the layout can't locate r at all, it returns the first partition. Starting anywhere
-// later would never read the rows of this layout which sort below r, or which equal its
-// lower bound when the range direction has changed.
+// which is when the partition was merged into the one before it. The layout must be one which
+// canLocate r.
 func (l *partitionLayout) locatePartitionNumber(r partitionRange) (n int, unchanged, ok bool) {
 	n = l.First()
-	if !l.canLocate(r) {
-		return n, false, true
-	}
 	if r.Lo != nil {
 		var idx = slices.Index(l.Boundaries, *r.Lo)
 		if idx < 0 {
@@ -411,8 +405,8 @@ func (db *sqlserverDatabase) partitionOf(ctx context.Context, function, value st
 // When it doesn't, the backfill has to re-read the returned partition from its start.
 // That is the partition which now covers the start of r, since the backfill has already
 // read everything before it. It begins at r's lower bound if that is still a boundary,
-// and otherwise is the one r's partition was merged into. When the table was
-// repartitioned, it is the first partition.
+// and otherwise is the one r's partition was merged into. The layout must be one which
+// canLocate r.
 //
 // A partition number only means something for the layout it was computed against, and
 // the function may have changed since layout was read. The caller has to confirm that it
@@ -428,10 +422,7 @@ func (db *sqlserverDatabase) locatePartition(ctx context.Context, layout *partit
 // logPartitionChange reports that the partition with range expected no longer exists.
 func logPartitionChange(streamID sqlcapture.StreamID, layout *partitionLayout, expected partitionRange, n int) {
 	var cause = "lower bound is still a partition boundary (split of the partition, or merge with the next one)"
-	switch {
-	case !layout.canLocate(expected):
-		cause = "table was repartitioned (another partition function or column, or the function's range direction changed)"
-	case expected.Lo != nil && !slices.Contains(layout.Boundaries, *expected.Lo):
+	if expected.Lo != nil && !slices.Contains(layout.Boundaries, *expected.Lo) {
 		cause = "lower bound is no longer a partition boundary (merge with the previous partition)"
 	}
 	log.WithFields(log.Fields{
@@ -476,6 +467,20 @@ func (db *sqlserverDatabase) scanPartitioned(ctx context.Context, scan *chunkSca
 		// still has the target range, so any other is read from its start.
 		var n, isPartitionIntact = layout.First(), true
 		if target != nil {
+			if !layout.canLocate(*target) {
+				// Starting anywhere but the first partition would never read the rows of this
+				// layout which sort below the target, or which equal its lower bound when the
+				// range direction has changed.
+				log.WithFields(log.Fields{
+					"stream":   scan.streamID,
+					"function": layout.Function,
+					"column":   layout.Column,
+					"expected": target.String(),
+				}).Warn("table was repartitioned during backfill (another partition function or column, or the function's range direction changed)," +
+					" restarting its backfill from the first partition")
+				state.Metadata = clearedMetadata
+				return false, nil, nil
+			}
 			if n, isPartitionIntact, err = db.locatePartition(ctx, layout, *target); err != nil {
 				return false, nil, err
 			}

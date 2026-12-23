@@ -670,6 +670,84 @@ func compareValues(a, b any) int {
 	return cmp.Compare(fmtValue(a), fmtValue(b))
 }
 
+// InferredDeletesTest checks the inferred deletes of a SQL materialization. Each
+// binding of its spec's tasks materializes a table named
+// inferred_deletes_standard, inferred_deletes_delta for a delta updates binding,
+// or inferred_deletes_no_published_at for a binding that excludes
+// flow_published_at.
+type InferredDeletesTest[EC boilerplate.EndpointConfiger, RC boilerplate.Resourcer[RC, EC]] struct {
+	Driver       *Driver[EC, RC]
+	MakeResource func(table string, delta bool) RC
+	// ReadRows returns the rows of table ordered by id and formatted with
+	// InferredDeletesRow.
+	ReadRows func(t *testing.T, cfg EC, task testutil.TestTask, table string, hardDelete bool) []string
+	// Source is the spec, defaulting to testdata/inferred-deletes.flow.yaml.
+	Source string
+	// Shards is the number of shards, defaulting to 1. With more than one, the
+	// primary applies inferred deletes after applying a peer's staged stores.
+	Shards int
+	// Timeout is the timeout of the preview, defaulting to 5m.
+	Timeout string
+	// Network is the docker network of the connector containers, if any.
+	Network string
+}
+
+// Run materializes testutil.InferredDeletesFixture with each task of Source,
+// once with hard deletes and once with soft deletes.
+//
+// The fixture stores ids 1-3, then re-stores only id 1 during a backfill, so
+// ids 2 and 3 are inferred deleted when the backfill completes.
+//
+// Only the standard table, which has a flow_published_at column and doesn't use
+// delta updates, applies them: with hard deletes it keeps only id 1, and with
+// soft deletes it keeps every id with 2 and 3 marked deleted ("d").
+//
+// The delta table holds every store, and the table without flow_published_at
+// keeps ids 1-3 as stored.
+func (it InferredDeletesTest[EC, RC]) Run(t *testing.T) {
+	if testutil.RuntimeV1() {
+		t.Skip("backfill signals require runtime-next")
+	}
+	var source = cmp.Or(it.Source, "testdata/inferred-deletes.flow.yaml")
+	var shards, timeout = cmp.Or(it.Shards, 1), cmp.Or(it.Timeout, "5m")
+
+	testutil.RunTestAllTasks(t, source, func(t *testing.T, bundled []byte, taskName string, cfg EC) {
+		for _, hardDelete := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/hardDelete=%t", taskName, hardDelete), func(t *testing.T) {
+				var task = PrepareTestTask(t, it.Driver, bundled, taskName, cfg, it.MakeResource,
+					RuntimeConfig{ConfigOverrides: map[string]any{"hardDelete": hardDelete}})
+				// Only the standard table applies inferred deletes.
+				require.Contains(t, task.Names(), "inferred_deletes_standard")
+
+				var args = []string{"raw", "preview-next",
+					"--name", task.Name,
+					"--source", task.SourcePath,
+					"--fixture", testutil.InferredDeletesFixture,
+					"--shards", fmt.Sprint(shards),
+					"--timeout", timeout,
+				}
+				if it.Network != "" {
+					args = append(args, "--network", it.Network)
+				}
+				testutil.RunFlowctl(t, args...)
+
+				var want = map[string][]string{
+					"inferred_deletes_standard":        {"1"},
+					"inferred_deletes_delta":           {"1", "1", "2", "3"},
+					"inferred_deletes_no_published_at": {"1", "2", "3"},
+				}
+				if !hardDelete {
+					want["inferred_deletes_standard"] = []string{"1", "2d", "3d"}
+				}
+				for _, table := range task.Names() {
+					require.Contains(t, want, table)
+					require.Equal(t, want[table], it.ReadRows(t, cfg, task, table, hardDelete), table)
+				}
+			})
+		}
+	})
+}
+
 // InferredDeletesRow formats a row of an inferred deletes test as its id,
 // suffixed with "d" when its _meta/op marks it deleted.
 func InferredDeletesRow(id int64, op *string) string {

@@ -40,10 +40,15 @@ var sqlserverDriver = &sqlcapture.Driver{
 
 const defaultPort = "1433"
 
-var featureFlagDefaults = map[string]bool{
-	// Intentionally empty: all desired behaviors should be the default for a new connector.
-	// Feature flags should only be added when backwards-compatibility requires gating a
-	// behavior change for existing captures.
+var featureFlagDefaults = map[string]common.FlagDefault{
+	// When set, backfills which reread every row of a table are bracketed by BackfillBegin
+	// and BackfillComplete messages, so that materializations can delete rows which no
+	// longer exist in the source. See sqlcapture.BackfillSignals.
+	"emit_backfill_signals": common.FlagEnabledForTasksCreatedAfter("2027-01-09"),
+
+	// When set, backfill signals are also sent for bindings with an additional backfill
+	// filter, whose backfills only reread the rows matching the filter.
+	"ignore_config_for_backfill_signals": common.FlagDisabled,
 }
 
 // Config tells the connector how to connect to and interact with the source database.
@@ -223,7 +228,7 @@ func maxStartupDelay(cfg json.RawMessage) (time.Duration, error) {
 	return sqlcapture.ParseMaxStartupDelay(config.Advanced.MaxStartupDelay)
 }
 
-func connectSQLServer(ctx context.Context, name string, cfg json.RawMessage, _ common.CreatedAt) (sqlcapture.Database, error) {
+func connectSQLServer(ctx context.Context, name string, cfg json.RawMessage, createdAt common.CreatedAt) (sqlcapture.Database, error) {
 	var config Config
 	if err := pf.UnmarshalStrict(cfg, &config); err != nil {
 		return nil, fmt.Errorf("error parsing config json: %w", err)
@@ -232,7 +237,7 @@ func connectSQLServer(ctx context.Context, name string, cfg json.RawMessage, _ c
 
 	// Parse pseudo-flags for cursor overrides. These are internal mechanisms for Estuary support
 	// to use and are not exposed as real config options.
-	var featureFlags = common.ParseFeatureFlags(config.Advanced.FeatureFlags, featureFlagDefaults)
+	var featureFlags = common.ResolveFlags(config.Advanced.FeatureFlags, featureFlagDefaults, createdAt)
 	var initialBackfillCursor string
 	var forceResetCursor string
 	for flag, value := range featureFlags {
@@ -261,6 +266,7 @@ func connectSQLServer(ctx context.Context, name string, cfg json.RawMessage, _ c
 
 	var db = &sqlserverDatabase{
 		config:                &config,
+		featureFlags:          featureFlags,
 		initialBackfillCursor: initialBackfillCursor,
 		forceResetCursor:      forceResetCursor,
 	}
@@ -274,9 +280,10 @@ type sqlserverDatabase struct {
 	config *Config
 	conn   *sql.DB
 
-	datetimeLocation      *time.Location // The location in which to interpret DATETIME column values as timestamps.
-	initialBackfillCursor string         // When set, this CT version will be used instead of the current version when initializing newly-added tables
-	forceResetCursor      string         // When set, this CT version will override all existing table versions. DO NOT USE unless you know exactly what you're doing.
+	featureFlags          map[string]bool // Parsed feature flag settings with defaults applied
+	datetimeLocation      *time.Location  // The location in which to interpret DATETIME column values as timestamps.
+	initialBackfillCursor string          // When set, this CT version will be used instead of the current version when initializing newly-added tables
+	forceResetCursor      string          // When set, this CT version will override all existing table versions. DO NOT USE unless you know exactly what you're doing.
 
 	datatypesConfig *datatypes.Config // Configuration for datatype handling
 
@@ -290,6 +297,13 @@ func (db *sqlserverDatabase) HistoryMode() bool {
 
 func (db *sqlserverDatabase) ActivateStreamsBeforeCatchup() bool {
 	return false
+}
+
+func (db *sqlserverDatabase) BackfillSignals() (sqlcapture.BackfillSignals, error) {
+	return sqlcapture.BackfillSignals{
+		Enabled:              db.featureFlags["emit_backfill_signals"],
+		IgnoreBackfillFilter: db.featureFlags["ignore_config_for_backfill_signals"],
+	}, nil
 }
 
 func (db *sqlserverDatabase) connect(ctx context.Context) error {

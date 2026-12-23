@@ -147,6 +147,16 @@ type TableState struct {
 	Metadata json.RawMessage `json:"metadata,omitempty"`
 	// BackfilledCount is a counter of the number of rows backfilled.
 	BackfilledCount int `json:"backfilled"`
+	// AwaitingBackfillComplete is true from a backfill's BackfillBegin until its
+	// BackfillComplete. It's nil, and left out of checkpoints, for streams which have
+	// never sent backfill signals.
+	AwaitingBackfillComplete *bool `json:"awaiting_backfill_complete,omitempty"`
+}
+
+// awaitingBackfillComplete reports whether the stream's latest backfill sent a
+// BackfillBegin and is yet to send its BackfillComplete.
+func (s *TableState) awaitingBackfillComplete() bool {
+	return s.AwaitingBackfillComplete != nil && *s.AwaitingBackfillComplete
 }
 
 const (
@@ -690,7 +700,39 @@ func (c *Capture) activatePendingStreams(ctx context.Context) error {
 		if err := c.replStream.ActivateTable(ctx, streamID, state.KeyColumns, discoveryInfo, state.Metadata); err != nil {
 			return fmt.Errorf("error activating replication for table %q: %w", streamID, err)
 		}
-		c.setStreamState(stateKey, &state)
+		if signal, err := c.qualifiesForBackfillSignals(binding, state.Mode); err != nil {
+			return err
+		} else if signal {
+			log.WithField("stream", streamID).Info("sending BackfillBegin")
+			state.AwaitingBackfillComplete = new(true)
+			if err := c.emitBackfillSignal(binding, &state, c.Output.BackfillBegin); err != nil {
+				return err
+			}
+		} else {
+			c.setStreamState(stateKey, &state)
+		}
+	}
+
+	// A backfill resumed with a changed configuration may not reread the rest of its table,
+	// or may no longer be meant to send signals. A BackfillComplete would delete the documents
+	// of any rows it doesn't reread, so none is sent, even if the configuration changes back.
+	// A backfill which finished just before a restart may still have one to send.
+	for _, binding := range c.BindingsCurrentlyActive() {
+		var state = *c.State.Streams[binding.StateKey]
+		if !state.awaitingBackfillComplete() {
+			continue
+		}
+		if signal, err := c.qualifiesForBackfillSignals(binding, state.Mode); err != nil {
+			return err
+		} else if !signal {
+			log.WithField("stream", binding.StreamID).Warn("backfill no longer qualifies for backfill signals, it will not send a BackfillComplete")
+			state.AwaitingBackfillComplete = new(false)
+			c.setStreamState(binding.StateKey, &state)
+		} else if state.Mode == TableStateActive {
+			if err := c.emitBackfillComplete(binding); err != nil {
+				return err
+			}
+		}
 	}
 
 	// Transition streams from "Backfill" to "Active" if we're supposed to skip
@@ -722,6 +764,32 @@ func (c *Capture) activatePendingStreams(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// qualifiesForBackfillSignals reports whether the backfill of a stream in the given mode is
+// bracketed by BackfillBegin and BackfillComplete. A BackfillComplete deletes every
+// document the backfill didn't restate, so by default only backfills which reread every
+// row of the table qualify.
+func (c *Capture) qualifiesForBackfillSignals(binding *Binding, mode string) (bool, error) {
+	var signals, err = c.Database.BackfillSignals()
+	if errors.Is(err, ErrBackfillSignalsNotImplemented) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("error deciding whether to signal the backfill of %q: %w", binding.StreamID, err)
+	}
+	switch {
+	case !signals.Enabled:
+		return false, nil
+	case mode == TableStateKeylessBackfill:
+		return false, nil // Keyless backfills can skip rows.
+	case binding.Resource.Mode == BackfillModeOnlyChanges:
+		return false, nil // Only Changes doesn't backfill.
+	case !c.Database.ShouldBackfill(binding.StreamID):
+		return false, nil // The table is in skip_backfills, so the backfill is skipped or cut off.
+	case binding.Resource.BackfillFilter() != "" && !signals.IgnoreBackfillFilter:
+		return false, nil // The backfill only rereads the rows matching the filter.
+	}
+	return true, nil
 }
 
 // streamToFence processes replication events until after a new fence is reached.
@@ -794,7 +862,7 @@ func (c *Capture) streamToFence(ctx context.Context, fenceAfter time.Duration, r
 					continue
 				}
 				log.Warn("replication streaming has been ongoing for an unexpectedly long amount of time, running replication diagnostics")
-				dumpGoroutineStacks()
+				DumpGoroutineStacks("goroutine stack dump for long-running replication streaming")
 				if err := c.Database.ReplicationDiagnostics(ctx); err != nil {
 					log.WithField("err", err).Error("replication diagnostics error")
 				}
@@ -845,9 +913,9 @@ func (c *Capture) streamToFence(ctx context.Context, fenceAfter time.Duration, r
 	return nil
 }
 
-// dumpGoroutineStacks emits a full goroutine stack dump when a replication
-// streaming cycle has been running longer than expected.
-func dumpGoroutineStacks() {
+// DumpGoroutineStacks logs the stack of every goroutine as a single warning with
+// the given message, to help investigate a capture which appears to be stalled.
+func DumpGoroutineStacks(msg string) {
 	var buf bytes.Buffer
 	if err := pprof.Lookup("goroutine").WriteTo(&buf, 2); err != nil {
 		log.WithField("err", err).Warn("failed to capture goroutine stack dump")
@@ -856,7 +924,7 @@ func dumpGoroutineStacks() {
 	log.WithFields(log.Fields{
 		"goroutines": runtime.NumGoroutine(),
 		"stacks":     buf.String(),
-	}).Warn("goroutine stack dump for long-running replication streaming")
+	}).Warn(msg)
 }
 
 func (c *Capture) handleReplicationEvent(event DatabaseEvent) (int, error) {
@@ -979,16 +1047,16 @@ func (c *Capture) backfillStreams(ctx context.Context) error {
 func (c *Capture) backfillStream(ctx context.Context, streamID StreamID, discoveryInfo *DiscoveryInfo) error {
 	var binding = c.Bindings[streamID]
 	var stateKey = binding.StateKey
-	var streamState = c.State.Streams[stateKey]
+	var state = *c.State.Streams[stateKey] // A copy, so nothing is recorded until the chunk is done.
 
 	// Process backfill query results as a callback-driven stream.
-	var prevRowKey = make([]byte, 0, 64)                        // Only used for ordering sanity check in precise backfills.
-	prevRowKey = append(prevRowKey[:0], streamState.Scanned...) // Start with the resume key.
+	var prevRowKey = make([]byte, 0, 64)                  // Only used for ordering sanity check in precise backfills.
+	prevRowKey = append(prevRowKey[:0], state.Scanned...) // Start with the resume key.
 	var eventCount int
 	var backfillDocumentBytes = 0
 	var backfillChunkStarted = time.Now()
-	backfillComplete, resumeCursor, err := c.Database.ScanTableChunk(ctx, discoveryInfo, streamState, binding.Resource.BackfillFilter(), func(event ChangeEvent) error {
-		if streamState.Mode == TableStatePreciseBackfill {
+	backfillComplete, resumeCursor, err := c.Database.ScanTableChunk(ctx, discoveryInfo, &state, binding.Resource.BackfillFilter(), func(event ChangeEvent) error {
+		if state.Mode == TableStatePreciseBackfill {
 			// Sanity check that when performing a "precise" backfill the DB's ordering of
 			// result rows must match our own bytewise lexicographic ordering of serialized
 			// row keys.
@@ -1033,7 +1101,6 @@ func (c *Capture) backfillStream(ctx context.Context, streamID StreamID, discove
 		"duration": backfillChunkTime.String(),
 		"rate":     fmt.Sprintf("%.02f MBps", throughputMBps),
 	}).Info("processed backfill rows")
-	var state = c.State.Streams[stateKey]
 	state.BackfilledCount += eventCount
 	c.backfillRun.rate.rows += eventCount
 	if backfillComplete {
@@ -1042,10 +1109,24 @@ func (c *Capture) backfillStream(ctx context.Context, streamID StreamID, discove
 		state.Scanned = nil
 		c.backfillRun.tablesFinished++
 		c.backfillRun.rowsFinished += state.BackfilledCount
+		if state.awaitingBackfillComplete() {
+			// The stream's new state commits with the last chunk's rows, so a restart before
+			// the BackfillComplete doesn't capture them again.
+			c.setStreamState(stateKey, &state)
+			return c.emitBackfillComplete(binding)
+		}
 	} else {
 		state.Scanned = resumeCursor
+		if resumeCursor == nil && state.awaitingBackfillComplete() {
+			// The backfill restarts from the first row of the table, as source-sqlserver
+			// does when a partition-ordered backfill can't continue from its resume key.
+			// Rows the abandoned scan emitted may since have been deleted, and a new
+			// BackfillBegin lets the BackfillComplete delete them too.
+			log.WithField("stream", streamID).Info("backfill restarted from the first row, sending another BackfillBegin")
+			return c.emitBackfillSignal(binding, &state, c.Output.BackfillBegin)
+		}
 	}
-	c.setStreamState(stateKey, state)
+	c.setStreamState(stateKey, &state)
 	return nil
 }
 
@@ -1068,6 +1149,13 @@ func (c *Capture) emitChange(binding *Binding, event ChangeEvent) (int, error) {
 // setStreamState records a stream's capture state and marks it for the next checkpoint.
 // Every change to a TableState must be followed by a call to this.
 func (c *Capture) setStreamState(stateKey boilerplate.StateKey, state *TableState) {
+	// Checkpoints are merge patches. Once a stream's state has a backfill signal property
+	// it is never omitted, so that a new state can't inherit an old backfill's. Callers
+	// which continue a backfill pass its current state, so this never clears a live one.
+	if prev, ok := c.State.Streams[stateKey]; ok && prev.AwaitingBackfillComplete != nil && state.AwaitingBackfillComplete == nil {
+		state.AwaitingBackfillComplete = new(false)
+	}
+
 	c.State.Streams[stateKey] = state
 	if c.dirtyStreams == nil {
 		c.dirtyStreams = make(map[boilerplate.StateKey]struct{})
@@ -1096,6 +1184,32 @@ func (c *Capture) updateBackfillSet(stateKey boilerplate.StateKey, mode string) 
 }
 
 func (c *Capture) emitState() error {
+	return c.emitStateWith(c.Output.Checkpoint)
+}
+
+// emitBackfillSignal records a stream's new state and commits it atomically with a
+// BackfillBegin or BackfillComplete, which the send function outputs. A signal must be
+// alone in its checkpoint, so anything sent before it is checkpointed first.
+func (c *Capture) emitBackfillSignal(binding *Binding, state *TableState, send func(binding int, checkpoint json.RawMessage, merge bool) error) error {
+	if err := c.emitState(); err != nil {
+		return err
+	}
+	c.setStreamState(binding.StateKey, state)
+	return c.emitStateWith(func(checkpoint json.RawMessage, merge bool) error {
+		return send(int(binding.Index), checkpoint, merge)
+	})
+}
+
+// emitBackfillComplete sends the BackfillComplete of a stream whose backfill has finished.
+func (c *Capture) emitBackfillComplete(binding *Binding) error {
+	log.WithField("stream", binding.StreamID).Info("sending BackfillComplete")
+	var state = *c.State.Streams[binding.StateKey]
+	state.AwaitingBackfillComplete = new(false)
+	return c.emitBackfillSignal(binding, &state, c.Output.BackfillComplete)
+}
+
+// emitStateWith outputs a checkpoint using the provided send function.
+func (c *Capture) emitStateWith(send func(checkpoint json.RawMessage, merge bool) error) error {
 	// Put together an update which includes only those streams which have changed
 	// since the last state output. At the same time, empty out the dirty set.
 	var streams map[boilerplate.StateKey]*TableState
@@ -1125,7 +1239,7 @@ func (c *Capture) emitState() error {
 	if err != nil {
 		return fmt.Errorf("error serializing state checkpoint: %w", err)
 	}
-	return c.Output.Checkpoint(bs, true)
+	return send(bs, true)
 }
 
 // emitSourcedSchemas outputs a SourcedSchema update for every capture binding

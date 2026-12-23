@@ -6,6 +6,8 @@ from typing import AsyncGenerator, Iterable, NamedTuple
 
 from estuary_cdk.capture import Task
 from estuary_cdk.capture.common import (
+    BaseDocument,
+    FetchChangesFn,
     Resource,
     SnapshotResource,
     open_binding,
@@ -53,6 +55,7 @@ from .api import (
     fetch_delayed_products,
     fetch_delayed_tickets,
     fetch_delayed_workflows,
+    fetch_deletions,
     fetch_email_events_page,
     fetch_form_submissions,
     fetch_form_submissions_page,
@@ -97,6 +100,7 @@ from .models import (
     EmailEvent,
     EndpointConfig,
     Engagement,
+    FeatureFlag,
     FeedbackSubmission,
     Form,
     FormSubmission,
@@ -122,6 +126,7 @@ from .models import (
 # Subtask identifiers for incremental capture.
 REALTIME = "realtime"
 DELAYED = "delayed"
+DELETIONS = "deletions"
 
 
 class StandardCRMObject(NamedTuple):
@@ -308,6 +313,7 @@ async def all_resources(
     custom_object_path_components = [f"p_{n}" for n in custom_object_names]
 
     with_history = config.capturePropertyHistory
+    should_capture_deletions = config.advanced.flag(FeatureFlag.CAPTURE_DELETIONS)
 
     custom_object_resources = [
         crm_object_with_associations(
@@ -316,6 +322,7 @@ async def all_resources(
             custom_object_path_components[index],
             http,
             with_history,
+            should_capture_deletions,
             functools.partial(
                 fetch_recent_custom_objects, custom_object_path_components[index]
             ),
@@ -334,6 +341,7 @@ async def all_resources(
                 obj.name,
                 http,
                 with_history,
+                should_capture_deletions,
                 obj.fetch_recent,
                 obj.fetch_delayed,
             )
@@ -382,6 +390,7 @@ def crm_object_with_associations(
     path_component: str,
     http: HTTPSession,
     with_history: bool,
+    should_capture_deletions: bool,
     fetch_recent: FetchRecentFn,
     fetch_delayed: FetchDelayedFn,
 ) -> Resource:
@@ -406,27 +415,42 @@ def crm_object_with_associations(
         if isinstance(state.inc, ResourceState.Incremental) and isinstance(state.inc.cursor, datetime):
             await _migrate_to_subtask_state(state, binding, task, state.inc.cursor)
 
+        fetch_changes: dict[str, FetchChangesFn[BaseDocument]] = {
+            REALTIME: functools.partial(
+                fetch_realtime_changes,
+                path_component,
+                fetch_recent,
+                http,
+                with_history,
+            ),
+            DELAYED: functools.partial(
+                fetch_delayed_changes,
+                path_component,
+                fetch_delayed,
+                http,
+                with_history,
+            ),
+        }
+
+        if should_capture_deletions:
+            assert isinstance(state.inc, dict)
+
+            # The daily calculated properties refresh skips records updated since
+            # the binding's oldest datetime cursor. The deletions cursor is an
+            # integer so that the refresh doesn't take it into account.
+            if DELETIONS not in state.inc:
+                state.inc[DELETIONS] = ResourceState.Incremental(cursor=0)
+
+            fetch_changes[DELETIONS] = functools.partial(
+                fetch_deletions, path_component, http
+            )
+
         open_binding(
             binding,
             binding_index,
             state,
             task,
-            fetch_changes={
-                REALTIME: functools.partial(
-                    fetch_realtime_changes,
-                    path_component,
-                    fetch_recent,
-                    http,
-                    with_history,
-                ),
-                DELAYED: functools.partial(
-                    fetch_delayed_changes,
-                    path_component,
-                    fetch_delayed,
-                    http,
-                    with_history,
-                ),
-            },
+            fetch_changes=fetch_changes,
             fetch_page=functools.partial(
                 fetch_page_with_associations, cls, http, with_history, path_component
             ),

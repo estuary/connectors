@@ -11,6 +11,18 @@ Fabric Warehouse.
 
 <ReactPlayer controls url="https://www.youtube.com/watch?v=_aPyCWLciDs" />
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Standard and [delta](#delta-updates) updates | ✅ | Choose between merge or delta updates on a per-binding basis |
+| [Sync schedules](/reference/materialization-sync-schedule) | ✅ | Configurable intervals for data materialization |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Supports Azure Private Link |
+| [dbt Cloud integration](/guides/dbt-integration) | ✅ | Trigger dbt jobs on data load |
+| [Hard deletes](/reference/deletions/#hard-deletes) | ✅ |  |
+
 ## Prerequisites
 
 To use this connector, you'll need:

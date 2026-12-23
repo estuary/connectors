@@ -43,6 +43,7 @@ acmeCo/test_capture/dbo/featureflagemitsourcedschemas_default_367965
 {
   "bindingStateV1": {
     "dbo%2FFeatureFlagEmitSourcedSchemas_Default_367965": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"

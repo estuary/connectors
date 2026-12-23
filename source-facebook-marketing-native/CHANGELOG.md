@@ -1,5 +1,33 @@
 # Changelog
 
+## 2026-12-18
+
+### Changed
+- When Facebook keeps failing an insights job for a single ad, the connector
+  splits the job into shorter date ranges before it splits the job's fields.
+  This may reduce memory use on accounts with long incremental windows.
+- Insights streams that are more than 7 days behind catch up 7 days at a time
+  and save their progress after each step. This may help insights streams that
+  keep restarting from the same date.
+
+### Fixed
+- Insights jobs split right away when Facebook refuses to send their results
+  and asks for less data. This may let stuck insights backfills make progress.
+
+## 2026-12-16
+
+### Changed
+- Insights streams fail instead of skipping data if Facebook lists a campaign,
+  ad set, or ad without its ID.
+
+## 2026-12-15
+
+### Changed
+- Log messages from streams other than insights, such as rate-limit waits,
+  now show which binding they came from.
+- Insights streams use less memory by limiting how many jobs download results
+  at once across the capture, and how many downloaded rows wait to be emitted.
+
 ## 2026-12-14
 
 ### Fixed

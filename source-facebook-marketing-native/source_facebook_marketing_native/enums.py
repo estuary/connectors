@@ -82,6 +82,17 @@ class DeliveryStatus(StrEnum):
     INACTIVE = "inactive"
 
 
+class AsyncJobStatus(StrEnum):
+    """Status values for async insights jobs."""
+
+    JOB_NOT_STARTED = "Job Not Started"
+    JOB_STARTED = "Job Started"
+    JOB_RUNNING = "Job Running"
+    JOB_COMPLETED = "Job Completed"
+    JOB_FAILED = "Job Failed"
+    JOB_SKIPPED = "Job Skipped"
+
+
 class Breakdown(StrEnum):
     """Valid breakdown parameters for insights queries."""
 

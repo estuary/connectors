@@ -44,3 +44,15 @@ func TestSignExponents(t *testing.T) {
 		require.Equal(t, tc.want, signExponents(tc.in), tc.in)
 	}
 }
+
+func TestDropLoneDeletion(t *testing.T) {
+	rows := `Table Data:
+{"_meta/op":"c","canary":"glucose's","id":10}
+{"_meta/op":"d","canary":"asteroid","id":11}
+{"_meta/op":"d","canary":"penguin","id":12}
+`
+	require.Equal(t, `Table Data:
+{"_meta/op":"c","canary":"glucose's","id":10}
+{"_meta/op":"d","canary":"penguin","id":12}
+`, dropLoneDeletion(rows))
+}

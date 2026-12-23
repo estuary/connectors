@@ -73,6 +73,15 @@ var featureFlagDefaults = map[string]common.FlagDefault{
 	// column, backfill it one partition at a time, which SQL Server can do without sorting.
 	// Set `no_partition_aware_backfill` to backfill such tables in global key order instead.
 	"partition_aware_backfill": common.FlagEnabledForTasksCreatedAfter("2026-11-18"),
+
+	// When set, backfills which reread every row of a table are bracketed by BackfillBegin
+	// and BackfillComplete messages, so that materializations can delete rows which no
+	// longer exist in the source. See sqlcapture.BackfillSignals.
+	"emit_backfill_signals": common.FlagEnabledForTasksCreatedAfter("2027-01-09"),
+
+	// When set, backfill signals are also sent for bindings with an additional backfill
+	// filter, whose backfills only reread the rows matching the filter.
+	"ignore_config_for_backfill_signals": common.FlagDisabled,
 }
 
 type AuthType string
@@ -442,6 +451,13 @@ func (db *sqlserverDatabase) HistoryMode() bool {
 
 func (db *sqlserverDatabase) ActivateStreamsBeforeCatchup() bool {
 	return false
+}
+
+func (db *sqlserverDatabase) BackfillSignals() (sqlcapture.BackfillSignals, error) {
+	return sqlcapture.BackfillSignals{
+		Enabled:              db.featureFlags["emit_backfill_signals"],
+		IgnoreBackfillFilter: db.featureFlags["ignore_config_for_backfill_signals"],
+	}, nil
 }
 
 func (db *sqlserverDatabase) connect(ctx context.Context) error {

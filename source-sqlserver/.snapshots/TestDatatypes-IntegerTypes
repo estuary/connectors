@@ -83,6 +83,7 @@ acmeCo/test_capture/dbo/datatypes_integertypes_668394
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_IntegerTypes_668394": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"
@@ -144,6 +145,7 @@ sql> INSERT INTO dbo.Datatypes_IntegerTypes_668394 VALUES
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_IntegerTypes_668394": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"

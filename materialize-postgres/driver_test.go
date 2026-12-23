@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	stdsql "database/sql"
 	"fmt"
 	"os/exec"
 	"regexp"
@@ -83,55 +84,23 @@ func TestIntegration(t *testing.T) {
 	})
 
 	t.Run("inferred-deletes", func(t *testing.T) {
-		if testutil.RuntimeV1() {
-			t.Skip("backfill signals require runtime-next")
-		}
-		testutil.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
-			var ctx = context.Background()
-			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn, sql.RuntimeConfig{})
-			uri, err := cfg.ToURI(ctx)
-			require.NoError(t, err)
-
-			conn, err := pgx.Connect(ctx, uri)
-			require.NoError(t, err)
-			defer conn.Close(ctx)
-
-			testutil.RunFlowctl(t, "raw", "preview-next",
-				"--name", task.Name,
-				"--source", task.SourcePath,
-				"--fixture", "testdata/inferred-deletes.fixture.json",
-				"--shards", "1",
-				"--timeout", "5m",
-				"--network", "flow-test",
-			)
-
-			// The fixture stores ids 1-3, then re-stores only id 1 during a
-			// backfill. Only a standard table with a flow_published_at column
-			// loses the rows published before the backfill, or with soft
-			// deletes has them marked deleted ("d").
-			var tables = map[string][]string{
-				"inferred_deletes_standard":        {"1"},
-				"inferred_deletes_delta":           {"1", "1", "2", "3"},
-				"inferred_deletes_no_published_at": {"1", "2", "3"},
-			}
-			if !cfg.HardDelete {
-				tables = map[string][]string{"inferred_deletes_soft": {"1", "2d", "3d"}}
-			}
-			for table, want := range tables {
-				var rows, err = conn.Query(ctx, `SELECT id, "_meta/op" FROM `+pgx.Identifier(task.Path(t, table)).Sanitize()+" ORDER BY id;")
+		sql.InferredDeletesTest[config, tableConfig]{
+			Driver:       NewDriver(),
+			MakeResource: makeResourceFn,
+			Network:      "flow-test",
+			ReadRows: func(t *testing.T, cfg config, task testutil.TestTask, table string, _ bool) []string {
+				var ctx = t.Context()
+				uri, err := cfg.ToURI(ctx)
 				require.NoError(t, err)
-				got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
-					var id int64
-					var op *string
-					if err := row.Scan(&id, &op); err != nil {
-						return "", err
-					}
-					return sql.InferredDeletesRow(id, op), nil
-				})
+				db, err := stdsql.Open("pgx", uri)
 				require.NoError(t, err)
-				require.Equal(t, want, got, table)
-			}
-		})
+				defer db.Close()
+
+				rows, err := db.QueryContext(ctx, `SELECT id, "_meta/op" FROM `+pgx.Identifier(task.Path(t, table)).Sanitize()+" ORDER BY id;")
+				require.NoError(t, err)
+				return sql.ScanInferredDeletesRows(t, rows)
+			},
+		}.Run(t)
 	})
 
 	t.Run("apply", func(t *testing.T) {
@@ -206,6 +175,9 @@ func TestIntegration(t *testing.T) {
 		var timeout string
 		require.NoError(t, txn.QueryRow(ctx, "SHOW statement_timeout;").Scan(&timeout))
 		require.Equal(t, "0", timeout)
+		var jit string
+		require.NoError(t, txn.QueryRow(ctx, "SHOW jit;").Scan(&jit))
+		require.Equal(t, "off", jit)
 		require.NoError(t, txn.Commit(ctx))
 	})
 }

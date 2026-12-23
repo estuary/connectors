@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/estuary/flow/go/protocols/fdb/tuple"
@@ -43,8 +44,18 @@ func maybeDecodePgNumericTuple(t tuple.Tuple) interface{} {
 func encodePgNumeric(n pgtype.Numeric) (tuple.Tuple, error) {
 	if !n.Valid {
 		return nil, fmt.Errorf("invalid Numeric key value %#v", n)
-	} else if n.NaN {
-		return nil, fmt.Errorf("NaN value in Numeric key")
+	}
+
+	// Postgres sorts -Infinity before every finite value, Infinity after every finite
+	// value, and NaN after Infinity. No finite value's biased exponent comes near these,
+	// so the encoded keys sort the same way.
+	switch {
+	case n.NaN:
+		return tuple.Tuple{int64(math.MaxInt64), nil}, nil
+	case n.InfinityModifier == pgtype.Infinity:
+		return tuple.Tuple{int64(math.MaxInt64 - 1), nil}, nil
+	case n.InfinityModifier == pgtype.NegativeInfinity:
+		return tuple.Tuple{int64(math.MinInt64), nil}, nil
 	}
 
 	// Conceptually, a pgtype.Numeric is encoded into a tuple of (exponents, fraction),

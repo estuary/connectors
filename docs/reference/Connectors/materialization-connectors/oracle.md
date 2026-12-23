@@ -6,6 +6,17 @@ description: Materialize data collections into Oracle Database with Estuary's co
 
 This connector materializes Estuary collections into tables in an Oracle database.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Standard and [delta](#delta-updates) updates | ✅ | Choose between merge or delta updates on a per-binding basis |
+| [SSH tunneling](/guides/connect-network) | ✅ | [Private and BYOC](/private-byoc) deployments can also support [reverse SSH](/guides/connect-network/#expose-ports-on-a-reverse-ssh-tunnel-bastion) |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Support for AWS PrivateLink, Azure Private Link, and GCP Private Service Connect |
+| [Hard deletes](/reference/deletions/#hard-deletes) | ✅ |  |
+
 ## Prerequisites
 
 To use this connector, you'll need:
@@ -81,7 +92,8 @@ writes one Estuary collection to one table in the database.
 | `/networkTunnel/sshForwarding` | SSH Forwarding |                                                                                                                                  | object  |                  |
 | `/networkTunnel/sshForwarding/sshEndpoint` | SSH Endpoint | Address of the SSH server, in the form `ssh://user@hostname[:port]`.                                                               | string  |                  |
 | `/networkTunnel/sshForwarding/privateKey` | SSH Private Key | Private key used to connect to the SSH server.                                                                                   | string  |                  |
-| `/networkTunnel/sshForwarding/knownHosts` | SSH Known Hosts | Host keys of the SSH server in OpenSSH known_hosts format, one per line. This is what `ssh-keyscan -p <port> <host>` prints. The connector refuses to connect to an SSH server that doesn't present one of these keys. | string | Required when using a tunnel |
+| `/networkTunnel/sshForwarding/knownHosts` | SSH Known Hosts | Host keys of the SSH server in OpenSSH known_hosts format, one per line. This is what `ssh-keyscan -p <port> <host>` prints. The connector refuses to connect to an SSH server that doesn't present one of these keys. | string | Required unless `skipHostKeyVerification` is set |
+| `/networkTunnel/sshForwarding/skipHostKeyVerification` | Skip Host Key Verification | Connect without verifying the SSH server's host key. Set only when `knownHosts` is empty. | boolean | `false` |
 
 #### Bindings
 

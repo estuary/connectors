@@ -1,4 +1,5 @@
 import builtins
+import json
 from enum import StrEnum
 from logging import Logger, getLogger
 from datetime import timedelta, datetime, UTC
@@ -9,6 +10,7 @@ from typing import (
     ClassVar,
     AsyncGenerator,
     Callable,
+    Set,
 )
 
 from pydantic import (
@@ -17,10 +19,13 @@ from pydantic import (
     Field,
     AwareDatetime,
     PositiveInt,
+    RootModel,
     model_validator,
+    field_serializer,
     field_validator,
     create_model,
 )
+from pydantic import ValidationError as PydanticValidationError
 
 
 from estuary_cdk.capture.common import (
@@ -43,6 +48,7 @@ from .constants import (
 from .enums import (
     ActionBreakdown,
     ApiLevel,
+    AsyncJobStatus,
     AttributionWindow,
     Breakdown,
     CursorField,
@@ -223,8 +229,7 @@ OAUTH2_SPEC = OAuth2Spec(
 )
 
 if TYPE_CHECKING:
-    from .client import FacebookAPIClient
-    from .job_manager import FacebookInsightsJobManager
+    from .edge_client import EdgeClient
 
     OAuth2Credentials = LongLivedClientCredentialsOAuth2Credentials
 else:
@@ -438,6 +443,158 @@ class FacebookErrorEnvelope(BaseModel):
     error: FacebookErrorCode | None = None
 
     model_config = ConfigDict(extra="ignore")
+
+
+class FacebookError(BaseModel):
+    message: str
+    # Facebook leaves `type` out of some errors, such as the code 1 "Please
+    # reduce the amount of data you're asking for" error.
+    type: str | None = None
+    code: int
+    error_subcode: int | None = None
+    fbtrace_id: str | None = None
+
+
+class FacebookErrorResponse(BaseModel):
+    """An error response body, with the whole `error` object."""
+
+    error: FacebookError | None = None
+
+
+class FacebookPaging(BaseModel):
+    """Facebook pagination information."""
+
+    class Cursors(BaseModel):
+        after: str | None = None
+
+        model_config = ConfigDict(extra="allow")
+
+    cursors: Cursors | None = None
+    next: str | None = None  # Full URL for next page
+
+    model_config = ConfigDict(extra="allow")
+
+
+class FacebookCursor(BaseModel):
+    cursor: str | None
+
+
+DEFAULT_PAGE_SIZE = 25
+UNSUPPORTED_FIELDS = {
+    F.UNIQUE_CONVERSIONS,
+    F.UNIQUE_CTR,
+    F.UNIQUE_CLICKS,
+    F.AGE_TARGETING,
+    F.GENDER_TARGETING,
+    F.LABELS,
+    F.LOCATION,
+    F.ESTIMATED_AD_RECALL_RATE_LOWER_BOUND,
+    F.ESTIMATED_AD_RECALL_RATE_UPPER_BOUND,
+    F.ESTIMATED_AD_RECALLERS_LOWER_BOUND,
+    F.ESTIMATED_AD_RECALLERS_UPPER_BOUND,
+}
+
+
+class FacebookRequestParams(BaseModel):
+    fields: list[str] = []
+    limit: int = DEFAULT_PAGE_SIZE
+    after_cursor: str | None = None
+    since: int | None = None  # Used for Activities stream (Unix timestamp)
+    filtering: list[dict] | None = None  # Used for standard incremental streams
+
+    model_config = ConfigDict(
+        extra="forbid",
+        validate_assignment=True,
+    )
+
+    @field_serializer("fields", mode="plain")
+    def serialize_fields(self, fields: list[str]) -> str | None:
+        request_fields = set(fields or [])
+        if unsupported := request_fields.intersection(UNSUPPORTED_FIELDS):
+            raise PydanticValidationError(
+                f"The following fields are unsupported and will possibly lead to errors on Facebook side: {unsupported}"
+            )
+
+        return ",".join(fields) if fields else None
+
+    @field_serializer("filtering", mode="plain")
+    def serialize_filtering(self, filtering: list[dict] | None) -> str | None:
+        if not filtering:
+            return None
+
+        return json.dumps(filtering)
+
+    def model_dump(self, **kwargs) -> dict:
+        data = super().model_dump(**kwargs)
+        if "after_cursor" in data:
+            # API request uses "after" instead of the easier to understand "after_cursor"
+            data["after"] = data.pop("after_cursor")
+
+        # Remove None values to avoid sending them to the API
+        return {k: v for k, v in data.items() if v is not None}
+
+
+class BusinessUser(BaseModel):
+    class Business(BaseModel):
+        id: str
+        name: str
+
+    id: str
+    business: Business
+
+
+class BusinessUsersResponse(BaseModel):
+    data: list[BusinessUser] = []
+
+
+class AssignedUser(BaseModel):
+    id: str
+    tasks: list[str] = []
+
+
+class AssignedUsersResponse(BaseModel):
+    data: list[AssignedUser] = []
+
+
+class ResourcePermissionRequirement(BaseModel):
+    field_name: str
+    required_permissions: Set[str]
+    description: str | None = None
+
+
+class AsyncJobSubmissionResponse(BaseModel):
+    """Response from submitting an async insights job."""
+
+    report_run_id: str
+    error: FacebookError | None = None
+
+    model_config = ConfigDict(extra="allow")
+
+
+class AsyncJobStatusResponse(BaseModel):
+    """Response from checking async insights job status."""
+
+    id: str
+    async_status: AsyncJobStatus
+    async_percent_completion: int
+    error: FacebookError | None = None
+    error_code: int | None = None
+    error_message: str | None = None
+    error_subcode: int | None = None
+    error_user_title: str | None = None
+    error_user_msg: str | None = None
+
+    model_config = ConfigDict(extra="allow")
+
+
+class FacebookPaginatedInsightsResponse(BaseModel):
+    """Paginated response for insights data from async jobs."""
+
+    data: list[dict[str, Any]]
+    paging: FacebookPaging | None = None
+    error: FacebookError | None = None
+
+    model_config = ConfigDict(extra="allow")
 
 
 class FacebookResource(BaseDocument, extra="allow"):
@@ -666,14 +823,45 @@ class FacebookResource(BaseDocument, extra="allow"):
         return data
 
 
+class FacebookPaginatedResponse[TFacebookResource: FacebookResource](BaseModel):
+    data: list[TFacebookResource]
+    paging: FacebookPaging | None = None
+    error: FacebookError | None = None
+
+    @property
+    def next_cursor(self) -> str | None:
+        if (
+            self.paging is not None
+            and self.paging.cursors is not None
+            and self.paging.cursors.after is not None
+        ):
+            return self.paging.cursors.after
+
+        return None
+
+
+# This model handles non-paginated responses. Facebook's API will return a single resource object
+# as the root of the JSON response or an "error" object in case of an error.
+class FacebookSingleResponse[TFacebookResource: FacebookResource](
+    RootModel[TFacebookResource | FacebookError]
+):
+    @property
+    def error(self) -> FacebookError | None:
+        return self.root if isinstance(self.root, FacebookError) else None
+
+    @property
+    def resource(self) -> TFacebookResource | None:
+        return self.root if not isinstance(self.root, FacebookError) else None
+
+
 FullRefreshFetchFn = Callable[
-    ["FacebookAPIClient", type[FacebookResource], list[str], Logger],
+    ["EdgeClient", type[FacebookResource], list[str], Logger],
     AsyncGenerator[FacebookResource, None],
 ]
 
 IncrementalFetchPageFn = Callable[
     [
-        "FacebookAPIClient",
+        "EdgeClient",
         type[FacebookResource],
         str,
         datetime,
@@ -686,33 +874,7 @@ IncrementalFetchPageFn = Callable[
 ]
 
 IncrementalFetchChangesFn = Callable[
-    ["FacebookAPIClient", type[FacebookResource], str, bool, Logger, LogCursor],
-    AsyncGenerator[FacebookResource | LogCursor, None],
-]
-
-InsightsFetchPageFn = Callable[
-    [
-        "FacebookInsightsJobManager",
-        type[FacebookResource],
-        list[str],
-        datetime,
-        datetime | None,
-        Logger,
-        PageCursor,
-    ],
-    AsyncGenerator[FacebookResource | PageCursor, None],
-]
-
-InsightsFetchChangesFn = Callable[
-    [
-        "FacebookInsightsJobManager",
-        type[FacebookResource],
-        list[str],
-        datetime,
-        datetime | None,
-        Logger,
-        LogCursor,
-    ],
+    ["EdgeClient", type[FacebookResource], str, bool, Logger, LogCursor],
     AsyncGenerator[FacebookResource | LogCursor, None],
 ]
 

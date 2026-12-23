@@ -126,13 +126,31 @@ type credentialConfig struct {
 
 	userPassword
 	iam.IAMConfig
+	awsRDSEndpoint
+}
+
+// awsIAMConfig is the schema of the AWS IAM authentication option. The RDS
+// endpoint isn't part of the shared iam.AWSConfig because only connectors that
+// generate RDS authentication tokens can use it.
+type awsIAMConfig struct {
+	iam.AWSConfig
+	awsRDSEndpoint
+}
+
+// credentialConfig embeds awsRDSEndpoint instead of awsIAMConfig because
+// iam.IAMConfig already provides the iam.AWSConfig fields, and encoding/json
+// ignores a field that two embedded structs both provide.
+type awsRDSEndpoint struct {
+	RDSEndpoint string `json:"aws_rds_endpoint,omitempty" jsonschema:"title=RDS Endpoint,description=The host or host:port of your RDS or Aurora endpoint. The connector generates its authentication tokens for this endpoint. Only needed when Server Address points at something in front of the database such as a PrivateLink endpoint or a load balancer. Defaults to Server Address."`
 }
 
 func (credentialConfig) JSONSchema() *jsonschema.Schema {
 	subSchemas := []schemagen.OneOfSubSchemaT{
 		schemagen.OneOfSubSchema("Password", userPassword{}, string(UserPassword)),
+		schemagen.OneOfSubSchema("AWS IAM", awsIAMConfig{}, string(AWSIAM)),
+		schemagen.OneOfSubSchema("Google Cloud IAM", iam.GCPConfig{}, string(GCPIAM)),
+		schemagen.OneOfSubSchema("Azure IAM", iam.AzureConfig{}, string(AzureIAM)),
 	}
-	subSchemas = append(subSchemas, (iam.IAMConfig{}).OneOfSubSchemas()...)
 
 	schema := schemagen.OneOfSchema("Authentication", "", "auth_type", string(UserPassword), subSchemas...)
 
@@ -347,6 +365,9 @@ func (c *Config) SetDefaults() {
 	if !strings.Contains(c.Address, ":") {
 		c.Address += ":5432"
 	}
+	if c.Credentials != nil && c.Credentials.RDSEndpoint != "" && !strings.Contains(c.Credentials.RDSEndpoint, ":") {
+		c.Credentials.RDSEndpoint += ":5432"
+	}
 }
 
 // tlsServerHost returns the name that 'verify-full' checks the server
@@ -378,9 +399,16 @@ func (c *Config) EffectivePassword(ctx context.Context) (string, error) {
 			if err != nil {
 				return "", err
 			}
+			// RDS only accepts a token generated for its own endpoint's host and port.
+			// Those differ from Address when we connect through a PrivateLink endpoint
+			// or a load balancer.
+			var tokenAddress = c.Address
+			if c.Credentials.RDSEndpoint != "" {
+				tokenAddress = c.Credentials.RDSEndpoint
+			}
 			pass, err = auth.BuildAuthToken(
 				ctx,
-				c.Address,
+				tokenAddress,
 				c.Credentials.AWSRegion,
 				c.User,
 				credProvider,
@@ -625,6 +653,11 @@ func (db *postgresDatabase) ShouldBackfill(streamID sqlcapture.StreamID) bool {
 		}
 	}
 	return true
+}
+
+// TODO: Implement backfill signals for this connector.
+func (db *postgresDatabase) BackfillSignals() (sqlcapture.BackfillSignals, error) {
+	return sqlcapture.BackfillSignals{}, sqlcapture.ErrBackfillSignalsNotImplemented
 }
 
 func (db *postgresDatabase) RequestTxIDs(schema, table string) {

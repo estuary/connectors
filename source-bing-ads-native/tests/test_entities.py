@@ -7,6 +7,7 @@ covered too.
 
 import asyncio
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from logging import getLogger
 from typing import Any, Callable, cast
@@ -672,6 +673,26 @@ def test_the_web_app_can_finish_a_sign_in_without_the_developer_token():
     assert "developer_token" not in schema["required"]
     assert "default" not in schema["properties"]["developer_token"]
     assert schema["properties"]["developer_token"]["secret"] is True
+
+
+@pytest.mark.parametrize(
+    "start_date, accepted",
+    [
+        ("2026-01-15T00:00:00Z", True),
+        ("2026-01-15T00:00:00.123Z", True),
+        ("2026-01-15T00:00:00+02:00", True),
+        ("2026-01-15", False),
+        ("2026-01-15T00:00:00", False),
+        ("2026-01-15 00:00:00Z", False),
+    ],
+)
+def test_the_web_app_form_checks_the_start_date_format(start_date: str, accepted: bool):
+    # The web app's form checks `pattern` but not `format`, so only a pattern
+    # stops a date with no time before the config is saved.
+
+    pattern = EndpointConfig.model_json_schema()["properties"]["start_date"]["pattern"]
+
+    assert bool(re.search(pattern, start_date)) is accepted
 
 
 @pytest.mark.asyncio

@@ -103,15 +103,40 @@ def create_data_limit_http_error() -> HTTPError:
     Returns:
         HTTPError with Facebook's data limit error structure
     """
+    body = (
+        '{"error": {"message": "Please reduce the amount of data you\'re asking for", '
+        '"type": "OAuthException", "code": 100, "error_subcode": 1487534}}'
+    )
     return HTTPError(
         message=(
             "Encountered HTTP error status 400 which cannot be retried.\n"
             "URL: https://graph.facebook.com/v21.0/act_123/insights\n"
             "Response:\n"
-            '{"error": {"message": "Please reduce the amount of data you\'re asking for", '
-            '"type": "OAuthException", "code": 100, "error_subcode": 1487534}}'
+            f"{body}"
         ),
         code=400,
+        body=body.encode(),
+    )
+
+
+def create_reduce_data_http_error() -> HTTPError:
+    """Create the HTTP 500 Facebook sends when it refuses a request as too much data.
+
+    The CDK retries it as a server error unless a `should_retry` callback
+    says not to.
+    """
+    body = (
+        '{"error": {"code": 1, "message": "Please reduce the amount of data '
+        'you\'re asking for, then retry your request"}}'
+    )
+    return HTTPError(
+        message=(
+            "Encountered HTTP error status 500.\n"
+            "URL: https://graph.facebook.com/v21.0/job_123/insights\n"
+            f"Response:\n{body}"
+        ),
+        code=500,
+        body=body.encode(),
     )
 
 

@@ -1,6 +1,6 @@
 """Facebook Insights job management module."""
 
-from .manager import FacebookInsightsJobManager
+from .scheduler import InsightsScheduler
 from .types import TimeRange
 
-__all__ = ["FacebookInsightsJobManager", "TimeRange"]
+__all__ = ["InsightsScheduler", "TimeRange"]

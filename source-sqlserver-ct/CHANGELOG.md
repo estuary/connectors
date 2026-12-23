@@ -1,5 +1,24 @@
 # source-sqlserver-ct
 
+## 2026-12-21
+
+### Added
+- Backfills that read every row of a table can be set to delete the destination rows they don't capture again.
+- FEATURE FLAG SWITCH: Starting 2027-01-09 the feature flag emit_backfill_signals will be on by default for new tasks, while existing tasks created at or before 2027-01-08 will keep their existing behaviour. Backfills that read every row of a table delete the destination rows they don't capture again.
+
+## 2026-12-17
+
+### Added
+- New `skipHostKeyVerification` network tunnel option connects without verifying the SSH server's host key.
+
+### Changed
+- Network tunnels now require `knownHosts` unless `skipHostKeyVerification` is set.
+
+## 2026-12-14
+
+### Changed
+- Primary-key discovery reads each key from its index instead of its constraint. This may make discovery much cheaper on databases where SQL Server picks a slow plan for the previous query.
+
 ## 2026-11-30
 
 ### Added

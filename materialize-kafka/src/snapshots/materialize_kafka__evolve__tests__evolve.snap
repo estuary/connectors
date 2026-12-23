@@ -1,0 +1,97 @@
+---
+source: src/evolve.rs
+expression: "evolve(&prior, next)"
+---
+{
+  "type": "record",
+  "namespace": "com.acme",
+  "name": "Order",
+  "fields": [
+    {
+      "name": "added",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "added_default",
+      "type": "long",
+      "default": 7
+    },
+    {
+      "name": "nested",
+      "type": {
+        "type": "record",
+        "namespace": "com.acme",
+        "name": "Order_nested",
+        "fields": [
+          {
+            "name": "x",
+            "type": [
+              "long",
+              {
+                "type": "record",
+                "namespace": "com.acme",
+                "name": "Order_nested_x_RawJSON",
+                "fields": [
+                  {
+                    "name": "json",
+                    "type": "string",
+                    "order": "ignore"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "name": "y",
+            "type": [
+              "null",
+              "boolean"
+            ],
+            "default": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "num",
+      "type": [
+        "double",
+        "string"
+      ]
+    },
+    {
+      "name": "ts",
+      "type": [
+        {
+          "type": "long",
+          "logicalType": "timestamp-micros"
+        },
+        "string"
+      ]
+    },
+    {
+      "name": "widened",
+      "type": [
+        "null",
+        "long",
+        {
+          "type": "record",
+          "namespace": "com.acme",
+          "name": "Order_widened_RawJSON",
+          "fields": [
+            {
+              "name": "json",
+              "type": "string",
+              "order": "ignore"
+            }
+          ]
+        }
+      ],
+      "default": null
+    }
+  ]
+}

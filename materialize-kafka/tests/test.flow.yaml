@@ -36,6 +36,15 @@ materializations:
           include:
             flow_document: {}
             value/slash~1nested: {}
+      - resource:
+          topic: test_topic_avro_topic_name
+          subject_name_strategy: TopicNameStrategy
+        source: test/collection
+        fields:
+          recommended: true
+          include:
+            flow_document: {}
+            value/slash~1nested: {}
 
   acmeCo/materialize-kafka/avro-legacy:
     endpoint:

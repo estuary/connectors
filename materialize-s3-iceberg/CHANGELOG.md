@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-17
+
+### Changed
+- Integer strings whose range exceeds the 64-bit integer range are now
+  materialized as `decimal(38, 0)` columns, or `string` columns beyond 38
+  digits, instead of `long`.
+
 ## 2026-12-07
 
 ### Added

@@ -462,15 +462,20 @@ func getColumns(ctx context.Context, conn *sql.DB, requested []sqlcapture.TableI
 // INFORMATION_SCHEMA.KEY_COLUMN_USAGE provides the same data, but we read the
 // sys catalog views directly because many captures querying that view on the
 // same server contend with each other.
+//
+// We find each primary key through sys.indexes because sys.key_constraints
+// reads a key's index number and its table from different system tables. A
+// plan that joins on the index number first pairs every primary key with
+// every table's index of that number.
 func queryDiscoverPrimaryKeys(predicate string) string {
 	return fmt.Sprintf(`
 SELECT sch.name, tbl.name, col.name, ic.key_ordinal
-  FROM sys.key_constraints kc
-  JOIN sys.tables tbl ON tbl.object_id = kc.parent_object_id
+  FROM sys.indexes idx
+  JOIN sys.tables tbl ON tbl.object_id = idx.object_id
   JOIN sys.schemas sch ON sch.schema_id = tbl.schema_id
-  JOIN sys.index_columns ic ON ic.object_id = kc.parent_object_id AND ic.index_id = kc.unique_index_id
+  JOIN sys.index_columns ic ON ic.object_id = idx.object_id AND ic.index_id = idx.index_id
   JOIN sys.columns col ON col.object_id = ic.object_id AND col.column_id = ic.column_id
-  WHERE kc.type = 'PK' AND %s
+  WHERE idx.is_primary_key = 1 AND %s
   ORDER BY sch.name, tbl.name, ic.key_ordinal;`, predicate)
 }
 

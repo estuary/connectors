@@ -39,7 +39,7 @@ func TestIntegration(t *testing.T) {
 		testutil.RunFlowctl(t, "raw", "preview-next",
 			"--name", "acmeCo/tests/materialize-sqlite-inferred-deletes",
 			"--source", "testdata/inferred-deletes.flow.yaml",
-			"--fixture", "testdata/inferred-deletes.fixture.json",
+			"--fixture", testutil.InferredDeletesFixture,
 			"--shards", "1",
 			"--timeout", "5m",
 		)

@@ -6,6 +6,16 @@ description: Materialize Estuary data collections into MongoDB collections. Supp
 
 This connector materializes data from your Estuary collections to your MongoDB collections.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Standard and [delta](#delta-updates) updates | ✅ | Choose between merge or delta updates on a per-binding basis |
+| [SSH tunneling](/guides/connect-network) | ✅ | [Private and BYOC](/private-byoc) deployments can also support [reverse SSH](/guides/connect-network/#expose-ports-on-a-reverse-ssh-tunnel-bastion) |
+| [Hard deletes](/reference/deletions/#hard-deletes) | ✅ |  |
+
 ## Data model
 
 MongoDB is a NoSQL database. Its [data

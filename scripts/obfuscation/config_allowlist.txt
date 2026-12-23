@@ -163,6 +163,7 @@ enable_orphan_file_deletion
 # --- file format / parser options ---
 format
 compression
+subject_name_strategy
 contentType
 contentEncoding
 defaultOffset
