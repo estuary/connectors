@@ -363,7 +363,9 @@ async def all_resources(
         marketing_events(http),
         marketing_event_participants(http),
         contact_lists(http),
-        contact_list_memberships(http),
+        contact_list_memberships(
+            http, config.advanced.flag(FeatureFlag.SKIP_UNREACHABLE_CONTACT_LISTS)
+        ),
         workflows(http),
         campaigns(http),
     ]
@@ -856,7 +858,9 @@ def contact_lists(http: HTTPSession) -> Resource:
     )
 
 
-def contact_list_memberships(http: HTTPSession) -> Resource:
+def contact_list_memberships(
+    http: HTTPSession, skip_unreachable_lists: bool
+) -> Resource:
     def open(
         binding: CaptureBinding[ResourceConfig],
         binding_index: int,
@@ -869,8 +873,12 @@ def contact_list_memberships(http: HTTPSession) -> Resource:
             binding_index,
             state,
             task,
-            fetch_changes=functools.partial(fetch_contact_list_memberships, http),
-            fetch_page=functools.partial(fetch_contact_list_memberships_page, http),
+            fetch_changes=functools.partial(
+                fetch_contact_list_memberships, http, skip_unreachable_lists
+            ),
+            fetch_page=functools.partial(
+                fetch_contact_list_memberships_page, http, skip_unreachable_lists
+            ),
         )
 
     started_at = datetime.now(tz=UTC)

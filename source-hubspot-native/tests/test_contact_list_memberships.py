@@ -2,19 +2,25 @@
 
 import json
 from datetime import UTC, datetime, timedelta
-from logging import getLogger
+from logging import Logger, getLogger
 from typing import Any
 
 import estuary_cdk.emitted_changes_cache as cache
 import pytest
+from estuary_cdk.http import HTTPError, ShouldRetryProtocol
+from multidict import CIMultiDict, CIMultiDictProxy
 from source_hubspot_native.api.contact_list_memberships import (
+    MAX_UNREACHABLE_LIST_ATTEMPTS,
+    UNREACHABLE_LIST_STATUSES,
     fetch_contact_list_memberships,
+    fetch_contact_list_memberships_page,
 )
 from source_hubspot_native.models import ContactListMembership, Names
 
 log = getLogger("test_contact_list_memberships")
 
 LIST_ID = 100
+UNREACHABLE_LIST_ID = 200
 LOG_CURSOR = datetime.now(tz=UTC) - timedelta(hours=1)
 JOINED_AT = LOG_CURSOR + timedelta(minutes=10, milliseconds=123)
 
@@ -74,7 +80,7 @@ async def test_memberships_joining_one_list_in_the_same_millisecond_are_all_emit
 
     emitted = [
         item
-        async for item in fetch_contact_list_memberships(http, log, LOG_CURSOR)  # type: ignore[arg-type]
+        async for item in fetch_contact_list_memberships(http, False, log, LOG_CURSOR)  # type: ignore[arg-type]
         if isinstance(item, ContactListMembership)
     ]
 
@@ -95,7 +101,7 @@ async def test_adhoc_lists_are_not_requested():
 
     emitted = [
         item
-        async for item in fetch_contact_list_memberships(http, log, LOG_CURSOR)  # type: ignore[arg-type]
+        async for item in fetch_contact_list_memberships(http, False, log, LOG_CURSOR)  # type: ignore[arg-type]
         if isinstance(item, ContactListMembership)
     ]
 
@@ -120,7 +126,7 @@ async def test_only_memberships_the_next_run_can_refetch_are_cached():
 
     items = [
         item
-        async for item in fetch_contact_list_memberships(http, log, LOG_CURSOR)  # type: ignore[arg-type]
+        async for item in fetch_contact_list_memberships(http, False, log, LOG_CURSOR)  # type: ignore[arg-type]
     ]
     next_cursor = items[-1]
     assert isinstance(next_cursor, datetime)
@@ -134,8 +140,128 @@ async def test_only_memberships_the_next_run_can_refetch_are_cached():
     http = FakeHTTP([_list_search_page(), _memberships_page(["1"])])
     emitted = [
         item
-        async for item in fetch_contact_list_memberships(http, log, next_cursor)  # type: ignore[arg-type]
+        async for item in fetch_contact_list_memberships(http, False, log, next_cursor)  # type: ignore[arg-type]
         if isinstance(item, ContactListMembership)
     ]
 
     assert emitted == []
+
+
+class FakeHubSpot:
+    """Serves one membership for each of two lists. Requests for the unreachable
+    list get `statuses` in order, then its membership. Like the CDK's client, it
+    asks `should_retry` only about server errors but counts rate limited responses
+    as attempts too."""
+
+    def __init__(self, statuses: list[int]):
+        self.statuses = statuses
+
+    async def request(
+        self,
+        log: Logger,
+        url: str,
+        method: str = "GET",
+        params: dict[str, Any] | None = None,
+        json: dict[str, Any] | None = None,
+        should_retry: ShouldRetryProtocol | None = None,
+    ) -> bytes:
+        if url.endswith("/lists/search"):
+            return _list_search_page(
+                {UNREACHABLE_LIST_ID: "DYNAMIC", LIST_ID: "DYNAMIC"}
+            )
+        if f"/lists/{LIST_ID}/" in url:
+            return _memberships_page(["1"])
+
+        attempt = 0
+        while self.statuses:
+            attempt += 1
+            status = self.statuses.pop(0)
+            if status == 429:
+                continue
+            headers = CIMultiDictProxy(CIMultiDict[str]())
+            if status < 500 or not (
+                should_retry is None or should_retry(status, headers, b"", attempt)
+            ):
+                raise HTTPError("failed", status)
+        return _memberships_page(["2"])
+
+
+async def _sweep(
+    http: FakeHubSpot, skip_unreachable_lists: bool
+) -> tuple[list[int], datetime]:
+    """Returns the lists memberships were emitted for, and the new cursor."""
+    cache.emitted_cache.pop(Names.contact_list_memberships, None)
+    *memberships, cursor = [
+        item
+        async for item in fetch_contact_list_memberships(
+            http,  # type: ignore[arg-type]
+            skip_unreachable_lists,
+            log,
+            LOG_CURSOR,
+        )
+    ]
+    assert isinstance(cursor, datetime)
+    return sorted(
+        m.listId for m in memberships if isinstance(m, ContactListMembership)
+    ), cursor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", UNREACHABLE_LIST_STATUSES)
+async def test_an_unreachable_list_is_skipped_with_a_warning(
+    status: int, caplog: pytest.LogCaptureFixture
+):
+    http = FakeHubSpot([status] * MAX_UNREACHABLE_LIST_ATTEMPTS)
+    before = datetime.now(tz=UTC)
+
+    list_ids, cursor = await _sweep(http, True)
+
+    assert list_ids == [LIST_ID]
+    assert cursor >= before
+    assert [
+        (r.list_id, r.status_code)  # type: ignore[attr-defined]
+        for r in caplog.records
+        if "can't be reached" in r.message
+    ] == [(UNREACHABLE_LIST_ID, status)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "skip_unreachable_lists, statuses",
+    [
+        pytest.param(False, [500] * 20, id="flag off"),
+        pytest.param(True, [500] * (MAX_UNREACHABLE_LIST_ATTEMPTS - 1), id="blip"),
+        pytest.param(True, [429] * 20 + [500], id="rate limited"),
+        pytest.param(True, [503] * 20, id="other server error"),
+    ],
+)
+async def test_a_list_is_retried_until_it_is_returned(
+    skip_unreachable_lists: bool, statuses: list[int]
+):
+    list_ids, _ = await _sweep(FakeHubSpot(statuses), skip_unreachable_lists)
+
+    assert list_ids == [LIST_ID, UNREACHABLE_LIST_ID]
+
+
+@pytest.mark.asyncio
+async def test_a_client_error_still_fails_the_sweep():
+    with pytest.raises(ExceptionGroup) as exc_info:
+        await _sweep(FakeHubSpot([403]), True)
+
+    assert exc_info.group_contains(HTTPError)
+
+
+@pytest.mark.asyncio
+async def test_the_backfill_moves_past_an_unreachable_list():
+    items = [
+        item
+        async for item in fetch_contact_list_memberships_page(
+            FakeHubSpot([500] * MAX_UNREACHABLE_LIST_ATTEMPTS),  # type: ignore[arg-type]
+            True,
+            log,
+            LIST_ID,
+            LOG_CURSOR,
+        )
+    ]
+
+    assert items == [UNREACHABLE_LIST_ID]

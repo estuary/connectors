@@ -10,7 +10,7 @@ from estuary_cdk.capture.common import (
     LogCursor,
     PageCursor,
 )
-from estuary_cdk.http import HTTPSession
+from estuary_cdk.http import Headers, HTTPError, HTTPSession, ShouldRetryProtocol
 from estuary_cdk.utils import format_error_message
 
 from ..models import (
@@ -27,11 +27,44 @@ from .shared import (
 
 AD_HOC_LIST_TYPE = "ADHOC"
 
+# Statuses that mean HubSpot can't return a particular list. 503 and 521 are left out
+# because HubSpot documents them as the whole service being down.
+UNREACHABLE_LIST_STATUSES = (
+    # Observed: a list can get this persistently, even at a page size of one.
+    500,
+    # Not yet observed on this endpoint. HubSpot documents 502 and 504 as timeouts, and
+    # its support told us to expect 504 here.
+    502,
+    504,
+    # Not yet observed on this endpoint. HubSpot documents it as no response within 100
+    # seconds, such as for a large query.
+    524,
+)
+MAX_UNREACHABLE_LIST_ATTEMPTS = 5
+
+
+def _retry_until_unreachable() -> ShouldRetryProtocol:
+    """Retries every server error, but only so many of UNREACHABLE_LIST_STATUSES.
+    Use a new one for each request."""
+    failures = 0
+
+    def should_retry(status: int, headers: Headers, body: bytes, attempt: int) -> bool:
+        nonlocal failures
+        if status not in UNREACHABLE_LIST_STATUSES:
+            return True
+        # `attempt` also counts rate limited responses, which say nothing about
+        # the list.
+        failures += 1
+        return failures < MAX_UNREACHABLE_LIST_ATTEMPTS
+
+    return should_retry
+
 
 async def _request_contact_list_memberships(
     http: HTTPSession,
     log: Logger,
     list_id: int,
+    skip_if_unreachable: bool,
     start: datetime,
     end: datetime | None = None,
 ) -> AsyncGenerator[ContactListMembership]:
@@ -39,9 +72,32 @@ async def _request_contact_list_memberships(
     params: dict[str, int | str] = {"limit": 250}
 
     while True:
+        try:
+            body = await http.request(
+                log,
+                url,
+                params=params,
+                should_retry=_retry_until_unreachable()
+                if skip_if_unreachable
+                else None,
+            )
+        except HTTPError as e:
+            if not skip_if_unreachable or e.code not in UNREACHABLE_LIST_STATUSES:
+                raise
+            log.warning(
+                "contact list can't be reached right now, skipping it. "
+                "Some of its memberships may be missed",
+                extra={
+                    "list_id": list_id,
+                    "start": start.isoformat(),
+                    "status_code": e.code,
+                    "error": e.message,
+                },
+            )
+            return
+
         response = ContactListMembershipResponse.model_validate_json(
-            await http.request(log, url, params=params),
-            context=list_id,
+            body, context=list_id
         )
 
         for item in response.results:
@@ -79,12 +135,13 @@ async def _list_memberships_worker(
     log: Logger,
     list_id: int,
     context: ContactListMembershipControl,
+    skip_if_unreachable: bool,
     start: datetime,
     end: datetime | None = None,
 ) -> None:
     try:
         async for item in _request_contact_list_memberships(
-            http, log, list_id, start, end
+            http, log, list_id, skip_if_unreachable, start, end
         ):
             await context.results.put(item)
 
@@ -126,7 +183,11 @@ async def _list_memberships_worker(
 
 
 async def _request_all_contact_list_memberships(
-    http: HTTPSession, log: Logger, start: datetime, end: datetime | None = None
+    http: HTTPSession,
+    log: Logger,
+    skip_unreachable_lists: bool,
+    start: datetime,
+    end: datetime | None = None,
 ) -> AsyncGenerator[ContactListMembership]:
     log.info(
         "fetching contact list memberships",
@@ -168,7 +229,9 @@ async def _request_all_contact_list_memberships(
             for list_id in all_list_ids:
                 _ = await control.task_slots.acquire()
                 _ = tg.create_task(
-                    _list_memberships_worker(http, log, list_id, control, start, end)
+                    _list_memberships_worker(
+                        http, log, list_id, control, skip_unreachable_lists, start, end
+                    )
                 )
 
         _ = tg.create_task(dispatcher())
@@ -190,6 +253,7 @@ async def _request_all_contact_list_memberships(
 
 async def fetch_contact_list_memberships_page(
     http: HTTPSession,
+    skip_unreachable_lists: bool,
     log: Logger,
     page: PageCursor,
     cutoff: LogCursor,
@@ -209,7 +273,7 @@ async def fetch_contact_list_memberships_page(
         return
 
     async for membership in _request_contact_list_memberships(
-        http, log, next_list.listId, EPOCH_PLUS_ONE_SECOND
+        http, log, next_list.listId, skip_unreachable_lists, EPOCH_PLUS_ONE_SECOND
     ):
         yield membership
 
@@ -217,7 +281,10 @@ async def fetch_contact_list_memberships_page(
 
 
 async def fetch_contact_list_memberships(
-    http: HTTPSession, log: Logger, log_cursor: LogCursor
+    http: HTTPSession,
+    skip_unreachable_lists: bool,
+    log: Logger,
+    log_cursor: LogCursor,
 ) -> AsyncGenerator[ContactListMembership | LogCursor]:
     assert isinstance(log_cursor, datetime)
 
@@ -231,7 +298,9 @@ async def fetch_contact_list_memberships(
     # hold the entire window in memory for nothing.
     next_start_date = now - DELAYED_LAG
 
-    async for item in _request_all_contact_list_memberships(http, log, start_date):
+    async for item in _request_all_contact_list_memberships(
+        http, log, skip_unreachable_lists, start_date
+    ):
         key = f"{item.listId}:{item.recordId}"
         ts = item.membershipTimestamp
 
