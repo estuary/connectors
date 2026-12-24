@@ -45,6 +45,8 @@ class FrozenDatetime:
     def now(self, tz: tzinfo | None = None):
         return self.at
 
+    fromisoformat = staticmethod(datetime.fromisoformat)
+
 
 def make_config(marketplaces: list[str], **extra: Any) -> EndpointConfig:
     return EndpointConfig.model_validate(

@@ -13,6 +13,9 @@ Login with Amazon credentials: the Orders API, Finances API, Reports API and Cat
 | Stream                      | Description                                                                                  | Replication            | Key                         |
 | --------------------------- | -------------------------------------------------------------------------------------------- | ---------------------- | --------------------------- |
 | `raw_orders`                | Orders, with their items, proceeds, expenses, promotions, cancellation, fulfillment, packages, tax and payment sections. | Incremental + backfill | `/orderId`                  |
+| `orders`                    | One row per order, with flat columns. Filled by `raw_orders`. Discovered disabled.           | From `raw_orders`      | `/amazon_order_id`          |
+| `order_item`                | One row per order item, with flat columns. Filled by `raw_orders`. Discovered disabled.      | From `raw_orders`      | `/order_item_id`, `/amazon_order_id` |
+| `order_item_serial_number`  | One row per serial number of an order item. Filled by `raw_orders`. Discovered disabled.     | From `raw_orders`      | `/serial_number`, `/amazon_order_id`, `/order_item_id` |
 | `financial_transactions`    | Transactions from the Finances API.                                                          | Incremental + backfill | `/transactionId`            |
 | `settlement_reports`        | Each row of the settlement reports Amazon generates for the account.                         | Incremental + backfill | `/reportId`, `/rowNumber`   |
 | `all_orders`                | Each row of Amazon's all-orders report (orders by last update), with every column.           | Incremental + backfill | `/reportId`, `/rowNumber`   |
@@ -26,6 +29,60 @@ These rules apply regardless of when backfill and incremental syncs commit.
 
 The write schema declares keys and fields the connector uses.
 Schema inference fills in other fields.
+
+### Order tables
+
+`orders`, `order_item` and `order_item_serial_number` hold the orders in `raw_orders` as flat tables.
+Their columns are named after Amazon's older Orders API (v0), and values such as `order_status` use its spelling, for example `Canceled`.
+
+- **The three tables are off by default.** `raw_orders` is on.
+  The tables repeat much of what `raw_orders` holds, so turning them on adds to the data volume you capture and materialize.
+- It's best to turn them on when you set up the capture, with an explicit Start Date.
+  Turning one on later reads your orders again, as described below.
+- `raw_orders` fills the tables from the orders it reads, so they make no extra requests to Amazon.
+  Each table needs `raw_orders` enabled, and its own interval has no effect.
+- When you add, re-enable or backfill one of the tables, the connector backfills `raw_orders` to fill it.
+  That reads every order created since Start Date again, and adds a new copy of each to `raw_orders` and every enabled order table.
+- A table added or re-enabled later can be behind `raw_orders` for orders created before Start Date.
+  Those orders are missing, or keep the values they had when the table was disabled, until their next update.
+  A blank Start Date means 30 days before the table was added or re-enabled, so set an explicit, earlier one first.
+- When an order changes, its rows are updated.
+  A cancelled order keeps its row, with the `order_status` `Canceled`.
+- **Rows are never deleted.**
+  Amazon doesn't say whether an item can disappear from an order.
+  If one does, or a serial number is replaced, the old row stays.
+  `raw_orders` always holds the latest list of items.
+- Every column of the three tables is created in the destination, including the always-empty ones listed below.
+  Leaving columns out with the materialization's field selection still removes them.
+- A yes/no column is empty, not false, when Amazon leaves out the field it comes from.
+- A value of an unexpected type leaves its column empty, or leaves out the row if it is part of the key, and logs a warning.
+  A whole section of an unexpected type is treated as missing.
+  `raw_orders` still holds the order as Amazon sent it.
+- When Amazon returns several different values for a column that holds one, the column is empty.
+- `promotion_discount_amount` includes any shipping discount, which is also in `shipping_discount_amount`.
+  Don't add the two together.
+- `promotion_discount_tax_amount` includes the tax on any shipping discount, so `shipping_discount_tax_amount` is empty.
+- `item_price_amount` includes tax when Amazon doesn't report the tax separately.
+
+Columns are filled where Amazon's [migration guide](https://developer-docs.amazon.com/sp-api/docs/orders-api-migration-guide) names a field that clearly holds the same value.
+The rest are always empty, in two groups.
+
+#### Columns not confirmed yet
+
+Amazon returns something similar, and the guide names a field for some of these, but the values or their meaning differ.
+They stay empty until they are confirmed with a seller's orders.
+
+- `orders`: `automated_shipping_setting_automated_carrier`, `automated_shipping_setting_automated_ship_method`, `automated_shipping_setting_has_automated_shipping_settings`, `easy_ship_shipment_status`, `number_of_items_shipped`, `number_of_items_unshipped`, `order_type`, `payment_method`, `seller_display_name`
+- `order_item`: `is_gift`
+
+#### Columns Amazon doesn't provide
+
+Amazon's current Orders API has no separate field for these, or returns it only in a section the connector doesn't request.
+
+- `orders`: `cba_displayable_shipping_label`, `fulfillment_supply_source_id`, `has_regulated_items`, `is_access_point_order`, `is_estimated_ship_date_set`, `is_global_express_enabled`, `is_sold_by_ab`, `order_channel`, `promise_response_due_date`, `ship_service_level`
+- `order_item`: `item_approval_context_approval_status`, `item_approval_context_approval_type`, `product_info_detail_number_of_items`, `shipping_discount_tax_amount`, `shipping_discount_tax_currency_code`, `store_chain_store_id`
+
+Buyer, buyer tax, shipping address and default ship-from columns are not created at all.
 
 ## Limitations
 
@@ -126,7 +183,7 @@ Shorter binding intervals use more of each budget.
 
 - An Amazon seller account (Seller Central) and its marketplace IDs.
 - A Selling Partner API application authorized by that account, with these roles:
-  - **Inventory and Order Tracking** for `raw_orders` and `all_orders`. Amazon also accepts some
+  - **Inventory and Order Tracking** for `raw_orders`, the order tables it fills, and `all_orders`. Amazon also accepts some
     other roles for the Orders API.
   - **Finance and Accounting** for `financial_transactions` and `settlement_reports`.
   - **Brand Analytics** for `sales_and_traffic_by_date`.
