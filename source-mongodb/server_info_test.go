@@ -2,53 +2,50 @@ package main
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/mongo/integration/mtest"
+	"go.mongodb.org/mongo-driver/event"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
-// The rejections are what real servers answer.
-func TestSupportsPreImagesRejected(t *testing.T) {
-	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
-
+func TestRejectsPreImages(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		err  mtest.CommandError
+		err  error
+		want bool
 	}{
-		{
-			name: "DocumentDB 8.0.1",
-			err:  mtest.CommandError{Code: 20, Message: "$changeStreamSplitLargeEvent is not permitted in a $changeStream pipeline"},
-		},
-		{
-			name: "DocumentDB 8.0.3",
-			err:  mtest.CommandError{Code: 40415, Message: "BSON field '$changeStream.fullDocumentBeforeChange' is an unknown field."},
-		},
-	} {
-		mt.Run(tc.name, func(mt *mtest.T) {
-			mt.AddMockResponses(mtest.CreateCommandErrorResponse(tc.err))
-			ok, err := supportsPreImages(context.Background(), mt.Client, "test", buildInfo{Version: "8.0.0", VersionArray: []int{8, 0, 0, 0}})
-			require.NoError(mt, err)
-			require.False(mt, ok)
+		// What real servers answer.
+		{"DocumentDB 8.0.1", mongo.CommandError{Code: 20, Message: "$changeStreamSplitLargeEvent is not permitted in a $changeStream pipeline"}, true},
+		{"DocumentDB 8.0.3", mongo.CommandError{Code: 40415, Message: "BSON field '$changeStream.fullDocumentBeforeChange' is an unknown field."}, true},
 
-			// The probe has to ask for what captures ask for.
-			cmd := mt.GetStartedEvent().Command
-			option := cmd.Lookup("pipeline", "0", "$changeStream", "fullDocumentBeforeChange")
-			require.Equal(mt, "whenAvailable", option.StringValue())
+		{"other command error", mongo.CommandError{Code: 8000, Message: "something else"}, false},
+		{"not a command error", errors.New("dialing for fullDocumentBeforeChange"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, rejectsPreImages(tc.err))
 		})
 	}
-
-	mt.Run("other errors are reported", func(mt *mtest.T) {
-		mt.AddMockResponses(mtest.CreateCommandErrorResponse(mtest.CommandError{Code: 8000, Message: "something else"}))
-		_, err := supportsPreImages(context.Background(), mt.Client, "test", buildInfo{Version: "8.0.0", VersionArray: []int{8, 0, 0, 0}})
-		require.ErrorContains(mt, err, "something else")
-	})
 }
 
 func TestSupportsPreImages(t *testing.T) {
 	ctx := context.Background()
-	client, cfg := testClient(t)
+	_, cfg := testClient(t)
+
+	var probes []bson.Raw
+	uri := cfg.ToURI()
+	client, err := mongo.Connect(ctx, options.Client().ApplyURI(uri.String()).SetMonitor(&event.CommandMonitor{
+		Started: func(_ context.Context, e *event.CommandStartedEvent) {
+			if e.CommandName == "aggregate" {
+				probes = append(probes, append(bson.Raw(nil), e.Command...))
+			}
+		},
+	}))
+	require.NoError(t, err)
+	t.Cleanup(func() { client.Disconnect(ctx) })
 
 	var info buildInfo
 	require.NoError(t, client.Database("admin").RunCommand(ctx, bson.D{{Key: "buildInfo", Value: 1}}).Decode(&info))
@@ -56,4 +53,10 @@ func TestSupportsPreImages(t *testing.T) {
 	ok, err := supportsPreImages(ctx, client, cfg.Database, info)
 	require.NoError(t, err)
 	require.True(t, ok)
+
+	// The probe has to ask for what captures ask for.
+	require.Len(t, probes, 1)
+	require.Equal(t, "whenAvailable", probes[0].Lookup("pipeline", "0", "$changeStream", "fullDocumentBeforeChange").StringValue())
+	_, err = probes[0].LookupErr("pipeline", "1", "$changeStreamSplitLargeEvent")
+	require.NoError(t, err)
 }

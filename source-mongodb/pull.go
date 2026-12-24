@@ -676,12 +676,7 @@ func supportsPreImages(ctx context.Context, client *mongo.Client, database strin
 		options.ChangeStream().SetFullDocumentBeforeChange(options.WhenAvailable),
 	)
 	if err != nil {
-		// Servers reject these with varying wording. Treat any command error
-		// naming one of them as meaning the server won't run it, and capture
-		// without pre-images.
-		if commandError, ok := errors.AsType[mongo.CommandError](err); ok &&
-			(strings.Contains(commandError.Message, "$changeStreamSplitLargeEvent") ||
-				strings.Contains(commandError.Message, "fullDocumentBeforeChange")) {
+		if rejectsPreImages(err) {
 			ll.WithField("error", err).Info("not requesting pre-images because this server does not support them")
 			return false, nil
 		}
@@ -693,4 +688,13 @@ func supportsPreImages(ctx context.Context, client *mongo.Client, database strin
 	}
 
 	return true, nil
+}
+
+// rejectsPreImages returns whether an error of a change stream with pre-images means
+// that the server doesn't support them. Servers reject the option, or the stage that
+// it needs, with varying wording. So it is any command error naming one of them.
+func rejectsPreImages(err error) bool {
+	commandError, ok := errors.AsType[mongo.CommandError](err)
+	return ok && (strings.Contains(commandError.Message, "$changeStreamSplitLargeEvent") ||
+		strings.Contains(commandError.Message, "fullDocumentBeforeChange"))
 }
