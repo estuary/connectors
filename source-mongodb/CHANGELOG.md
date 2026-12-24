@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-23
+
+### Fixed
+- Captures of Amazon DocumentDB now report an error when change streams are not enabled for a captured collection, instead of silently missing its changes.
+
 ## 2026-12-17
 
 ### Added
