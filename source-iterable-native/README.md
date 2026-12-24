@@ -17,14 +17,14 @@ Fixing these datetimes allows Flow's schema inference to infer datetime formats 
 
 ### Rate Limits
 
-Some endpoints have different rate limits that aren't (currently) managed by the CDK's standard rate limiting:
+Some endpoints have lower rate limits than the rest of the API:
 
 | Endpoint | Rate Limit |
 |----------|------------|
 | `/lists/getUsers` | 5 requests/minute |
 | `/campaigns/metrics` | 10 requests/minute |
 
-The connector manually sleeps between requests to these endpoints to avoid hitting rate limits.
+The connector sends requests to each of these endpoints through a rate limiter of its own, which spaces them evenly and pauses for a minute after a rate limit error.
 
 
 ### `/lists/getUsers` challenges

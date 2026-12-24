@@ -11,6 +11,8 @@ from estuary_cdk.capture.common import (
 )
 from estuary_cdk.flow import CaptureBinding, ValidationError
 from estuary_cdk.http import HTTPError, HTTPMixin, TokenSource
+from estuary_cdk.rate_limiter import GatedRateLimiter
+from estuary_cdk.rate_limiter.gates import MaxRequests, PauseWhenRateLimited
 
 from .api import (
     backfill_campaigns,
@@ -375,6 +377,14 @@ def campaign_metrics(
         http: HTTPMixin,
         config: EndpointConfig,
 ) -> Resource:
+    # The /campaigns/metrics endpoint has a rate limit of 10 requests per minute.
+    campaign_metrics_http = http.with_rate_limiter(
+        GatedRateLimiter(
+            MaxRequests(1, per=timedelta(minutes=1) / 10),
+            PauseWhenRateLimited(default_pause=timedelta(minutes=1)),
+        )
+    )
+
     async def open(
             binding: CaptureBinding[ResourceConfigWithSchedule],
             binding_index: int,
@@ -393,6 +403,7 @@ def campaign_metrics(
             fetch_changes=functools.partial(
                 fetch_campaign_metrics,
                 http,
+                campaign_metrics_http,
             ),
         )
 
@@ -417,6 +428,14 @@ def list_users(
     http: HTTPMixin,
     config: EndpointConfig,
 ) -> Resource:
+    # The /lists/getUsers endpoint has a rate limit of 5 requests per minute.
+    list_users_http = http.with_rate_limiter(
+        GatedRateLimiter(
+            MaxRequests(1, per=timedelta(minutes=1) / 5),
+            PauseWhenRateLimited(default_pause=timedelta(minutes=1)),
+        )
+    )
+
     async def open(
             binding: CaptureBinding[ResourceConfigWithSchedule],
             binding_index: int,
@@ -435,6 +454,7 @@ def list_users(
             fetch_page=functools.partial(
                 backfill_list_users,
                 http,
+                list_users_http,
                 config.advanced.list_users_timeout,
             )
         )

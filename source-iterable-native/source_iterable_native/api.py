@@ -47,7 +47,6 @@ CAMPAIGN_METRICS_LOOKBACK_WINDOW = timedelta(days=15)
 # To combat distributed clock-related discrepancies between the connector's clock
 # and Iterable's clock.
 CAMPAIGNS_HORIZON_MARGIN = timedelta(minutes=1)
-LIST_USERS_RATE_LIMIT_INTERVAL = 60 / 5 # 12 seconds
 GENERIC_API_ERROR_RESPONSE = "An error occurred. Please try again later."
 
 async def snapshot_resources(
@@ -223,6 +222,7 @@ async def _fetch_users_in_list(
 
 async def backfill_list_users(
     http: HTTPSession,
+    list_users_http: HTTPSession,
     total_request_timeout: timedelta,
     log: Logger,
     page: PageCursor,
@@ -245,7 +245,7 @@ async def backfill_list_users(
 
     async for doc in _fetch_users_in_list(
         list_id,
-        http,
+        list_users_http,
         total_request_timeout,
         start_time,
         log,
@@ -253,13 +253,6 @@ async def backfill_list_users(
         yield doc
 
     yield list_id
-
-    # The /lists/getUsers endpoint has a rate limit of 5 requests per minute,
-    # and we sleep before returning in order to abide by that rate limit.
-    elapsed = time.monotonic() - start_time
-    remaining_sleep = LIST_USERS_RATE_LIMIT_INTERVAL - elapsed
-    if remaining_sleep > 0:
-        await asyncio.sleep(remaining_sleep)
 
 
 async def _paginate_through_campaigns(
@@ -382,6 +375,7 @@ def _should_fetch_metrics(
 
 async def fetch_campaign_metrics(
     http: HTTPSession,
+    campaign_metrics_http: HTTPSession,
     log: Logger,
     log_cursor: LogCursor,
 ) -> AsyncGenerator[CampaignMetrics | LogCursor, None]:
@@ -401,14 +395,8 @@ async def fetch_campaign_metrics(
             campaign_ids.append(campaign.id)
 
     for batch in itertools.batched(campaign_ids, MAX_CAMPAIGNS_PER_METRICS_REQUEST):
-        async for metric in _fetch_metrics_for_campaigns(http, log, list(batch)):
+        async for metric in _fetch_metrics_for_campaigns(campaign_metrics_http, log, list(batch)):
             yield metric
-
-        # The /campaigns/metrics endpoint has a rate limit of 10 requests
-        # per minute. Managing different rate limits per endpoint is currently not
-        # supported by the CDK, so we do the simplest solution here and sleep long
-        # enough to not get rate limited.
-        await asyncio.sleep(60 / 10) 
 
     yield now
 

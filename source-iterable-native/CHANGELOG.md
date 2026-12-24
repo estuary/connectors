@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-24
+
+### Changed
+- After a rate limit error from `/lists/getUsers` or `/campaigns/metrics`, the connector stops sending requests to that endpoint for 60 seconds, or for as long as Iterable's response says to wait.
+
 ## 2026-11-23
 
 ### Changed
