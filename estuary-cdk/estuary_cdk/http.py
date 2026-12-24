@@ -277,7 +277,8 @@ class HTTPSession(abc.ABC):
 
         `rate_limiter` replaces this session's rate limiter for those requests,
         and doesn't add to it. Requests sent through this session itself still
-        go through its own rate limiter.
+        go through its own rate limiter, which a connector chooses by overriding
+        `build_rate_limiter`.
         """
         return _ScopedHTTPSession(self, rate_limiter)
 

@@ -3,14 +3,23 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from logging import Logger
-from typing import Any, Literal
+from typing import Any, Literal, assert_never
 
 import aiohttp
 import pytest
 import pytest_asyncio
 from aiohttp import web
+from pydantic import BaseModel
 from typing_extensions import override
 
+from estuary_cdk.capture import (
+    BaseCaptureConnector,
+    Request,
+    Response,
+    request,
+    response,
+)
+from estuary_cdk.capture.common import ConnectorState, ResourceConfig, ResourceState
 from estuary_cdk.flow import (
     AccessToken,
     ClientCredentialsOAuth2Credentials,
@@ -22,7 +31,7 @@ from estuary_cdk.http import (
     ShouldRetryProtocol,
     TokenSource,
 )
-from estuary_cdk.logger import init_logger
+from estuary_cdk.logger import FlowLogger, init_logger
 from estuary_cdk.rate_limiter import AdaptiveDelayRateLimiter, RateLimiter, RequestAttempt
 
 LOG = init_logger()
@@ -291,3 +300,158 @@ async def test_token_with_no_expires_in_is_exchanged_once_for_each_request(
         assert await http.request(LOG, f"{api.url}/items") == b"ok"
 
     assert [r.path for r in api.requests] == ["/token", "/items"] * 3
+
+
+class EndpointConfig(BaseModel):
+    api_url: str
+
+
+State = ConnectorState[ResourceState]
+
+
+class OpenReached(Exception):
+    """Stops handle() before it starts capturing."""
+
+
+class TwoRequestConnector(BaseCaptureConnector[EndpointConfig, ResourceConfig, State]):
+    """Sends two requests during a Discover, a Validate, or an Open."""
+
+    def __init__(self, updated_config: EndpointConfig | None = None) -> None:
+        super().__init__()
+        self.updated_config = updated_config
+        self.built_rate_limiters: list[RecordingRateLimiter] = []
+        self.configs_built_from: list[EndpointConfig] = []
+
+    @override
+    def request_class(self):
+        return Request[EndpointConfig, ResourceConfig, State]
+
+    @override
+    def build_rate_limiter(
+        self, log: FlowLogger, config: EndpointConfig
+    ) -> RateLimiter:
+        limiter = RecordingRateLimiter()
+        self.built_rate_limiters.append(limiter)
+        self.configs_built_from.append(config)
+        return limiter
+
+    async def send_two_requests(self, log: FlowLogger, config: EndpointConfig) -> None:
+        await self.request(log, f"{config.api_url}/accounts")
+        await self.request(log, f"{config.api_url}/items")
+
+    @override
+    async def spec(self, log: FlowLogger, _: request.Spec):
+        raise NotImplementedError
+
+    @override
+    async def discover(
+        self, log: FlowLogger, discover: request.Discover[EndpointConfig]
+    ) -> response.Discovered[ResourceConfig]:
+        await self.send_two_requests(log, discover.config)
+        return response.Discovered(bindings=[])
+
+    @override
+    async def validate(
+        self,
+        log: FlowLogger,
+        validate: request.Validate[EndpointConfig, ResourceConfig],
+    ) -> response.Validated:
+        await self.send_two_requests(log, validate.config)
+        return response.Validated(bindings=[])
+
+    @override
+    async def open(
+        self,
+        log: FlowLogger,
+        open: request.Open[EndpointConfig, ResourceConfig, State],
+    ):
+        await self.send_two_requests(log, open.capture.config)
+        raise OpenReached()
+
+    @override
+    async def update_config(
+        self, log: FlowLogger, config: EndpointConfig
+    ) -> tuple[str, EndpointConfig] | None:
+        if self.updated_config is None:
+            return None
+        return "updating config", self.updated_config
+
+    @override
+    async def _encrypt_config(
+        self, log: FlowLogger, config: EndpointConfig
+    ) -> dict[str, Any]:
+        return {}
+
+    @override
+    async def _emit(self, response: Response[EndpointConfig, ResourceConfig, State]):
+        pass
+
+
+Rpc = Literal["discover", "validate", "open"]
+
+
+def rpc_request(
+    rpc: Rpc, api_url: str
+) -> Request[EndpointConfig, ResourceConfig, State]:
+    config = {"api_url": api_url}
+    body: dict[str, Any]
+
+    match rpc:
+        case "discover":
+            body = {"connectorType": "IMAGE", "config": config}
+        case "validate":
+            body = {
+                "name": "acmeCo/capture",
+                "connectorType": "IMAGE",
+                "config": config,
+            }
+        case "open":
+            capture = {
+                "name": "acmeCo/capture",
+                "connectorType": "IMAGE",
+                "config": config,
+                "intervalSeconds": 300,
+            }
+            body = {"capture": capture, "version": "v1", "range": {}, "state": {}}
+        case _ as unreachable:
+            assert_never(unreachable)
+
+    return Request[EndpointConfig, ResourceConfig, State].model_validate({rpc: body})
+
+
+async def handle(
+    connector: TwoRequestConnector,
+    rpc_request: Request[EndpointConfig, ResourceConfig, State],
+) -> None:
+    log = FlowLogger("test-http-rate-limiter")
+
+    await connector._mixin_enter(log)  # pyright: ignore[reportPrivateUsage]
+    try:
+        await connector.handle(log, rpc_request)
+    except OpenReached:
+        pass
+    finally:
+        await connector._mixin_exit(log)  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rpc", ["discover", "validate", "open"])
+async def test_every_request_of_an_rpc_goes_through_one_built_rate_limiter(
+    rpc: Rpc, api: FakeAPI
+):
+    connector = TwoRequestConnector()
+
+    await handle(connector, rpc_request(rpc, api.url))
+
+    assert len(connector.built_rate_limiters) == 1
+    assert connector.built_rate_limiters[0].outcomes == ["response", "response"]
+
+
+@pytest.mark.asyncio
+async def test_open_builds_the_rate_limiter_from_the_updated_config(api: FakeAPI):
+    updated_config = EndpointConfig(api_url=f"{api.url}/updated")
+    connector = TwoRequestConnector(updated_config=updated_config)
+
+    await handle(connector, rpc_request("open", api.url))
+
+    assert connector.configs_built_from == [updated_config]

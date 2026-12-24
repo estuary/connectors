@@ -21,6 +21,7 @@ from ..flow import (
 )
 from ..http import HTTPMixin, TokenSource
 from ..logger import FlowLogger
+from ..rate_limiter import AdaptiveDelayRateLimiter, RateLimiter
 from ..utils import format_error_message, get_running_tasks_info, sort_dict
 from . import Request, Response, Task, request, response
 from ._emit import emit_bytes
@@ -124,6 +125,30 @@ class BaseCaptureConnector(
         """
         return None # No-op by default.
 
+    def build_rate_limiter(
+        self,
+        log: FlowLogger,
+        config: EndpointConfig,
+    ) -> RateLimiter:
+        """Hook for connectors to choose the rate limiter their requests go
+        through. The default is an AdaptiveDelayRateLimiter.
+
+        Override it for a limit that all of the capture's requests share.
+        Requests with their own limit, such as one endpoint's or one account's,
+        go through a scoped session from `with_rate_limiter` instead, and every
+        other request goes through this rate limiter.
+
+        It's called once for each Discover, Validate, and Open before the
+        connector's handler for that request runs, and its result becomes
+        `self.rate_limiter`. On Open it's called after `update_config`, so a
+        request made inside `update_config` goes through the default.
+
+        Nothing else calls it. A test that sends requests without handling a
+        Discover, Validate, or Open goes through the default unless it assigns
+        `self.rate_limiter` itself.
+        """
+        return AdaptiveDelayRateLimiter()
+
     async def acknowledge(self, acknowledge: request.Acknowledge) -> None:
         self._transactor.deliver_ack(acknowledge.checkpoints)
 
@@ -140,6 +165,7 @@ class BaseCaptureConnector(
 
         elif discover := request.discover:
             _resolve_feature_flags(discover.config, discover.createdAt)
+            self.rate_limiter = self.build_rate_limiter(log, discover.config)
             await self._emit(Response(discovered=await self.discover(log, discover)))
 
         elif validate := request.validate_:
@@ -149,6 +175,7 @@ class BaseCaptureConnector(
             _resolve_feature_flags(
                 validate.config, last_capture.createdAt if last_capture else None
             )
+            self.rate_limiter = self.build_rate_limiter(log, validate.config)
             await self._emit(Response(validated=await self.validate(log, validate)))
 
         elif apply := request.apply:
@@ -171,6 +198,7 @@ class BaseCaptureConnector(
                     {"flags": flags, "created_at": open.capture.createdAt},
                 )
 
+            self.rate_limiter = self.build_rate_limiter(log, open.capture.config)
             opened, capture = await self.open(log, open)
             await self._emit(Response(opened=opened))
 
