@@ -4,6 +4,7 @@ from typing import Any, override
 import aiohttp
 
 from estuary_cdk.http import HTTPMixin, ShouldRetryProtocol
+from estuary_cdk.rate_limiter import RateLimiter
 
 
 class StripeHTTPMixin(HTTPMixin):
@@ -36,6 +37,8 @@ class StripeHTTPMixin(HTTPMixin):
         headers: dict[str, Any] | None = None,
         should_retry: ShouldRetryProtocol | None = None,
         timeout: aiohttp.ClientTimeout | None = None,
+        *,
+        rate_limiter: RateLimiter | None = None,
     ):
         return await super()._request_stream(
             log,
@@ -48,4 +51,5 @@ class StripeHTTPMixin(HTTPMixin):
             self._with_api_version(headers),
             should_retry,
             timeout,
+            rate_limiter=rate_limiter,
         )

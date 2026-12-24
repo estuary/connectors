@@ -8,6 +8,8 @@ Terms used in this package:
  * Retry: an attempt after the first.
  * Rate limit error: a response in which the API refuses a request because a
    limit was exceeded. An attempt that gets one was rate limited.
+ * Scoped session: an HTTP session whose requests go through a rate limiter
+   other than its parent session's.
 """
 
 from ._limiters import AdaptiveDelayRateLimiter

@@ -79,6 +79,7 @@ The CDK's `common` module implements common strategies for capturing data, inclu
 
 ### Rate Limiting (`rate_limiter/`)
 - **AdaptiveDelayRateLimiter** — The default rate limiter. Waits before each request, longer after a rate limit error and shorter after a success
+- **HTTPSession.with_rate_limiter** — Gives requests with their own rate limit, such as one endpoint's, their own rate limiter
 - **RateLimiter** — Protocol for a connector's own rate limiter
 
 ### Capture Strategies (`capture/common.py`)

@@ -7,6 +7,7 @@ from typing import Any, override
 import aiohttp
 
 from estuary_cdk.http import HTTPMixin, HTTPSession, ShouldRetryProtocol, TokenSource
+from estuary_cdk.rate_limiter import RateLimiter
 
 from .errors import should_retry as should_retry_fault
 from .models import BingAdsOAuth2Credentials, utc_now
@@ -85,6 +86,8 @@ class BingAdsHTTPMixin(HTTPMixin):
         headers: dict[str, Any] | None = None,
         should_retry: ShouldRetryProtocol | None = None,
         timeout: aiohttp.ClientTimeout | None = None,
+        *,
+        rate_limiter: RateLimiter | None = None,
     ):
         return await super()._request_stream(
             log,
@@ -97,4 +100,5 @@ class BingAdsHTTPMixin(HTTPMixin):
             with_developer_token(self.developer_token, headers, with_token),
             should_retry or (functools.partial(should_retry_fault, log) if with_token else None),
             timeout,
+            rate_limiter=rate_limiter,
         )

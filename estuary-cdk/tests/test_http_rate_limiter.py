@@ -3,15 +3,23 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from logging import Logger
-from typing import Literal
+from typing import Any, Literal
 
+import aiohttp
 import pytest
 import pytest_asyncio
 from aiohttp import web
+from typing_extensions import override
 
-from estuary_cdk.http import HTTPMixin
+from estuary_cdk.flow import AccessToken
+from estuary_cdk.http import (
+    HeadersAndBodyGenerator,
+    HTTPMixin,
+    ShouldRetryProtocol,
+    TokenSource,
+)
 from estuary_cdk.logger import init_logger
-from estuary_cdk.rate_limiter import AdaptiveDelayRateLimiter, RequestAttempt
+from estuary_cdk.rate_limiter import AdaptiveDelayRateLimiter, RateLimiter, RequestAttempt
 
 LOG = init_logger()
 
@@ -50,13 +58,13 @@ class FakeAPI:
 
     url: str
     statuses: list[int] = field(default_factory=list[int])
-    request_count: int = 0
+    requests: list[web.Request] = field(default_factory=list[web.Request])
 
 
 @pytest_asyncio.fixture
 async def api() -> AsyncGenerator[FakeAPI, None]:
     async def respond(request: web.Request) -> web.Response:
-        api.request_count += 1
+        api.requests.append(request)
         status = api.statuses.pop(0) if api.statuses else 200
 
         if status == DROP_CONNECTION:
@@ -96,7 +104,7 @@ async def test_rate_limited_request_is_retried_through_the_rate_limiter(
 
     assert await http.request(LOG, f"{api.url}/items") == b"ok"
 
-    assert api.request_count == 3
+    assert len(api.requests) == 3
     assert limiter.outcomes == ["rate limited", "rate limited", "response"]
     # The rate limiter can read each response's headers.
     rate_limited_headers = limiter.attempts[0].response_headers
@@ -135,5 +143,79 @@ async def test_retry_after_connection_error_goes_through_the_rate_limiter(
 
     assert await http.request(LOG, f"{api.url}/items") == b"ok"
 
-    assert api.request_count == 3
+    assert len(api.requests) == 3
     assert limiter.outcomes == ["raised", "response"]
+
+
+class VersionHeaderHTTPMixin(HTTPMixin):
+    """Adds a header to every request, the way a connector's own session does."""
+
+    @override
+    async def _request_stream(
+        self,
+        log: Logger,
+        url: str,
+        method: str,
+        params: dict[str, Any] | None,
+        json: dict[str, Any] | None,
+        form: dict[str, Any] | None,
+        with_token: bool,
+        headers: dict[str, Any] | None = None,
+        should_retry: ShouldRetryProtocol | None = None,
+        timeout: aiohttp.ClientTimeout | None = None,
+        *,
+        rate_limiter: RateLimiter | None = None,
+    ) -> HeadersAndBodyGenerator:
+        return await super()._request_stream(
+            log,
+            url,
+            method,
+            params,
+            json,
+            form,
+            with_token,
+            {**(headers or {}), "API-Version": "2"},
+            should_retry,
+            timeout,
+            rate_limiter=rate_limiter,
+        )
+
+
+@pytest.mark.asyncio
+async def test_scoped_session_uses_its_rate_limiter_and_its_parents_headers_and_token(
+    api: FakeAPI,
+):
+    http = VersionHeaderHTTPMixin()
+    await http._mixin_enter(LOG)  # pyright: ignore[reportPrivateUsage]
+    session_limiter = RecordingRateLimiter()
+    http.rate_limiter = session_limiter
+    http.token_source = TokenSource(
+        oauth_spec=None, credentials=AccessToken(access_token="secret")
+    )
+    scoped_limiter = RecordingRateLimiter()
+    scoped = http.with_rate_limiter(scoped_limiter)
+    assert scoped.rate_limiter is scoped_limiter
+
+    try:
+        assert await scoped.request(LOG, f"{api.url}/items") == b"ok"
+    finally:
+        await http._mixin_exit(LOG)  # pyright: ignore[reportPrivateUsage]
+
+    assert scoped_limiter.outcomes == ["response"]
+    assert session_limiter.outcomes == []
+    assert api.requests[0].headers["API-Version"] == "2"
+    assert api.requests[0].headers["Authorization"] == "Bearer secret"
+
+
+@pytest.mark.asyncio
+async def test_scoping_a_scoped_session_replaces_its_rate_limiter(
+    api: FakeAPI, http: HTTPMixin
+):
+    first_limiter = RecordingRateLimiter()
+    second_limiter = RecordingRateLimiter()
+    scoped = http.with_rate_limiter(first_limiter).with_rate_limiter(second_limiter)
+
+    assert await scoped.request(LOG, f"{api.url}/items") == b"ok"
+
+    assert first_limiter.outcomes == []
+    assert second_limiter.outcomes == ["response"]

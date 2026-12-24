@@ -121,6 +121,9 @@ class HTTPSession(abc.ABC):
      * `timeout` is an aiohttp.ClientTimeout for the request. If not provided, the default aiohttp session timeout is used.
     """
 
+    # The rate limiter this session's requests go through.
+    rate_limiter: RateLimiter
+
     async def request(
         self,
         log: Logger,
@@ -255,6 +258,28 @@ class HTTPSession(abc.ABC):
             timeout,
         )
 
+    def with_rate_limiter(self, rate_limiter: RateLimiter) -> "HTTPSession":
+        """
+        Return a scoped session, which sends its requests through `rate_limiter`
+        instead of this session's rate limiter. Use one for requests that have
+        their own rate limit, such as one endpoint's or one account's.
+
+        A scoped session isn't a second HTTP client. Each request it's given
+        still goes out through this session, with this session's connections,
+        token, and headers. To use one:
+         1. Build the rate limiter once, where the connector builds its
+            resources. A rate limiter that's built inside a fetch function
+            starts over each time the function is called, so it limits nothing.
+         2. Call `with_rate_limiter` with it.
+         3. Pass the result to the fetch functions that send those requests, in
+            place of this session.
+
+        `rate_limiter` replaces this session's rate limiter for those requests,
+        and doesn't add to it. Requests sent through this session itself still
+        go through its own rate limiter.
+        """
+        return _ScopedHTTPSession(self, rate_limiter)
+
     @abc.abstractmethod
     async def _request_stream(
         self,
@@ -268,7 +293,47 @@ class HTTPSession(abc.ABC):
         headers: dict[str, Any] | None = None,
         should_retry: ShouldRetryProtocol | None = None,
         timeout: aiohttp.ClientTimeout | None = None,
+        *,
+        rate_limiter: RateLimiter | None = None,
     ) -> HeadersAndBodyGenerator: ...
+
+
+class _ScopedHTTPSession(HTTPSession):
+    def __init__(self, parent: HTTPSession, rate_limiter: RateLimiter):
+        self._parent = parent
+        self.rate_limiter = rate_limiter
+
+    def with_rate_limiter(self, rate_limiter: RateLimiter) -> HTTPSession:
+        return _ScopedHTTPSession(self._parent, rate_limiter)
+
+    async def _request_stream(
+        self,
+        log: Logger,
+        url: str,
+        method: str,
+        params: dict[str, Any] | None,
+        json: dict[str, Any] | None,
+        form: dict[str, Any] | None,
+        with_token: bool,
+        headers: dict[str, Any] | None = None,
+        should_retry: ShouldRetryProtocol | None = None,
+        timeout: aiohttp.ClientTimeout | None = None,
+        *,
+        rate_limiter: RateLimiter | None = None,
+    ) -> HeadersAndBodyGenerator:
+        return await self._parent._request_stream(
+            log,
+            url,
+            method,
+            params,
+            json,
+            form,
+            with_token,
+            headers,
+            should_retry,
+            timeout,
+            rate_limiter=self.rate_limiter,
+        )
 
 
 @dataclass
@@ -527,12 +592,13 @@ class HTTPMixin(Mixin, HTTPSession):
         with_token: bool,
         headers: dict[str, Any],
         timeout: aiohttp.ClientTimeout | None,
+        rate_limiter: RateLimiter,
     ) -> aiohttp.ClientResponse:
         request_attempt = RequestAttempt(url=url)
         resp: aiohttp.ClientResponse | None = None
 
         try:
-            async with self.rate_limiter.limit(log, request_attempt):
+            async with rate_limiter.limit(log, request_attempt):
                 resp = await self._establish_connection_and_get_response(
                     log,
                     url,
@@ -603,9 +669,13 @@ class HTTPMixin(Mixin, HTTPSession):
         headers: dict[str, Any] | None = None,
         should_retry: ShouldRetryProtocol | None = None,
         timeout: aiohttp.ClientTimeout | None = None,
+        *,
+        rate_limiter: RateLimiter | None = None,
     ) -> HeadersAndBodyGenerator:
         if headers is None:
             headers = {}
+        if rate_limiter is None:
+            rate_limiter = self.rate_limiter
         attempt = 0
         server_error_backoff = SERVER_ERROR_INITIAL_BACKOFF
 
@@ -625,6 +695,7 @@ class HTTPMixin(Mixin, HTTPSession):
                     with_token,
                     headers,
                     timeout,
+                    rate_limiter,
                 ),
             )
 
