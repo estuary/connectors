@@ -77,6 +77,10 @@ The CDK's `common` module implements common strategies for capturing data, inclu
 - **HTTPMixin** — Async HTTP client with automatic retries, rate limiting, and error handling
 - **TokenSource** — OAuth2 token management supporting multiple flows (authorization code, client credentials, refresh tokens, Google service accounts)
 
+### Rate Limiting (`rate_limiter/`)
+- **AdaptiveDelayRateLimiter** — The default rate limiter. Waits before each request, longer after a rate limit error and shorter after a success
+- **RateLimiter** — Protocol for a connector's own rate limiter
+
 ### Capture Strategies (`capture/common.py`)
 - **FetchPageFn** — Paginated backfills that can be run concurrently with FetchChangesFns
 - **FetchChangesFn** — Incremental change capture

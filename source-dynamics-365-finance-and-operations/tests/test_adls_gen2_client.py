@@ -8,6 +8,7 @@ import pytest
 from aiohttp import web
 
 from estuary_cdk.http import HTTPError, HTTPMixin
+from estuary_cdk.rate_limiter import AdaptiveDelayRateLimiter
 from source_dynamics_365_finance_and_operations.adls_gen2_client import ADLSGen2Client
 
 
@@ -47,7 +48,9 @@ async def adls_client(
     http = HTTPMixin()
     await http._mixin_enter(LOG)  # pyright: ignore[reportPrivateUsage]
     # The rate limiter starts by waiting a second before each request.
-    http.rate_limiter.delay = 0.0
+    rate_limiter = AdaptiveDelayRateLimiter()
+    rate_limiter.delay = 0.0
+    http.rate_limiter = rate_limiter
     client = ADLSGen2Client(http, "account", "filesystem", SAS_TOKEN, LOG)
     client.base_url = f"http://{host}:{port}"
     try:

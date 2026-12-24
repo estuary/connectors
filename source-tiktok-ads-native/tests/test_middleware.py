@@ -23,6 +23,7 @@ import pytest
 from aiohttp import web
 from estuary_cdk import http as cdk_http
 from estuary_cdk.http import HTTPError
+from estuary_cdk.rate_limiter import AdaptiveDelayRateLimiter
 from pydantic import ValidationError
 from source_tiktok_ads_native import Connector
 from source_tiktok_ads_native.api.advertisers import resolve_advertiser_ids
@@ -152,11 +153,18 @@ async def connector_session() -> AsyncIterator[Connector]:
     connector = Connector()
     for enter in ENTERS:
         await enter(connector, LOG)
-    connector.rate_limiter.delay = 0.0  # the tests don't wait between requests
+    rate_limiter = AdaptiveDelayRateLimiter()
+    rate_limiter.delay = 0.0  # the tests don't wait between requests
+    connector.rate_limiter = rate_limiter
     try:
         yield connector
     finally:
         await _exit(connector)
+
+
+def _rate_limit_errors(connector: Connector) -> int:
+    assert isinstance(connector.rate_limiter, AdaptiveDelayRateLimiter)
+    return connector.rate_limiter.failed
 
 
 def _client(connector: Connector, base_url: str) -> TikTokClient:
@@ -184,7 +192,7 @@ async def test_a_throttle_is_retried_by_the_cdk_and_slows_its_rate_limiter(frami
 
         assert [a.advertiser_id for a in data.advertisers] == [ADVERTISER_ID]
         assert calls["advertiser/info/"] == 3
-        assert connector.rate_limiter.failed == 2
+        assert _rate_limit_errors(connector) == 2
 
 
 @pytest.mark.asyncio
@@ -198,7 +206,7 @@ async def test_maintenance_is_waited_out_without_slowing_the_rate_limiter():
         )
 
         assert calls["advertiser/info/"] == 11
-        assert connector.rate_limiter.failed == 0
+        assert _rate_limit_errors(connector) == 0
 
 
 # Listed rather than read from SERVER_ERROR_CODES, so dropping a code fails here.
@@ -210,7 +218,7 @@ async def test_a_server_error_is_retried_without_slowing_the_rate_limiter(code: 
         await get_data(LOG, _client(connector, base_url), "advertiser/info/", {}, AdvertiserList)
 
         assert calls["advertiser/info/"] == 2
-        assert connector.rate_limiter.failed == 0
+        assert _rate_limit_errors(connector) == 0
 
 
 @pytest.mark.asyncio
@@ -231,7 +239,7 @@ async def test_a_real_http_429_still_reaches_the_cdk():
         await get_data(LOG, _client(connector, base_url), "advertiser/info/", {}, AdvertiserList)
 
         assert calls["advertiser/info/"] == 2
-        assert connector.rate_limiter.failed == 1
+        assert _rate_limit_errors(connector) == 1
 
 
 @pytest.mark.asyncio

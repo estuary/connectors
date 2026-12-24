@@ -30,7 +30,7 @@ from .flow import (
     ResourceOwnerPasswordOAuth2Credentials,
     RotatingOAuth2Credentials,
 )
-from .rate_limiter import AdaptiveDelayRateLimiter
+from .rate_limiter import AdaptiveDelayRateLimiter, RateLimiter, RequestAttempt
 from .utils import format_error_message
 
 DEFAULT_AUTHORIZATION_HEADER = "Authorization"
@@ -464,7 +464,7 @@ class TokenSource:
 # HTTPMixin is an opinionated implementation of HTTPSession.
 class HTTPMixin(Mixin, HTTPSession):
     inner: aiohttp.ClientSession
-    rate_limiter: AdaptiveDelayRateLimiter
+    rate_limiter: RateLimiter
     token_source: TokenSource | None = None
 
     async def _mixin_enter(self, _: Logger):
@@ -513,6 +513,44 @@ class HTTPMixin(Mixin, HTTPSession):
             url=url,
             **optional_kwargs,
         )
+
+        return resp
+
+    async def _limit_and_get_response(
+        self,
+        log: Logger,
+        url: str,
+        method: str,
+        params: dict[str, Any] | None,
+        json: dict[str, Any] | None,
+        form: dict[str, Any] | None,
+        with_token: bool,
+        headers: dict[str, Any],
+        timeout: aiohttp.ClientTimeout | None,
+    ) -> aiohttp.ClientResponse:
+        request_attempt = RequestAttempt(url=url)
+        resp: aiohttp.ClientResponse | None = None
+
+        try:
+            async with self.rate_limiter.limit(log, request_attempt):
+                resp = await self._establish_connection_and_get_response(
+                    log,
+                    url,
+                    method,
+                    params,
+                    json,
+                    form,
+                    with_token,
+                    headers,
+                    timeout,
+                )
+                request_attempt.response_headers = resp.headers
+                request_attempt.is_rate_limited = resp.status == 429
+        except BaseException:
+            # The rate limiter can raise after the response has arrived.
+            if resp is not None:
+                await resp.release()
+            raise
 
         return resp
 
@@ -572,15 +610,12 @@ class HTTPMixin(Mixin, HTTPSession):
         server_error_backoff = SERVER_ERROR_INITIAL_BACKOFF
 
         while True:
-            cur_delay = self.rate_limiter.delay
-            await asyncio.sleep(cur_delay)
-
             attempt += 1
             resp = await self._retry_on_connection_error(
                 log,
                 url,
                 method,
-                lambda: self._establish_connection_and_get_response(
+                lambda: self._limit_and_get_response(
                     log,
                     url,
                     method,
@@ -596,18 +631,10 @@ class HTTPMixin(Mixin, HTTPSession):
             should_release_response = True
             sleep_for = 0.0
             try:
-                self.rate_limiter.update(log, cur_delay, resp.status == 429)
-
                 if resp.status == 429:
-                    if self.rate_limiter.failed / self.rate_limiter.total > 0.05:
-                        log.warning(
-                            "rate limit errors are elevated",
-                            {
-                                "delay": self.rate_limiter.delay,
-                                "failed": self.rate_limiter.failed,
-                                "total": self.rate_limiter.total,
-                            },
-                        )
+                    # The rate limiter was told this attempt was rate limited,
+                    # and the request goes through it again.
+                    pass
 
                 elif resp.status >= 500 and resp.status < 600:
                     body = await resp.read()

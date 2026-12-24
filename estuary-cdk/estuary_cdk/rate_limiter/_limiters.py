@@ -1,4 +1,9 @@
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from logging import Logger
+
+from ._protocols import RequestAttempt
 
 
 class AdaptiveDelayRateLimiter:
@@ -47,6 +52,27 @@ class AdaptiveDelayRateLimiter:
             self.has_reached_max_delay = True
             log.warning(
                 "rate limiter has reached its maximum delay",
+                {
+                    "delay": self.delay,
+                    "failed": self.failed,
+                    "total": self.total,
+                },
+            )
+
+    @asynccontextmanager
+    async def limit(
+        self, log: Logger, attempt: RequestAttempt
+    ) -> AsyncGenerator[None, None]:
+        cur_delay = self.delay
+        await asyncio.sleep(cur_delay)
+
+        yield
+
+        self.update(log, cur_delay, attempt.is_rate_limited)
+
+        if attempt.is_rate_limited and self.error_ratio > 0.05:
+            log.warning(
+                "rate limit errors are elevated",
                 {
                     "delay": self.delay,
                     "failed": self.failed,
