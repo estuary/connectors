@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-24
+
+### Fixed
+- Turning pre-images on or off no longer sometimes fails the capture permanently after a change event larger than 16MB.
+
 ## 2026-12-22
 
 ### Added

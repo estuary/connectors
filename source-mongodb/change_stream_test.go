@@ -10,7 +10,9 @@ import (
 	"time"
 
 	boilerplate "github.com/estuary/connectors/source-boilerplate"
+	st "github.com/estuary/connectors/source-boilerplate/testing"
 	pc "github.com/estuary/flow/go/protocols/capture"
+	"github.com/estuary/flow/go/protocols/flow"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -750,4 +752,92 @@ func TestSplitEventResumedPartway(t *testing.T) {
 		require.Contains(t, err.Error(), "repositioning change stream")
 		require.NotContains(t, srv.sent, "hugeDocument")
 	})
+}
+
+// A resume token is of an event that was split, or wasn't, because of its size at the
+// time. Turning pre-images on or off changes that.
+func TestResumeEventSplitDifferently(t *testing.T) {
+	const database, collection = "testSplitDifferently", "c"
+	ctx := context.Background()
+	client, cfg := testClient(t)
+	cleanup := func() { require.NoError(t, client.Database(database).Drop(ctx)) }
+	cleanup()
+	t.Cleanup(cleanup)
+	require.NoError(t, client.Database(database).CreateCollection(ctx, collection,
+		options.CreateCollection().SetChangeStreamPreAndPostImages(bson.D{{Key: "enabled", Value: true}})))
+	coll := client.Database(database).Collection(collection)
+
+	cs := &st.CaptureSpec{
+		Driver:       &driver{},
+		EndpointSpec: &cfg,
+		Checkpoint:   []byte("{}"),
+		Validator:    &st.OrderedCaptureValidator{},
+		Bindings:     []*flow.CaptureSpec_Binding{makeBinding(t, database, collection, captureModeChangeStream, "")},
+	}
+	// The values of "n" that are captured, until the last expected one.
+	capture := func(last int) (got []int) {
+		captureCtx, cancel := context.WithCancel(ctx)
+		defer time.AfterFunc(20*time.Second, cancel).Stop()
+		cs.Capture(captureCtx, t, func(data json.RawMessage) {
+			var doc struct {
+				N *int `json:"n"`
+			}
+			require.NoError(t, json.Unmarshal(data, &doc))
+			if doc.N != nil {
+				got = append(got, *doc.N)
+			} else if len(got) != 0 && got[len(got)-1] == last {
+				cancel() // Its checkpoint.
+			}
+		})
+		return got
+	}
+
+	_, err := coll.InsertOne(ctx, bson.D{{Key: "_id", Value: "d"}, {Key: "big", Value: strings.Repeat("v", 9_000_000)}, {Key: "n", Value: 0}})
+	require.NoError(t, err)
+	require.Equal(t, []int{0}, capture(0))
+
+	for i, tt := range []struct {
+		disablePreImages bool
+		want             []int
+	}{
+		{false, []int{1}},
+		{true, []int{1, 2}},
+		{true, []int{3}},
+		{false, []int{3, 4}},
+	} {
+		cfg.Advanced.DisablePreImages = tt.disablePreImages
+		_, err := coll.UpdateByID(ctx, "d", bson.D{{Key: "$set", Value: bson.D{{Key: "n", Value: i + 1}}}})
+		require.NoError(t, err)
+		got := capture(i + 1)
+		require.Empty(t, cs.Errors)
+		// The full document is looked up, so an event captured again may have a later one.
+		require.Len(t, got, len(tt.want))
+		require.Equal(t, i+1, got[len(got)-1])
+	}
+
+	// A token of an event that doesn't exist must fail, and not skip events.
+	watch, err := client.Database(database).Watch(ctx, mongo.Pipeline{})
+	require.NoError(t, err)
+	defer watch.Close(ctx)
+	_, err = coll.InsertOne(ctx, bson.D{{Key: "_id", Value: "other"}})
+	require.NoError(t, err)
+	require.True(t, watch.Next(ctx))
+	data := watch.Current.Lookup("_id", "_data").StringValue()
+	// Change the increment of its cluster time, which follows a type byte and the seconds.
+	token, err := bson.Marshal(bson.D{{Key: "_data", Value: data[:10] + "0000FFFF" + data[18:]}})
+	require.NoError(t, err)
+
+	// MongoDB can only tell once there's an event of a later time.
+	time.Sleep(time.Second)
+	_, err = coll.InsertOne(ctx, bson.D{{Key: "_id", Value: "later"}})
+	require.NoError(t, err)
+
+	var state captureState
+	require.NoError(t, json.Unmarshal(cs.Checkpoint, &state))
+	state.DatabaseResumeTokens[database] = token
+	cs.Checkpoint, err = json.Marshal(state)
+	require.NoError(t, err)
+	capture(-1)
+	require.Len(t, cs.Errors, 1)
+	require.ErrorContains(t, cs.Errors[0], "the resume token was not found")
 }
