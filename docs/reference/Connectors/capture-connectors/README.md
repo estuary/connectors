@@ -131,6 +131,7 @@ Integrations with streaming systems, queue services, and webhooks.
 - [Chargebee](./chargebee-native.md)
 - [Commercetools](./commercetools.md)
 - [Gladly](./gladly.md)
+- [Maxio Core](./maxio-saasoptics.md)
 - [QuickBooks](./quickbooks.md)
 - [Shopify](./shopify-native.md)
 - [Stripe](./stripe-realtime.md)
