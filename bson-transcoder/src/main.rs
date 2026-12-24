@@ -65,15 +65,15 @@ fn main() -> Result<()> {
                 stdout.flush()?;
                 continue;
             }
-            ReadResult::RawDocument(doc_bytes, database, collection) => {
+            ReadResult::RawDocument(doc_bytes, database, collection, cluster_time) => {
                 // Raw document from backfill - sanitize and add _meta with snapshot: true
                 let raw_doc = RawDocument::from_bytes(&doc_bytes)?;
                 with_json_buffer(|json_bytes| {
-                    process_raw_document(raw_doc, &database, &collection, json_bytes)?;
+                    process_raw_document(raw_doc, &database, &collection, cluster_time, json_bytes)?;
                     write_document_bytes(&mut stdout, json_bytes, false, &database, &collection)
                 })?;
             }
-            ReadResult::ChangeEvent(doc_bytes) => {
+            ReadResult::ChangeEvent(doc_bytes, cluster_time) => {
                 let raw_doc = RawDocument::from_bytes(&doc_bytes)?;
 
                 // Check if this is a split event fragment
@@ -100,7 +100,7 @@ fn main() -> Result<()> {
 
                         if complete {
                             let acc = accumulator.as_ref().unwrap();
-                            let event = ChangeEvent::from_accumulator(acc)?;
+                            let event = ChangeEvent::from_accumulator(acc, cluster_time)?;
 
                             if !is_document_operation(event.operation_type) {
                                 accumulator = None;
@@ -174,7 +174,7 @@ fn main() -> Result<()> {
                         continue;
                     }
 
-                    let event = ChangeEvent::from_raw(raw_doc)?;
+                    let event = ChangeEvent::from_raw(raw_doc, cluster_time)?;
                     with_json_buffer(|json_bytes| {
                         process_change_event(&event, json_bytes)?;
                         write_document_bytes(

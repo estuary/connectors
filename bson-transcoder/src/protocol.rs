@@ -5,6 +5,7 @@
 
 use std::io::{self, ErrorKind, Read, Write};
 
+use crate::event::ClusterTime;
 use crate::{Error, Result, PAYLOAD_BUFFER};
 
 // Binary protocol output message type discriminators
@@ -16,16 +17,19 @@ const MSG_TYPE_SKIP_NO_FULL_DOCUMENT: u8 = 0x03;
 const INPUT_TYPE_CHANGE_EVENT: u8 = 0x01;
 const INPUT_TYPE_RAW_DOCUMENT: u8 = 0x02;
 
+// Encoded length of an input message's cluster time: a presence byte and three i64s.
+const CLUSTER_TIME_LEN: usize = 1 + 3 * 8;
+
 // Document message flags
 const FLAG_COMPLETED_SPLIT_EVENT: u8 = 0x01;
 
 /// Result of reading an input message from the protocol stream.
 pub enum ReadResult {
-    /// A change stream event BSON document
-    ChangeEvent(Vec<u8>),
-    /// A raw document with metadata (bson_bytes, database, collection)
+    /// A change stream event BSON document and its cluster time
+    ChangeEvent(Vec<u8>, Option<ClusterTime>),
+    /// A raw document with metadata (bson_bytes, database, collection, cluster time)
     /// from backfill or batch captures
-    RawDocument(Vec<u8>, String, String),
+    RawDocument(Vec<u8>, String, String, Option<ClusterTime>),
     /// A flush signal (len == 0) was received
     Flush,
     /// End of file
@@ -36,11 +40,14 @@ pub enum ReadResult {
 ///
 /// Protocol:
 /// - Length = 0: Flush signal
-/// - Length > 0: [len: u32 LE][type: u8][payload...]
+/// - Length > 0: [len: u32 LE][type: u8][cluster_time][payload...]
+///
+/// cluster_time is a presence byte (0 or 1) and three i64 LE values, which are
+/// zero when it is absent.
 ///
 /// Message types:
-/// - INPUT_TYPE_CHANGE_EVENT (0x01): [type][bson_doc]
-/// - INPUT_TYPE_RAW_DOCUMENT (0x02): [type][db_len: u8][db][coll_len: u8][coll][bson_doc]
+/// - INPUT_TYPE_CHANGE_EVENT (0x01): [type][cluster_time][bson_doc]
+/// - INPUT_TYPE_RAW_DOCUMENT (0x02): [type][cluster_time][db_len: u8][db][coll_len: u8][coll][bson_doc]
 pub fn read_input_message(reader: &mut impl Read) -> Result<ReadResult> {
     // Read 4-byte length (little-endian)
     let mut len_buf = [0u8; 4];
@@ -61,18 +68,24 @@ pub fn read_input_message(reader: &mut impl Read) -> Result<ReadResult> {
     reader.read_exact(&mut type_buf)?;
     let msg_type = type_buf[0];
 
+    let mut time_buf = [0u8; CLUSTER_TIME_LEN];
+    let len = len
+        .checked_sub(1 + CLUSTER_TIME_LEN)
+        .ok_or(Error::MissingField("cluster time in input message"))?;
+    reader.read_exact(&mut time_buf)?;
+    let part = |i: usize| i64::from_le_bytes(time_buf[1 + i * 8..9 + i * 8].try_into().unwrap());
+    let cluster_time = (time_buf[0] != 0).then(|| [part(0), part(1), part(2)]);
+
     match msg_type {
         INPUT_TYPE_CHANGE_EVENT => {
             // Change event: remaining bytes are BSON document
-            let bson_len = len - 1; // subtract type byte
-            let mut doc = vec![0u8; bson_len];
+            let mut doc = vec![0u8; len];
             reader.read_exact(&mut doc)?;
-            Ok(ReadResult::ChangeEvent(doc))
+            Ok(ReadResult::ChangeEvent(doc, cluster_time))
         }
         INPUT_TYPE_RAW_DOCUMENT => {
             // Raw document: [db_len: u8][db][coll_len: u8][coll][bson]
-            let payload_len = len - 1; // subtract type byte
-            let mut payload = vec![0u8; payload_len];
+            let mut payload = vec![0u8; len];
             reader.read_exact(&mut payload)?;
 
             let mut offset = 0;
@@ -107,7 +120,12 @@ pub fn read_input_message(reader: &mut impl Read) -> Result<ReadResult> {
             // Remaining bytes are the BSON document
             let bson_bytes = payload[offset..].to_vec();
 
-            Ok(ReadResult::RawDocument(bson_bytes, database, collection))
+            Ok(ReadResult::RawDocument(
+                bson_bytes,
+                database,
+                collection,
+                cluster_time,
+            ))
         }
         _ => Err(Error::UnknownOperation(format!(
             "unknown input message type: 0x{:02x}",

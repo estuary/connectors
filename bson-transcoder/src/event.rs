@@ -16,11 +16,17 @@ pub struct ChangeEvent<'a> {
     pub full_document: Option<&'a RawDocument>,
     pub full_document_before_change: Option<&'a RawDocument>,
     pub document_key_id: RawBsonRef<'a>,
+    pub cluster_time: Option<ClusterTime>,
 }
+
+/// Position of a document in the order of the source's changes, which becomes
+/// `_meta.source.clusterTime`. Change events use [seconds, increment, ordinal]
+/// and backfilled documents use [-1, row offset, 0]. None omits the field.
+pub type ClusterTime = [i64; 3];
 
 impl<'a> ChangeEvent<'a> {
     /// Create a ChangeEvent from a raw BSON document.
-    pub fn from_raw(doc: &'a RawDocument) -> Result<Self> {
+    pub fn from_raw(doc: &'a RawDocument, cluster_time: Option<ClusterTime>) -> Result<Self> {
         let op_type = doc
             .get_str("operationType")
             .map_err(|_| Error::MissingField("operationType"))?;
@@ -50,12 +56,16 @@ impl<'a> ChangeEvent<'a> {
             full_document: full_doc,
             full_document_before_change: before,
             document_key_id: id,
+            cluster_time,
         })
     }
 
     /// Create a ChangeEvent from accumulated split event fragments.
     /// Fields are looked up lazily across all fragments.
-    pub fn from_accumulator(acc: &'a FragmentAccumulator) -> Result<Self> {
+    pub fn from_accumulator(
+        acc: &'a FragmentAccumulator,
+        cluster_time: Option<ClusterTime>,
+    ) -> Result<Self> {
         let op_type = acc.get_str("operationType")?;
         let ns = acc.get_document("ns")?;
         let db = ns
@@ -79,6 +89,7 @@ impl<'a> ChangeEvent<'a> {
             full_document: full_doc,
             full_document_before_change: before,
             document_key_id: id,
+            cluster_time,
         })
     }
 }
@@ -209,6 +220,7 @@ pub fn process_change_event(event: &ChangeEvent, buf: &mut Vec<u8>) -> Result<()
                 event.operation_type,
                 event.database,
                 event.collection,
+                event.cluster_time,
                 before_doc.map(|doc| |b: &mut Vec<u8>| bson_to_sanitized_json_bytes(doc, true, b)),
             )?;
 
@@ -227,6 +239,7 @@ pub fn process_change_event(event: &ChangeEvent, buf: &mut Vec<u8>) -> Result<()
                 event.operation_type,
                 event.database,
                 event.collection,
+                event.cluster_time,
                 before_doc.map(|doc| |b: &mut Vec<u8>| bson_to_sanitized_json_bytes(doc, true, b)),
             )?;
             buf.push(b'}');
@@ -251,6 +264,7 @@ pub fn process_raw_document(
     doc: &RawDocument,
     database: &str,
     collection: &str,
+    cluster_time: Option<ClusterTime>,
     buf: &mut Vec<u8>,
 ) -> Result<()> {
     use serde::de::Error as DeError;
@@ -274,7 +288,7 @@ pub fn process_raw_document(
 
     // Add _meta field
     buf.extend_from_slice(b",\"_meta\":");
-    write_meta_start(buf, "c", database, collection);
+    write_meta_start(buf, "c", database, collection, cluster_time);
     buf.extend_from_slice(b",\"snapshot\":true}");
 
     buf.push(b'}');
@@ -322,9 +336,15 @@ fn operation_to_short(op_type: &str) -> Option<&'static str> {
     }
 }
 
-/// Build the common parts of _meta JSON: {"op":"X","source":{"db":"...","collection":"..."}}
+/// Build the common parts of _meta JSON: {"op":"X","source":{"db":"...","collection":"...","clusterTime":[...]}}
 /// Does NOT close the object - caller must add any additional fields and the closing brace.
-fn write_meta_start(buf: &mut Vec<u8>, op: &str, database: &str, collection: &str) {
+fn write_meta_start(
+    buf: &mut Vec<u8>,
+    op: &str,
+    database: &str,
+    collection: &str,
+    cluster_time: Option<ClusterTime>,
+) {
     buf.push(b'{');
     buf.extend_from_slice(b"\"op\":\"");
     buf.extend_from_slice(op.as_bytes());
@@ -332,7 +352,13 @@ fn write_meta_start(buf: &mut Vec<u8>, op: &str, database: &str, collection: &st
     escape_json_to_buf(buf, database);
     buf.extend_from_slice(b"\",\"collection\":\"");
     escape_json_to_buf(buf, collection);
-    buf.extend_from_slice(b"\"}");
+    buf.push(b'"');
+    if let Some([seconds, increment, ordinal]) = cluster_time {
+        buf.extend_from_slice(
+            format!(",\"clusterTime\":[{seconds},{increment},{ordinal}]").as_bytes(),
+        );
+    }
+    buf.push(b'}');
 }
 
 /// Build _meta object and write to buffer.
@@ -342,6 +368,7 @@ fn build_meta<F>(
     op_type: &str,
     database: &str,
     collection: &str,
+    cluster_time: Option<ClusterTime>,
     serialize_before: Option<F>,
 ) -> Result<()>
 where
@@ -350,7 +377,7 @@ where
     let op =
         operation_to_short(op_type).ok_or_else(|| Error::UnknownOperation(op_type.to_string()))?;
 
-    write_meta_start(buf, op, database, collection);
+    write_meta_start(buf, op, database, collection, cluster_time);
 
     if let Some(serialize) = serialize_before {
         buf.extend_from_slice(b",\"before\":");
@@ -442,7 +469,7 @@ mod tests {
         let raw_doc = RawDocument::from_bytes(&bson_bytes).unwrap();
 
         let mut buf = Vec::new();
-        let result = process_raw_document(&raw_doc, "testdb", "testcoll", &mut buf);
+        let result = process_raw_document(&raw_doc, "testdb", "testcoll", Some([-1, 7, 0]), &mut buf);
 
         // Should succeed despite invalid UTF-8
         assert!(result.is_ok(), "Expected success but got error: {:?}", result);
@@ -460,6 +487,10 @@ mod tests {
         assert_eq!(parsed["_meta"]["op"], "c");
         assert_eq!(parsed["_meta"]["source"]["db"], "testdb");
         assert_eq!(parsed["_meta"]["source"]["collection"], "testcoll");
+        assert_eq!(
+            parsed["_meta"]["source"]["clusterTime"],
+            serde_json::json!([-1, 7, 0])
+        );
         assert_eq!(parsed["_meta"]["snapshot"], true);
     }
 
