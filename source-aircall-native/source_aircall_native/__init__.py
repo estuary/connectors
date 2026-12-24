@@ -1,10 +1,7 @@
-import asyncio
-import time
-from collections import deque
+from datetime import timedelta
 from logging import Logger
-from typing import Any, Awaitable, Callable
+from typing import Awaitable, Callable
 
-import aiohttp
 from estuary_cdk.capture import (
     BaseCaptureConnector,
     Request,
@@ -15,6 +12,8 @@ from estuary_cdk.capture import (
 )
 from estuary_cdk.capture.common import ResourceConfigWithSchedule
 from estuary_cdk.flow import ConnectorSpec
+from estuary_cdk.rate_limiter import GatedRateLimiter, RateLimiter
+from estuary_cdk.rate_limiter.gates import MaxRequests, PauseWhenRateLimited
 from typing_extensions import override
 
 from .models import ConnectorState, EndpointConfig
@@ -26,6 +25,7 @@ from .resources import all_resources, validate_credentials
 # limit is shared with the company's other integrations, so the connector
 # uses only half of it.
 REQUESTS_PER_MINUTE = 30
+BLOCK_DURATION = timedelta(seconds=60)
 
 
 class Connector(
@@ -33,39 +33,14 @@ class Connector(
 ):
     retain_projections = False
 
-    _request_times: deque[float] = deque()
-    _request_lock = asyncio.Lock()
-
     def request_class(self):
         return Request[EndpointConfig, ResourceConfigWithSchedule, ConnectorState]
 
     @override
-    async def _establish_connection_and_get_response(
-        self,
-        log: Logger,
-        url: str,
-        method: str,
-        params: dict[str, Any] | None,
-        json: dict[str, Any] | None,
-        form: dict[str, Any] | None,
-        with_token: bool,
-        headers: dict[str, Any],
-        timeout: aiohttp.ClientTimeout | None,
-    ) -> aiohttp.ClientResponse:
-        """Sends at most `REQUESTS_PER_MINUTE` requests in any 60 seconds."""
-        async with self._request_lock:
-            now = time.monotonic()
-            while self._request_times and now - self._request_times[0] >= 60:
-                self._request_times.popleft()
-
-            if len(self._request_times) >= REQUESTS_PER_MINUTE:
-                await asyncio.sleep(60 - (now - self._request_times[0]))
-                self._request_times.popleft()
-
-            self._request_times.append(time.monotonic())
-
-        return await super()._establish_connection_and_get_response(
-            log, url, method, params, json, form, with_token, headers, timeout
+    def build_rate_limiter(self, log: Logger, config: EndpointConfig) -> RateLimiter:
+        return GatedRateLimiter(
+            MaxRequests(REQUESTS_PER_MINUTE, per=timedelta(minutes=1)),
+            PauseWhenRateLimited(default_pause=BLOCK_DURATION),
         )
 
     async def spec(self, _: request.Spec, logger: Logger) -> ConnectorSpec:

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-24
+
+### Changed
+- After a rate limit error, the connector stops sending requests for 60 seconds, or for as long as Aircall's response says to wait.
+
 ## 2026-10-15
 
 ### Fixed
