@@ -5,14 +5,13 @@ from typing import AsyncGenerator, Generic, NamedTuple, TypeVar
 from estuary_cdk import emitted_changes_cache as cache
 from estuary_cdk.capture.common import LogCursor, PageCursor
 from estuary_cdk.flow import ValidationError
-from estuary_cdk.http import HTTPMixin
+from estuary_cdk.http import HTTPMixin, HTTPSession
 
 from .constants import (
     API_BASE_URL,
     DETAILED_VIEW,
     PAGE_SIZE,
     QueryParam,
-    RateGroup,
     Scope,
 )
 from .models import (
@@ -22,7 +21,6 @@ from .models import (
     PaginatedResponse,
     RingCentralResource,
 )
-from .rate_limiter import get_rate_limiter
 
 TResource = TypeVar("TResource", bound=RingCentralResource)
 
@@ -33,18 +31,12 @@ class FetchResult(NamedTuple, Generic[TResource]):
 
 
 async def _fetch_paginated(
-    http: HTTPMixin,
+    http: HTTPSession,
     log: Logger,
     url: str,
     params: dict[str, str],
-    rate_group: RateGroup,
     response_model: type[PaginatedResponse[TResource]],
 ) -> FetchResult[TResource]:
-    # Throttle before request to stay within rate limits.
-    # This is to prevent penalties when exceeding the API rate limits
-    # for an API group. See README.md for more details.
-    await get_rate_limiter().throttle(rate_group, log)
-
     response = response_model.model_validate_json(
         await http.request(log, url, params=params)
     )
@@ -53,7 +45,7 @@ async def _fetch_paginated(
 
 
 async def fetch_snapshot(
-    http: HTTPMixin,
+    http: HTTPSession,
     log: Logger,
     model: type[FullRefreshResource],
 ) -> AsyncGenerator[FullRefreshResource, None]:
@@ -72,7 +64,6 @@ async def fetch_snapshot(
             log=log,
             url=url,
             params=params,
-            rate_group=model.RATE_GROUP,
             response_model=model.response_model(),
         )
 
@@ -89,7 +80,7 @@ async def fetch_snapshot(
 
 
 async def fetch_incremental_changes(
-    http: HTTPMixin,
+    http: HTTPSession,
     log: Logger,
     log_cursor: LogCursor,
     model: type[IncrementalResource],
@@ -131,7 +122,6 @@ async def fetch_incremental_changes(
             log=log,
             url=url,
             params=params,
-            rate_group=model.RATE_GROUP,
             response_model=model.response_model(),
         )
 
@@ -161,7 +151,7 @@ async def fetch_incremental_changes(
 
 
 async def fetch_incremental_page(
-    http: HTTPMixin,
+    http: HTTPSession,
     log: Logger,
     page: PageCursor,
     cutoff: LogCursor,
@@ -188,7 +178,6 @@ async def fetch_incremental_page(
         log=log,
         url=url,
         params=params,
-        rate_group=model.RATE_GROUP,
         response_model=model.response_model(),
     )
 

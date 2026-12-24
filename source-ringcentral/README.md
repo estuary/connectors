@@ -78,7 +78,7 @@ Request 11:     Waits until request 1's timestamp is >60s old
 After 60s:      Window clears, can burst again
 ```
 
-The `estuary-cdk` HTTP client's built-in retry logic still handles any unexpected 429 responses as a fallback.
+If RingCentral rate limits a request anyway, the connector stops sending requests in that group for as long as the response's `Retry-After` header says, or for 60 seconds, and then sends the request again.
 
 ---
 

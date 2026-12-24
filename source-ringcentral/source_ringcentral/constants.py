@@ -1,3 +1,4 @@
+from datetime import timedelta
 from enum import StrEnum
 
 
@@ -20,6 +21,9 @@ RATE_LIMITS: dict[RateGroup, int] = {
     RateGroup.MEDIUM: 40,
     RateGroup.LIGHT: 50,
 }
+
+# How long RingCentral refuses a group's requests after a rate limit error.
+RATE_LIMIT_PENALTY = timedelta(seconds=60)
 
 
 class CursorField(StrEnum):

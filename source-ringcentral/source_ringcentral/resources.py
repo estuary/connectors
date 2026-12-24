@@ -11,7 +11,9 @@ from estuary_cdk.capture.common import (
     ResourceState,
 )
 from estuary_cdk.flow import CaptureBinding
-from estuary_cdk.http import HTTPMixin
+from estuary_cdk.http import HTTPMixin, HTTPSession
+from estuary_cdk.rate_limiter import GatedRateLimiter
+from estuary_cdk.rate_limiter.gates import MaxRequests, PauseWhenRateLimited
 
 from .api import (
     fetch_incremental_changes,
@@ -19,6 +21,7 @@ from .api import (
     fetch_snapshot,
 )
 from .auth import RingCentralJWTTokenSource
+from .constants import RATE_LIMIT_PENALTY, RATE_LIMITS, RateGroup
 from .models import (
     EndpointConfig,
     Extension,
@@ -43,7 +46,7 @@ INCREMENTAL_RESOURCES: list[Type[IncrementalResource]] = [
 
 
 def full_refresh_resources(
-    http: HTTPMixin,
+    http_by_rate_group: dict[RateGroup, HTTPSession],
     config: EndpointConfig,
 ) -> list[Resource]:
     def open(
@@ -61,7 +64,7 @@ def full_refresh_resources(
             task,
             fetch_snapshot=functools.partial(
                 fetch_snapshot,
-                http,
+                http_by_rate_group[model.RATE_GROUP],
                 model=model,
             ),
             tombstone=FullRefreshResource(
@@ -84,7 +87,7 @@ def full_refresh_resources(
 
 
 def incremental_resources(
-    http: HTTPMixin,
+    http_by_rate_group: dict[RateGroup, HTTPSession],
     config: EndpointConfig,
 ) -> list[Resource]:
     cutoff: datetime = datetime.now(UTC)
@@ -99,13 +102,13 @@ def incremental_resources(
     ):
         fetch_changes = functools.partial(
             fetch_incremental_changes,
-            http,
+            http_by_rate_group[model.RATE_GROUP],
             model=model,
             lookback_window=config.advanced.lookback_window,
         )
         fetch_page = functools.partial(
             fetch_incremental_page,
-            http,
+            http_by_rate_group[model.RATE_GROUP],
             model=model,
             start_date=config.start_date,
         )
@@ -145,7 +148,18 @@ async def all_resources(
 ) -> list[Resource]:
     http.token_source = RingCentralJWTTokenSource(config.credentials)
 
+    # RingCentral limits each group of endpoints separately, so each group's
+    # requests go through a rate limiter of their own.
+    http_by_rate_group: dict[RateGroup, HTTPSession] = {}
+    for rate_group, requests_per_minute in RATE_LIMITS.items():
+        http_by_rate_group[rate_group] = http.with_rate_limiter(
+            GatedRateLimiter(
+                MaxRequests(requests_per_minute, per=timedelta(minutes=1)),
+                PauseWhenRateLimited(default_pause=RATE_LIMIT_PENALTY),
+            )
+        )
+
     return [
-        *full_refresh_resources(http, config),
-        *incremental_resources(http, config),
+        *full_refresh_resources(http_by_rate_group, config),
+        *incremental_resources(http_by_rate_group, config),
     ]

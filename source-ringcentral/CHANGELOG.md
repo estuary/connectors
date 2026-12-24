@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-24
+
+### Changed
+- After a rate limit error, the connector stops sending requests to that group of endpoints for 60 seconds, or for as long as RingCentral's response says to wait.
+
 ## 2026-10-30
 
 ### Fixed
