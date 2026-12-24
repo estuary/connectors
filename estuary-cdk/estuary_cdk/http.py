@@ -1,6 +1,7 @@
 import abc
 import asyncio
 import base64
+import functools
 import json
 import time
 from dataclasses import dataclass, field
@@ -362,6 +363,7 @@ class TokenSource:
     google_spec: GoogleServiceAccountSpec | None = None
     _access_token: AccessTokenResponse | GoogleServiceAccountCredentials | None = None
     _fetched_at: int = 0
+    _has_unused_access_token: bool = False
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def fetch_token(self, log: Logger, session: HTTPSession) -> tuple[str, str]:
@@ -372,6 +374,33 @@ class TokenSource:
         # token to fail.
         async with self._lock:
             return await self._fetch_token(log, session)
+
+    async def exchange_token_if_due(self, log: Logger, session: HTTPSession) -> None:
+        """
+        Exchange for a new access token now if `fetch_token` would. The CDK
+        calls this before an attempt waits in a rate limiter, so the exchange
+        doesn't happen while the attempt holds its place there.
+
+        A token whose response had no `expires_in` is the exception.
+        `fetch_token` exchanges such a token every time it's called, so
+        exchanging it here as well would double its exchanges. It's left to the
+        `fetch_token` call that sends the request.
+        """
+        if self._is_access_token_lifetime_unknown():
+            return
+
+        await self.fetch_token(log, session)
+
+        if self._is_access_token_lifetime_unknown():
+            # The token just fetched has no known lifetime. The fetch_token
+            # call that sends the request uses it instead of exchanging again.
+            self._has_unused_access_token = True
+
+    def _is_access_token_lifetime_unknown(self) -> bool:
+        return (
+            isinstance(self._access_token, self.AccessTokenResponse)
+            and self._access_token.expires_in <= 0
+        )
 
     async def _fetch_token(self, log: Logger, session: HTTPSession) -> tuple[str, str]:
         if isinstance(
@@ -436,7 +465,8 @@ class TokenSource:
             assert isinstance(self._access_token, self.AccessTokenResponse)
             horizon = self._fetched_at + self._access_token.expires_in * 0.75
 
-            if current_time < horizon:
+            if current_time < horizon or self._has_unused_access_token:
+                self._has_unused_access_token = False
                 return (self.authorization_token_type, self._access_token.access_token)
 
         self._fetched_at = int(current_time)
@@ -532,6 +562,18 @@ class HTTPMixin(Mixin, HTTPSession):
     rate_limiter: RateLimiter
     token_source: TokenSource | None = None
 
+    @functools.cached_property
+    def internal_rate_limiter(self) -> RateLimiter:
+        """
+        The rate limiter for the CDK's own requests, which are OAuth2 token
+        exchanges and config encryption. They're kept out of `rate_limiter`
+        because they usually have a separate limit from the API's.
+
+        It's created the first time it's read, so a session that's built
+        without `_mixin_enter` has one too.
+        """
+        return AdaptiveDelayRateLimiter()
+
     async def _mixin_enter(self, _: Logger):
         self.inner = aiohttp.ClientSession()
         self.rate_limiter = AdaptiveDelayRateLimiter()
@@ -554,7 +596,9 @@ class HTTPMixin(Mixin, HTTPSession):
         timeout: aiohttp.ClientTimeout | None,
     ):
         if with_token and self.token_source is not None:
-            token_type, token = await self.token_source.fetch_token(log, self)
+            token_type, token = await self.token_source.fetch_token(
+                log, self.with_rate_limiter(self.internal_rate_limiter)
+            )
             if self.token_source.authorization_header == DEFAULT_AUTHORIZATION_HEADER:
                 if not token_type:
                     log.warning(
@@ -594,6 +638,15 @@ class HTTPMixin(Mixin, HTTPSession):
         timeout: aiohttp.ClientTimeout | None,
         rate_limiter: RateLimiter,
     ) -> aiohttp.ClientResponse:
+        if with_token and self.token_source is not None:
+            # A token exchange that's due happens here, before the attempt takes
+            # its place in the rate limiter. _establish_connection_and_get_response
+            # fetches the token again in case it went stale while the attempt
+            # waited.
+            await self.token_source.exchange_token_if_due(
+                log, self.with_rate_limiter(self.internal_rate_limiter)
+            )
+
         request_attempt = RequestAttempt(url=url)
         resp: aiohttp.ClientResponse | None = None
 

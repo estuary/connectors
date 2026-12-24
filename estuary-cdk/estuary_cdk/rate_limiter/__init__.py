@@ -10,6 +10,8 @@ Terms used in this package:
    limit was exceeded. An attempt that gets one was rate limited.
  * Scoped session: an HTTP session whose requests go through a rate limiter
    other than its parent session's.
+ * Internal request: a request the CDK sends for itself, such as an OAuth
+   token exchange.
 """
 
 from ._limiters import AdaptiveDelayRateLimiter

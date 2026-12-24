@@ -348,9 +348,9 @@ class BaseCaptureConnector(
             "schema": config.model_json_schema(),
         }
 
-        encrypted_config = await self.request(
-            log, ENCRYPTION_URL, "POST", json=body, with_token=False
-        )
+        encrypted_config = await self.with_rate_limiter(
+            self.internal_rate_limiter
+        ).request(log, ENCRYPTION_URL, "POST", json=body, with_token=False)
 
         return json.loads(encrypted_config.decode("utf-8"))
 
@@ -370,7 +370,7 @@ class BaseCaptureConnector(
             # Exchange for new access token & refresh token.
             log.info("Attempting to rotate OAuth2 tokens.")
             token_exchange_response = await self.token_source.initialize_oauth2_tokens(
-                log, self
+                log, self.with_rate_limiter(self.internal_rate_limiter)
             )
 
             # Replace tokens in the config.

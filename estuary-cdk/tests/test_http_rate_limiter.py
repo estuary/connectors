@@ -11,7 +11,11 @@ import pytest_asyncio
 from aiohttp import web
 from typing_extensions import override
 
-from estuary_cdk.flow import AccessToken
+from estuary_cdk.flow import (
+    AccessToken,
+    ClientCredentialsOAuth2Credentials,
+    OAuth2TokenFlowSpec,
+)
 from estuary_cdk.http import (
     HeadersAndBodyGenerator,
     HTTPMixin,
@@ -54,11 +58,17 @@ class RecordingRateLimiter:
 
 @dataclass
 class FakeAPI:
-    """Answers each request with the next status in `statuses`, then with 200."""
+    """
+    Answers each GET with the next status in `statuses`, then with 200. A POST
+    to /token is answered with `token_response`.
+    """
 
     url: str
     statuses: list[int] = field(default_factory=list[int])
     requests: list[web.Request] = field(default_factory=list[web.Request])
+    token_response: dict[str, str | int] = field(
+        default_factory=lambda: {"access_token": "issued", "expires_in": 3600}
+    )
 
 
 @pytest_asyncio.fixture
@@ -74,7 +84,12 @@ async def api() -> AsyncGenerator[FakeAPI, None]:
         headers = {"Retry-After": "7"} if status == 429 else {}
         return web.Response(status=status or 200, body=b"ok", headers=headers)
 
+    async def issue_token(request: web.Request) -> web.Response:
+        api.requests.append(request)
+        return web.json_response(api.token_response)
+
     app = web.Application()
+    app.router.add_post("/token", issue_token)
     app.router.add_get("/{tail:.*}", respond)
     runner = web.AppRunner(app)
     await runner.setup()
@@ -219,3 +234,60 @@ async def test_scoping_a_scoped_session_replaces_its_rate_limiter(
 
     assert first_limiter.outcomes == []
     assert second_limiter.outcomes == ["response"]
+
+
+@pytest.mark.asyncio
+async def test_due_token_exchange_happens_before_the_attempt_enters_the_rate_limiter(
+    api: FakeAPI, http: HTTPMixin
+):
+    paths_requested_before_each_attempt: list[list[str]] = []
+
+    class RequestedPathsRateLimiter:
+        @asynccontextmanager
+        async def limit(
+            self, log: Logger, attempt: RequestAttempt
+        ) -> AsyncGenerator[None, None]:
+            paths_requested_before_each_attempt.append([r.path for r in api.requests])
+            yield
+
+    internal_limiter = RecordingRateLimiter()
+    http.rate_limiter = RequestedPathsRateLimiter()
+    http.internal_rate_limiter = internal_limiter
+    http.token_source = TokenSource(
+        oauth_spec=OAuth2TokenFlowSpec(
+            accessTokenUrlTemplate=f"{api.url}/token", accessTokenResponseMap={}
+        ),
+        credentials=ClientCredentialsOAuth2Credentials(
+            client_id="id", client_secret="secret"
+        ),
+    )
+
+    assert await http.request(LOG, f"{api.url}/items") == b"ok"
+
+    # Only the /items attempt entered the session's rate limiter, and the token
+    # exchange had already reached the API when it did.
+    assert paths_requested_before_each_attempt == [["/token"]]
+    assert internal_limiter.outcomes == ["response"]
+    assert api.requests[1].headers["Authorization"] == "Bearer issued"
+
+
+@pytest.mark.asyncio
+async def test_token_with_no_expires_in_is_exchanged_once_for_each_request(
+    api: FakeAPI, http: HTTPMixin
+):
+    api.token_response = {"access_token": "issued"}
+    http.rate_limiter = RecordingRateLimiter()
+    http.internal_rate_limiter = RecordingRateLimiter()
+    http.token_source = TokenSource(
+        oauth_spec=OAuth2TokenFlowSpec(
+            accessTokenUrlTemplate=f"{api.url}/token", accessTokenResponseMap={}
+        ),
+        credentials=ClientCredentialsOAuth2Credentials(
+            client_id="id", client_secret="secret"
+        ),
+    )
+
+    for _ in range(3):
+        assert await http.request(LOG, f"{api.url}/items") == b"ok"
+
+    assert [r.path for r in api.requests] == ["/token", "/items"] * 3

@@ -102,6 +102,8 @@ async def test_startup_still_saves_the_new_refresh_token(monkeypatch: pytest.Mon
         return config.model_dump()
 
     monkeypatch.setattr(connector, "request", endpoint.request)
+    # The CDK sends its own token exchange through a scoped session.
+    monkeypatch.setattr(connector, "with_rate_limiter", lambda rate_limiter: endpoint)
     monkeypatch.setattr(connector, "_encrypt_config", encrypt)
     log: Any = SimpleNamespace(
         info=LOG.info,
