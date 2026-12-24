@@ -88,6 +88,7 @@ dev = [
     { name = "debugpy", specifier = ">=1.8.0,<2" },
     { name = "freezegun", specifier = ">=1.4.0,<2" },
     { name = "jsonschema", specifier = ">=4,<5" },
+    { name = "looptime", specifier = ">=0.10,<1" },
     { name = "mock", specifier = ">=5.1.0,<6" },
     { name = "pytest", specifier = ">=9.1.1,<10" },
     { name = "pytest-asyncio", specifier = ">=1.4,<2" },
@@ -872,6 +873,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/19/74/a633ee74eb36c44aa6d1095e7cc5569bebf04342ee146178e2d36600708b/jsonschema_specifications-2025.9.1.tar.gz", hash = "sha256:b540987f239e745613c7a9176f3edb72b832a4ac465cf02712288397832b5e8d", size = 32855, upload-time = "2025-09-08T01:34:59.186Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/41/45/1a4ed80516f02155c51f51e8cedb3c1902296743db0bbc66608a0db2814f/jsonschema_specifications-2025.9.1-py3-none-any.whl", hash = "sha256:98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe", size = 18437, upload-time = "2025-09-08T01:34:57.871Z" },
+]
+
+[[package]]
+name = "looptime"
+version = "0.10"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/e0/58/0a38b0574c99f51578d14b188567d24d6e7e4304b4ed6e059f4910100c2f/looptime-0.10.tar.gz", hash = "sha256:30cff46510ec3c9867e2207d5d701a116ef4b9f845f7e030e94b6a6c9b1eb626", size = 41995, upload-time = "2026-12-15T09:39:23.399Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/be/bc/93489eed4aeaffdccc46f843b90b0be4deedbd1df57a4d206f6504c218a6/looptime-0.10-py3-none-any.whl", hash = "sha256:4241956bd2c0eac6352cee12b5c759356a6af3acc023b03e9769e7be4ad52eab", size = 22030, upload-time = "2026-12-15T09:39:22.276Z" },
 ]
 
 [[package]]

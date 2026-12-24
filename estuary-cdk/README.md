@@ -79,9 +79,10 @@ The CDK's `common` module implements common strategies for capturing data, inclu
 
 ### Rate Limiting (`rate_limiter/`)
 - **AdaptiveDelayRateLimiter** — The default rate limiter. Waits before each request, longer after a rate limit error and shorter after a success
+- **GatedRateLimiter** — A rate limiter built from gates. `rate_limiter/gates.py` has `MaxRequests` (N requests per time window) and `PauseWhenRateLimited` (a pause after a rate limit error)
 - **BaseCaptureConnector.build_rate_limiter** — Connector hook that chooses the rate limiter for a capture's requests
 - **HTTPSession.with_rate_limiter** — Gives requests with their own rate limit, such as one endpoint's, their own rate limiter
-- **RateLimiter** — Protocol for a connector's own rate limiter
+- **RateLimiter**, **Gate** — Protocols for a connector's own rate limiter or gate
 
 ### Capture Strategies (`capture/common.py`)
 - **FetchPageFn** — Paginated backfills that can be run concurrently with FetchChangesFns

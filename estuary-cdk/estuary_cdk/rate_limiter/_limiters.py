@@ -1,9 +1,9 @@
 import asyncio
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from logging import Logger
 
-from ._protocols import RequestAttempt
+from ._protocols import Gate, RequestAttempt
 
 
 class AdaptiveDelayRateLimiter:
@@ -83,3 +83,102 @@ class AdaptiveDelayRateLimiter:
     @property
     def error_ratio(self) -> float:
         return self.failed / self.total
+
+
+class GatedRateLimiter:
+    """
+    GatedRateLimiter is a RateLimiter that sends an attempt once every one of
+    its gates is ready. Each gate is one condition, such as a limit or a pause,
+    and combining conditions means listing their gates. The CDK's gates are in
+    `estuary_cdk.rate_limiter.gates`.
+
+    An attempt that's waiting holds no place in any gate. To hold several
+    GatedRateLimiters to one limit together, put the same gate object in each.
+    Don't combine limits by nesting one rate limiter inside another, because
+    an attempt would hold its place in the outer one while it waits in the
+    inner one.
+
+    It logs a warning when more than 5% of its attempts were rate limited.
+
+    Examples:
+        # 30 requests per minute. After a rate limit error, pause for as long
+        # as the response's Retry-After header says, or for a minute.
+        GatedRateLimiter(
+            MaxRequests(30, per=timedelta(minutes=1)),
+            PauseWhenRateLimited(default_pause=timedelta(minutes=1)),
+        )
+
+        # One request every 12 seconds.
+        GatedRateLimiter(
+            MaxRequests(1, per=timedelta(seconds=12)),
+            PauseWhenRateLimited(default_pause=timedelta(minutes=1)),
+        )
+
+        # A limit per account under a limit for the whole capture. A rate
+        # limit error pauses only the account that got it. Each account's
+        # requests go through that account's scoped session. The request that
+        # lists the accounts counts toward the capture's limit too, so its
+        # rate limiter holds the same gate.
+        capture_wide = MaxRequests(100, per=timedelta(seconds=1))
+        listing_http = http.with_rate_limiter(
+            GatedRateLimiter(
+                capture_wide,
+                PauseWhenRateLimited(default_pause=timedelta(seconds=1)),
+            )
+        )
+        http_by_account_id = {}
+        for account_id in await fetch_account_ids(listing_http, log):
+            http_by_account_id[account_id] = http.with_rate_limiter(
+                GatedRateLimiter(
+                    capture_wide,
+                    MaxRequests(25, per=timedelta(seconds=1)),
+                    PauseWhenRateLimited(default_pause=timedelta(seconds=1)),
+                )
+            )
+    """
+
+    def __init__(self, *gates: Gate):
+        self.gates = gates
+        self.failed = 0
+        self.total = 0
+
+    @asynccontextmanager
+    async def limit(
+        self, log: Logger, attempt: RequestAttempt
+    ) -> AsyncGenerator[None, None]:
+        while True:
+            gate_to_wait_on: Gate | None = None
+            for gate in self.gates:
+                if not gate.is_ready(attempt):
+                    gate_to_wait_on = gate
+                    break
+
+            if gate_to_wait_on is None:
+                break
+
+            await gate_to_wait_on.wait(attempt)
+
+        # Nothing is awaited between finding every gate ready and here, so no
+        # other attempt can take this attempt's place in between.
+        #
+        # The ExitStack calls after_send on every gate whose before_send
+        # returned, even if the attempt or another gate raises.
+        with ExitStack() as gates_to_free:
+            for gate in self.gates:
+                gate.before_send(attempt)
+                gates_to_free.callback(gate.after_send, attempt)
+
+            yield
+
+        self.total += 1
+        if attempt.is_rate_limited:
+            self.failed += 1
+
+            if self.failed / self.total > 0.05:
+                log.warning(
+                    "rate limit errors are elevated",
+                    {
+                        "failed": self.failed,
+                        "total": self.total,
+                    },
+                )

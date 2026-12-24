@@ -279,6 +279,24 @@ class HTTPSession(abc.ABC):
         and doesn't add to it. Requests sent through this session itself still
         go through its own rate limiter, which a connector chooses by overriding
         `build_rate_limiter`.
+
+        Example, for an API that limits two groups of endpoints separately:
+            heavy_http = http.with_rate_limiter(
+                GatedRateLimiter(
+                    MaxRequests(10, per=timedelta(minutes=1)),
+                    PauseWhenRateLimited(default_pause=timedelta(minutes=1)),
+                )
+            )
+            light_http = http.with_rate_limiter(
+                GatedRateLimiter(
+                    MaxRequests(50, per=timedelta(minutes=1)),
+                    PauseWhenRateLimited(default_pause=timedelta(minutes=1)),
+                )
+            )
+
+            # Each stream's fetch function gets the session for its group.
+            functools.partial(fetch_call_log, heavy_http, ...)
+            functools.partial(fetch_extensions, light_http, ...)
         """
         return _ScopedHTTPSession(self, rate_limiter)
 
