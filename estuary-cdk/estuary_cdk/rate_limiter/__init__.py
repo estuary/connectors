@@ -1,5 +1,5 @@
-from ._limiters import RateLimiter
+from ._limiters import AdaptiveDelayRateLimiter
 
 __all__ = [
-    "RateLimiter",
+    "AdaptiveDelayRateLimiter",
 ]

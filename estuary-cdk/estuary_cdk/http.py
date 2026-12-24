@@ -30,7 +30,7 @@ from .flow import (
     ResourceOwnerPasswordOAuth2Credentials,
     RotatingOAuth2Credentials,
 )
-from .rate_limiter import RateLimiter
+from .rate_limiter import AdaptiveDelayRateLimiter
 from .utils import format_error_message
 
 DEFAULT_AUTHORIZATION_HEADER = "Authorization"
@@ -464,12 +464,12 @@ class TokenSource:
 # HTTPMixin is an opinionated implementation of HTTPSession.
 class HTTPMixin(Mixin, HTTPSession):
     inner: aiohttp.ClientSession
-    rate_limiter: RateLimiter
+    rate_limiter: AdaptiveDelayRateLimiter
     token_source: TokenSource | None = None
 
     async def _mixin_enter(self, _: Logger):
         self.inner = aiohttp.ClientSession()
-        self.rate_limiter = RateLimiter()
+        self.rate_limiter = AdaptiveDelayRateLimiter()
         return self
 
     async def _mixin_exit(self, _: Logger):

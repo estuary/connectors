@@ -4,7 +4,8 @@ from datetime import datetime, timedelta, UTC
 from logging import Logger
 from typing import AsyncGenerator, Any
 from estuary_cdk.capture.common import LogCursor, PageCursor
-from estuary_cdk.http import HTTPSession, RateLimiter
+from estuary_cdk.http import HTTPSession
+from estuary_cdk.rate_limiter import AdaptiveDelayRateLimiter
 
 from .models import (
     GenesysStream,
@@ -227,7 +228,7 @@ async def _perform_conversation_job(
     url = f"{COMMON_API}.{domain}/api/v2/analytics/conversations/details/jobs/{job_id}"
 
     state = "QUEUED"
-    rate_limiter = RateLimiter()
+    rate_limiter = AdaptiveDelayRateLimiter()
     # 3 seconds anecdotally seems like the minimum time for a job to complete.
     rate_limiter.delay = 3.0 
     while state != "FULFILLED":

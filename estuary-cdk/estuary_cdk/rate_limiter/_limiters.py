@@ -1,15 +1,15 @@
 from logging import Logger
 
 
-class RateLimiter:
+class AdaptiveDelayRateLimiter:
     """
-    RateLimiter maintains a `delay` parameter, which is the number of seconds
+    AdaptiveDelayRateLimiter maintains a `delay` parameter, which is the number of seconds
     to wait before issuing an HTTP request. It attempts to achieve a low rate
     of HTTP 429 (Rate Limit Exceeded) errors (under 5%) while fully utilizing
     the available rate limit without excessively long delays due to more
     traditional exponential back-off strategies.
 
-    As requests are made, RateLimiter.update() is called to dynamically adjust
+    As requests are made, AdaptiveDelayRateLimiter.update() is called to dynamically adjust
     the `delay` parameter, decreasing it as successful request occur and
     increasing it as HTTP 429 (Rate Limit Exceeded) failures are reported.
 

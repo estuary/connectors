@@ -21,8 +21,9 @@ from estuary_cdk.flow import (
     OAuth2TokenFlowSpec,
     ValidationError,
 )
-from estuary_cdk.http import HTTPError, HTTPMixin, RateLimiter, TokenSource
+from estuary_cdk.http import HTTPError, HTTPMixin, TokenSource
 from estuary_cdk.logger import OBSERVABLE_FIELD
+from estuary_cdk.rate_limiter import AdaptiveDelayRateLimiter
 from pydantic import AwareDatetime
 
 import source_shopify_native.graphql as gql
@@ -103,7 +104,7 @@ class StoreHTTP(HTTPMixin):
         # context manager hooks (estuary_cdk/http.py:481), not constructors.
         # We directly set the three attributes that HTTPMixin's methods depend on.
         self.inner = http.inner
-        self.rate_limiter = RateLimiter()
+        self.rate_limiter = AdaptiveDelayRateLimiter()
         self.token_source = token_source
 
 

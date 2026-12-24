@@ -14,6 +14,7 @@ from typing import Any, Callable, cast
 
 import pytest
 from estuary_cdk.http import HTTPError, HTTPSession
+from estuary_cdk.rate_limiter import AdaptiveDelayRateLimiter
 from source_bing_ads_native.api import (
     AccountAccessError,
     AccountDirectory,
@@ -573,7 +574,7 @@ async def test_requests_go_through_the_cdk_with_developer_token_and_fault_retrie
         return responses.pop(0) if responses else _FakeResponse(200, b"{}")
 
     http = BingAdsHTTPMixin()
-    http.rate_limiter = cdk_http.RateLimiter()
+    http.rate_limiter = AdaptiveDelayRateLimiter()
     http.developer_token = "token"
     monkeypatch.setattr(http, "_establish_connection_and_get_response", connect)
 
