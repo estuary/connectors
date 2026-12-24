@@ -11,6 +11,9 @@ use serde::ser::{
 use serde::Serializer;
 use std::io::Write;
 
+/// Root property of every patch document and of no other, which is "reset" or "set".
+pub const PATCH_MARKER: &str = "_meta_mongo_patch";
+
 const MIN_TIME_MILLIS: i64 = -62167219200000; // year 0
 const MAX_TIME_MILLIS: i64 = 253402300799999; // year 9999
 
@@ -575,6 +578,12 @@ impl<'a, W: Write> SerializeMap for SanitizingSerializeMap<'a, W> {
                 return Ok(());
             }
             MapState::Normal => {}
+        }
+
+        if self.is_root && self.current_key.as_deref() == Some(PATCH_MARKER) {
+            // Without this, a source document could pass for a patch.
+            self.pending_key = None;
+            return Ok(());
         }
 
         // Check if this is the _id field at root level

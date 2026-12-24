@@ -24,6 +24,264 @@ Binding 0:
           "strategy": "merge"
         }
       },
+      "else": {
+        "$defs": {
+          "reset-field": {
+            "$id": "flow://source-mongodb/patch/reset-field",
+            "additionalProperties": {
+              "$ref": "flow://source-mongodb/patch/reset-field"
+            },
+            "else": {
+              "else": {
+                "reduce": {
+                  "strategy": "lastWriteWins"
+                }
+              },
+              "if": {
+                "type": "null"
+              },
+              "then": {
+                "reduce": {
+                  "delete": true,
+                  "strategy": "lastWriteWins"
+                }
+              }
+            },
+            "if": {
+              "minItems": 1,
+              "minProperties": 1,
+              "type": [
+                "object",
+                "array"
+              ]
+            },
+            "items": {
+              "$ref": "flow://source-mongodb/patch/reset-item"
+            },
+            "then": {
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          },
+          "reset-item": {
+            "$id": "flow://source-mongodb/patch/reset-item",
+            "additionalProperties": {
+              "$ref": "flow://source-mongodb/patch/reset-field"
+            },
+            "else": {
+              "else": {
+                "reduce": {
+                  "strategy": "lastWriteWins"
+                }
+              },
+              "if": {
+                "type": "null"
+              },
+              "then": {
+                "reduce": {
+                  "strategy": "firstWriteWins"
+                }
+              }
+            },
+            "if": {
+              "minItems": 1,
+              "minProperties": 1,
+              "type": [
+                "object",
+                "array"
+              ]
+            },
+            "items": {
+              "$ref": "flow://source-mongodb/patch/reset-item"
+            },
+            "then": {
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          },
+          "set-field": {
+            "$id": "flow://source-mongodb/patch/set-field",
+            "additionalProperties": {
+              "$ref": "flow://source-mongodb/patch/set-field"
+            },
+            "else": {
+              "reduce": {
+                "strategy": "lastWriteWins"
+              }
+            },
+            "if": {
+              "type": [
+                "object",
+                "array"
+              ]
+            },
+            "items": {
+              "$ref": "flow://source-mongodb/patch/set-item"
+            },
+            "then": {
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          },
+          "set-item": {
+            "$id": "flow://source-mongodb/patch/set-item",
+            "additionalProperties": {
+              "$ref": "flow://source-mongodb/patch/set-field"
+            },
+            "else": {
+              "else": {
+                "reduce": {
+                  "strategy": "lastWriteWins"
+                }
+              },
+              "if": {
+                "type": "null"
+              },
+              "then": {
+                "reduce": {
+                  "strategy": "firstWriteWins"
+                }
+              }
+            },
+            "if": {
+              "type": [
+                "object",
+                "array"
+              ]
+            },
+            "items": {
+              "$ref": "flow://source-mongodb/patch/set-item"
+            },
+            "then": {
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          }
+        },
+        "dependentSchemas": {
+          "_meta_mongo_patch": {
+            "else": {
+              "else": {},
+              "if": {
+                "properties": {
+                  "_meta_mongo_patch": {
+                    "const": "set"
+                  }
+                }
+              },
+              "then": {
+                "additionalProperties": {
+                  "$ref": "flow://source-mongodb/patch/set-field"
+                },
+                "properties": {
+                  "_id": {
+                    "type": "string"
+                  },
+                  "_meta": {
+                    "properties": {
+                      "before": {
+                        "if": {
+                          "type": "null"
+                        },
+                        "then": {
+                          "reduce": {
+                            "delete": true,
+                            "strategy": "lastWriteWins"
+                          }
+                        }
+                      },
+                      "snapshot": {
+                        "if": {
+                          "type": "null"
+                        },
+                        "then": {
+                          "reduce": {
+                            "delete": true,
+                            "strategy": "lastWriteWins"
+                          }
+                        }
+                      }
+                    },
+                    "reduce": {
+                      "strategy": "merge"
+                    }
+                  },
+                  "_meta_mongo_patch": {
+                    "reduce": {
+                      "associative": false,
+                      "delete": true,
+                      "strategy": "lastWriteWins"
+                    }
+                  }
+                },
+                "reduce": {
+                  "strategy": "merge"
+                }
+              }
+            },
+            "if": {
+              "properties": {
+                "_meta_mongo_patch": {
+                  "const": "reset"
+                }
+              }
+            },
+            "then": {
+              "additionalProperties": {
+                "$ref": "flow://source-mongodb/patch/reset-field"
+              },
+              "properties": {
+                "_id": {
+                  "type": "string"
+                },
+                "_meta": {
+                  "properties": {
+                    "before": {
+                      "if": {
+                        "type": "null"
+                      },
+                      "then": {
+                        "reduce": {
+                          "delete": true,
+                          "strategy": "lastWriteWins"
+                        }
+                      }
+                    },
+                    "snapshot": {
+                      "if": {
+                        "type": "null"
+                      },
+                      "then": {
+                        "reduce": {
+                          "delete": true,
+                          "strategy": "lastWriteWins"
+                        }
+                      }
+                    }
+                  },
+                  "reduce": {
+                    "strategy": "merge"
+                  }
+                },
+                "_meta_mongo_patch": {
+                  "reduce": {
+                    "associative": false,
+                    "delete": true,
+                    "strategy": "lastWriteWins"
+                  }
+                }
+              },
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          }
+        }
+      },
       "type": "object",
       "required": [
         "_id"
@@ -47,9 +305,12 @@ Binding 0:
               "description": "Change operation type: 'c' Create/Insert 'u' Update 'd' Delete."
             },
             "before": {
-              "type": "object",
               "title": "Before Document",
-              "description": "Record state immediately before this change was applied. Available if pre-images are enabled for the MongoDB collection."
+              "description": "Record state immediately before this change was applied. Available if pre-images are enabled for the MongoDB collection.",
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "source": {
               "properties": {
@@ -85,6 +346,15 @@ Binding 0:
             }
           },
           "type": "object"
+        },
+        "_meta_mongo_patch": {
+          "type": "string",
+          "enum": [
+            "reset",
+            "set"
+          ],
+          "title": "Patch",
+          "description": "Only present if updates are captured as patches, in documents that hold only what an update changed. Those of 'reset' clear what the update removed or replaced, and those of 'set' have its new values."
         }
       },
       "x-infer-schema": true
@@ -119,6 +389,264 @@ Binding 1:
           "strategy": "merge"
         }
       },
+      "else": {
+        "$defs": {
+          "reset-field": {
+            "$id": "flow://source-mongodb/patch/reset-field",
+            "additionalProperties": {
+              "$ref": "flow://source-mongodb/patch/reset-field"
+            },
+            "else": {
+              "else": {
+                "reduce": {
+                  "strategy": "lastWriteWins"
+                }
+              },
+              "if": {
+                "type": "null"
+              },
+              "then": {
+                "reduce": {
+                  "delete": true,
+                  "strategy": "lastWriteWins"
+                }
+              }
+            },
+            "if": {
+              "minItems": 1,
+              "minProperties": 1,
+              "type": [
+                "object",
+                "array"
+              ]
+            },
+            "items": {
+              "$ref": "flow://source-mongodb/patch/reset-item"
+            },
+            "then": {
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          },
+          "reset-item": {
+            "$id": "flow://source-mongodb/patch/reset-item",
+            "additionalProperties": {
+              "$ref": "flow://source-mongodb/patch/reset-field"
+            },
+            "else": {
+              "else": {
+                "reduce": {
+                  "strategy": "lastWriteWins"
+                }
+              },
+              "if": {
+                "type": "null"
+              },
+              "then": {
+                "reduce": {
+                  "strategy": "firstWriteWins"
+                }
+              }
+            },
+            "if": {
+              "minItems": 1,
+              "minProperties": 1,
+              "type": [
+                "object",
+                "array"
+              ]
+            },
+            "items": {
+              "$ref": "flow://source-mongodb/patch/reset-item"
+            },
+            "then": {
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          },
+          "set-field": {
+            "$id": "flow://source-mongodb/patch/set-field",
+            "additionalProperties": {
+              "$ref": "flow://source-mongodb/patch/set-field"
+            },
+            "else": {
+              "reduce": {
+                "strategy": "lastWriteWins"
+              }
+            },
+            "if": {
+              "type": [
+                "object",
+                "array"
+              ]
+            },
+            "items": {
+              "$ref": "flow://source-mongodb/patch/set-item"
+            },
+            "then": {
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          },
+          "set-item": {
+            "$id": "flow://source-mongodb/patch/set-item",
+            "additionalProperties": {
+              "$ref": "flow://source-mongodb/patch/set-field"
+            },
+            "else": {
+              "else": {
+                "reduce": {
+                  "strategy": "lastWriteWins"
+                }
+              },
+              "if": {
+                "type": "null"
+              },
+              "then": {
+                "reduce": {
+                  "strategy": "firstWriteWins"
+                }
+              }
+            },
+            "if": {
+              "type": [
+                "object",
+                "array"
+              ]
+            },
+            "items": {
+              "$ref": "flow://source-mongodb/patch/set-item"
+            },
+            "then": {
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          }
+        },
+        "dependentSchemas": {
+          "_meta_mongo_patch": {
+            "else": {
+              "else": {},
+              "if": {
+                "properties": {
+                  "_meta_mongo_patch": {
+                    "const": "set"
+                  }
+                }
+              },
+              "then": {
+                "additionalProperties": {
+                  "$ref": "flow://source-mongodb/patch/set-field"
+                },
+                "properties": {
+                  "_id": {
+                    "type": "string"
+                  },
+                  "_meta": {
+                    "properties": {
+                      "before": {
+                        "if": {
+                          "type": "null"
+                        },
+                        "then": {
+                          "reduce": {
+                            "delete": true,
+                            "strategy": "lastWriteWins"
+                          }
+                        }
+                      },
+                      "snapshot": {
+                        "if": {
+                          "type": "null"
+                        },
+                        "then": {
+                          "reduce": {
+                            "delete": true,
+                            "strategy": "lastWriteWins"
+                          }
+                        }
+                      }
+                    },
+                    "reduce": {
+                      "strategy": "merge"
+                    }
+                  },
+                  "_meta_mongo_patch": {
+                    "reduce": {
+                      "associative": false,
+                      "delete": true,
+                      "strategy": "lastWriteWins"
+                    }
+                  }
+                },
+                "reduce": {
+                  "strategy": "merge"
+                }
+              }
+            },
+            "if": {
+              "properties": {
+                "_meta_mongo_patch": {
+                  "const": "reset"
+                }
+              }
+            },
+            "then": {
+              "additionalProperties": {
+                "$ref": "flow://source-mongodb/patch/reset-field"
+              },
+              "properties": {
+                "_id": {
+                  "type": "string"
+                },
+                "_meta": {
+                  "properties": {
+                    "before": {
+                      "if": {
+                        "type": "null"
+                      },
+                      "then": {
+                        "reduce": {
+                          "delete": true,
+                          "strategy": "lastWriteWins"
+                        }
+                      }
+                    },
+                    "snapshot": {
+                      "if": {
+                        "type": "null"
+                      },
+                      "then": {
+                        "reduce": {
+                          "delete": true,
+                          "strategy": "lastWriteWins"
+                        }
+                      }
+                    }
+                  },
+                  "reduce": {
+                    "strategy": "merge"
+                  }
+                },
+                "_meta_mongo_patch": {
+                  "reduce": {
+                    "associative": false,
+                    "delete": true,
+                    "strategy": "lastWriteWins"
+                  }
+                }
+              },
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          }
+        }
+      },
       "type": "object",
       "required": [
         "_id"
@@ -142,9 +670,12 @@ Binding 1:
               "description": "Change operation type: 'c' Create/Insert 'u' Update 'd' Delete."
             },
             "before": {
-              "type": "object",
               "title": "Before Document",
-              "description": "Record state immediately before this change was applied. Available if pre-images are enabled for the MongoDB collection."
+              "description": "Record state immediately before this change was applied. Available if pre-images are enabled for the MongoDB collection.",
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "source": {
               "properties": {
@@ -180,6 +711,15 @@ Binding 1:
             }
           },
           "type": "object"
+        },
+        "_meta_mongo_patch": {
+          "type": "string",
+          "enum": [
+            "reset",
+            "set"
+          ],
+          "title": "Patch",
+          "description": "Only present if updates are captured as patches, in documents that hold only what an update changed. Those of 'reset' clear what the update removed or replaced, and those of 'set' have its new values."
         }
       },
       "x-infer-schema": true
@@ -214,6 +754,264 @@ Binding 2:
           "strategy": "merge"
         }
       },
+      "else": {
+        "$defs": {
+          "reset-field": {
+            "$id": "flow://source-mongodb/patch/reset-field",
+            "additionalProperties": {
+              "$ref": "flow://source-mongodb/patch/reset-field"
+            },
+            "else": {
+              "else": {
+                "reduce": {
+                  "strategy": "lastWriteWins"
+                }
+              },
+              "if": {
+                "type": "null"
+              },
+              "then": {
+                "reduce": {
+                  "delete": true,
+                  "strategy": "lastWriteWins"
+                }
+              }
+            },
+            "if": {
+              "minItems": 1,
+              "minProperties": 1,
+              "type": [
+                "object",
+                "array"
+              ]
+            },
+            "items": {
+              "$ref": "flow://source-mongodb/patch/reset-item"
+            },
+            "then": {
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          },
+          "reset-item": {
+            "$id": "flow://source-mongodb/patch/reset-item",
+            "additionalProperties": {
+              "$ref": "flow://source-mongodb/patch/reset-field"
+            },
+            "else": {
+              "else": {
+                "reduce": {
+                  "strategy": "lastWriteWins"
+                }
+              },
+              "if": {
+                "type": "null"
+              },
+              "then": {
+                "reduce": {
+                  "strategy": "firstWriteWins"
+                }
+              }
+            },
+            "if": {
+              "minItems": 1,
+              "minProperties": 1,
+              "type": [
+                "object",
+                "array"
+              ]
+            },
+            "items": {
+              "$ref": "flow://source-mongodb/patch/reset-item"
+            },
+            "then": {
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          },
+          "set-field": {
+            "$id": "flow://source-mongodb/patch/set-field",
+            "additionalProperties": {
+              "$ref": "flow://source-mongodb/patch/set-field"
+            },
+            "else": {
+              "reduce": {
+                "strategy": "lastWriteWins"
+              }
+            },
+            "if": {
+              "type": [
+                "object",
+                "array"
+              ]
+            },
+            "items": {
+              "$ref": "flow://source-mongodb/patch/set-item"
+            },
+            "then": {
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          },
+          "set-item": {
+            "$id": "flow://source-mongodb/patch/set-item",
+            "additionalProperties": {
+              "$ref": "flow://source-mongodb/patch/set-field"
+            },
+            "else": {
+              "else": {
+                "reduce": {
+                  "strategy": "lastWriteWins"
+                }
+              },
+              "if": {
+                "type": "null"
+              },
+              "then": {
+                "reduce": {
+                  "strategy": "firstWriteWins"
+                }
+              }
+            },
+            "if": {
+              "type": [
+                "object",
+                "array"
+              ]
+            },
+            "items": {
+              "$ref": "flow://source-mongodb/patch/set-item"
+            },
+            "then": {
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          }
+        },
+        "dependentSchemas": {
+          "_meta_mongo_patch": {
+            "else": {
+              "else": {},
+              "if": {
+                "properties": {
+                  "_meta_mongo_patch": {
+                    "const": "set"
+                  }
+                }
+              },
+              "then": {
+                "additionalProperties": {
+                  "$ref": "flow://source-mongodb/patch/set-field"
+                },
+                "properties": {
+                  "_id": {
+                    "type": "string"
+                  },
+                  "_meta": {
+                    "properties": {
+                      "before": {
+                        "if": {
+                          "type": "null"
+                        },
+                        "then": {
+                          "reduce": {
+                            "delete": true,
+                            "strategy": "lastWriteWins"
+                          }
+                        }
+                      },
+                      "snapshot": {
+                        "if": {
+                          "type": "null"
+                        },
+                        "then": {
+                          "reduce": {
+                            "delete": true,
+                            "strategy": "lastWriteWins"
+                          }
+                        }
+                      }
+                    },
+                    "reduce": {
+                      "strategy": "merge"
+                    }
+                  },
+                  "_meta_mongo_patch": {
+                    "reduce": {
+                      "associative": false,
+                      "delete": true,
+                      "strategy": "lastWriteWins"
+                    }
+                  }
+                },
+                "reduce": {
+                  "strategy": "merge"
+                }
+              }
+            },
+            "if": {
+              "properties": {
+                "_meta_mongo_patch": {
+                  "const": "reset"
+                }
+              }
+            },
+            "then": {
+              "additionalProperties": {
+                "$ref": "flow://source-mongodb/patch/reset-field"
+              },
+              "properties": {
+                "_id": {
+                  "type": "string"
+                },
+                "_meta": {
+                  "properties": {
+                    "before": {
+                      "if": {
+                        "type": "null"
+                      },
+                      "then": {
+                        "reduce": {
+                          "delete": true,
+                          "strategy": "lastWriteWins"
+                        }
+                      }
+                    },
+                    "snapshot": {
+                      "if": {
+                        "type": "null"
+                      },
+                      "then": {
+                        "reduce": {
+                          "delete": true,
+                          "strategy": "lastWriteWins"
+                        }
+                      }
+                    }
+                  },
+                  "reduce": {
+                    "strategy": "merge"
+                  }
+                },
+                "_meta_mongo_patch": {
+                  "reduce": {
+                    "associative": false,
+                    "delete": true,
+                    "strategy": "lastWriteWins"
+                  }
+                }
+              },
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          }
+        }
+      },
       "type": "object",
       "required": [
         "_id"
@@ -237,9 +1035,12 @@ Binding 2:
               "description": "Change operation type: 'c' Create/Insert 'u' Update 'd' Delete."
             },
             "before": {
-              "type": "object",
               "title": "Before Document",
-              "description": "Record state immediately before this change was applied. Available if pre-images are enabled for the MongoDB collection."
+              "description": "Record state immediately before this change was applied. Available if pre-images are enabled for the MongoDB collection.",
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "source": {
               "properties": {
@@ -275,6 +1076,15 @@ Binding 2:
             }
           },
           "type": "object"
+        },
+        "_meta_mongo_patch": {
+          "type": "string",
+          "enum": [
+            "reset",
+            "set"
+          ],
+          "title": "Patch",
+          "description": "Only present if updates are captured as patches, in documents that hold only what an update changed. Those of 'reset' clear what the update removed or replaced, and those of 'set' have its new values."
         }
       },
       "x-infer-schema": true
@@ -309,6 +1119,264 @@ Binding 3:
           "strategy": "merge"
         }
       },
+      "else": {
+        "$defs": {
+          "reset-field": {
+            "$id": "flow://source-mongodb/patch/reset-field",
+            "additionalProperties": {
+              "$ref": "flow://source-mongodb/patch/reset-field"
+            },
+            "else": {
+              "else": {
+                "reduce": {
+                  "strategy": "lastWriteWins"
+                }
+              },
+              "if": {
+                "type": "null"
+              },
+              "then": {
+                "reduce": {
+                  "delete": true,
+                  "strategy": "lastWriteWins"
+                }
+              }
+            },
+            "if": {
+              "minItems": 1,
+              "minProperties": 1,
+              "type": [
+                "object",
+                "array"
+              ]
+            },
+            "items": {
+              "$ref": "flow://source-mongodb/patch/reset-item"
+            },
+            "then": {
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          },
+          "reset-item": {
+            "$id": "flow://source-mongodb/patch/reset-item",
+            "additionalProperties": {
+              "$ref": "flow://source-mongodb/patch/reset-field"
+            },
+            "else": {
+              "else": {
+                "reduce": {
+                  "strategy": "lastWriteWins"
+                }
+              },
+              "if": {
+                "type": "null"
+              },
+              "then": {
+                "reduce": {
+                  "strategy": "firstWriteWins"
+                }
+              }
+            },
+            "if": {
+              "minItems": 1,
+              "minProperties": 1,
+              "type": [
+                "object",
+                "array"
+              ]
+            },
+            "items": {
+              "$ref": "flow://source-mongodb/patch/reset-item"
+            },
+            "then": {
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          },
+          "set-field": {
+            "$id": "flow://source-mongodb/patch/set-field",
+            "additionalProperties": {
+              "$ref": "flow://source-mongodb/patch/set-field"
+            },
+            "else": {
+              "reduce": {
+                "strategy": "lastWriteWins"
+              }
+            },
+            "if": {
+              "type": [
+                "object",
+                "array"
+              ]
+            },
+            "items": {
+              "$ref": "flow://source-mongodb/patch/set-item"
+            },
+            "then": {
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          },
+          "set-item": {
+            "$id": "flow://source-mongodb/patch/set-item",
+            "additionalProperties": {
+              "$ref": "flow://source-mongodb/patch/set-field"
+            },
+            "else": {
+              "else": {
+                "reduce": {
+                  "strategy": "lastWriteWins"
+                }
+              },
+              "if": {
+                "type": "null"
+              },
+              "then": {
+                "reduce": {
+                  "strategy": "firstWriteWins"
+                }
+              }
+            },
+            "if": {
+              "type": [
+                "object",
+                "array"
+              ]
+            },
+            "items": {
+              "$ref": "flow://source-mongodb/patch/set-item"
+            },
+            "then": {
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          }
+        },
+        "dependentSchemas": {
+          "_meta_mongo_patch": {
+            "else": {
+              "else": {},
+              "if": {
+                "properties": {
+                  "_meta_mongo_patch": {
+                    "const": "set"
+                  }
+                }
+              },
+              "then": {
+                "additionalProperties": {
+                  "$ref": "flow://source-mongodb/patch/set-field"
+                },
+                "properties": {
+                  "_id": {
+                    "type": "string"
+                  },
+                  "_meta": {
+                    "properties": {
+                      "before": {
+                        "if": {
+                          "type": "null"
+                        },
+                        "then": {
+                          "reduce": {
+                            "delete": true,
+                            "strategy": "lastWriteWins"
+                          }
+                        }
+                      },
+                      "snapshot": {
+                        "if": {
+                          "type": "null"
+                        },
+                        "then": {
+                          "reduce": {
+                            "delete": true,
+                            "strategy": "lastWriteWins"
+                          }
+                        }
+                      }
+                    },
+                    "reduce": {
+                      "strategy": "merge"
+                    }
+                  },
+                  "_meta_mongo_patch": {
+                    "reduce": {
+                      "associative": false,
+                      "delete": true,
+                      "strategy": "lastWriteWins"
+                    }
+                  }
+                },
+                "reduce": {
+                  "strategy": "merge"
+                }
+              }
+            },
+            "if": {
+              "properties": {
+                "_meta_mongo_patch": {
+                  "const": "reset"
+                }
+              }
+            },
+            "then": {
+              "additionalProperties": {
+                "$ref": "flow://source-mongodb/patch/reset-field"
+              },
+              "properties": {
+                "_id": {
+                  "type": "string"
+                },
+                "_meta": {
+                  "properties": {
+                    "before": {
+                      "if": {
+                        "type": "null"
+                      },
+                      "then": {
+                        "reduce": {
+                          "delete": true,
+                          "strategy": "lastWriteWins"
+                        }
+                      }
+                    },
+                    "snapshot": {
+                      "if": {
+                        "type": "null"
+                      },
+                      "then": {
+                        "reduce": {
+                          "delete": true,
+                          "strategy": "lastWriteWins"
+                        }
+                      }
+                    }
+                  },
+                  "reduce": {
+                    "strategy": "merge"
+                  }
+                },
+                "_meta_mongo_patch": {
+                  "reduce": {
+                    "associative": false,
+                    "delete": true,
+                    "strategy": "lastWriteWins"
+                  }
+                }
+              },
+              "reduce": {
+                "strategy": "merge"
+              }
+            }
+          }
+        }
+      },
       "type": "object",
       "required": [
         "_id"
@@ -332,9 +1400,12 @@ Binding 3:
               "description": "Change operation type: 'c' Create/Insert 'u' Update 'd' Delete."
             },
             "before": {
-              "type": "object",
               "title": "Before Document",
-              "description": "Record state immediately before this change was applied. Available if pre-images are enabled for the MongoDB collection."
+              "description": "Record state immediately before this change was applied. Available if pre-images are enabled for the MongoDB collection.",
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "source": {
               "properties": {
@@ -370,6 +1441,15 @@ Binding 3:
             }
           },
           "type": "object"
+        },
+        "_meta_mongo_patch": {
+          "type": "string",
+          "enum": [
+            "reset",
+            "set"
+          ],
+          "title": "Patch",
+          "description": "Only present if updates are captured as patches, in documents that hold only what an update changed. Those of 'reset' clear what the update removed or replaced, and those of 'set' have its new values."
         }
       },
       "x-infer-schema": true

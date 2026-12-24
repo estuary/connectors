@@ -1,4 +1,5 @@
 mod event;
+mod patch;
 mod protocol;
 mod serializer;
 
@@ -9,9 +10,11 @@ use thiserror::Error;
 
 use event::{
     get_split_info, is_document_operation, process_change_event, process_raw_document,
+    write_patch_document,
     ChangeEvent, FragmentAccumulator,
 };
-use protocol::{read_input_message, write_document_bytes, write_skip, write_skip_no_full_document, ReadResult};
+use patch::Patch;
+use protocol::{read_input_message, write_document_bytes, write_skip, write_needs_lookup, write_skip_no_full_document, ReadResult};
 
 // Thread-local reusable buffers for JSON serialization and payload building
 thread_local! {
@@ -49,6 +52,58 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Write the response to a complete change event of a document operation.
+fn write_event(event: &ChangeEvent, completed_split: bool, out: &mut impl Write) -> Result<()> {
+    let (db, coll) = (event.database, event.collection);
+
+    // An update sent again after its lookup has no updateDescription.
+    let patch = if event.options.patches && event.update_description.is_some() {
+        Some(patch::build(event)?)
+    } else {
+        None
+    };
+    if let (Some(Patch::NeedsLookup(reason)), None) = (&patch, event.full_document) {
+        return Ok(write_needs_lookup(out, db, coll, reason, patch::lookup_event(event)?.as_bytes())?);
+    }
+    if let Some(Patch::Documents { reset, set }) = patch {
+        return with_json_buffer(|buf| {
+            buf.clear();
+            let two = reset.is_some() && set.is_some();
+            if two {
+                buf.extend_from_slice(&[0; 4]);
+            }
+            if let Some(body) = &reset {
+                write_patch_document(event, "reset", body, true, buf)?;
+            }
+            if two {
+                let first_len = (buf.len() - 4) as u32;
+                buf[..4].copy_from_slice(&first_len.to_le_bytes());
+            }
+            if let Some(body) = &set {
+                write_patch_document(event, "set", body, reset.is_none(), buf)?;
+            }
+            write_document_bytes(out, buf, completed_split, two, db, coll)
+        });
+    }
+
+    // FullDocument can be "null" for non-deletion events if another
+    // operation has deleted the document. This happens because update
+    // change events do not hold a copy of the full document, but rather
+    // it is at query time that the full document is looked up, and in
+    // these cases, the FullDocument can end up being null (if deleted)
+    // or different from the deltas in the update event. We ignore
+    // events where FullDocument is null. Another change event of type
+    // delete will eventually come and delete the document.
+    if event.operation_type != "delete" && event.full_document.is_none() {
+        return Ok(write_skip_no_full_document(out, db, coll)?);
+    }
+
+    with_json_buffer(|buf| {
+        process_change_event(event, buf)?;
+        write_document_bytes(out, buf, completed_split, false, db, coll)
+    })
+}
+
 fn main() -> Result<()> {
     let stdin = io::stdin().lock();
     let mut stdout = BufWriter::new(io::stdout().lock());
@@ -70,11 +125,19 @@ fn main() -> Result<()> {
                 let raw_doc = RawDocument::from_bytes(&doc_bytes)?;
                 with_json_buffer(|json_bytes| {
                     process_raw_document(raw_doc, &database, &collection, cluster_time, json_bytes)?;
-                    write_document_bytes(&mut stdout, json_bytes, false, &database, &collection)
+                    write_document_bytes(&mut stdout, json_bytes, false, false, &database, &collection)
                 })?;
             }
-            ReadResult::ChangeEvent(doc_bytes, cluster_time) => {
+            ReadResult::ChangeEvent(doc_bytes, options) => {
                 let raw_doc = RawDocument::from_bytes(&doc_bytes)?;
+
+                if options.looked_up {
+                    // Its fragments were already accumulated, if it had any. Those of
+                    // a later event may be accumulating now.
+                    let event = ChangeEvent::from_raw(raw_doc, options)?;
+                    write_event(&event, false, &mut stdout)?;
+                    continue;
+                }
 
                 // Check if this is a split event fragment
                 if let Some((fragment, of)) = get_split_info(raw_doc) {
@@ -100,7 +163,7 @@ fn main() -> Result<()> {
 
                         if complete {
                             let acc = accumulator.as_ref().unwrap();
-                            let event = ChangeEvent::from_accumulator(acc, cluster_time)?;
+                            let event = ChangeEvent::from_accumulator(acc, options)?;
 
                             if !is_document_operation(event.operation_type) {
                                 accumulator = None;
@@ -108,33 +171,7 @@ fn main() -> Result<()> {
                                 continue;
                             }
 
-                            // FullDocument can be "null" for non-deletion events if another
-                            // operation has deleted the document. This happens because update
-                            // change events do not hold a copy of the full document, but rather
-                            // it is at query time that the full document is looked up, and in
-                            // these cases, the FullDocument can end up being null (if deleted)
-                            // or different from the deltas in the update event. We ignore
-                            // events where FullDocument is null. Another change event of type
-                            // delete will eventually come and delete the document.
-                            if event.operation_type != "delete" && event.full_document.is_none() {
-                                let db = event.database.to_owned();
-                                let coll = event.collection.to_owned();
-                                accumulator = None;
-                                write_skip_no_full_document(&mut stdout, &db, &coll)?;
-                                continue;
-                            }
-
-                            // Build output using the same path as non-split events
-                            with_json_buffer(|json_bytes| {
-                                process_change_event(&event, json_bytes)?;
-                                write_document_bytes(
-                                    &mut stdout,
-                                    json_bytes,
-                                    true,
-                                    event.database,
-                                    event.collection,
-                                )
-                            })?;
+                            write_event(&event, true, &mut stdout)?;
                             accumulator = None;
                         } else {
                             // Still waiting for more fragments
@@ -158,33 +195,8 @@ fn main() -> Result<()> {
                         continue;
                     }
 
-                    // FullDocument can be "null" for non-deletion events if another
-                    // operation has deleted the document. This happens because update
-                    // change events do not hold a copy of the full document, but rather
-                    // it is at query time that the full document is looked up, and in
-                    // these cases, the FullDocument can end up being null (if deleted)
-                    // or different from the deltas in the update event. We ignore
-                    // events where FullDocument is null. Another change event of type
-                    // delete will eventually come and delete the document.
-                    if op_type != "delete" && raw_doc.get_document("fullDocument").is_err() {
-                        let ns = raw_doc.get_document("ns").map_err(|_| Error::MissingField("ns"))?;
-                        let db = ns.get_str("db").map_err(|_| Error::MissingField("ns.db"))?;
-                        let coll = ns.get_str("coll").map_err(|_| Error::MissingField("ns.coll"))?;
-                        write_skip_no_full_document(&mut stdout, db, coll)?;
-                        continue;
-                    }
-
-                    let event = ChangeEvent::from_raw(raw_doc, cluster_time)?;
-                    with_json_buffer(|json_bytes| {
-                        process_change_event(&event, json_bytes)?;
-                        write_document_bytes(
-                            &mut stdout,
-                            json_bytes,
-                            false,
-                            event.database,
-                            event.collection,
-                        )
-                    })?;
+                    let event = ChangeEvent::from_raw(raw_doc, options)?;
+                    write_event(&event, false, &mut stdout)?;
                 }
             }
         }

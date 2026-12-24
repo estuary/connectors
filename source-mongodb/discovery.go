@@ -50,6 +50,7 @@ const (
 	beforeProperty      = "before"
 	sourceProperty      = "source"
 	clusterTimeProperty = "clusterTime"
+	snapshotProperty    = "snapshot"
 )
 
 type documentMetadata struct {
@@ -87,6 +88,12 @@ func generateMinimalSchema() json.RawMessage {
 					Type: "string",
 				},
 				metaProperty: metadataSchema,
+				patchMarker: {
+					Type:        "string",
+					Title:       "Patch",
+					Description: "Only present if updates are captured as patches, in documents that hold only what an update changed. Those of 'reset' clear what the update removed or replaced, and those of 'set' have its new values.",
+					Enum:        []any{patchReset, patchSet},
+				},
 			},
 			"x-infer-schema": true,
 		},
@@ -115,6 +122,14 @@ func generateMinimalSchema() json.RawMessage {
 				},
 			},
 		},
+	}
+
+	schema.Else = &jsonschema.Schema{Extras: patchRules()}
+
+	// Patches have a null pre-image to clear the prior one.
+	if before, ok := metadataSchema.Properties.Get(beforeProperty); ok {
+		before.Type = ""
+		before.Extras = map[string]interface{}{"type": []string{"object", "null"}}
 	}
 
 	// Marshal schema to JSON

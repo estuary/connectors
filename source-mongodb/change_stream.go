@@ -52,10 +52,10 @@ type changeStream struct {
 	savesOrdinal bool
 	// position of the last event consumed from this stream.
 	position eventPosition
-	// emitClusterTime is whether the event being read gets a cluster time, which
-	// depends on its binding. Only one fragment of a split event has the namespace,
-	// and the transcoder uses the cluster time sent with the last fragment.
-	emitClusterTime bool
+	// binding of the event being read, or its zero value if it isn't captured. Only
+	// one fragment of a split event has the namespace, and the transcoder uses the
+	// options sent with the last fragment.
+	binding bindingInfo
 }
 
 // eventPosition orders the events of a change stream. A cluster time alone does
@@ -124,21 +124,8 @@ func (c *capture) initializeStreams(
 	for _, db := range databasesForBindings(changeStreamBindings) {
 		logEntry := log.WithField("db", db)
 
-		// Use a pipeline to project the fields we need from the change stream. Importantly, this
-		// suppresses fields like `updateDescription`, which contain a list of fields in the document
-		// that were updated. If a large field is updated, it will appear both in the `fullDocument` and
-		// `updateDescription`, which can cause the change stream total BSON document size to exceed the
-		// 16MB limit.
-		pl := mongo.Pipeline{
-			{{Key: "$project", Value: bson.M{
-				"documentKey":              1,
-				"operationType":            1,
-				"fullDocument":             1,
-				"ns":                       1,
-				"fullDocumentBeforeChange": 1,
-				"splitEvent":               1,
-			}}},
-		}
+		var patched, whole = patchedCollections(changeStreamBindings, db)
+		pl := mongo.Pipeline{{{Key: "$project", Value: changeEventProjection(patched)}}}
 
 		if exclusiveCollectionFilter {
 			// Build a filter that only matches documents in MongoDB collections for the enabled
@@ -170,7 +157,14 @@ func (c *capture) initializeStreams(
 			fullDocOpt = options.WhenAvailable
 		}
 		baseOpts := func() *options.ChangeStreamOptions {
-			opts := options.ChangeStream().SetFullDocument(fullDocOpt)
+			opts := options.ChangeStream()
+			if len(patched) > 0 {
+				opts = opts.SetShowExpandedEvents(true)
+			}
+			// MongoDB looks up the document of every update in the database, or of none.
+			if len(whole) > 0 {
+				opts = opts.SetFullDocument(fullDocOpt)
+			}
 			if maxAwaitTime != nil {
 				opts = opts.SetMaxAwaitTime(*maxAwaitTime)
 			}
@@ -238,10 +232,14 @@ func (c *capture) initializeStreams(
 // splitsDifferently returns whether a stream that failed to resume did so only because
 // the event of its resume token is now split because of its size and wasn't before, or
 // the other way around. MongoDB rejects those tokens. Events change size if pre-images
-// are turned on or off, or if their full document is looked up and has since changed.
+// or patches are turned on or off, or if their full document is looked up and has since
+// changed.
 //
 // The event was fully consumed: the token is of its last fragment, which MongoDB must
 // find again. For checkpoints from partway through an event, see rewindToSplitEvent.
+//
+// It is also true for an event of a type that only patches request, such as the creation
+// of an index, if patches were turned off after it.
 //
 // It resumes a stream of tiny events, which are never split. So MongoDB accepts the
 // token of a whole event, or says that it's of a fragment. For an event that doesn't
@@ -255,7 +253,7 @@ func (c *capture) splitsDifferently(ctx context.Context, db string, token bson.R
 	ms, err := c.client.Database(db).Watch(ctx, mongo.Pipeline{
 		{{Key: "$project", Value: bson.M{"_id": 1}}},
 		{{Key: "$changeStreamSplitLargeEvent", Value: bson.D{}}},
-	}, options.ChangeStream().SetResumeAfter(token))
+	}, options.ChangeStream().SetResumeAfter(token).SetShowExpandedEvents(true))
 	if err == nil {
 		_ = ms.Close(ctx)
 		return true
@@ -348,6 +346,8 @@ func (c *capture) streamChanges(
 		c.totalMongoReadTime = 0
 		c.totalTranscodeTime = 0
 		c.totalBytesRead = 0
+		lookedUpDocs := c.lookedUpDocs
+		c.lookedUpDocs = make(map[string]int)
 		c.mu.Unlock()
 
 		// "lag" is an estimate of how far behind we are on reading change
@@ -364,6 +364,7 @@ func (c *capture) streamChanges(
 			log.WithFields(log.Fields{
 				"events":                nextProcessed - initialProcessed,
 				"docs":                  nextEmitted - initialEmitted,
+				"lookedUpDocs":          lookedUpDocs,
 				"latestClusterOpTime":   currentOpTime,
 				"lastEventClusterTimes": clusterTimes,
 				"lag":                   lag,
@@ -622,7 +623,7 @@ func (c *capture) processBatch(
 
 	rawDocs := make([]bson.Raw, len(batch.events))
 	positions := make([]eventPosition, len(batch.events))
-	clusterTimes := make([]*clusterTime, len(batch.events))
+	opts := make([]transcodeOptions, len(batch.events))
 	for i, ev := range batch.events {
 		rawDocs[i] = ev.raw
 
@@ -635,22 +636,23 @@ func (c *capture) processBatch(
 				return primitive.Timestamp{}, fmt.Errorf("extracting cluster time from event: %w", err)
 			}
 			s.position = s.position.next(at)
-			s.emitClusterTime = false
+			s.binding = bindingInfo{}
 		} // Later fragments are part of the same event.
 		positions[i] = s.position
 
 		if ns, ok := ev.raw.Lookup("ns").DocumentOK(); ok {
 			db, _ := ns.Lookup("db").StringValueOK()
 			coll, _ := ns.Lookup("coll").StringValueOK()
-			s.emitClusterTime = c.trackedChangeStreamBindings[resourceId(db, coll)].emitClusterTime
+			s.binding = c.trackedChangeStreamBindings[resourceId(db, coll)]
 		}
-		if s.emitClusterTime {
-			clusterTimes[i] = &clusterTime{int64(s.position.at.T), int64(s.position.at.I), s.position.ordinal}
+		opts[i].patches = s.binding.resource.PatchUpdates
+		if s.binding.emitClusterTime {
+			opts[i].clusterTime = &clusterTime{int64(s.position.at.T), int64(s.position.at.I), s.position.ordinal}
 		}
 	}
 
 	transcodeStart := time.Now()
-	responses, err := c.transcoder.TranscodeBatch(rawDocs, clusterTimes)
+	responses, err := c.transcoder.TranscodeBatch(rawDocs, opts)
 	transcodeDuration := time.Since(transcodeStart)
 	if err != nil {
 		return primitive.Timestamp{}, fmt.Errorf("transcoding batch: %w", err)
@@ -660,8 +662,32 @@ func (c *capture) processBatch(
 	c.totalTranscodeTime += transcodeDuration
 	c.mu.Unlock()
 
+	emitDocs := func() error {
+		for bindingIndex, docs := range docsByBinding {
+			if err := c.output.Documents(bindingIndex, docs...); err != nil {
+				return fmt.Errorf("outputting documents for binding %d: %w", bindingIndex, err)
+			}
+		}
+		clear(docsByBinding)
+		return nil
+	}
+
+	c.mergeLookups(responses)
+	lookupLimit := 1 // Until we know how large the documents are.
 	for i, resp := range responses {
 		ev := batch.events[i]
+
+		if resp.LookupEvent != nil {
+			// Emit as we go, because a batch of small events can look up many large documents.
+			if err := emitDocs(); err != nil {
+				return primitive.Timestamp{}, err
+			}
+			if lookupLimit, err = c.lookupDocuments(ctx, responses[i:], opts[i:], lookupLimit); err != nil {
+				return primitive.Timestamp{}, err
+			}
+			resp = responses[i]
+		}
+		responses[i] = nil
 
 		s.midSplit = isMidSplitEvent(ev.raw)
 
@@ -715,6 +741,9 @@ func (c *capture) processBatch(
 		}
 
 		docsByBinding[binding.index] = append(docsByBinding[binding.index], resp.Document)
+		if resp.SecondDocument != nil {
+			docsByBinding[binding.index] = append(docsByBinding[binding.index], resp.SecondDocument)
+		}
 		lastResumeToken = ev.resumeToken
 		lastPosition = positions[i]
 		emittedCount++
@@ -722,10 +751,8 @@ func (c *capture) processBatch(
 
 	// Emit all documents for each binding, then a single checkpoint
 	if emittedCount > 0 {
-		for bindingIndex, docs := range docsByBinding {
-			if err := c.output.Documents(bindingIndex, docs...); err != nil {
-				return primitive.Timestamp{}, fmt.Errorf("outputting documents for binding %d: %w", bindingIndex, err)
-			}
+		if err := emitDocs(); err != nil {
+			return primitive.Timestamp{}, err
 		}
 
 		if err := c.checkpointResumeToken(s, lastResumeToken, lastPosition); err != nil {

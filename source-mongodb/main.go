@@ -63,6 +63,7 @@ type resource struct {
 	Mode         captureMode `json:"captureMode,omitempty" jsonschema:"title=Capture Mode,enum=Change Stream Incremental,enum=Batch Snapshot,enum=Batch Incremental" jsonschema_extras:"order=2,nonsensitive=true"`
 	Cursor       string      `json:"cursorField,omitempty" jsonschema:"title=Cursor Field,description=The name of the field to use as a cursor for batch-mode bindings. For best performance this field should be indexed. When used with 'Batch Incremental' mode documents added to the collection are expected to always have the cursor field and for it to be strictly increasing." jsonschema_extras:"order=3"`
 	PollSchedule string      `json:"pollSchedule,omitempty" jsonschema:"title=Polling Schedule,description=When and how often to poll batch collections (overrides the connector default setting). Accepts a Go duration string like '5m' or '6h' for frequency-based polling or a string like 'daily at 12:34Z' to poll at a specific time (specified in UTC) every day. Defaults to '24h' if unset." jsonschema_extras:"pattern=^([+]?([0-9]+([.][0-9]+)?(h|m|s|ms))+|daily at [0-9][0-9]?:[0-9]{2}Z)$,order=4,nonsensitive=true"`
+	PatchUpdates bool        `json:"patchUpdates,omitempty" jsonschema:"title=Capture Updates as Patches,default=false" jsonschema_description:"Capture only what an update changed, instead of the full document. Captures less data when large documents have small updates. Standard materializations are the same either way, but derivations, delta updates materializations and other readers of the collection see the patches. Fields of the collection's inferred schema become optional and may be null. Requires MongoDB 6.1 or later." jsonschema_extras:"order=5,nonsensitive=true"`
 }
 
 func (r resource) Validate() error {
@@ -84,6 +85,9 @@ func (r resource) Validate() error {
 			return fmt.Errorf("validating capture mode for '%s.%s': %w", r.Database, r.Collection, err)
 		}
 		if r.Mode == captureModeIncremental || r.Mode == captureModeSnapshot {
+			if r.PatchUpdates {
+				return fmt.Errorf("capturing updates as patches is not supported for '%s.%s' with mode '%s'", r.Database, r.Collection, r.Mode)
+			}
 			if r.Cursor == "" {
 				return fmt.Errorf("cursor field is required for '%s.%s' with mode '%s'", r.Database, r.Collection, r.Mode)
 			}
@@ -579,6 +583,14 @@ func (d *driver) Validate(ctx context.Context, req *pc.Request_Validate) (*pc.Re
 			return nil, fmt.Errorf("binding %q is configured with mode '%s', but the server does not support change streams", resourcePath, res.getMode())
 		} else if res.getMode() == captureModeChangeStream && !collectionType.canChangeStream() {
 			return nil, fmt.Errorf("binding %q is configured with mode '%s', but the collection type '%s' does not support change streams", resourcePath, res.getMode(), collectionType)
+		}
+
+		if res.PatchUpdates {
+			if err := checkPatchSupport(ctx, client, res.Database, servInf); err != nil {
+				return nil, fmt.Errorf("binding %q is configured to capture updates as patches, which %w", resourcePath, err)
+			} else if err := validatePatchCollection(binding.Collection); err != nil {
+				return nil, fmt.Errorf("binding %q is configured to capture updates as patches: %w", resourcePath, err)
+			}
 		}
 
 		if !cfg.skipsAllBackfills() &&

@@ -49,6 +49,7 @@ granularity
 breakdowns
 capture_intermediate
 captureMode
+patchUpdates
 backfillMode
 syncMode
 stream_type

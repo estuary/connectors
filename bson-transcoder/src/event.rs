@@ -5,7 +5,7 @@
 
 use bson::raw::{RawBsonRef, RawDocument};
 
-use crate::serializer::{stringify_id, SanitizingSerializer};
+use crate::serializer::{stringify_id, SanitizingSerializer, PATCH_MARKER};
 use crate::{Error, Result};
 
 /// Change event with borrowed references (zero-copy).
@@ -16,7 +16,18 @@ pub struct ChangeEvent<'a> {
     pub full_document: Option<&'a RawDocument>,
     pub full_document_before_change: Option<&'a RawDocument>,
     pub document_key_id: RawBsonRef<'a>,
+    pub update_description: Option<&'a RawDocument>,
+    pub options: Options,
+}
+
+/// How to transcode an input document.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Options {
     pub cluster_time: Option<ClusterTime>,
+    /// Emit updates as patches, where possible.
+    pub patches: bool,
+    /// The event is an update sent again with its `fullDocument`, which was looked up.
+    pub looked_up: bool,
 }
 
 /// Position of a document in the order of the source's changes, which becomes
@@ -26,7 +37,7 @@ pub type ClusterTime = [i64; 3];
 
 impl<'a> ChangeEvent<'a> {
     /// Create a ChangeEvent from a raw BSON document.
-    pub fn from_raw(doc: &'a RawDocument, cluster_time: Option<ClusterTime>) -> Result<Self> {
+    pub fn from_raw(doc: &'a RawDocument, options: Options) -> Result<Self> {
         let op_type = doc
             .get_str("operationType")
             .map_err(|_| Error::MissingField("operationType"))?;
@@ -41,6 +52,7 @@ impl<'a> ChangeEvent<'a> {
             .map_err(|_| Error::MissingField("ns.coll"))?;
         let full_doc = doc.get_document("fullDocument").ok();
         let before = doc.get_document("fullDocumentBeforeChange").ok();
+        let update_description = doc.get_document("updateDescription").ok();
         let doc_key = doc
             .get_document("documentKey")
             .map_err(|_| Error::MissingField("documentKey"))?;
@@ -56,7 +68,8 @@ impl<'a> ChangeEvent<'a> {
             full_document: full_doc,
             full_document_before_change: before,
             document_key_id: id,
-            cluster_time,
+            update_description,
+            options,
         })
     }
 
@@ -64,7 +77,7 @@ impl<'a> ChangeEvent<'a> {
     /// Fields are looked up lazily across all fragments.
     pub fn from_accumulator(
         acc: &'a FragmentAccumulator,
-        cluster_time: Option<ClusterTime>,
+        options: Options,
     ) -> Result<Self> {
         let op_type = acc.get_str("operationType")?;
         let ns = acc.get_document("ns")?;
@@ -76,6 +89,7 @@ impl<'a> ChangeEvent<'a> {
             .map_err(|_| Error::MissingField("ns.coll"))?;
         let full_doc = acc.get_document_opt("fullDocument");
         let before = acc.get_document_opt("fullDocumentBeforeChange");
+        let update_description = acc.get_document_opt("updateDescription");
         let doc_key = acc.get_document("documentKey")?;
         let id = doc_key
             .get("_id")
@@ -89,7 +103,8 @@ impl<'a> ChangeEvent<'a> {
             full_document: full_doc,
             full_document_before_change: before,
             document_key_id: id,
-            cluster_time,
+            update_description,
+            options,
         })
     }
 }
@@ -220,7 +235,7 @@ pub fn process_change_event(event: &ChangeEvent, buf: &mut Vec<u8>) -> Result<()
                 event.operation_type,
                 event.database,
                 event.collection,
-                event.cluster_time,
+                event.options.cluster_time,
                 before_doc.map(|doc| |b: &mut Vec<u8>| bson_to_sanitized_json_bytes(doc, true, b)),
             )?;
 
@@ -239,7 +254,7 @@ pub fn process_change_event(event: &ChangeEvent, buf: &mut Vec<u8>) -> Result<()
                 event.operation_type,
                 event.database,
                 event.collection,
-                event.cluster_time,
+                event.options.cluster_time,
                 before_doc.map(|doc| |b: &mut Vec<u8>| bson_to_sanitized_json_bytes(doc, true, b)),
             )?;
             buf.push(b'}');
@@ -247,6 +262,52 @@ pub fn process_change_event(event: &ChangeEvent, buf: &mut Vec<u8>) -> Result<()
         _ => return Err(Error::UnknownOperation(event.operation_type.to_string())),
     }
 
+    Ok(())
+}
+
+/// Build one patch document of an update from its body, which has the members of
+/// the document other than `_id`, `_meta` and the marker of its kind.
+///
+/// Patches merge into the `_meta` of the document they update. So the first patch of
+/// an update has nulls for what that `_meta` may have and an update doesn't, which
+/// the schema reduces as deletions.
+pub fn write_patch_document(
+    event: &ChangeEvent,
+    patch: &str,
+    body: &[u8],
+    is_first: bool,
+    buf: &mut Vec<u8>,
+) -> Result<()> {
+    let id_str = stringify_raw_id(event.document_key_id, &mut Vec::new())?;
+    buf.extend_from_slice(b"{\"_id\":");
+    serde_json::to_writer(&mut *buf, &id_str)?;
+    buf.extend_from_slice(b",\"_meta\":");
+    let before = event.full_document_before_change;
+    build_meta(
+        buf,
+        event.operation_type,
+        event.database,
+        event.collection,
+        event.options.cluster_time,
+        is_first.then_some(|b: &mut Vec<u8>| {
+            match before {
+                Some(doc) => bson_to_sanitized_json_bytes(doc, true, b)?,
+                None => b.extend_from_slice(b"null"),
+            }
+            b.extend_from_slice(b",\"snapshot\":null");
+            Ok(())
+        }),
+    )?;
+    buf.extend_from_slice(b",\"");
+    buf.extend_from_slice(PATCH_MARKER.as_bytes());
+    buf.extend_from_slice(b"\":\"");
+    buf.extend_from_slice(patch.as_bytes());
+    buf.push(b'"');
+    if !body.is_empty() {
+        buf.push(b',');
+        buf.extend_from_slice(body);
+    }
+    buf.push(b'}');
     Ok(())
 }
 
@@ -297,7 +358,7 @@ pub fn process_raw_document(
 
 /// Transcode a raw BSON document directly to sanitized JSON bytes.
 /// This combines BSON parsing, extended JSON conversion, and sanitization in a single pass.
-fn bson_to_sanitized_json_bytes(doc: &RawDocument, is_root: bool, buf: &mut Vec<u8>) -> Result<()> {
+pub(crate) fn bson_to_sanitized_json_bytes(doc: &RawDocument, is_root: bool, buf: &mut Vec<u8>) -> Result<()> {
     let deserializer = bson::RawDeserializer::new(doc.as_bytes())?;
     let lossy_deserializer = bson_transcoder::Utf8LossyDeserializer::new(deserializer);
     let mut serializer = SanitizingSerializer::new(buf, is_root);
