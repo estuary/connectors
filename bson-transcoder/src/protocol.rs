@@ -5,28 +5,31 @@
 
 use std::io::{self, ErrorKind, Read, Write};
 
-use crate::event::ClusterTime;
+use crate::event::{ClusterTime, Options};
 use crate::{Error, Result, PAYLOAD_BUFFER};
 
 // Binary protocol output message type discriminators
 const MSG_TYPE_SKIP: u8 = 0x01;
 const MSG_TYPE_DOCUMENT: u8 = 0x02;
 const MSG_TYPE_SKIP_NO_FULL_DOCUMENT: u8 = 0x03;
+const MSG_TYPE_NEEDS_LOOKUP: u8 = 0x04;
 
 // Binary protocol input message type discriminators
 const INPUT_TYPE_CHANGE_EVENT: u8 = 0x01;
 const INPUT_TYPE_RAW_DOCUMENT: u8 = 0x02;
 
-// Encoded length of an input message's cluster time: a presence byte and three i64s.
-const CLUSTER_TIME_LEN: usize = 1 + 3 * 8;
+// Encoded length of an input message's options: a byte of flags and three i64s.
+const OPTIONS_LEN: usize = 1 + 3 * 8;
 
 // Document message flags
 const FLAG_COMPLETED_SPLIT_EVENT: u8 = 0x01;
+// The JSON is [first_len: u32 LE][first][second], the two patches of one update.
+const FLAG_TWO_DOCUMENTS: u8 = 0x02;
 
 /// Result of reading an input message from the protocol stream.
 pub enum ReadResult {
-    /// A change stream event BSON document and its cluster time
-    ChangeEvent(Vec<u8>, Option<ClusterTime>),
+    /// A change stream event BSON document and its options
+    ChangeEvent(Vec<u8>, Options),
     /// A raw document with metadata (bson_bytes, database, collection, cluster time)
     /// from backfill or batch captures
     RawDocument(Vec<u8>, String, String, Option<ClusterTime>),
@@ -40,14 +43,16 @@ pub enum ReadResult {
 ///
 /// Protocol:
 /// - Length = 0: Flush signal
-/// - Length > 0: [len: u32 LE][type: u8][cluster_time][payload...]
+/// - Length > 0: [len: u32 LE][type: u8][options][payload...]
 ///
-/// cluster_time is a presence byte (0 or 1) and three i64 LE values, which are
-/// zero when it is absent.
+/// options is a byte of flags, and the cluster time as three i64 LE values. Flags:
+/// - 0x01: there is a cluster time
+/// - 0x02: updates are emitted as patches
+/// - 0x04: the event is an update sent again with its looked-up document
 ///
 /// Message types:
-/// - INPUT_TYPE_CHANGE_EVENT (0x01): [type][cluster_time][bson_doc]
-/// - INPUT_TYPE_RAW_DOCUMENT (0x02): [type][cluster_time][db_len: u8][db][coll_len: u8][coll][bson_doc]
+/// - INPUT_TYPE_CHANGE_EVENT (0x01): [type][options][bson_doc]
+/// - INPUT_TYPE_RAW_DOCUMENT (0x02): [type][options][db_len: u8][db][coll_len: u8][coll][bson_doc]
 pub fn read_input_message(reader: &mut impl Read) -> Result<ReadResult> {
     // Read 4-byte length (little-endian)
     let mut len_buf = [0u8; 4];
@@ -68,20 +73,24 @@ pub fn read_input_message(reader: &mut impl Read) -> Result<ReadResult> {
     reader.read_exact(&mut type_buf)?;
     let msg_type = type_buf[0];
 
-    let mut time_buf = [0u8; CLUSTER_TIME_LEN];
+    let mut options_buf = [0u8; OPTIONS_LEN];
     let len = len
-        .checked_sub(1 + CLUSTER_TIME_LEN)
+        .checked_sub(1 + OPTIONS_LEN)
         .ok_or(Error::MissingField("cluster time in input message"))?;
-    reader.read_exact(&mut time_buf)?;
-    let part = |i: usize| i64::from_le_bytes(time_buf[1 + i * 8..9 + i * 8].try_into().unwrap());
-    let cluster_time = (time_buf[0] != 0).then(|| [part(0), part(1), part(2)]);
+    reader.read_exact(&mut options_buf)?;
+    let part = |i: usize| i64::from_le_bytes(options_buf[1 + i * 8..9 + i * 8].try_into().unwrap());
+    let options = Options {
+        cluster_time: (options_buf[0] & 0x01 != 0).then(|| [part(0), part(1), part(2)]),
+        patches: options_buf[0] & 0x02 != 0,
+        looked_up: options_buf[0] & 0x04 != 0,
+    };
 
     match msg_type {
         INPUT_TYPE_CHANGE_EVENT => {
             // Change event: remaining bytes are BSON document
             let mut doc = vec![0u8; len];
             reader.read_exact(&mut doc)?;
-            Ok(ReadResult::ChangeEvent(doc, cluster_time))
+            Ok(ReadResult::ChangeEvent(doc, options))
         }
         INPUT_TYPE_RAW_DOCUMENT => {
             // Raw document: [db_len: u8][db][coll_len: u8][coll][bson]
@@ -124,7 +133,7 @@ pub fn read_input_message(reader: &mut impl Read) -> Result<ReadResult> {
                 bson_bytes,
                 database,
                 collection,
-                cluster_time,
+                options.cluster_time,
             ))
         }
         _ => Err(Error::UnknownOperation(format!(
@@ -154,13 +163,38 @@ pub fn write_skip_no_full_document(
     database: &str,
     collection: &str,
 ) -> io::Result<()> {
-    let payload_size = 1 + 1 + database.len() + 1 + collection.len();
+    write_namespace(writer, MSG_TYPE_SKIP_NO_FULL_DOCUMENT, database, collection, &[])
+}
+
+/// Write a message that an update must be sent again with its full document, using
+/// the given event, to which the caller adds `fullDocument`.
+/// Format: [type: 0x04][db_len: u8][db][coll_len: u8][coll][reason_len: u8][reason][bson_event]
+pub fn write_needs_lookup(
+    writer: &mut impl Write,
+    database: &str,
+    collection: &str,
+    reason: &str,
+    event: &[u8],
+) -> io::Result<()> {
+    let rest = [&[reason.len() as u8], reason.as_bytes(), event].concat();
+    write_namespace(writer, MSG_TYPE_NEEDS_LOOKUP, database, collection, &rest)
+}
+
+fn write_namespace(
+    writer: &mut impl Write,
+    msg_type: u8,
+    database: &str,
+    collection: &str,
+    rest: &[u8],
+) -> io::Result<()> {
+    let payload_size = 1 + 1 + database.len() + 1 + collection.len() + rest.len();
     let mut payload = Vec::with_capacity(payload_size);
-    payload.push(MSG_TYPE_SKIP_NO_FULL_DOCUMENT);
+    payload.push(msg_type);
     payload.push(database.len() as u8);
     payload.extend_from_slice(database.as_bytes());
     payload.push(collection.len() as u8);
     payload.extend_from_slice(collection.as_bytes());
+    payload.extend_from_slice(rest);
     write_frame(writer, &payload)
 }
 
@@ -169,6 +203,7 @@ fn build_document_payload(
     payload: &mut Vec<u8>,
     json_bytes: &[u8],
     completed_split: bool,
+    two_documents: bool,
     database: &str,
     collection: &str,
 ) -> Result<()> {
@@ -193,11 +228,13 @@ fn build_document_payload(
 
     payload.push(MSG_TYPE_DOCUMENT);
 
-    let flags = if completed_split {
-        FLAG_COMPLETED_SPLIT_EVENT
-    } else {
-        0
-    };
+    let mut flags = 0;
+    if completed_split {
+        flags |= FLAG_COMPLETED_SPLIT_EVENT;
+    }
+    if two_documents {
+        flags |= FLAG_TWO_DOCUMENTS;
+    }
     payload.push(flags);
 
     payload.push(database.len() as u8);
@@ -216,12 +253,13 @@ pub fn write_document_bytes(
     writer: &mut impl Write,
     json_bytes: &[u8],
     completed_split: bool,
+    two_documents: bool,
     database: &str,
     collection: &str,
 ) -> Result<()> {
     PAYLOAD_BUFFER.with(|payload_buf| {
         let mut payload = payload_buf.borrow_mut();
-        build_document_payload(&mut payload, json_bytes, completed_split, database, collection)?;
+        build_document_payload(&mut payload, json_bytes, completed_split, two_documents, database, collection)?;
         write_frame(writer, &payload)?;
         Ok(())
     })
@@ -252,6 +290,7 @@ mod tests {
                     &mut payload,
                     &json_bytes,
                     completed_split,
+                    false,
                     database,
                     collection,
                 )?;

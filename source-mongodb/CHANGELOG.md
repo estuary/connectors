@@ -2,6 +2,9 @@
 
 ## 2026-12-24
 
+### Added
+- New `patchUpdates` binding option captures only what an update changed, instead of the full document.
+
 ### Fixed
 - A capture no longer sometimes fails permanently on restart when its last change event grew past 16MB, or shrank below it. This could happen after turning pre-images on or off, or after a large document changed size.
 

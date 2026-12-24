@@ -21,6 +21,7 @@ const (
 	msgTypeSkip               uint8 = 0x01
 	msgTypeDocument           uint8 = 0x02
 	msgTypeSkipNoFullDocument uint8 = 0x03
+	msgTypeNeedsLookup        uint8 = 0x04
 )
 
 // Binary protocol input message type discriminators
@@ -32,6 +33,7 @@ const (
 // Document message flags
 const (
 	flagCompletedSplitEvent uint8 = 0x01
+	flagTwoDocuments        uint8 = 0x02
 )
 
 // Transcoder manages a subprocess that converts BSON change events to JSON.
@@ -104,17 +106,32 @@ func NewTranscoder(ctx context.Context) (*Transcoder, error) {
 // omits the field.
 type clusterTime [3]int64
 
-// clusterTimeLen is the encoded length of a clusterTime: a presence byte and
-// three little-endian i64s, which are zero if it is absent.
-const clusterTimeLen = 1 + 3*8
+// transcodeOptions is how to transcode an input document.
+type transcodeOptions struct {
+	clusterTime *clusterTime
+	// patches emits updates as patches, where possible.
+	patches bool
+	// lookedUp is set if the event is an update sent again with its `fullDocument`.
+	lookedUp bool
+}
 
-func (ct *clusterTime) encode() []byte {
-	var buf = make([]byte, clusterTimeLen)
-	if ct != nil {
-		buf[0] = 1
-		for i, v := range ct {
+// optionsLen is the encoded length of transcodeOptions: a byte of flags and three
+// little-endian i64s of the cluster time, which are zero if it is absent.
+const optionsLen = 1 + 3*8
+
+func (o transcodeOptions) encode() []byte {
+	var buf = make([]byte, optionsLen)
+	if o.clusterTime != nil {
+		buf[0] |= 0x01
+		for i, v := range o.clusterTime {
 			binary.LittleEndian.PutUint64(buf[1+i*8:], uint64(v))
 		}
+	}
+	if o.patches {
+		buf[0] |= 0x02
+	}
+	if o.lookedUp {
+		buf[0] |= 0x04
 	}
 	return buf
 }
@@ -123,10 +140,10 @@ func (ct *clusterTime) encode() []byte {
 var flushSignal = []byte{0, 0, 0, 0}
 
 // writeChangeEvent writes a change event message to the transcoder.
-// Format: [length: u32 LE][type: u8 = 0x01][cluster_time][bson_doc]
-func (t *Transcoder) writeChangeEvent(raw bson.Raw, ct *clusterTime) error {
-	// Message length = 1 (type byte) + cluster time + len(bson)
-	msgLen := uint32(1 + clusterTimeLen + len(raw))
+// Format: [length: u32 LE][type: u8 = 0x01][options][bson_doc]
+func (t *Transcoder) writeChangeEvent(raw bson.Raw, opts transcodeOptions) error {
+	// Message length = 1 (type byte) + options + len(bson)
+	msgLen := uint32(1 + optionsLen + len(raw))
 	var lenBuf [4]byte
 	binary.LittleEndian.PutUint32(lenBuf[:], msgLen)
 
@@ -136,7 +153,7 @@ func (t *Transcoder) writeChangeEvent(raw bson.Raw, ct *clusterTime) error {
 	if err := t.stdin.WriteByte(inputTypeChangeEvent); err != nil {
 		return err
 	}
-	if _, err := t.stdin.Write(ct.encode()); err != nil {
+	if _, err := t.stdin.Write(opts.encode()); err != nil {
 		return err
 	}
 	if _, err := t.stdin.Write(raw); err != nil {
@@ -149,13 +166,13 @@ func (t *Transcoder) writeChangeEvent(raw bson.Raw, ct *clusterTime) error {
 }
 
 // writeRawDocument writes a raw document message to the transcoder.
-// Format: [length: u32 LE][type: u8 = 0x02][cluster_time][db_len: u8][db][coll_len: u8][coll][bson_doc]
-func (t *Transcoder) writeRawDocument(raw bson.Raw, database, collection string, ct *clusterTime) error {
+// Format: [length: u32 LE][type: u8 = 0x02][options][db_len: u8][db][coll_len: u8][coll][bson_doc]
+func (t *Transcoder) writeRawDocument(raw bson.Raw, database, collection string, opts transcodeOptions) error {
 	dbBytes := []byte(database)
 	collBytes := []byte(collection)
 
-	// Message length = 1 (type) + cluster time + 1 (db_len) + len(db) + 1 (coll_len) + len(coll) + len(bson)
-	msgLen := uint32(1 + clusterTimeLen + 1 + len(dbBytes) + 1 + len(collBytes) + len(raw))
+	// Message length = 1 (type) + options + 1 (db_len) + len(db) + 1 (coll_len) + len(coll) + len(bson)
+	msgLen := uint32(1 + optionsLen + 1 + len(dbBytes) + 1 + len(collBytes) + len(raw))
 	var lenBuf [4]byte
 	binary.LittleEndian.PutUint32(lenBuf[:], msgLen)
 
@@ -165,7 +182,7 @@ func (t *Transcoder) writeRawDocument(raw bson.Raw, database, collection string,
 	if err := t.stdin.WriteByte(inputTypeRawDocument); err != nil {
 		return err
 	}
-	if _, err := t.stdin.Write(ct.encode()); err != nil {
+	if _, err := t.stdin.Write(opts.encode()); err != nil {
 		return err
 	}
 	if err := t.stdin.WriteByte(uint8(len(dbBytes))); err != nil {
@@ -257,11 +274,11 @@ func (t *Transcoder) transcodeBatch(count int, writeAll func() error) ([]*Transc
 
 // TranscodeBatch sends multiple BSON change event documents and reads all responses.
 // The responses are returned in the same order as the input documents.
-// clusterTimes has an entry for each document, which may be nil.
-func (t *Transcoder) TranscodeBatch(rawDocs []bson.Raw, clusterTimes []*clusterTime) ([]*TranscoderResponse, error) {
+// opts has an entry for each document.
+func (t *Transcoder) TranscodeBatch(rawDocs []bson.Raw, opts []transcodeOptions) ([]*TranscoderResponse, error) {
 	return t.transcodeBatch(len(rawDocs), func() error {
 		for i, raw := range rawDocs {
-			if err := t.writeChangeEvent(raw, clusterTimes[i]); err != nil {
+			if err := t.writeChangeEvent(raw, opts[i]); err != nil {
 				return fmt.Errorf("writing to transcoder: %w", err)
 			}
 		}
@@ -283,7 +300,7 @@ type RawDocumentInput struct {
 func (t *Transcoder) TranscodeRawDocuments(docs []RawDocumentInput) ([]*TranscoderResponse, error) {
 	return t.transcodeBatch(len(docs), func() error {
 		for _, doc := range docs {
-			if err := t.writeRawDocument(doc.Raw, doc.Database, doc.Collection, doc.ClusterTime); err != nil {
+			if err := t.writeRawDocument(doc.Raw, doc.Database, doc.Collection, transcodeOptions{clusterTime: doc.ClusterTime}); err != nil {
 				return fmt.Errorf("writing raw document to transcoder: %w", err)
 			}
 		}
@@ -297,8 +314,15 @@ type TranscoderResponse struct {
 	IsSkip bool
 	// FullDocumentMissing is true when the skip was due to a missing fullDocument on a non-delete event.
 	FullDocumentMissing bool
-	// Document is the JSON document (only set if IsSkip is false).
+	// Document is the JSON document (only set if IsSkip is false and there's no LookupEvent).
 	Document json.RawMessage
+	// SecondDocument follows Document, if an update became two patches.
+	SecondDocument json.RawMessage
+	// LookupEvent is set if an update must be sent again with its full document. It
+	// is the event to send, without a `fullDocument`.
+	LookupEvent bson.Raw
+	// LookupReason is why the update with a LookupEvent can't be a patch.
+	LookupReason string
 	// CompletedSplitEvent is true if this document completed a split event (multiple fragments merged).
 	CompletedSplitEvent bool
 	// Database is the database name from the event (extracted from _meta.source for documents).
@@ -334,6 +358,7 @@ func (t *Transcoder) readFrame() ([]byte, error) {
 
 // parseDocumentMessage parses a document message payload.
 // Payload format: [type: u8][flags: u8][db_len: u8][db: bytes][coll_len: u8][coll: bytes][json: bytes]
+// With flagTwoDocuments, json is [first_len: u32 LE][first][second].
 func parseDocumentMessage(payload []byte) (
 	doc json.RawMessage,
 	completedSplit bool,
@@ -412,29 +437,44 @@ func (t *Transcoder) readResponse() (*TranscoderResponse, error) {
 			IsSkip: true,
 		}, nil
 
-	case msgTypeSkipNoFullDocument:
-		// Skip due to missing fullDocument on a non-delete event.
-		// Payload format: [type: u8][db_len: u8][db][coll_len: u8][coll]
+	case msgTypeSkipNoFullDocument, msgTypeNeedsLookup:
+		// Either a skip due to missing fullDocument on a non-delete event, or an update
+		// that needs its full document.
+		// Payload format: [type: u8][db_len: u8][db][coll_len: u8][coll], and for
+		// msgTypeNeedsLookup also [reason_len: u8][reason][event].
 		offset := 1 // skip type byte
 		if offset >= len(payload) {
-			return nil, fmt.Errorf("skipNoFullDocument message too short for db_len")
+			return nil, fmt.Errorf("response type 0x%02x: message too short for db_len", msgType)
 		}
 		dbLen := int(payload[offset])
 		offset++
 		if offset+dbLen > len(payload) {
-			return nil, fmt.Errorf("skipNoFullDocument db length exceeds payload")
+			return nil, fmt.Errorf("response type 0x%02x: db length exceeds payload", msgType)
 		}
 		database := string(payload[offset : offset+dbLen])
 		offset += dbLen
 		if offset >= len(payload) {
-			return nil, fmt.Errorf("skipNoFullDocument message too short for coll_len")
+			return nil, fmt.Errorf("response type 0x%02x: message too short for coll_len", msgType)
 		}
 		collLen := int(payload[offset])
 		offset++
 		if offset+collLen > len(payload) {
-			return nil, fmt.Errorf("skipNoFullDocument collection length exceeds payload")
+			return nil, fmt.Errorf("response type 0x%02x: collection length exceeds payload", msgType)
 		}
 		collection := string(payload[offset : offset+collLen])
+		if msgType == msgTypeNeedsLookup {
+			rest := payload[offset+collLen:]
+			if len(rest) == 0 || len(rest) < 1+int(rest[0]) {
+				return nil, fmt.Errorf("needsLookup message too short for its reason")
+			}
+			reasonLen := int(rest[0])
+			return &TranscoderResponse{
+				LookupEvent:  bson.Raw(rest[1+reasonLen:]),
+				LookupReason: string(rest[1 : 1+reasonLen]),
+				Database:     database,
+				Collection:   collection,
+			}, nil
+		}
 		return &TranscoderResponse{
 			IsSkip:              true,
 			FullDocumentMissing: true,
@@ -456,6 +496,13 @@ func (t *Transcoder) readResponse() (*TranscoderResponse, error) {
 			CompletedSplitEvent: completedSplit,
 			Database:            database,
 			Collection:          collection,
+		}
+		if payload[1]&flagTwoDocuments != 0 {
+			if len(doc) < 4 || uint64(len(doc)) < 4+uint64(binary.LittleEndian.Uint32(doc)) {
+				return nil, fmt.Errorf("invalid length of the first of two documents")
+			}
+			var first = 4 + int(binary.LittleEndian.Uint32(doc))
+			resp.Document, resp.SecondDocument = doc[4:first:first], doc[first:]
 		}
 
 		return resp, nil

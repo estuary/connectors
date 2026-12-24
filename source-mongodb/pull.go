@@ -200,6 +200,7 @@ func (d *driver) Pull(open *pc.Request_Open, stream *boilerplate.PullOutput) err
 		trackedChangeStreamBindings: trackedChangeStreamBindings,
 		fullDocRequired:             fullDocRequired,
 		lastEventClusterTime:        make(map[string]primitive.Timestamp),
+		lookedUpDocs:                make(map[string]int),
 	}
 
 	// Start transcoder for processing BSON documents.
@@ -338,6 +339,8 @@ type capture struct {
 	totalMongoReadTime time.Duration
 	totalTranscodeTime time.Duration
 	totalBytesRead     int64
+	// Counts by reason of the updates captured as full documents, because they can't be patches.
+	lookedUpDocs map[string]int
 }
 
 func getClusterOpTime(ctx context.Context, client *mongo.Client) (primitive.Timestamp, error) {
@@ -521,6 +524,7 @@ type serverInfo struct {
 	supportsPreImages     bool
 	supportsChangeStreams bool
 	supportsStartAfter    bool
+	versionArray          []int
 }
 
 type buildInfo struct {
@@ -587,6 +591,7 @@ func getServerInfo(ctx context.Context, cfg config, client *mongo.Client, databa
 		supportsPreImages:     preImages,
 		supportsChangeStreams: changeStreams,
 		supportsStartAfter:    startAfter,
+		versionArray:          buildInfo.VersionArray,
 	}, nil
 }
 

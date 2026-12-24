@@ -132,6 +132,7 @@ MongoDB source connector.
 | `/captureMode`    | Capture Mode     | Either **Change Stream Incremental**, **Batch Snapshot**, or **Batch Incremental**                                                                                                                                                                                                         | string |                  |
 | `/cursorField`    | Cursor Field     | The name of the field to use as a cursor for batch-mode bindings. For best performance this field should be indexed. When used with 'Batch Incremental' mode documents added to the collection are expected to always have the cursor field and for it to be strictly increasing.          | string |                  |
 | `/pollSchedule`   | Polling Schedule | When and how often to poll batch collections (overrides the connector default setting). Accepts a Go duration string like '5m' or '6h' for frequency-based polling or a string like 'daily at 12:34Z' to poll at a specific time (specified in UTC) every day. Defaults to '24h' if unset. | string |                  |
+| `/patchUpdates`   | Capture Updates as Patches | Capture only what an update changed, instead of the full document. Requires MongoDB 6.1 or later. See [Capturing Updates as Patches](#capturing-updates-as-patches). | boolean | |
 
 
 ### Sample
@@ -183,7 +184,8 @@ least 24 hours, but we recommend higher values to improve reliability.
 
 ## Change Event Pre- and Post-Images
 
-Captured documents for change events from `update` operations will always
+Unless you [capture updates as patches](#capturing-updates-as-patches),
+captured documents for change events from `update` operations will always
 include a full post-image, since the change stream is configured with the [`{
 fullDocument: 'updateLookup' }`
 setting](https://www.mongodb.com/docs/manual/changeStreams/#lookup-full-document-for-update-operations).
@@ -194,6 +196,59 @@ collection must have `changeStreamPreAndPostImages` enabled. See the [official
 MongoDB
 documentation](https://www.mongodb.com/docs/manual/changeStreams/#change-streams-with-document-pre--and-post-images)
 for more information on how to enable this setting.
+
+## Capturing Updates as Patches
+
+By default, every update of a document captures all of it. If your documents are large and their updates
+are small, set `/patchUpdates` on a [binding](#bindings) to capture only what each update changed. You can
+turn it on or off without a backfill.
+
+Standard materializations have the same documents either way, because Estuary
+[reduces](/concepts/schemas/#reductions) patches into the stored document. Other readers of the collection
+see the patches themselves: derivations, materializations with [delta
+updates](/concepts/materialization/#delta-updates), and readers of the collection's journals or files.
+
+A patch has the document's `_id`, the usual `_meta`, the fields that changed, and a root property
+`_meta_mongo_patch`. An update becomes one or both of these, in this order:
+
+* `"_meta_mongo_patch": "reset"` clears what the update removed or replaced. A `null` field was removed, and
+  an empty object or array replaces the previous value.
+* `"_meta_mongo_patch": "set"` has the new values.
+
+In both, a `null` array item is one that didn't change. For example, this update:
+
+```javascript
+db.users.updateOne({_id: "u1"}, {$set: {address: {city: "Oslo"}, "tags.1": "new"}, $unset: {phone: ""}})
+```
+
+is captured as these two documents, without the rest of their `_meta`:
+
+```json
+{"_id": "u1", "_meta_mongo_patch": "reset", "phone": null, "address": {}}
+{"_id": "u1", "_meta_mongo_patch": "set", "address": {"city": "Oslo"}, "tags": [null, "new"]}
+```
+
+Documents without `_meta_mongo_patch` are whole. These are inserts, replacements, deletions, documents from a
+backfill, and the updates which can't be patches: those that shorten an array, set an array item to `null`,
+or change an array item after the first 100.
+
+Before you turn it on:
+
+* The collection must use MongoDB 6.1 or later, and the **Change Stream Incremental** capture mode. Databases
+  which are only compatible with MongoDB aren't supported.
+* The collection's schema must have the reductions that patches need. [Discover](/concepts/captures/#discovery)
+  the capture again if the collection was created before this setting existed. If you manage the write schema
+  yourself, copy them from a newly discovered collection.
+* A patch of a document that wasn't captured before is incomplete in your destination. During a backfill, that
+  lasts until the backfill reaches the document. It can last if you [skip the backfill](#endpoint) of a collection
+  that wasn't captured before, or if a materialization only reads the collection
+  [from a later time](/reference/time-travel/) on.
+* The collection's key must be `/_id`, and it can't be partitioned on a field of the document.
+* Fields of the collection's inferred schema become optional and may be `null`, so the columns of a
+  materialization may become nullable.
+* For a materialization with delta updates, select the field `_meta_mongo_patch`. It isn't selected by
+  default, and without it a patch looks like a whole document.
+* `_meta_mongo_patch` is a reserved name. If your documents have a root field of that name, it isn't captured.
 
 ## Order of Changes
 
