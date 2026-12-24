@@ -13,6 +13,7 @@ import source_amazon_selling_partner
 from source_amazon_selling_partner import Connector, api, reports, resources
 from source_amazon_selling_partner.client import SPAPIClient
 from source_amazon_selling_partner.models import AmazonResourceConfig, Region
+from source_amazon_selling_partner.order_tables import ORDER_TABLES
 
 from .fake_amazon import (
     FakeAmazon,
@@ -37,6 +38,16 @@ class SteppingTime(FakeTime):
 
     async def sleep(self, seconds: float) -> None:
         await super().sleep(seconds + 1e-3)
+
+
+class SchemaTask:
+    """Accepts the columns an order table declares as it opens."""
+
+    def sourced_schema(self, *_):
+        pass
+
+    async def checkpoint(self, *_):
+        pass
 
 
 @pytest.mark.asyncio
@@ -73,6 +84,9 @@ async def test_every_resource_opens_and_its_fetch_functions_run(monkeypatch: pyt
     all_resources: list[Resource] = await resources.all_resources(LOG, fake, config)  # type: ignore[arg-type]
     assert [r.name for r in all_resources] == [
         "raw_orders",
+        "orders",
+        "order_item",
+        "order_item_serial_number",
         "financial_transactions",
         "settlement_reports",
         "all_orders",
@@ -83,11 +97,15 @@ async def test_every_resource_opens_and_its_fetch_functions_run(monkeypatch: pyt
     for resource in all_resources:
         recorded: dict = {}
         monkeypatch.setattr(resources, "open_binding", lambda *args, _recorded=recorded, **kwargs: _recorded.update(kwargs))
-        opened = resource.open(type("Binding", (), {"resourceConfig": resource.initial_config})(), 0, resource.initial_state, None, [])  # type: ignore[arg-type,misc]
+        opened = resource.open(type("Binding", (), {"resourceConfig": resource.initial_config})(), 0, resource.initial_state, SchemaTask(), [])  # type: ignore[arg-type,misc]
         if inspect.isawaitable(opened):
             await opened
 
         state = resource.initial_state
+        if resource.name in ORDER_TABLES:
+            # raw_orders fills these; tests/test_order_tables.py runs it doing so.
+            assert recorded == {}
+            continue
         if "fetch_page" in recorded:
             backfilled = await collect(recorded["fetch_page"](LOG, None, state.backfill.cutoff))
             assert backfilled, resource.name
