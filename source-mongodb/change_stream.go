@@ -238,7 +238,10 @@ func (c *capture) initializeStreams(
 // splitsDifferently returns whether a stream that failed to resume did so only because
 // the event of its resume token is now split because of its size and wasn't before, or
 // the other way around. MongoDB rejects those tokens. Events change size if pre-images
-// are turned on or off.
+// are turned on or off, or if their full document is looked up and has since changed.
+//
+// The event was fully consumed: the token is of its last fragment, which MongoDB must
+// find again. For checkpoints from partway through an event, see rewindToSplitEvent.
 //
 // It resumes a stream of tiny events, which are never split. So MongoDB accepts the
 // token of a whole event, or says that it's of a fragment. For an event that doesn't
