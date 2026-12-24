@@ -6,11 +6,21 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/integration/mtest"
 )
 
+// The errors are what real servers answer.
+func TestIsChangeStreamsNotEnabled(t *testing.T) {
+	require.True(t, isChangeStreamsNotEnabled(mongo.CommandError{Code: 136, Message: "modifyChangeStreams has not been run for this collection/database/cluster"}))
+	// MongoDB uses the same code for another error.
+	require.False(t, isChangeStreamsNotEnabled(mongo.CommandError{Code: 136, Message: "CollectionScan died due to position in capped collection being deleted"}))
+	require.False(t, isChangeStreamsNotEnabled(mongo.CommandError{Code: 13, Message: "Authorization failure"}))
+}
+
 // The error responses are what real Amazon DocumentDB clusters answer. There is
 // one binding, because the mock can't answer concurrent requests.
+// CI skips this test, because the mock doesn't run with -short.
 func TestCheckChangeStreamsEnabled(t *testing.T) {
 	ctx := context.Background()
 	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
