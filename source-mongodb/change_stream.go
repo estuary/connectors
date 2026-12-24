@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -199,7 +201,20 @@ func (c *capture) initializeStreams(
 			}
 		}
 
+		// Reopening uses the same pipeline and options, so a repositioned
+		// stream delivers events exactly as the original would have,
+		// pre-images included.
+		reopenAt := func(ctx context.Context, at primitive.Timestamp) (*mongo.ChangeStream, error) {
+			return c.client.Database(db).Watch(ctx, pl, baseOpts().SetStartAtOperationTime(&at))
+		}
+
 		ms, err := c.client.Database(db).Watch(ctx, pl, opts)
+		if c.splitsDifferently(ctx, db, c.state.DatabaseResumeTokens[db], err) {
+			// Capture the events of its cluster time again, instead of failing forever.
+			logEntry.WithField("clusterTime", position.at).WithError(err).Info("event to resume after is now split differently, so resuming at its cluster time")
+			ms, err = reopenAt(ctx, position.at)
+			position.ordinal = -1
+		}
 		if err != nil {
 			return nil, fmt.Errorf("initializing change stream on database %q: %w", db, err)
 		}
@@ -213,16 +228,40 @@ func (c *capture) initializeStreams(
 			savesOrdinal: slices.ContainsFunc(changeStreamBindings, func(b bindingInfo) bool {
 				return b.resource.Database == db && b.emitClusterTime
 			}),
-			// Reopening uses the same pipeline and options, so a repositioned
-			// stream delivers events exactly as the original would have,
-			// pre-images included.
-			reopenAt: func(ctx context.Context, at primitive.Timestamp) (*mongo.ChangeStream, error) {
-				return c.client.Database(db).Watch(ctx, pl, baseOpts().SetStartAtOperationTime(&at))
-			},
+			reopenAt: reopenAt,
 		})
 	}
 
 	return out, nil
+}
+
+// splitsDifferently returns whether a stream that failed to resume did so only because
+// the event of its resume token is now split because of its size and wasn't before, or
+// the other way around. MongoDB rejects those tokens. Events change size if pre-images
+// are turned on or off, or if their full document is looked up and has since changed.
+//
+// The event was fully consumed: the token is of its last fragment, which MongoDB must
+// find again. For checkpoints from partway through an event, see rewindToSplitEvent.
+//
+// It resumes a stream of tiny events, which are never split. So MongoDB accepts the
+// token of a whole event, or says that it's of a fragment. For an event that doesn't
+// exist it says neither, and the capture must fail instead of skipping events.
+func (c *capture) splitsDifferently(ctx context.Context, db string, token bson.Raw, resumeErr error) bool {
+	const changeStreamFatalError = 280
+	cmdErr, ok := errors.AsType[mongo.CommandError](resumeErr)
+	if token == nil || !ok || cmdErr.Code != changeStreamFatalError {
+		return false
+	}
+	ms, err := c.client.Database(db).Watch(ctx, mongo.Pipeline{
+		{{Key: "$project", Value: bson.M{"_id": 1}}},
+		{{Key: "$changeStreamSplitLargeEvent", Value: bson.D{}}},
+	}, options.ChangeStream().SetResumeAfter(token))
+	if err == nil {
+		_ = ms.Close(ctx)
+		return true
+	}
+	cmdErr, ok = errors.AsType[mongo.CommandError](err)
+	return ok && strings.Contains(cmdErr.Message, "Attempted to resume from a split event fragment")
 }
 
 // streamChanges processes change stream events using a producer-consumer pattern:

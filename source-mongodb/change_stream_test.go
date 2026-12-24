@@ -10,7 +10,9 @@ import (
 	"time"
 
 	boilerplate "github.com/estuary/connectors/source-boilerplate"
+	st "github.com/estuary/connectors/source-boilerplate/testing"
 	pc "github.com/estuary/flow/go/protocols/capture"
+	"github.com/estuary/flow/go/protocols/flow"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -750,4 +752,109 @@ func TestSplitEventResumedPartway(t *testing.T) {
 		require.Contains(t, err.Error(), "repositioning change stream")
 		require.NotContains(t, srv.sent, "hugeDocument")
 	})
+}
+
+// A resume token is of an event that was split, or wasn't, because of its size at the
+// time. Its size changes if pre-images are turned on or off, and also with no change of
+// settings, because the full document may be looked up again and have changed since.
+func TestResumeEventSplitDifferently(t *testing.T) {
+	const database, collection, withoutImages = "testSplitDifferently", "c", "withoutImages"
+	ctx := context.Background()
+	client, cfg := testClient(t)
+	cleanup := func() { require.NoError(t, client.Database(database).Drop(ctx)) }
+	cleanup()
+	t.Cleanup(cleanup)
+	require.NoError(t, client.Database(database).CreateCollection(ctx, collection,
+		options.CreateCollection().SetChangeStreamPreAndPostImages(bson.D{{Key: "enabled", Value: true}})))
+	require.NoError(t, client.Database(database).CreateCollection(ctx, withoutImages))
+	coll := client.Database(database).Collection(collection)
+
+	cs := &st.CaptureSpec{
+		Driver:       &driver{},
+		EndpointSpec: &cfg,
+		Checkpoint:   []byte("{}"),
+		Validator:    &st.OrderedCaptureValidator{},
+	}
+	binding := makeBinding(t, database, collection, captureModeChangeStream, "")
+	bindingWithoutImages := makeBinding(t, database, withoutImages, captureModeChangeStream, "")
+
+	// The values of "n" of the given number of events.
+	capture := func(events int) (got []int) {
+		captureCtx, cancel := context.WithCancel(ctx)
+		defer time.AfterFunc(20*time.Second, cancel).Stop()
+		cs.Capture(captureCtx, t, func(data json.RawMessage) {
+			var doc struct {
+				N *int `json:"n"`
+			}
+			require.NoError(t, json.Unmarshal(data, &doc))
+			if doc.N != nil {
+				got = append(got, *doc.N)
+			} else if len(got) != 0 && len(got) == events {
+				cancel() // Its checkpoint.
+			}
+		})
+		return got
+	}
+
+	_, err := coll.InsertOne(ctx, bson.D{{Key: "_id", Value: "d"}, {Key: "big", Value: strings.Repeat("v", 9_000_000)}, {Key: "n", Value: 0}})
+	require.NoError(t, err)
+	cs.Bindings = []*flow.CaptureSpec_Binding{binding}
+	require.Equal(t, []int{0}, capture(1))
+
+	for i, tt := range []struct {
+		name             string
+		disablePreImages bool
+		// Look up full documents, and don't read them from post-images. The connector
+		// does so if any captured collection of the database has no post-images.
+		lookup bool
+		size   int   // Of the document, after this update.
+		want   []int // Has two values if the previous event is captured again.
+	}{
+		{"split", false, false, 9_000_000, []int{1}},
+		{"pre-images turned off", true, false, 9_000_000, []int{1, 2}},
+		{"not split", true, false, 9_000_000, []int{3}},
+		{"pre-images turned on", false, false, 9_000_000, []int{3, 4}},
+		{"split, looked up", false, true, 9_000_000, []int{5}},
+		{"document shrank", false, true, 1, []int{6, 6}},
+		{"document grew", false, true, 9_000_000, []int{7, 7}},
+	} {
+		cfg.Advanced.DisablePreImages = tt.disablePreImages
+		cs.Bindings = []*flow.CaptureSpec_Binding{binding}
+		if tt.lookup {
+			cs.Bindings = append(cs.Bindings, bindingWithoutImages)
+		}
+		_, err := coll.UpdateByID(ctx, "d", bson.D{{Key: "$set", Value: bson.D{
+			{Key: "big", Value: strings.Repeat("v", tt.size)}, {Key: "n", Value: i + 1},
+		}}})
+		require.NoError(t, err)
+		got := capture(len(tt.want))
+		require.Empty(t, cs.Errors, tt.name)
+		require.Equal(t, tt.want, got, tt.name)
+	}
+
+	// A token of an event that doesn't exist must fail, and not skip events.
+	watch, err := client.Database(database).Watch(ctx, mongo.Pipeline{})
+	require.NoError(t, err)
+	defer watch.Close(ctx)
+	_, err = coll.InsertOne(ctx, bson.D{{Key: "_id", Value: "other"}})
+	require.NoError(t, err)
+	require.True(t, watch.Next(ctx))
+	data := watch.Current.Lookup("_id", "_data").StringValue()
+	// Change the increment of its cluster time, which follows a type byte and the seconds.
+	token, err := bson.Marshal(bson.D{{Key: "_data", Value: data[:10] + "0000FFFF" + data[18:]}})
+	require.NoError(t, err)
+
+	// MongoDB can only tell once there's an event of a later time.
+	time.Sleep(time.Second)
+	_, err = coll.InsertOne(ctx, bson.D{{Key: "_id", Value: "later"}})
+	require.NoError(t, err)
+
+	var state captureState
+	require.NoError(t, json.Unmarshal(cs.Checkpoint, &state))
+	state.DatabaseResumeTokens[database] = token
+	cs.Checkpoint, err = json.Marshal(state)
+	require.NoError(t, err)
+	capture(0)
+	require.Len(t, cs.Errors, 1)
+	require.ErrorContains(t, cs.Errors[0], "the resume token was not found")
 }

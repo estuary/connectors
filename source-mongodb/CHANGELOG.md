@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-24
+
+### Fixed
+- A capture no longer sometimes fails permanently on restart when its last change event grew past 16MB, or shrank below it. This could happen after turning pre-images on or off, or after a large document changed size.
+
 ## 2026-12-22
 
 ### Added
