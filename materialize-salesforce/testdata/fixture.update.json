@@ -1,0 +1,8 @@
+["tests/accounts", {"key":"A'01","name":"Café Nimbus II"}]
+["tests/accounts", {"key":"manual","Memo__c":null}]
+["tests/accounts", {"key":"a'01","_meta":{"op":"d"},"Signal__c":"invalid"}]
+["tests/accounts", {"key":"missing","_meta":{"op":"d"},"name":"never insert"}]
+["tests/accounts", {"key":"A-03","name":"Copper Arch","Signal__c":"NEW"}]
+["tests/items", {"key":"I-01","Signal__c":false,"Memo__c":null,"Units__c":0}]
+["tests/items", {"key":"null","_meta":{"op":"d"},"Units__c":0}]
+{"commit":true}

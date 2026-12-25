@@ -1,0 +1,70 @@
+materializations:
+  acmeCo/tests/salesforce-updates:
+    endpoint:
+      local:
+        command: ["go", "run", "./cmd/connector"]
+        protobuf: true
+        config: config.local.yaml
+    bindings:
+      - source: tests/children
+        resource:
+          object: Child__c
+          external_id_field: External_Key__c
+          rejected_records: skip
+        fields:
+          recommended: false
+          include:
+            Parent__r.External_Key__c: {}
+            Memo__c: {}
+      - source: tests/lookups
+        resource:
+          object: Item__c
+          external_id_field: External_Key__c
+          update_only: true
+        fields:
+          recommended: false
+          include:
+            Account.External_Key__c: {}
+      - source: tests/phones
+        resource:
+          object: Account
+          external_id_field: Id
+          update_only: true
+          delete_mode: flag
+          deleted_field: Deleted__c
+        fields:
+          recommended: false
+          include:
+            Phone: {}
+
+collections:
+  tests/children:
+    key: [/key]
+    schema:
+      type: object
+      required: [key]
+      properties:
+        key: {type: string}
+        parent: {type: string}
+        Memo__c: {type: string}
+    projections:
+      Parent__r.External_Key__c: /parent
+  tests/lookups:
+    key: [/key]
+    schema:
+      type: object
+      required: [key]
+      properties:
+        key: {type: string}
+        account: {type: string}
+    projections:
+      Account.External_Key__c: /account
+  tests/phones:
+    key: [/key]
+    schema:
+      type: object
+      required: [key]
+      properties:
+        key: {type: string}
+        Phone: {type: string}
+        _meta: {type: object, properties: {op: {type: string}}}

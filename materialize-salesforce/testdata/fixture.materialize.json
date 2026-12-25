@@ -1,0 +1,7 @@
+["tests/accounts", {"key":"A'01","name":"Café Nimbus","Signal__c":"LIVE","Memo__c":"keep","Serial__c":9007199254740994}]
+["tests/accounts", {"key":"manual","name":"Sea Glass","Phone":"unselected","Memo__c":"clear"}]
+["tests/items", {"key":"I-01","Signal__c":true,"Units__c":5,"Memo__c":"keep"}]
+{"commit":true}
+["tests/accounts", {"key":"a'01","name":"Paper Kite"}]
+["tests/items", {"key":"null","Signal__c":true,"Units__c":7}]
+{"commit":true}
