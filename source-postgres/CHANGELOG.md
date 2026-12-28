@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-28
+
+### Fixed
+- When a capture starts, the connector retries a failed connection for about
+  two minutes if the failure looks temporary, such as a reset connection or a
+  timeout. Bad credentials, a missing database or a missing `CONNECT`
+  privilege still fail straight away. Validation and discovery don't retry.
+
 ## 2026-12-18
 
 ### Fixed
