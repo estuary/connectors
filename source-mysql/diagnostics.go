@@ -7,9 +7,19 @@ import (
 )
 
 func (db *mysqlDatabase) ReplicationDiagnostics(ctx context.Context) error {
+	// Diagnostics run from a separate goroutine while replication streaming is in
+	// progress, and must not share the query connection with a concurrent query
+	// such as the binlog fence. If it's busy, skip this run rather than wait.
+	var conn, release, ok = db.conn.TryLock()
+	if !ok {
+		log.Info("skipping replication diagnostics because the database connection is busy")
+		return nil
+	}
+	defer release()
+
 	var query = func(q string) {
 		log.WithField("query", q).Info("running diagnostics query")
-		var result, err = db.conn.Execute(q)
+		var result, err = conn.Execute(q)
 		if err != nil {
 			log.WithFields(log.Fields{
 				"query": q,

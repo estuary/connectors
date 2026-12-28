@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/estuary/connectors/sqlcapture"
@@ -32,54 +35,201 @@ type mysqlClient interface {
 	// Execute a streaming SELECT query, invoking the provided callback once for each result row.
 	QueryStreaming(query string, args []any, result *mysql.Result, perRowCallback func(row []mysql.FieldValue) error) error
 
+	// TryLock acquires exclusive use of the connection if nobody else is using it.
+	// On success it returns a client which must only be used until the returned
+	// release function is called. It returns ok=false if the connection is busy.
+	TryLock() (locked mysqlClient, release func(), ok bool)
+
 	Close() error
 }
 
+// sharedConn is the state shared by every mysqlConnection handle onto the same
+// underlying go-mysql client. The go-mysql client is not safe for concurrent use,
+// and a query which fails partway through can leave unread packets behind which
+// would then be misread as the response to the next query. So access goes through
+// a mutex, and a connection which may be out of sync is marked broken and replaced
+// before its next use.
+type sharedConn struct {
+	mu     sync.Mutex
+	inner  *client.Conn
+	broken error // When non-nil, the reason the connection must be replaced before reuse.
+
+	// redial opens and initializes a replacement connection. It may be nil, in
+	// which case a broken connection is not replaced and further queries fail.
+	redial func(ctx context.Context) (*client.Conn, error)
+}
+
+// ReconnectTimeout bounds how long replacing a broken connection may take.
+const ReconnectTimeout = 60 * time.Second
+
+func newMysqlConnection(inner *client.Conn, redial func(ctx context.Context) (*client.Conn, error)) *mysqlConnection {
+	return &mysqlConnection{
+		shared:       &sharedConn{inner: inner, redial: redial},
+		queryTimeout: DefaultQueryTimeout,
+	}
+}
+
 type mysqlConnection struct {
-	inner        *client.Conn
+	shared       *sharedConn
 	queryTimeout time.Duration // If unset, the default timeout will be used.
+	held         bool          // True if this handle was returned by TryLock and the caller already holds the lock.
 }
 
 func (conn *mysqlConnection) WithTimeout(timeout time.Duration) mysqlClient {
 	return &mysqlConnection{
-		inner:        conn.inner,
+		shared:       conn.shared,
 		queryTimeout: timeout,
+		held:         conn.held,
+	}
+}
+
+func (conn *mysqlConnection) TryLock() (mysqlClient, func(), bool) {
+	if conn.held {
+		return conn, func() {}, true
+	}
+	if !conn.shared.mu.TryLock() {
+		return nil, nil, false
+	}
+	var locked = &mysqlConnection{shared: conn.shared, queryTimeout: conn.queryTimeout, held: true}
+	return locked, conn.shared.mu.Unlock, true
+}
+
+func (conn *mysqlConnection) lock() func() {
+	if conn.held {
+		return func() {}
+	}
+	conn.shared.mu.Lock()
+	return conn.shared.mu.Unlock
+}
+
+// ready returns a usable client connection, replacing it first if it was marked
+// broken by an earlier query. Must be called with the lock held.
+func (s *sharedConn) ready() (*client.Conn, error) {
+	if s.broken == nil {
+		return s.inner, nil
+	}
+	if s.redial == nil {
+		return nil, fmt.Errorf("database connection is broken: %w", s.broken)
+	}
+	logrus.WithField("reason", s.broken.Error()).Warn("replacing broken database connection")
+	if s.inner != nil {
+		_ = s.inner.Close()
+		s.inner = nil
+	}
+	var ctx, cancel = context.WithTimeout(context.Background(), ReconnectTimeout)
+	defer cancel()
+	var replacement, err = s.redial(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("error reconnecting to database after broken connection (%v): %w", s.broken, err)
+	}
+	s.inner = replacement
+	s.broken = nil
+	logrus.Info("reconnected to database")
+	return s.inner, nil
+}
+
+// noteResult marks the connection broken if err means it may be out of sync.
+// Must be called with the lock held.
+func (s *sharedConn) noteResult(err error) {
+	if connectionNeedsReset(err) {
+		s.broken = err
+	}
+}
+
+// connectionNeedsReset reports whether an error from a query means the connection
+// can no longer be trusted. An error packet sent by the server (*mysql.MyError)
+// leaves the connection in sync and ready for the next query. Anything else, such
+// as a network error, a deadline hit partway through reading results, an "invalid
+// sequence" protocol error, or an EOF, may leave unread packets on the connection
+// or mean it is gone entirely.
+func connectionNeedsReset(err error) bool {
+	if err == nil {
+		return false
+	}
+	if _, ok := errors.AsType[*mysql.MyError](err); ok {
+		return false
+	}
+	return true
+}
+
+func (conn *mysqlConnection) setDeadline(inner *client.Conn) {
+	// Ensure that the entire operation must complete within the timeout, if set.
+	if conn.queryTimeout > 0 {
+		inner.SetDeadline(time.Now().Add(conn.queryTimeout))
+	} else {
+		inner.SetDeadline(time.Time{})
 	}
 }
 
 func (conn *mysqlConnection) Execute(command string, args ...any) (*mysql.Result, error) {
-	// Ensure that the entire operation must complete within the timeout, if set.
-	if conn.queryTimeout > 0 {
-		conn.inner.SetDeadline(time.Now().Add(conn.queryTimeout))
-	} else {
-		conn.inner.SetDeadline(time.Time{})
-	}
-	defer conn.inner.SetDeadline(time.Time{})
+	defer conn.lock()()
 
-	return conn.inner.Execute(command, args...)
+	var inner, err = conn.shared.ready()
+	if err != nil {
+		return nil, err
+	}
+	conn.setDeadline(inner)
+	defer inner.SetDeadline(time.Time{})
+
+	result, err := inner.Execute(command, args...)
+	conn.shared.noteResult(err)
+	return result, err
 }
 
 func (conn *mysqlConnection) QueryStreaming(query string, args []any, result *mysql.Result, perRowCallback func(row []mysql.FieldValue) error) error {
-	// Ensure that the entire operation must complete within the timeout, if set.
-	if conn.queryTimeout > 0 {
-		conn.inner.SetDeadline(time.Now().Add(conn.queryTimeout))
-	} else {
-		conn.inner.SetDeadline(time.Time{})
+	defer conn.lock()()
+
+	var inner, err = conn.shared.ready()
+	if err != nil {
+		return err
 	}
-	defer conn.inner.SetDeadline(time.Time{})
+	conn.setDeadline(inner)
+	defer inner.SetDeadline(time.Time{})
 
 	// There is no helper function in the go-mysql client for a streaming select query
 	// _with arguments_ so we have to handle preparing the statement ourselves here.
-	var stmt, err = conn.inner.Prepare(query)
+	stmt, err := inner.Prepare(query)
 	if err != nil {
+		conn.shared.noteResult(err)
 		return fmt.Errorf("error preparing query %q: %w", query, err)
 	}
-	defer stmt.Close()
-	return stmt.ExecuteSelectStreaming(result, perRowCallback, nil, args...)
+
+	// If the callback returns an error the client stops reading partway through the
+	// result set, so the connection must be replaced no matter what the error was.
+	//
+	// A streaming query which fails partway through is never retried here, since its
+	// rows have already been handed to the callback and a retry would repeat them.
+	var callbackFailed bool
+	err = stmt.ExecuteSelectStreaming(result, func(row []mysql.FieldValue) error {
+		if err := perRowCallback(row); err != nil {
+			callbackFailed = true
+			return err
+		}
+		return nil
+	}, nil, args...)
+	if callbackFailed {
+		conn.shared.broken = err
+	} else {
+		conn.shared.noteResult(err)
+	}
+	if conn.shared.broken == nil {
+		if closeErr := stmt.Close(); closeErr != nil {
+			conn.shared.noteResult(closeErr)
+		}
+	}
+	return err
 }
 
 func (conn *mysqlConnection) Close() error {
-	return conn.inner.Close()
+	defer conn.lock()()
+	if conn.shared.inner == nil {
+		return nil
+	}
+	var err = conn.shared.inner.Close()
+	conn.shared.inner = nil
+	conn.shared.broken = fmt.Errorf("connection closed")
+	conn.shared.redial = nil
+	return err
 }
 
 type mysqlDatabase struct {
@@ -158,6 +308,13 @@ func (db *mysqlDatabase) queryBinlogStatus() (*binlogStatus, error) {
 	}
 
 	var results, err = db.conn.Execute(statusQuery)
+	if connectionNeedsReset(err) {
+		// The status query is read-only and any later position is still a valid
+		// fence, so it's safe to retry once. The connection was marked broken by
+		// the failed query and will be replaced before the retry runs.
+		logrus.WithField("err", err).Warn("binlog status query failed, retrying on a new connection")
+		results, err = db.conn.Execute(statusQuery)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("error querying binlog status: %w", err)
 	}
