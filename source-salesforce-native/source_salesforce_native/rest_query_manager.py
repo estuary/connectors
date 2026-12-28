@@ -3,7 +3,7 @@ from logging import Logger
 from typing import Any, AsyncGenerator, TypedDict
 
 from estuary_cdk.http import HTTPSession
-from .shared import should_retry, str_to_dt, VERSION
+from .shared import ServerErrorRetryPolicy, str_to_dt, VERSION
 from .models import (
     CursorFields,
     FieldDetailsDict,
@@ -64,7 +64,7 @@ class Query:
         })
 
         response = QueryResponse.model_validate_json(
-            await self.http.request(self.log, url, params=params, should_retry=should_retry)
+            await self.http.request(self.log, url, params=params, should_retry=ServerErrorRetryPolicy())
         )
 
         count = 0

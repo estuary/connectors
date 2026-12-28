@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-28
+
+### Fixed
+- Captures no longer fail when Salesforce is down for maintenance or returns gateway errors for a few minutes.
+
 ## 2026-11-06
 
 ### Changed

@@ -15,7 +15,7 @@ from .bulk_job_manager import (
     MAX_BULK_QUERY_SET_SIZE,
 )
 from .rest_query_manager import MAX_REST_RESPONSE_SIZE, RestQueryManager, chunk_fields
-from .shared import build_date_window_query, build_id_page_query, build_snapshot_query, str_to_dt, now, should_retry, VERSION
+from .shared import build_date_window_query, build_id_page_query, build_snapshot_query, str_to_dt, now, ServerErrorRetryPolicy, VERSION
 from .models import (
     MIN_INCREMENTAL_WINDOW_SIZE,
     FieldDetails,
@@ -70,7 +70,7 @@ async def fetch_object_fields(
     url = f"{instance_url}/services/data/v{VERSION}/sobjects/{name}/describe"
 
     response = SObject.model_validate_json(
-        await http.request(log, url, should_retry=should_retry)
+        await http.request(log, url, should_retry=ServerErrorRetryPolicy())
     )
 
     fields = {}
@@ -211,7 +211,7 @@ async def _fetch_id_page_boundary(
     url = f"{instance_url}/services/data/v{VERSION}/queryAll"
 
     response = QueryResponse.model_validate_json(
-        await http.request(log, url, params={"q": query}, should_retry=should_retry)
+        await http.request(log, url, params={"q": query}, should_retry=ServerErrorRetryPolicy())
     )
 
     if not response.records:
