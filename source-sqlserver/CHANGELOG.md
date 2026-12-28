@@ -1,5 +1,10 @@
 # source-sqlserver
 
+## 2026-12-28
+
+### Fixed
+- The capture retries a query for the current CDC position or capture instances up to 3 times when the connection drops or Azure SQL reports a transient error, instead of failing. A query for a table's changes is retried the same way if it fails before any of those changes have been captured.
+
 ## 2026-12-21
 
 ### Added

@@ -477,6 +477,11 @@ func (db *sqlserverDatabase) connect(ctx context.Context) error {
 	}
 
 	var conn = sql.OpenDB(connector)
+	// Keep an idle connection for every CDC polling worker, plus one for the max-LSN query,
+	// rather than the default of 2. Close connections which have sat idle for a while, since
+	// those are the ones most likely to have been dropped by a load balancer or NAT gateway.
+	conn.SetMaxIdleConns(cdcPollingWorkers + 1)
+	conn.SetConnMaxIdleTime(3 * time.Minute)
 	if err := conn.PingContext(ctx); err != nil {
 		if mssqlErr, ok := errors.AsType[mssqldb.Error](err); ok {
 			switch mssqlErr.Number {
