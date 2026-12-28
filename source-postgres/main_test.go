@@ -137,6 +137,7 @@ func blackboxTestSetup(t testing.TB) (*postgresTestDatabase, *blackbox.Transcrip
 	tc.Capture.Logger = t.Log
 	tc.Capture.DiscoveryFilter = regexp.MustCompile(uniqueID)
 	require.NoError(t, tc.Capture.SetLocalCommand(connectorBinary))
+	require.NoError(t, tc.Capture.EditConfig("address", *dbCaptureAddress))
 	tc.DocumentSanitizers = documentSanitizers
 	tc.CheckpointSanitizers = checkpointSanitizers
 

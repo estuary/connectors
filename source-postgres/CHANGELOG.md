@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-28
+
+### Fixed
+- When the database or a proxy closes the replication connection between
+  transactions, as can happen during a failover, the capture now restarts
+  cleanly from its last checkpoint instead of failing. A connection that
+  closes before the capture has caught up, or partway through a transaction,
+  still fails the task.
+
 ## 2026-12-18
 
 ### Fixed

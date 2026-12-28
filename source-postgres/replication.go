@@ -100,6 +100,7 @@ type replicationStream struct {
 	}
 
 	previousFenceLSN pglogrepl.LSN // // The most recently reached fence LSN, updated at the end of each StreamToFence cycle.
+	reachedFence     bool          // True once any StreamToFence cycle on this connection has reached its fence.
 
 	ackLSN          uint64        // The most recently Ack'd LSN, passed to startReplication or updated via CommitLSN.
 	previousAckLSN  pglogrepl.LSN // The last acknowledged LSN sent to the server in a Standby Status Update. Only used to reduce log spam at INFO level.
@@ -347,6 +348,7 @@ func (s *replicationStream) StreamToFence(ctx context.Context, fenceAfter time.D
 
 		// Mark the position of the flush event as the latest fence before returning.
 		s.previousFenceLSN = latestCommitLSN
+		s.reachedFence = true
 
 		// Since we're still at a valid flush position and those are always between
 		// transactions, we can safely emit a synthetic FlushEvent here. This means
@@ -387,6 +389,7 @@ func (s *replicationStream) StreamToFence(ctx context.Context, fenceAfter time.D
 			if eventLSN >= fenceLSN {
 				logrus.WithField("cursor", eventLSN.String()).Debug("finished fenced streaming phase")
 				s.previousFenceLSN = eventLSN
+				s.reachedFence = true
 				cancelRelayCtx(fenceReached) // Stop the relay loop so we can exit cleanly.
 			}
 		}
@@ -635,6 +638,15 @@ func (s *replicationStream) receiveMessage(ctx context.Context) ([]byte, error) 
 			if errors.Is(err, os.ErrDeadlineExceeded) {
 				continue // If the read timed out, just try again. This allows us to check the context for cancellation.
 			} else if errors.Is(err, io.EOF) {
+				// The server or a proxy closed the connection, as happens during failovers
+				// and restarts. Once a fence has been reached on this connection, a drop
+				// between transactions is safe to restart from the last checkpoint, so it
+				// exits cleanly instead of failing the task. A drop before the first fence
+				// or in the middle of a transaction remains an error, so a capture which
+				// can never make progress still fails.
+				if s.reachedFence && s.nextTxnFinalLSN == 0 {
+					return nil, fmt.Errorf("connection closed while reading messages: %w: %w", err, sqlcapture.ErrReplicationConnectionLost)
+				}
 				return nil, fmt.Errorf("connection closed while reading messages: %w", err)
 			}
 			return nil, fmt.Errorf("error reading messages from connection: %w", err)
