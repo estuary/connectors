@@ -146,11 +146,29 @@ type Driver struct {
 	DocumentationURL string
 
 	// Connect opens the database for a task created on createdAt, which cutoff-gated
-	// feature flags resolve against.
+	// feature flags resolve against. When Pull calls it to start a capture, ctx is
+	// marked so that IsCaptureStartup reports true.
 	Connect func(ctx context.Context, name string, cfg json.RawMessage, createdAt common.CreatedAt) (Database, error)
 
 	// Optional: if set, Pull waits a random time up to the returned duration before connecting.
 	MaxStartupDelay func(cfg json.RawMessage) (time.Duration, error)
+}
+
+type captureStartupKey struct{}
+
+// WithCaptureStartup marks ctx as belonging to the connection made when a capture
+// starts, as opposed to one made for Validate or Discover. Pull applies it when it
+// calls Driver.Connect; it is exported so that connector tests can do the same.
+func WithCaptureStartup(ctx context.Context) context.Context {
+	return context.WithValue(ctx, captureStartupKey{}, true)
+}
+
+// IsCaptureStartup reports whether Driver.Connect was called by Pull to start a
+// capture. A connector can use it to retry transient connection failures there
+// while Validate and Discover still report them straight away.
+func IsCaptureStartup(ctx context.Context) bool {
+	var v, _ = ctx.Value(captureStartupKey{}).(bool)
+	return v
 }
 
 type prerequisitesError struct {
@@ -408,7 +426,7 @@ func (d *Driver) Pull(open *pc.Request_Open, stream *boilerplate.PullOutput) err
 	if err != nil {
 		return err
 	}
-	db, err := d.Connect(ctx, string(open.Capture.Name), open.Capture.ConfigJson, createdAt)
+	db, err := d.Connect(WithCaptureStartup(ctx), string(open.Capture.Name), open.Capture.ConfigJson, createdAt)
 	if err != nil {
 		return fmt.Errorf("error connecting to database: %w", err)
 	}

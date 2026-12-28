@@ -498,6 +498,8 @@ type postgresDatabase struct {
 	featureFlags          map[string]bool // Parsed feature flag settings with defaults applied
 	initialBackfillCursor string          // When set, this cursor will be used instead of the current WAL end when a backfill resets the cursor
 	forceResetCursor      string          // When set, this cursor will be used instead of the checkpointed one regardless of backfilling. DO NOT USE unless you know exactly what you're doing.
+
+	connectRetryPolicy *connectRetryPolicy // Overrides defaultConnectRetryPolicy, for tests.
 }
 
 func (db *postgresDatabase) HistoryMode() bool {
@@ -572,13 +574,33 @@ func (db *postgresDatabase) connect(ctx context.Context) error {
 		}
 		return nil
 	}
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err == nil {
+	var pool *pgxpool.Pool
+	var openPool = func(ctx context.Context) error {
+		var p, err = pgxpool.NewWithConfig(ctx, config)
+		if err != nil {
+			return err
+		}
 		// The pool connects lazily, so without a ping a connection failure
 		// surfaces from whichever query happens to run first.
-		if err = pool.Ping(ctx); err != nil {
-			pool.Close()
+		if err := p.Ping(ctx); err != nil {
+			p.Close()
+			return err
 		}
+		pool = p
+		return nil
+	}
+	if sqlcapture.IsCaptureStartup(ctx) {
+		// A capture which fails to start raises an alert, and connection resets or
+		// timeouts at startup often clear up on their own within seconds. Validate
+		// and Discover report the failure straight away instead, since a person is
+		// usually waiting on them.
+		var policy = defaultConnectRetryPolicy
+		if db.connectRetryPolicy != nil {
+			policy = *db.connectRetryPolicy
+		}
+		err = retryConnect(ctx, policy, openPool)
+	} else {
+		err = openPool(ctx)
 	}
 	if err != nil {
 		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
