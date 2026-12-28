@@ -443,6 +443,8 @@ type sqlserverDatabase struct {
 	loggedBackfill  map[sqlcapture.StreamID]struct{}                  // Tracks tables whose backfill query has been logged during this connector invocation
 
 	isReplica *bool // Cached result of replicaStatus, nil until its first successful query
+
+	connectRetryPolicy *connectRetryPolicy // Overrides defaultConnectRetryPolicy, for tests.
 }
 
 func (db *sqlserverDatabase) HistoryMode() bool {
@@ -476,8 +478,31 @@ func (db *sqlserverDatabase) connect(ctx context.Context) error {
 		connector.Dialer = &tunnelDialer{localAddr: "localhost:" + defaultPort, address: db.config.Address}
 	}
 
-	var conn = sql.OpenDB(connector)
-	if err := conn.PingContext(ctx); err != nil {
+	var conn *sql.DB
+	var openDB = func(ctx context.Context) error {
+		var c = sql.OpenDB(connector)
+		// The pool connects lazily, so the ping is what actually connects.
+		if err := c.PingContext(ctx); err != nil {
+			c.Close()
+			return err
+		}
+		conn = c
+		return nil
+	}
+	if sqlcapture.IsCaptureStartup(ctx) {
+		// A capture which fails to start raises an alert, and connection resets or
+		// timeouts at startup often clear up on their own within seconds. Validate
+		// and Discover report the failure straight away instead, since a person is
+		// usually waiting on them.
+		var policy = defaultConnectRetryPolicy
+		if db.connectRetryPolicy != nil {
+			policy = *db.connectRetryPolicy
+		}
+		err = retryConnect(ctx, policy, openDB)
+	} else {
+		err = openDB(ctx)
+	}
+	if err != nil {
 		if mssqlErr, ok := errors.AsType[mssqldb.Error](err); ok {
 			switch mssqlErr.Number {
 			case 18456:
