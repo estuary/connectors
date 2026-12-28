@@ -1,5 +1,14 @@
 # source-sqlserver
 
+## 2026-12-28
+
+### Fixed
+- When a capture starts, the connector retries a failed connection for about
+  two minutes if the failure looks temporary, such as a reset connection, a
+  timeout or one of Azure SQL's transient errors (40613, 40197, 40501, 49918).
+  A failed login, a database that can't be opened or a missing permission
+  still fails straight away. Validation and discovery don't retry.
+
 ## 2026-12-21
 
 ### Added
