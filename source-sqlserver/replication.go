@@ -1071,7 +1071,22 @@ type tablePollInfo struct {
 	ToLSN           LSN
 }
 
+// pollTable emits all changes for one capture instance in the polling range. If the polling
+// query fails with a transient error before any change event has been emitted, it is retried.
+// Once an event has gone out, a failure is returned as-is, because running the query again
+// would emit duplicate change events.
 func (rs *sqlserverReplicationStream) pollTable(ctx context.Context, info *tablePollInfo) error {
+	var emitted bool
+	var shouldRetry = func(err error) bool { return !emitted && isTransientError(err) }
+	_, err := retryIf(ctx, fmt.Sprintf("poll changes for %q", info.StreamID), shouldRetry, func() (struct{}, error) {
+		return struct{}{}, rs.pollTableOnce(ctx, info, &emitted)
+	})
+	return err
+}
+
+// pollTableOnce runs the polling query for one capture instance and emits its change events.
+// It sets *emitted to true before the first event is emitted.
+func (rs *sqlserverReplicationStream) pollTableOnce(ctx context.Context, info *tablePollInfo, emitted *bool) error {
 	//log.WithFields(log.Fields{
 	//	"stream":   info.StreamID,
 	//	"instance": info.InstanceName,
@@ -1256,6 +1271,7 @@ func (rs *sqlserverReplicationStream) pollTable(ctx context.Context, info *table
 			RowKey: rowKey,
 			Values: vals,
 		}
+		*emitted = true
 		if err := rs.emitEvent(ctx, event); err != nil {
 			return err
 		}
@@ -1273,7 +1289,14 @@ func (rs *sqlserverReplicationStream) emitEvent(ctx context.Context, event sqlca
 	}
 }
 
+// cdcGetMaxLSN queries the current maximum CDC LSN, retrying transient connection errors.
 func cdcGetMaxLSN(ctx context.Context, conn *sql.DB) (LSN, error) {
+	return retryTransient(ctx, "query maximum LSN", func() (LSN, error) {
+		return cdcGetMaxLSNOnce(ctx, conn)
+	})
+}
+
+func cdcGetMaxLSNOnce(ctx context.Context, conn *sql.DB) (LSN, error) {
 	var maxLSN LSN
 	const query = `SELECT MAX(start_lsn) FROM cdc.lsn_time_mapping;`
 	if err := conn.QueryRowContext(ctx, query).Scan(&maxLSN); err != nil {
@@ -1294,8 +1317,14 @@ type captureInstanceInfo struct {
 }
 
 // cdcListCaptureInstances queries SQL Server system tables and returns a map from stream IDs
-// to capture instance information.
+// to capture instance information, retrying transient connection errors.
 func cdcListCaptureInstances(ctx context.Context, conn *sql.DB) (map[sqlcapture.StreamID][]*captureInstanceInfo, error) {
+	return retryTransient(ctx, "list capture instances", func() (map[sqlcapture.StreamID][]*captureInstanceInfo, error) {
+		return cdcListCaptureInstancesOnce(ctx, conn)
+	})
+}
+
+func cdcListCaptureInstancesOnce(ctx context.Context, conn *sql.DB) (map[sqlcapture.StreamID][]*captureInstanceInfo, error) {
 	// This query will enumerate all "capture instances" currently present, along with the
 	// schema/table names identifying the source table.
 	const query = `SELECT ct.capture_instance, sch.name, tbl.name, ct.start_lsn, ct.create_date, ct.role_name
@@ -1385,7 +1414,15 @@ func cdcGetDDLHistory(ctx context.Context, conn *sql.DB) (map[sqlcapture.StreamI
 // but I have verified in practice that this works for querying at least 1k capture instances at a
 // time. If we ever hit a scaling limit here we can implement chunking, but so far that doesn't
 // appear to be necessary.
+//
+// Transient connection errors are retried.
 func cdcGetInstanceMaxLSNs(ctx context.Context, conn *sql.DB, instanceNames []string) (map[string]LSN, error) {
+	return retryTransient(ctx, "query capture instance maximum LSNs", func() (map[string]LSN, error) {
+		return cdcGetInstanceMaxLSNsOnce(ctx, conn, instanceNames)
+	})
+}
+
+func cdcGetInstanceMaxLSNsOnce(ctx context.Context, conn *sql.DB, instanceNames []string) (map[string]LSN, error) {
 	var query, sortedInstanceNames = cdcInstanceMaxLSNsQuery(instanceNames)
 
 	rows, err := conn.QueryContext(ctx, query)

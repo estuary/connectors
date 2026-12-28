@@ -265,10 +265,12 @@ func splitStreamID(streamID string) (string, string) {
 
 func (db *sqlserverDatabase) prerequisiteMaximumLSN(ctx context.Context) error {
 	// Retry loop with a 1s delay between retries, in case the watermarks table
-	// capture instance was the first one created on this database.
+	// capture instance was the first one created on this database. This loop
+	// already retries, so it uses the single-attempt query rather than nesting
+	// cdcGetMaxLSN's transient-error retries inside it.
 	var err error
 	for retry := range 10 {
-		if _, err = cdcGetMaxLSN(ctx, db.conn); err == nil {
+		if _, err = cdcGetMaxLSNOnce(ctx, db.conn); err == nil {
 			log.WithField("retry", retry).Debug("got current CDC LSN")
 			return nil
 		}
