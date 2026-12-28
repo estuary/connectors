@@ -17,6 +17,8 @@ from pydantic import JsonValue
 from .models import (
     Events,
     EventResult,
+    IssuingTokens,
+    ISSUING_TOKEN_NETWORK_DATA_WINDOW,
     BackfillResult,
     ListResult,
     StripeChildObject,
@@ -190,8 +192,10 @@ async def fetch_incremental(
                         f"Skipping duplicate document with ID {doc.id} for stream {cls.NAME}."
                     )
                     continue
-                yield doc
                 seen_ids.add(doc.id)
+                if isinstance(doc, IssuingTokens):
+                    doc = await _with_network_data(doc, account_id, http, log)
+                yield doc
             elif event_ts < log_cursor:
                 iterating = False
                 break
@@ -735,6 +739,11 @@ async def _capture_substreams(
             # top-level endpoint filtered by the parent value list's id.
             parameters.update({"value_list": id})
             child_url = f"{API}/{cls_child.SEARCH_NAME}"
+        case "IssuingTokens":
+            # Tokens are listed at a top-level endpoint that requires the
+            # parent issuing card's id.
+            parameters.update({"card": id})
+            child_url = f"{API}/{cls_child.SEARCH_NAME}"
 
     if extra_params:
         parameters.update(extra_params)
@@ -768,6 +777,8 @@ async def _capture_substreams(
                 last_doc = doc
                 if account_id:
                     doc.account_id = account_id
+                if isinstance(doc, IssuingTokens):
+                    doc = await _with_network_data(doc, account_id, http, log)
                 yield doc
         except HTTPError as err:
             # It's possible for us to process events for deleted parent resources, making
@@ -815,6 +826,40 @@ async def _capture_substreams(
             parameters["starting_after"] = last_doc.id
         else:
             break
+
+
+async def _with_network_data(
+    doc: IssuingTokens,
+    account_id: str | None,
+    http: HTTPSession,
+    log: Logger,
+) -> IssuingTokens:
+    """
+    Returns the token retrieved with expand[]=network_data if it is young enough
+    for Stripe to still serve network_data, otherwise the token unchanged.
+
+    Stripe only returns network_data within 24 hours of a token's creation, so
+    tokens older than ISSUING_TOKEN_NETWORK_DATA_WINDOW (which ends short of 24
+    hours) are returned without a request. The margin keeps a token near the
+    cutoff from aging out between this check and Stripe serving the request.
+    """
+    if datetime.now(tz=UTC) - _s_to_dt(doc.created) >= ISSUING_TOKEN_NETWORK_DATA_WINDOW:
+        return doc
+
+    url = f"{API}/{IssuingTokens.SEARCH_NAME}/{doc.id}"
+    headers = {"Stripe-Account": account_id} if account_id else {}
+    expanded = IssuingTokens.model_validate_json(
+        await http.request(
+            log,
+            url,
+            method="GET",
+            params={"expand[]": "network_data"},
+            headers=headers,
+        )
+    )
+    expanded.meta_ = doc.meta_
+    expanded.account_id = doc.account_id
+    return expanded
 
 
 async def fetch_incremental_no_events(

@@ -794,7 +794,53 @@ class Transactions(BaseStripeObjectWithEvents):
     EVENT_TYPES: ClassVar[dict[str, Literal["c", "u", "d"]]] = {
         "issuing_transaction.created": "c",
         "issuing_transaction.updated": "u",
+        # Emitted when receipt data for the transaction's purchase_details arrives
+        # after the transaction was created.
+        "issuing_transaction.purchase_details_receipt_updated": "u",
     }
+
+
+# Issuing cards are the cards the account issues to its cardholders, served at
+# /v1/issuing/cards. They are unrelated to the Cards stream, which captures
+# customers' payment cards.
+class IssuingCards(BaseStripeObjectWithEvents):
+    NAME: ClassVar[str] = "IssuingCards"
+    SEARCH_NAME: ClassVar[str] = "issuing/cards"
+    EVENT_TYPES: ClassVar[dict[str, Literal["c", "u", "d"]]] = {
+        "issuing_card.created": "c",
+        "issuing_card.updated": "u",
+    }
+
+
+# Stripe returns a token's network_data for 24 hours after its creation. Tokens
+# are only retrieved for it while younger than this, which leaves an hour of
+# margin so a retrieve never races the end of Stripe's window.
+ISSUING_TOKEN_NETWORK_DATA_WINDOW = timedelta(hours=23)
+
+
+class IssuingTokens(BaseStripeChildObject):
+    """
+    Parent Stream: IssuingCards
+
+    /v1/issuing/tokens only lists the tokens of a single card (the `card` query
+    parameter is required), so backfills list tokens card by card. Incremental
+    replication reads issuing_token.* events, which carry the token itself.
+
+    `network_data` is never in a list response or an event payload. Stripe only
+    returns it when a single token is retrieved with expand[]=network_data, and
+    only within 24 hours of the token's creation. Tokens younger than
+    ISSUING_TOKEN_NETWORK_DATA_WINDOW are retrieved one at a time to fill it
+    in; older tokens are captured without it.
+    """
+
+    NAME: ClassVar[str] = "IssuingTokens"
+    SEARCH_NAME: ClassVar[str] = "issuing/tokens"
+    EVENT_TYPES: ClassVar[dict[str, Literal["c", "u", "d"]]] = {
+        "issuing_token.created": "c",
+        "issuing_token.updated": "u",
+    }
+
+    created: int
 
 
 class Transfers(BaseStripeObjectWithEvents):
@@ -924,8 +970,21 @@ STREAMS = [
 REGIONAL_STREAMS = [
     Authorizations,
     CardHolders,
+    IssuingCards,
     Transactions,
 ]
+
+# Children of regional streams, keyed by their parent's NAME. A restricted API
+# key can grant a parent without its child, so each child is probed at its
+# discoverPath (see STREAMS) once its parent is found accessible.
+REGIONAL_STREAM_CHILDREN = {
+    IssuingCards.NAME: [
+        {
+            "stream": IssuingTokens,
+            "discoverPath": f"{IssuingTokens.SEARCH_NAME}?card=invalid_id",
+        },
+    ],
+}
 
 # Split child streams are streams that are accessed like a child stream during
 # a backfill but have corresponding events generated at the /events endpoint
@@ -937,6 +996,7 @@ SPLIT_CHILD_STREAM_NAMES = [
     Persons.NAME,
     ExternalAccountCards.NAME,
     ExternalBankAccount.NAME,
+    IssuingTokens.NAME,
 ]
 
 # List item streams: child streams of items listed under a parent that has no events at
