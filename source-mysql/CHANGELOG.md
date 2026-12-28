@@ -1,5 +1,14 @@
 # source-mysql
 
+## 2026-12-28
+
+### Fixed
+- When a capture starts, the connector retries a failed connection for about
+  two minutes if the failure looks temporary, such as a reset connection, a
+  timeout or the server refusing new connections with "Too many connections".
+  Access denied, an unknown database or a missing privilege still fails
+  straight away. Validation and discovery don't retry.
+
 ## 2026-12-17
 
 ### Added
