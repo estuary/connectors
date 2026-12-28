@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-28
+
+### Added
+- `IssuingCards` stream for Stripe Issuing cards (`/v1/issuing/cards`). The existing
+  `Cards` stream captures customers' payment cards, not Issuing cards.
+- `IssuingTokens` stream for the tokens of each Issuing card. Tokens captured within
+  23 hours of their creation include `network_data`, which Stripe only returns for
+  24 hours after a token is created.
+
+### Fixed
+- `Transactions` now recaptures a transaction when Stripe updates its purchase details
+  receipt data after the transaction was created.
+
 ## 2026-12-18
 
 ### Changed

@@ -40,6 +40,7 @@ from .models import (
     DISABLED_BY_DEFAULT_STREAMS,
     LIST_ITEM_STREAM_NAMES,
     REGIONAL_STREAMS,
+    REGIONAL_STREAM_CHILDREN,
     SCHEDULED_BACKFILL_STREAMS,
     SPLIT_CHILD_STREAM_NAMES,
     STREAMS,
@@ -341,6 +342,30 @@ async def all_resources(
                 initial_state,
             )
             all_streams.append(resource)
+
+            # Regional children are all split child streams: listed through
+            # their parent when backfilling, read from their own events
+            # incrementally.
+            for child in REGIONAL_STREAM_CHILDREN.get(stream.NAME, []):
+                child_stream = child["stream"]
+                assert child_stream.NAME in SPLIT_CHILD_STREAM_NAMES
+                if not await check_accessibility(
+                    http, log, f"{API}/{child['discoverPath']}"
+                ):
+                    continue
+                all_streams.append(
+                    split_child_object(
+                        stream,
+                        child_stream,
+                        http,
+                        config.start_date,
+                        config.advanced.incremental_window_size,
+                        platform_account_id,
+                        connected_account_ids,
+                        all_account_ids,
+                        initial_state,
+                    )
+                )
 
     all_streams = _filter_out_streams_below_min_api_version(
         all_streams, effective_api_version, log

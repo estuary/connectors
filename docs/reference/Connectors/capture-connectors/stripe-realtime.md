@@ -86,6 +86,8 @@ The following data resources are supported through the Stripe API:
 * [Files](https://docs.stripe.com/api/files/list)
 * [File links](https://docs.stripe.com/api/file_links/list)
 * [Invoice items](https://docs.stripe.com/api/invoiceitems/list)
+* [Issuing cards](https://docs.stripe.com/api/issuing/cards/list)
+* [Issuing tokens](https://docs.stripe.com/api/issuing/tokens/list)
 * [Invoice line items](https://docs.stripe.com/api/invoice-line-item/retrieve)
 * [Invoices](https://docs.stripe.com/api/invoices/list)
 * [Payment intents](https://docs.stripe.com/api/payment_intents/list)
