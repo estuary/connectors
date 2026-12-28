@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +15,7 @@ import (
 	"time"
 
 	"github.com/estuary/connectors/filesource"
+	"github.com/estuary/connectors/go/retry"
 	"github.com/estuary/flow/go/parser"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	log "github.com/sirupsen/logrus"
@@ -118,13 +122,87 @@ type httpSource struct {
 	isReconnectable bool
 }
 
+// fetchPolicy retries the GET for the file when the host fails it with a 5xx,
+// a 429 or a connection error. The GET is idempotent and runs before anything
+// is emitted, so Ambiguous failures are retried too. Validate and Discover also
+// connect, so the policy stays near a minute in all: four retries waiting 4s,
+// 8s, 16s and 30s, plus jitter.
+var fetchPolicy = retry.Policy{
+	Classify:       classifyFetchError,
+	RetryAmbiguous: true,
+	MaxAttempts:    5,
+	MaxElapsed:     90 * time.Second,
+	InitialBackoff: 4 * time.Second,
+	MaxBackoff:     30 * time.Second,
+	Jitter:         0.2,
+}
+
+// maxRetryAfter caps the delay a Retry-After header can ask for, so that a host
+// asking for minutes doesn't hold up Validate and Discover.
+var maxRetryAfter = 30 * time.Second
+
+// statusError is a non-2xx response to the GET for the file.
+type statusError struct {
+	code int
+	msg  string
+}
+
+func (e *statusError) Error() string { return e.msg }
+
+func classifyFetchError(err error) retry.Outcome {
+	if se, ok := errors.AsType[*statusError](err); ok {
+		return retry.HTTPStatus(se.code)
+	}
+	// http.Client wraps every transport error in a *url.Error, which is a
+	// net.Error, so retry.Network would call a certificate the host will
+	// never fix Ambiguous. Fail those at once.
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return retry.Fatal
+	}
+	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
+		return retry.Fatal
+	}
+	if _, ok := errors.AsType[x509.HostnameError](err); ok {
+		return retry.Fatal
+	}
+	if _, ok := errors.AsType[x509.CertificateInvalidError](err); ok {
+		return retry.Fatal
+	}
+	return retry.Network(err)
+}
+
 func doHttpRequest(ctx context.Context, cfg *config) (*http.Request, *http.Response, error) {
 	parsedURL, err := url.Parse(cfg.URL)
 	if err != nil {
 		return nil, nil, fmt.Errorf("could not parse URL %s: %w", cfg.URL, err)
 	}
 
-	// Prepare request.
+	var req *http.Request
+	var resp *http.Response
+	var lastErr error
+
+	err = fetchPolicy.Do(ctx, "fetching "+cfg.URL, func(ctx context.Context) error {
+		req, resp, lastErr = doHttpRequestOnce(ctx, cfg, parsedURL)
+		return lastErr
+	})
+	if err != nil {
+		// Once retries run out, return the last attempt's error as it is,
+		// without the attempt count Do adds, so the failure reads the same as
+		// it did before requests were retried. A cancelled wait is returned
+		// as Do describes it.
+		if lastErr != nil && ctx.Err() == nil && errors.Is(err, lastErr) {
+			return nil, nil, lastErr
+		}
+		return nil, nil, err
+	}
+	return req, resp, nil
+}
+
+// doHttpRequestOnce makes one GET for the file. A non-2xx response is read,
+// closed and returned as a *statusError.
+func doHttpRequestOnce(ctx context.Context, cfg *config, parsedURL *url.URL) (*http.Request, *http.Response, error) {
+	// Prepare a fresh request for each attempt. The GET has no body, so there
+	// is nothing to rewind before resending it.
 	req := (&http.Request{
 		Method: "GET",
 		URL:    parsedURL,
@@ -148,18 +226,26 @@ func doHttpRequest(ctx context.Context, cfg *config) (*http.Request, *http.Respo
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var bodyBytes []byte
 		if resp.Body != nil {
-			if bodyBytes, err = io.ReadAll(resp.Body); err != nil {
+			bodyBytes, err = io.ReadAll(resp.Body)
+			var closeErr = resp.Body.Close()
+			if err != nil {
 				return nil, nil, fmt.Errorf("could not read response body: %w", err)
-			}
-			if err = resp.Body.Close(); err != nil {
-				return nil, nil, fmt.Errorf("could not close response body: %w", err)
+			} else if closeErr != nil {
+				return nil, nil, fmt.Errorf("could not close response body: %w", closeErr)
 			}
 		}
 		bodyText := string(bodyBytes)
 		if len(bodyText) > 500 {
 			bodyText = bodyText[:500] + "..."
 		}
-		return nil, nil, fmt.Errorf("HTTP request failed with status %s: %s", resp.Status, bodyText)
+		var statusErr error = &statusError{
+			code: resp.StatusCode,
+			msg:  fmt.Sprintf("HTTP request failed with status %s: %s", resp.Status, bodyText),
+		}
+		if delay, ok := retry.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()); ok {
+			statusErr = retry.WithDelay(statusErr, min(delay, maxRetryAfter))
+		}
+		return nil, nil, statusErr
 	}
 
 	return req, resp, nil
