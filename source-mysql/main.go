@@ -513,27 +513,49 @@ func (db *mysqlDatabase) connect(ctx context.Context) error {
 		address = "localhost:3306"
 	}
 
-	// The MySQL client library plumbing around net.Conn timeouts is hackish and terrible
-	// and must not be trusted. However we still want to protect against hangs during the
-	// initial connection process. Since all we're going to do if the connection hangs is
-	// error out anyway, we can do this by cutting out the middleman and just setting up
-	// a directly fatal-if-not-cancelled timer.
-	var connectionTimer = time.AfterFunc(60*time.Second, func() {
-		logrus.WithField("addr", address).Fatal("failed to connect before deadline")
-	})
-	defer connectionTimer.Stop()
+	var conn *client.Conn
+	var openConnection = func(ctx context.Context) error {
+		// The MySQL client library plumbing around net.Conn timeouts is hackish and terrible
+		// and must not be trusted. However we still want to protect against hangs during the
+		// initial connection process. Since all we're going to do if the connection hangs is
+		// error out anyway, we can do this by cutting out the middleman and just setting up
+		// a directly fatal-if-not-cancelled timer for each attempt.
+		var connectionTimer = time.AfterFunc(60*time.Second, func() {
+			logrus.WithField("addr", address).Fatal("failed to connect before deadline")
+		})
+		defer connectionTimer.Stop()
 
-	var password, err = db.config.EffectivePassword(ctx)
-	if err != nil {
-		return err
+		// The password is obtained for each attempt since it may be a short-lived IAM token.
+		var password, err = db.config.EffectivePassword(ctx)
+		if err != nil {
+			return err
+		}
+		c, err := db.dial(address, password)
+		if err != nil {
+			return err
+		}
+		conn = c
+		return nil
 	}
 
-	conn, err := db.dial(address, password)
+	var err error
+	if sqlcapture.IsCaptureStartup(ctx) {
+		// A capture which fails to start raises an alert, and connection resets or
+		// timeouts at startup often clear up on their own within seconds. Validate
+		// and Discover report the failure straight away instead, since a person is
+		// usually waiting on them.
+		var policy = defaultConnectRetryPolicy
+		if db.connectRetryPolicy != nil {
+			policy = *db.connectRetryPolicy
+		}
+		err = retryConnect(ctx, policy, openConnection)
+	} else {
+		err = openConnection(ctx)
+	}
 	if err != nil {
 		return err
 	}
 	db.conn = &mysqlConnection{inner: conn, queryTimeout: DefaultQueryTimeout}
-	connectionTimer.Stop() // Connection successful, cancel the timeout
 
 	// Debug logging hook so we can get the server config variables when needed
 	if err := db.logServerVariables(); err != nil {

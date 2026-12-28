@@ -99,6 +99,8 @@ type mysqlDatabase struct {
 	featureFlags          map[string]bool // Parsed feature flag settings with defaults applied
 	initialBackfillCursor string          // When set, this cursor will be used instead of the current WAL end when a backfill resets the cursor
 	forceResetCursor      string          // When set, this cursor will be used instead of the checkpointed one regardless of backfilling. DO NOT USE unless you know exactly what you're doing.
+
+	connectRetryPolicy *connectRetryPolicy // Overrides defaultConnectRetryPolicy, for tests.
 }
 
 func (db *mysqlDatabase) HistoryMode() bool {
