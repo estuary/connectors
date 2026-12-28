@@ -152,6 +152,9 @@ type mockReplicationStream struct {
 	// StreamToFenceFunc handles StreamToFence calls. The default returns
 	// immediately without emitting any events.
 	StreamToFenceFunc func(ctx context.Context, fenceAfter time.Duration, callback func(event DatabaseEvent) error) error
+
+	// CloseErr is returned by Close calls.
+	CloseErr error
 }
 
 func (s *mockReplicationStream) ActivateTable(ctx context.Context, streamID StreamID, keyColumns []string, info *DiscoveryInfo, metadata json.RawMessage) error {
@@ -176,7 +179,7 @@ func (s *mockReplicationStream) Acknowledge(ctx context.Context, cursor json.Raw
 	return nil
 }
 
-func (s *mockReplicationStream) Close(ctx context.Context) error { return nil }
+func (s *mockReplicationStream) Close(ctx context.Context) error { return s.CloseErr }
 
 // mockCommitEvent is a minimal CommitEvent implementation for use with
 // StreamToFence hooks.

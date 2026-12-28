@@ -1,0 +1,90 @@
+sql> CREATE TABLE test.replicationconnectiondroppedbeforefence_251755 (id INTEGER PRIMARY KEY, data TEXT)
+sql> INSERT INTO test.replicationconnectiondroppedbeforefence_251755 VALUES (1, 'one'), (2, 'two')
+=== Discover: Discover Tables ===
+acmeCo/test_capture/test/replicationconnectiondroppedbeforefence_251755
+=== Run: Initial Backfill ===
+[
+  "acmeCo/test_capture/test/replicationconnectiondroppedbeforefence_251755",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "loc": "REDACTED",
+        "schema": "test",
+        "snapshot": true,
+        "table": "replicationconnectiondroppedbeforefence_251755"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "one",
+    "id": 1
+  }
+]
+[
+  "acmeCo/test_capture/test/replicationconnectiondroppedbeforefence_251755",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "loc": "REDACTED",
+        "schema": "test",
+        "snapshot": true,
+        "table": "replicationconnectiondroppedbeforefence_251755"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "two",
+    "id": 2
+  }
+]
+--- Final Checkpoint ---
+{
+  "bindingStateV1": {
+    "test%2Freplicationconnectiondroppedbeforefence_251755": {
+      "backfilled": 2,
+      "key_columns": [
+        "id"
+      ],
+      "mode": "Active"
+    }
+  },
+  "cursor": "REDACTED"
+}
+sql> INSERT INTO test.replicationconnectiondroppedbeforefence_251755 VALUES (3, 'three')
+=== Run: Connection Dropped Before First Fence ===
+error: flowctl raw preview-next failed:
+error streaming until fence: connection closed while reading messages: EOF
+
+=== Run: Resume After The Drop ===
+[
+  "acmeCo/test_capture/test/replicationconnectiondroppedbeforefence_251755",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "loc": "REDACTED",
+        "schema": "test",
+        "table": "replicationconnectiondroppedbeforefence_251755",
+        "ts_ms": "REDACTED",
+        "txid": "REDACTED"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "three",
+    "id": 3
+  }
+]
+--- Final Checkpoint ---
+{
+  "bindingStateV1": {
+    "test%2Freplicationconnectiondroppedbeforefence_251755": {
+      "backfilled": 2,
+      "key_columns": [
+        "id"
+      ],
+      "mode": "Active"
+    }
+  },
+  "cursor": "REDACTED"
+}
+

@@ -218,6 +218,9 @@ type Capture struct {
 
 	backfillRun backfillRun // Progress of the current backfill run, for status updates.
 
+	// uncheckpointedOutput is true when documents have been emitted since the last checkpoint.
+	uncheckpointedOutput bool
+
 	// bindingsByStateKey indexes the capture's bindings by state key. It is built on
 	// first use, which is safe because bindings never change during a capture run.
 	bindingsByStateKey map[boilerplate.StateKey]*Binding
@@ -246,6 +249,14 @@ const (
 
 var (
 	ErrFenceNotReached = fmt.Errorf("replication stream closed before reaching fence")
+
+	// ErrReplicationConnectionLost is returned by a replication stream whose connection
+	// was closed by the server or a proxy at a point where restarting is safe: after at
+	// least one fence was reached and between source transactions. It wraps
+	// ErrFenceNotReached, so the capture exits cleanly and the runtime restarts it from
+	// the last checkpoint without counting a failure. The capture still fails if any
+	// documents were emitted since its last checkpoint.
+	ErrReplicationConnectionLost = fmt.Errorf("replication connection lost between transactions: %w", ErrFenceNotReached)
 )
 
 // nextRediscovery returns the time at which a capture should next re-run discovery.
@@ -378,7 +389,18 @@ func (c *Capture) Run(ctx context.Context) (err error) {
 		return fmt.Errorf("error starting replication: %w", err)
 	}
 	defer func() {
-		if streamErr := c.replStream.Close(ctx); streamErr != nil && errors.Is(err, ErrFenceNotReached) {
+		var streamErr = c.replStream.Close(ctx)
+		if errors.Is(err, ErrReplicationConnectionLost) {
+			// The connection is already gone, so failing to close it cleanly is expected
+			// and must not turn a clean restart back into a failure. But if documents were
+			// emitted since the last checkpoint then exiting cleanly isn't safe, so fail.
+			if streamErr != nil {
+				log.WithField("err", streamErr).Debug("error closing lost replication connection")
+			}
+			if c.uncheckpointedOutput {
+				err = fmt.Errorf("replication connection lost before pending documents were checkpointed: %s", err)
+			}
+		} else if streamErr != nil && errors.Is(err, ErrFenceNotReached) {
 			err = streamErr
 		}
 	}()
@@ -1143,6 +1165,7 @@ func (c *Capture) emitChange(binding *Binding, event ChangeEvent) (int, error) {
 	c.reused.emitChangeDoc.Binding = binding.Index
 	c.reused.emitChangeDoc.DocJson = buf
 	c.reused.emitChangeMsg.Captured = &c.reused.emitChangeDoc
+	c.uncheckpointedOutput = true
 	return len(buf), c.Output.Send(&c.reused.emitChangeMsg)
 }
 
@@ -1239,7 +1262,11 @@ func (c *Capture) emitStateWith(send func(checkpoint json.RawMessage, merge bool
 	if err != nil {
 		return fmt.Errorf("error serializing state checkpoint: %w", err)
 	}
-	return send(bs, true)
+	if err := send(bs, true); err != nil {
+		return err
+	}
+	c.uncheckpointedOutput = false
+	return nil
 }
 
 // emitSourcedSchemas outputs a SourcedSchema update for every capture binding
