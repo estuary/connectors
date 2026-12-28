@@ -143,6 +143,22 @@ class TestKlaviyoStream:
         response_mock.headers = {"Retry-After": retry_after}
         assert stream.backoff_time(response_mock) == expected_time
 
+    @pytest.mark.parametrize("stream_cls", (SomeStream, Profiles, GlobalExclusions))
+    @pytest.mark.parametrize(
+        ("status_code", "expected"),
+        ((200, False), (400, False), (404, False), (429, True), (500, True), (501, True), (502, True), (503, True), (504, True), (599, True)),
+    )
+    def test_should_retry(self, stream_cls, status_code, expected):
+        """Every stream, profiles and global_exclusions included, retries 429 and all 5xx."""
+
+        if stream_cls is SomeStream:
+            stream = stream_cls(api_key=API_KEY)
+        else:
+            stream = stream_cls(api_key=API_KEY, start_date=START_DATE.isoformat())
+        response_mock = mock.MagicMock()
+        response_mock.status_code = status_code
+        assert stream.should_retry(response_mock) is expected
+
     def test_backoff_time_large_retry_after(self):
         stream = SomeStream(api_key=API_KEY)
         response_mock = mock.MagicMock()
