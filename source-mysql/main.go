@@ -431,10 +431,35 @@ func withAttrs(c *client.Conn) error {
 	return nil
 }
 
+// connectWithContext opens a client connection whose whole setup, including the
+// TLS and MySQL handshakes which go-mysql performs after dialing without consulting
+// the context, is bounded by the context's deadline and cancellation.
+func connectWithContext(ctx context.Context, address, user, password, dbName string, opts ...client.Option) (*client.Conn, error) {
+	var stopCancelWatch = func() bool { return false }
+	var dialer = func(ctx context.Context, network, address string) (net.Conn, error) {
+		var conn, err = (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		if deadline, ok := ctx.Deadline(); ok {
+			conn.SetDeadline(deadline)
+		}
+		stopCancelWatch = context.AfterFunc(ctx, func() { conn.SetDeadline(time.Now()) })
+		return conn, nil
+	}
+	var conn, err = client.ConnectWithDialer(ctx, "", address, user, password, dbName, dialer, opts...)
+	stopCancelWatch()
+	if err != nil {
+		return nil, err
+	}
+	conn.SetDeadline(time.Time{}) // Queries set their own deadlines
+	return conn, nil
+}
+
 // dial opens a single client connection according to the configured SSL
 // settings. TLS is attempted first (unless disabled), and an unencrypted
 // connection is tried only when the settings permit falling back.
-func (db *mysqlDatabase) dial(address, password string) (*client.Conn, error) {
+func (db *mysqlDatabase) dial(ctx context.Context, address, password string) (*client.Conn, error) {
 	var settings = db.config.sslSettings()
 	var tlsConfig, err = settings.Config(db.config.serverHost())
 	if err != nil {
@@ -448,7 +473,7 @@ func (db *mysqlDatabase) dial(address, password string) (*client.Conn, error) {
 				return nil
 			})
 		}
-		return client.Connect(address, db.config.User, password, db.config.Advanced.DBName, opts...)
+		return connectWithContext(ctx, address, db.config.User, password, db.config.Advanced.DBName, opts...)
 	}
 
 	if tlsConfig == nil {
@@ -506,34 +531,16 @@ func (db *mysqlDatabase) connect(ctx context.Context) error {
 		logrus.WithField("sslmode", mysqltls.DefaultMode).Infof("'sslmode' is not set, defaulting to %q", mysqltls.DefaultMode)
 	}
 
-	var address = db.config.Address
-	// If SSH Tunnel is configured, we are going to create a tunnel from localhost:5432
-	// to address through the bastion server, so we use the tunnel's address
-	if db.config.NetworkTunnel.InUse() {
-		address = "localhost:3306"
-	}
-
-	// The MySQL client library plumbing around net.Conn timeouts is hackish and terrible
-	// and must not be trusted. However we still want to protect against hangs during the
-	// initial connection process. Since all we're going to do if the connection hangs is
-	// error out anyway, we can do this by cutting out the middleman and just setting up
-	// a directly fatal-if-not-cancelled timer.
-	var connectionTimer = time.AfterFunc(60*time.Second, func() {
-		logrus.WithField("addr", address).Fatal("failed to connect before deadline")
-	})
-	defer connectionTimer.Stop()
-
-	var password, err = db.config.EffectivePassword(ctx)
+	var connectCtx, cancel = context.WithTimeout(ctx, ConnectTimeout)
+	defer cancel()
+	conn, err := db.openConnection(connectCtx)
 	if err != nil {
+		if errors.Is(connectCtx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("failed to connect to database before deadline (%s): %w", ConnectTimeout, err)
+		}
 		return err
 	}
-
-	conn, err := db.dial(address, password)
-	if err != nil {
-		return err
-	}
-	db.conn = &mysqlConnection{inner: conn, queryTimeout: DefaultQueryTimeout}
-	connectionTimer.Stop() // Connection successful, cancel the timeout
+	db.conn = newMysqlConnection(conn, db.reconnect)
 
 	// Debug logging hook so we can get the server config variables when needed
 	if err := db.logServerVariables(); err != nil {
@@ -574,22 +581,68 @@ func (db *mysqlDatabase) connect(ctx context.Context) error {
 		}
 	}
 
+	if err := db.queryDatabaseVersion(); err != nil {
+		logrus.WithField("err", err).Warn("failed to query database version")
+	}
+
+	return db.initSession(db.conn, true)
+}
+
+// ConnectTimeout bounds how long the initial connection to the database may take.
+const ConnectTimeout = 60 * time.Second
+
+// dialAddress returns the address to connect to, which is the local end of the
+// network tunnel if one is configured.
+func (db *mysqlDatabase) dialAddress() string {
+	// If SSH Tunnel is configured, we are going to create a tunnel from localhost:3306
+	// to address through the bastion server, so we use the tunnel's address
+	if db.config.NetworkTunnel.InUse() {
+		return "localhost:3306"
+	}
+	return db.config.Address
+}
+
+// openConnection obtains the (possibly short-lived IAM) password and dials a new
+// client connection. The context bounds the whole process, including handshakes.
+func (db *mysqlDatabase) openConnection(ctx context.Context) (*client.Conn, error) {
+	var password, err = db.config.EffectivePassword(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return db.dial(ctx, db.dialAddress(), password)
+}
+
+// reconnect replaces a broken query connection. It dials again and replays the
+// per-session setup from connect, so the new session behaves like the old one.
+func (db *mysqlDatabase) reconnect(ctx context.Context) (*client.Conn, error) {
+	var conn, err = db.openConnection(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var session = &mysqlConnection{shared: &sharedConn{inner: conn}, queryTimeout: DefaultQueryTimeout}
+	if err := db.initSession(session, false); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+// initSession applies the session settings every query connection needs. It runs
+// both on the initial connection and on any replacement connection, and must be
+// called after the database version is known.
+func (db *mysqlDatabase) initSession(conn mysqlClient, logTimeout bool) error {
 	// Set collation to utf8mb4 for the connection so UTF-8 data is transferred correctly.
 	// This should work on every MySQL/MariaDB version we care about, but just in case we
 	// log a warning and continue (presumably with the default server setting) if it fails.
-	if _, err := db.conn.Execute("SET NAMES utf8mb4"); err != nil {
+	if _, err := conn.Execute("SET NAMES utf8mb4"); err != nil {
 		logrus.WithField("err", err).Warn("failed to set connection charset to utf8mb4")
 	}
 
 	// Set our desired timezone (specifically for the backfill connection, this has
 	// no effect on the database as a whole) to UTC. This is required for backfills of
 	// TIMESTAMP columns to behave consistently, and has no effect on DATETIME columns.
-	if _, err := db.conn.Execute("SET SESSION time_zone = '+00:00';"); err != nil {
+	if _, err := conn.Execute("SET SESSION time_zone = '+00:00';"); err != nil {
 		return fmt.Errorf("error setting session time_zone: %w", err)
-	}
-
-	if err := db.queryDatabaseVersion(); err != nil {
-		logrus.WithField("err", err).Warn("failed to query database version")
 	}
 
 	// Apply statement timeout. MySQL and MariaDB use different variable names
@@ -610,13 +663,13 @@ func (db *mysqlDatabase) connect(ctx context.Context) error {
 		setTimeoutQuery = fmt.Sprintf("SET SESSION max_execution_time = %d;", statementTimeout.Milliseconds())
 	}
 
-	if _, err := db.conn.Execute(setTimeoutQuery); err != nil {
+	if _, err := conn.Execute(setTimeoutQuery); err != nil {
 		logrus.WithFields(logrus.Fields{
 			"err":     err,
 			"timeout": statementTimeout.String(),
 			"query":   setTimeoutQuery,
 		}).Warn("failed to set statement timeout")
-	} else if statementTimeout > 0 {
+	} else if statementTimeout > 0 && logTimeout {
 		logrus.WithFields(logrus.Fields{
 			"timeout": statementTimeout.String(),
 			"product": db.versionProduct,

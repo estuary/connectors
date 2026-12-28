@@ -1,5 +1,10 @@
 # source-mysql
 
+## 2026-12-28
+
+### Fixed
+- Captures no longer fail with `error establishing binlog fence position` when the database connection drops or falls out of sync. The capture reconnects and runs the query again.
+
 ## 2026-12-17
 
 ### Added

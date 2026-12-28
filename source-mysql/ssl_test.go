@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -69,7 +70,7 @@ func TestSSLModes(t *testing.T) {
 			Advanced: advancedConfig{DBName: *dbName, SSLMode: mode, SSLServerCA: ca},
 		}
 		require.NoError(t, cfg.Validate())
-		var conn, err = (&mysqlDatabase{config: &cfg}).dial(cfg.Address, cfg.Password)
+		var conn, err = (&mysqlDatabase{config: &cfg}).dial(context.Background(), cfg.Address, cfg.Password)
 		if err == nil {
 			conn.Close()
 		}
@@ -133,7 +134,7 @@ func TestSSLModesMariaDB(t *testing.T) {
 			Advanced: advancedConfig{DBName: *dbName, SSLMode: mode, SSLServerCA: ca},
 		}
 		require.NoError(t, cfg.Validate())
-		var conn, err = (&mysqlDatabase{config: &cfg}).dial(cfg.Address, cfg.Password)
+		var conn, err = (&mysqlDatabase{config: &cfg}).dial(context.Background(), cfg.Address, cfg.Password)
 		if err == nil {
 			conn.Close()
 		}
