@@ -512,6 +512,7 @@ func (d *driver) Validate(ctx context.Context, req *pc.Request_Validate) (*pc.Re
 	var dbCollectionSpecs = make(map[string][]*mongo.CollectionSpecification)
 	var bindings = []*pc.Response_Validated_Binding{}
 	var servInf *serverInfo
+	var changeStreamBindings []bindingInfo
 
 	for _, binding := range req.Bindings {
 		var res resource
@@ -590,9 +591,17 @@ func (d *driver) Validate(ctx context.Context, req *pc.Request_Validate) (*pc.Re
 			)
 		}
 
+		if res.getMode() == captureModeChangeStream {
+			changeStreamBindings = append(changeStreamBindings, bindingInfo{resource: res})
+		}
+
 		bindings = append(bindings, &pc.Response_Validated_Binding{
 			ResourcePath: resourcePath,
 		})
+	}
+
+	if err := checkChangeStreamsEnabled(ctx, client, changeStreamBindings); err != nil {
+		return nil, err
 	}
 
 	excludeCollections, err := parseExcludeCollections(cfg.Advanced.ExcludeCollections)
