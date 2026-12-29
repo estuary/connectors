@@ -167,6 +167,8 @@ class FilteredGongResource(GongResource):
     FROM_PARAM: ClassVar[str]
     TO_PARAM: ClassVar[str]
     FILTER_WRAPPER: ClassVar[bool] = False
+    # Merged into the filter of POST bodies, beside the date bounds.
+    FILTER_EXTRA: ClassVar[dict[str, object]] = {}
     # Merged into POST bodies alongside the filter.
     BODY_EXTRA: ClassVar[dict[str, object]] = {}
 
@@ -335,22 +337,31 @@ class User(IncrementalGongResource):
     id: int
 
 
-class Scorecard(IncrementalGongResource):
-    """Gong Scorecard resource - incremental by reviewTime timestamp."""
+class AnsweredScorecard(IncrementalGongResource):
+    """
+    Gong answered scorecard: one review of one call against a scorecard,
+    whether a person or Gong AI filled it in.
 
-    NAME = "scorecards"
-    KEY = ["/scorecardId"]
+    Incremental by reviewTime. Keyed on `answeredScorecardId`, because
+    `scorecardId` names the scorecard definition and is shared by every
+    review of it.
+    """
+
+    NAME = "answered_scorecards"
+    KEY = ["/answeredScorecardId"]
     CURSOR_FIELD = "reviewTime"
-    ID_FIELD = "scorecardId"
+    ID_FIELD = "answeredScorecardId"
     URL_PATH = "/v2/stats/activity/scorecards"
     METHOD = HttpMethod.POST
-    ITEMS_KEY = "scorecards"
+    ITEMS_KEY = "answeredScorecards"
     DATE_FORMAT = DateFormat.DATE
     FROM_PARAM = "reviewFromDate"
     TO_PARAM = "reviewToDate"
     FILTER_WRAPPER = True
+    # Without it Gong returns only the reviews a person filled in.
+    FILTER_EXTRA = {"reviewMethod": "BOTH"}
 
-    scorecardId: int
+    answeredScorecardId: int
 
 
 class ScorecardDefinition(GongResource):

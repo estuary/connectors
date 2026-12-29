@@ -7,7 +7,7 @@ from source_gong.models import (
     FilteredGongResource,
     HttpMethod,
     User,
-    Scorecard,
+    AnsweredScorecard,
     ScorecardDefinition,
     GongResponseEnvelope,
     ResponseContext,
@@ -47,19 +47,26 @@ class TestExtractCursor:
         assert user.cursor_value == 1717200000
 
     def test_scorecard_custom_id_field(self):
-        data = {"scorecardId": 42, "reviewTime": "2024-03-20T15:00:00Z"}
-        sc = Scorecard.model_validate(data)
+        data = {"answeredScorecardId": 42, "reviewTime": "2024-03-20T15:00:00Z"}
+        sc = AnsweredScorecard.model_validate(data)
         assert sc.cursor_value > 0
 
     def test_extra_fields_preserved(self):
-        data = {"id": 789, "started": "2024-01-15T10:30:00Z", "duration": 300, "language": "en"}
+        data = {
+            "id": 789,
+            "started": "2024-01-15T10:30:00Z",
+            "duration": 300,
+            "language": "en",
+        }
         call = Call.model_validate(data)
         assert call.model_extra is not None
 
 
 class TestGongResponseEnvelope:
     def test_parses_cursor(self):
-        envelope = GongResponseEnvelope.model_validate({"records": {"cursor": "abc123"}, "calls": []})
+        envelope = GongResponseEnvelope.model_validate(
+            {"records": {"cursor": "abc123"}, "calls": []}
+        )
         assert envelope.next_cursor == "abc123"
 
     def test_null_cursor(self):
@@ -79,7 +86,10 @@ class TestGongResponseEnvelope:
         assert envelope.records.currentPageSize == 10
 
     def test_extracts_items_with_response_context(self):
-        data = {"records": {"cursor": "c1"}, "calls": [{"id": 1, "started": "2024-01-15T10:30:00Z"}]}
+        data = {
+            "records": {"cursor": "c1"},
+            "calls": [{"id": 1, "started": "2024-01-15T10:30:00Z"}],
+        }
         ctx = ResponseContext(item_cls=Call, items_key="calls")
         envelope = GongResponseEnvelope.model_validate(data, context=ctx)
         assert len(envelope.items) == 1
@@ -116,10 +126,12 @@ class TestParseResponse:
         assert isinstance(items[0], User)
 
     def test_parse_scorecards(self):
-        raw = b'{"records": {"cursor": null}, "scorecards": [{"scorecardId": 1, "reviewTime": "2024-03-20T15:00:00Z"}]}'
-        items, cursor = _parse_response(Scorecard, "scorecards", raw)
+        # The endpoint lists answers under `answeredScorecards`; `scorecards`
+        # is the key of the definitions endpoint.
+        raw = b'{"requestId": "r1", "records": {"totalRecords": 1}, "answeredScorecards": [{"answeredScorecardId": 1, "scorecardId": 1, "reviewTime": "2024-03-20T15:00:00Z"}]}'
+        items, cursor = _parse_response(AnsweredScorecard, AnsweredScorecard.ITEMS_KEY, raw)
         assert len(items) == 1
-        assert isinstance(items[0], Scorecard)
+        assert isinstance(items[0], AnsweredScorecard)
 
     def test_parse_scorecard_definitions(self):
         raw = b'{"records": {"cursor": "abc"}, "scorecards": [{"name": "Quality"}]}'
@@ -206,6 +218,27 @@ class TestCallTranscript:
         assert CallTranscript.METHOD is HttpMethod.POST
         assert CallTranscript.FILTER_WRAPPER is True
         assert CallTranscript.BODY_EXTRA == {}
+
+
+class TestScorecard:
+    # The two reviews answered in the sandbox on 2026-09-02, recorded in
+    # bruno/Scorecards/answered.yml: two answers to one scorecard.
+    RAW = b"""{"answeredScorecards": [
+        {"answeredScorecardId": "7572903405772665558",
+         "scorecardId": "6617040866921841803",
+         "reviewTime": "2026-09-02T02:16:00+00:00"},
+        {"answeredScorecardId": "8436689824891728485",
+         "scorecardId": "6617040866921841803",
+         "reviewTime": "2026-09-02T02:50:00+00:00"}
+    ]}"""
+
+    def test_reviews_of_one_scorecard_keep_their_own_keys(self):
+        items, _ = _parse_response(AnsweredScorecard, AnsweredScorecard.ITEMS_KEY, self.RAW)
+        assert AnsweredScorecard.KEY == [AnsweredScorecard.get_key_json_path()]
+        assert [item.answeredScorecardId for item in items] == [
+            7572903405772665558,
+            8436689824891728485,
+        ]
 
 
 class TestRequiredClassVars:
