@@ -109,8 +109,20 @@ type tableMapping struct {
 // determine which tables to discover.
 func (rules DiscoveryRules) apply(tables []TableID) (map[TableID]tableMapping, error) {
 	mapping := make(map[TableID]tableMapping, len(tables))
+	nameCounts := make(map[string]int, len(tables))
 	for _, t := range tables {
-		mapping[t] = tableMapping{included: true, collection: recommendedCatalogName(t.Schema, t.Table)}
+		name := recommendedCatalogName(t.Schema, t.Table)
+		nameCounts[name]++
+		mapping[t] = tableMapping{included: true, collection: name}
+	}
+	// With case-sensitive stream IDs, tables that differ only by case would share a
+	// lowercased name. Keep the original case for those so each gets its own collection.
+	// Counting every candidate, not only included ones, keeps names stable when rules change.
+	for t, entry := range mapping {
+		if nameCounts[entry.collection] > 1 {
+			entry.collection = caseSensitiveCatalogName(t.Schema, t.Table)
+			mapping[t] = entry
+		}
 	}
 	for i, rule := range rules {
 		pattern, err := rule.compile()
