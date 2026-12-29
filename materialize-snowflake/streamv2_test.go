@@ -941,11 +941,8 @@ func TestStreamV2Manager(t *testing.T) {
 // dialect emits through the direct-append write path, one table and channel per
 // type, and snapshots what Snowflake ends up holding.
 //
-// This coverage used to be a data-types binding of the integration-harness
-// fixture. That fixture now proves only that the write path rejects a task which
-// is not on the v2 runtime, which is all `flowctl preview` can drive, so the type
-// sweep lives at the seam that actually appends: the manager against live
-// Snowflake. The values of each type follow the classic path's sweep in
+// The type sweep lives at the seam that actually appends: the manager against
+// live Snowflake. The values of each type follow the classic path's sweep in
 // TestStreamDatatypes, narrowed to the shapes this connector's converters emit,
 // so that the two write paths can be compared column by column.
 func TestStreamV2Datatypes(t *testing.T) {
