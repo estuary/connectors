@@ -40,12 +40,18 @@ from .models import (
 )
 from .reports import (
     REPORT_RETENTION,
+    REUSABLE_STATUSES,
     RETENTION_MARGIN,
     RecentReports,
     ReportColumnsMissing,
+    ReportDocumentMissing,
+    ReportEncodingError,
+    ReportFailed,
     ReportMismatch,
     ReportRequest,
     ReportRoleMissing,
+    ReportTimedOut,
+    finish_report,
     reuse_matching_report,
     list_reports,
     now,
@@ -139,6 +145,17 @@ ALL_ORDERS_MIN_INTERVAL = timedelta(hours=1)
 
 # The origin catalog request buckets count from.
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+# Far more than an interval in the past, so the first poll refreshes at once.
+CATALOG_INITIAL_CURSOR = EPOCH
+
+# How long before a catalog backfill started its report's range ends. Far more
+# than the clock skew expected between us and Amazon.
+CATALOG_BACKFILL_LAG = timedelta(minutes=5)
+
+# How old a report a restarted catalog backfill still reuses, or still fails on
+# if Amazon aborted it. Longer than a day, since a capture restarts daily.
+CATALOG_BACKFILL_REUSE = timedelta(days=2)
 
 # Longer than REPORT_TIMEOUT, so a restart while a listings report is running
 # lands in the same or the next request bucket and reuses it.
@@ -1564,13 +1581,39 @@ async def backfill_sales_and_traffic_by_date(
         yield to_iso(window_end)
 
 
-def _catalog_buckets(
-    started: datetime, log_cursor: datetime, interval: timedelta
-) -> tuple[datetime, datetime, datetime, datetime]:
+# A listings report, read into each listed ASIN's seller SKUs and listing status.
+Listings = dict[str, tuple[set[str], str | None]]
+
+# What makes a backfill pass over an earlier listings report for an older one.
+UNUSABLE_LISTINGS = (
+    ReportColumnsMissing,
+    ReportDocumentMissing,
+    ReportEncodingError,
+    ReportFailed,
+    ReportTimedOut,
+)
+
+
+def _listings_request(
+    marketplace_id: str, start: datetime, end: datetime, earliest_created: datetime | None = None
+) -> ReportRequest:
+    return ReportRequest(
+        CatalogItem.REPORT_TYPE,
+        (marketplace_id,),
+        start,
+        end,
+        report_options={"preferredReportDocumentLocale": "en_US"},
+        earliest_created=earliest_created,
+    )
+
+
+def _refresh_requests(
+    marketplace_id: str, started: datetime, log_cursor: datetime, interval: timedelta
+) -> list[ReportRequest]:
     """
-    The request bucket of a refresh started at `started`, the bucket before
-    it, the bucket of the last completed refresh, and the earliest createdTime
-    a reused listings report may have.
+    The listings report a refresh started at `started` requests, which is for
+    its request bucket, then any other whose report it may reuse: the
+    previous bucket's, if that is later than the last completed refresh's.
     """
     # Stable bucket times let restarts reuse reports already requested.
     report_time = (EPOCH + ((started - EPOCH) // interval) * interval).replace(
@@ -1579,50 +1622,56 @@ def _catalog_buckets(
     # A prior completed refresh must never supply the next refresh's snapshot.
     previous_time = report_time - interval
     completed_bucket = EPOCH + ((log_cursor - EPOCH) // interval) * interval
-    earliest_created = previous_time if previous_time > completed_bucket else report_time
+    times = [report_time]
+    if previous_time > completed_bucket:
+        times.append(previous_time)
     # Allow clock skew in Amazon's createdTime before the retention clamp.
     # Excluding the last completed refresh still relies on the dataStartTime
-    # match and the previous_time > completed_bucket guard in _catalog_listings.
-    earliest_created -= RETENTION_MARGIN
-    return report_time, previous_time, completed_bucket, earliest_created
+    # match and the previous_time > completed_bucket guard.
+    earliest_created = times[-1] - RETENTION_MARGIN
+    return [_listings_request(marketplace_id, time, time, earliest_created) for time in times]
+
+
+def _backfill_request(marketplace_id: str, backfill_started: datetime) -> ReportRequest:
+    """
+    The listings report a backfill requests. Its range is the backfill's own,
+    so a restart finds the report this backfill asked for and never one from
+    before it. A refresh's range is empty, so this one, a second long, can't
+    match a refresh's either. It ends CATALOG_BACKFILL_LAG early because Amazon
+    rejects a range that ends in the future by its clock.
+    """
+    end = floor_to_tick(backfill_started) - CATALOG_BACKFILL_LAG
+    return _listings_request(marketplace_id, end - TICK, end, now() - CATALOG_BACKFILL_REUSE)
 
 
 async def _catalog_listings(
     log: Logger,
     client: SPAPIClient,
     marketplace_id: str,
-    report_time: datetime,
-    previous_time: datetime,
-    completed_bucket: datetime,
-    earliest_created: datetime,
-) -> dict[str, tuple[set[str], str | None]]:
+    requests: list[ReportRequest],
+    is_backfill: bool,
+) -> tuple[Listings, datetime | None]:
     """
-    One marketplace's listings for a refresh, from a report already made for
-    this bucket, else one for the previous bucket if that is later than the
-    last completed refresh's, else a new one. Empty if request_report takes
-    the marketplace to have no listings.
+    One marketplace's listings, from a report one of `requests` already made,
+    else from a new one the first makes. Empty if Amazon cancels that twice,
+    which is taken to mean the marketplace has no listings.
+
+    A backfill reads the newest other report instead, if there is one: Amazon
+    also cancels a report requested too soon after another, and an empty
+    backfill would look finished. That report's createdTime is returned too.
     """
     # Reuse relies on Amazon echoing the sent dataStartTime/dataEndTime
     # for this snapshot report, unverified until the first live run.
-    request = ReportRequest(
-        CatalogItem.REPORT_TYPE,
-        (marketplace_id,),
-        report_time,
-        report_time,
-        report_options={"preferredReportDocumentLocale": "en_US"},
-        earliest_created=earliest_created,
-    )
-    report = await reuse_matching_report(log, client, request, Priority.INCREMENTAL)
-    if report is None and previous_time > completed_bucket:
-        previous_request = ReportRequest(
-            CatalogItem.REPORT_TYPE, (marketplace_id,), previous_time, previous_time,
-            earliest_created=earliest_created,
-        )
-        report = await reuse_matching_report(log, client, previous_request, Priority.INCREMENTAL)
+    report: Report | None = None
+    for request in requests:
+        report = await reuse_matching_report(log, client, request, Priority.INCREMENTAL)
+        if report is not None:
+            break
+    request = requests[0]
     rejected: ReportColumnsMissing | None = None
     if report is not None and report.processingStatus == ProcessingStatus.DONE:
         try:
-            return await _read_listings(log, client, report)
+            return await _read_listings(log, client, report), None
         except ReportColumnsMissing as err:
             # Amazon can answer a request from its cache of the last few hours,
             # with another request's translated headers. Every restart would
@@ -1635,20 +1684,78 @@ async def _catalog_listings(
             request = replace(request, earliest_created=report.createdTime + timedelta.resolution)
             rejected = err
     report = await request_report(log, client, request, Priority.INCREMENTAL)
+    if report is None and is_backfill:
+        older = await _older_listings(log, client, marketplace_id)
+        if older is not None:
+            return older
     if report is None and rejected is not None:
         # Amazon also cancels a report requested too soon after another, so
         # this doesn't show the marketplace has no listings.
         raise rejected
-    return await _read_listings(log, client, report)
+    return await _read_listings(log, client, report), None
+
+
+async def _older_listings(
+    log: Logger, client: SPAPIClient, marketplace_id: str
+) -> tuple[Listings, datetime] | None:
+    """
+    The listings in the newest usable report Amazon still keeps for the
+    marketplace, and when it was created, or None if it keeps none. A report
+    Amazon is still making is waited for: it is a likely reason for a newer
+    request to be cancelled as too soon. One that Amazon doesn't finish or
+    aborts, or that UNUSABLE_LISTINGS otherwise covers, is passed over. Fails if
+    there are only such reports, since that doesn't show the marketplace has no
+    listings.
+    """
+    reports = await list_reports(
+        log,
+        client,
+        {
+            "reportTypes": CatalogItem.REPORT_TYPE,
+            "processingStatuses": ",".join((*REUSABLE_STATUSES, ProcessingStatus.FATAL)),
+            Report.SINCE_PARAM: to_iso(_retention_floor()),
+        },
+        Priority.INCREMENTAL,
+    )
+    # An aborted report fails this backfill's restarts too, but must not keep a
+    # marketplace with no listings from finishing for as long as Amazon lists it.
+    oldest_failure = now() - CATALOG_BACKFILL_REUSE
+    unusable: Exception | None = None
+    for report in sorted(reports, key=lambda r: (r.createdTime, r.reportId), reverse=True):
+        if report.marketplaceIds != [marketplace_id]:
+            continue
+        if report.processingStatus == ProcessingStatus.FATAL and report.createdTime < oldest_failure:
+            continue
+        try:
+            report = await finish_report(log, client, report, Priority.INCREMENTAL)
+            if report.processingStatus == ProcessingStatus.CANCELLED:
+                continue
+            listings = await _read_listings(log, client, report)
+        except UNUSABLE_LISTINGS as err:
+            unusable = err
+            continue
+        log.warning(
+            "Amazon cancelled the backfill's listings report, so an older one is used. "
+            "A later refresh picks up what changed since",
+            {
+                "marketplace_id": marketplace_id,
+                "report_id": report.reportId,
+                "report_created": report.createdTime,
+            },
+        )
+        return listings, report.createdTime
+    if unusable is not None:
+        raise unusable
+    return None
 
 
 async def _read_listings(
     log: Logger,
     client: SPAPIClient,
     report: Report | None,
-) -> dict[str, tuple[set[str], str | None]]:
+) -> Listings:
     """Each listed ASIN's seller SKUs and listing status, from a listings report."""
-    listings: dict[str, tuple[set[str], str | None]] = {}
+    listings: Listings = {}
     # Amazon cancels reports with no data. Treat two cancellations as no listings
     # so empty marketplaces can finish without spending quota on every invocation.
     if report is not None:
@@ -1680,8 +1787,8 @@ async def _catalog_summaries(
     client: SPAPIClient,
     marketplace_id: str,
     asins: list[str],
-    listings: dict[str, tuple[set[str], str | None]],
-    started: datetime,
+    listings: Listings,
+    refreshed_at: datetime,
     returned: set[str],
 ) -> AsyncGenerator[CatalogItem, None]:
     """
@@ -1736,7 +1843,7 @@ async def _catalog_summaries(
                     "marketplaceId": marketplace_id,
                     "listingStatus": status,
                     "sellerSkus": sorted(skus),
-                    "refreshedAt": started,
+                    "refreshedAt": refreshed_at,
                 })
             if not catalog_page.pagination or not catalog_page.pagination.nextToken:
                 break
@@ -1747,6 +1854,7 @@ async def fetch_catalog_items(
     client: SPAPIClient,
     marketplace_ids: list[str],
     interval: timedelta,
+    backfill_started: datetime,
     log: Logger,
     log_cursor: LogCursor,
 ) -> AsyncGenerator[CatalogItem | LogCursor, None]:
@@ -1759,6 +1867,12 @@ async def fetch_catalog_items(
     reused within the retention-bounded lookback, only if its bucket is later
     than the last completed refresh's bucket. refreshedAt is the refresh start,
     not the snapshot time.
+
+    From CATALOG_INITIAL_CURSOR, where a new binding and every backfill start,
+    the refresh reads only listings reports requested since `backfill_started`,
+    which is its refreshedAt however often it restarts. If Amazon cancels that
+    request, it reads an older report, and refreshedAt is when that report was
+    created.
     """
     assert isinstance(log_cursor, datetime)
     if interval <= timedelta():
@@ -1766,18 +1880,22 @@ async def fetch_catalog_items(
     started = now()
     if started - log_cursor < interval:
         return
-    report_time, previous_time, completed_bucket, earliest_created = _catalog_buckets(
-        started, log_cursor, interval
-    )
+    is_backfill = log_cursor == CATALOG_INITIAL_CURSOR
+    # A restarted backfill reads a report as old as the backfill.
+    refresh_start = backfill_started if is_backfill else started
     for marketplace_id in marketplace_ids:
-        listings = await _catalog_listings(
-            log, client, marketplace_id,
-            report_time, previous_time, completed_bucket, earliest_created,
+        requests = (
+            [_backfill_request(marketplace_id, backfill_started)]
+            if is_backfill
+            else _refresh_requests(marketplace_id, started, log_cursor, interval)
+        )
+        listings, older_report_created = await _catalog_listings(
+            log, client, marketplace_id, requests, is_backfill
         )
         asins = sorted(listings)
         returned: set[str] = set()
         async for item in _catalog_summaries(
-            log, client, marketplace_id, asins, listings, started, returned
+            log, client, marketplace_id, asins, listings, older_report_created or refresh_start, returned
         ):
             yield item
         missing = set(asins) - returned

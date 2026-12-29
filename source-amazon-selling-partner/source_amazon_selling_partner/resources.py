@@ -12,9 +12,9 @@ from .api import (
     ALL_ORDERS_LAG,
     ALL_ORDERS_MIN_INTERVAL,
     ALL_ORDERS_OVERLAP,
+    CATALOG_INITIAL_CURSOR,
     CATALOG_INTERVAL_ERROR,
     CATALOG_MIN_INTERVAL,
-    EPOCH,
     TICK,
     TRANSACTIONS_LATE_LAG,
     TRANSACTIONS_REALTIME_LAG,
@@ -51,9 +51,6 @@ from .models import (
     lwa_credentials,
 )
 from .reports import REPORT_MARKETPLACE_LIMIT, RecentReports
-
-# Far more than an interval in the past, so the first poll refreshes at once.
-CATALOG_INITIAL_CURSOR = EPOCH
 
 ACCESS_TOKEN_HEADER = "x-amz-access-token"
 
@@ -461,6 +458,7 @@ def catalog_items(log: Logger, client: SPAPIClient, config: EndpointConfig) -> R
         task: Task,
         all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
     ):
+        assert state.last_initialized is not None
         open_binding(
             binding,
             binding_index,
@@ -471,6 +469,9 @@ def catalog_items(log: Logger, client: SPAPIClient, config: EndpointConfig) -> R
                 client,
                 config.marketplace_ids,
                 binding.resourceConfig.interval,
+                # When the CDK last set this state to initial_state, as it does
+                # for each backfill. Saved with it, so a restart keeps it.
+                state.last_initialized,
             ),
         )
 

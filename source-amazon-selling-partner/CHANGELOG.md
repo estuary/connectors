@@ -7,6 +7,9 @@
 - `financial_transactions` captures every `currencyAmount` as text. Whole amounts
   were numbers and fractional ones text, which destinations can't load as one
   numeric column.
+- Backfilling `catalog_items` requests a new listings report instead of reusing one
+  from before the backfill. If Amazon cancels the request, the backfill uses an older
+  report, with its age in `refreshedAt`, instead of finishing with no listings.
 
 ## 2026-12-21
 

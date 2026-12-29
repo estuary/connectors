@@ -99,6 +99,10 @@ Schema inference fills in other fields.
   At about 3 million listed ASINs across marketplaces, a refresh can exceed the daily 24-hour restart and repeatedly lose its progress, because it is checkpointed only when complete.
   ASINs the catalog lookup does not return are not captured.
   An ASIN that drops out of the All Listings Report is not deleted: its document keeps the values from its last refresh.
+- Backfilling `catalog_items` requests a new All Listings Report for each marketplace.
+  If Amazon cancels that request twice, the backfill uses the newest earlier report Amazon still keeps, waiting for one it is still making, and logs a warning.
+  Listings read this way have that report's creation time in `refreshedAt`, and the next refresh updates them.
+  With no earlier report, the marketplace is treated as having no listings.
 - Sandbox mode skips the marketplace participation check after testing credentials.
   If a configured marketplace is missing from the account's participation list, the connection test shows:
 

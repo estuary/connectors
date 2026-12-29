@@ -81,6 +81,7 @@ async def test_every_resource_opens_and_its_fetch_functions_run(monkeypatch: pyt
     ]
 
     for resource in all_resources:
+        resource.initial_state.last_initialized = cutoff
         recorded: dict = {}
         monkeypatch.setattr(resources, "open_binding", lambda *args, _recorded=recorded, **kwargs: _recorded.update(kwargs))
         opened = resource.open(type("Binding", (), {"resourceConfig": resource.initial_config})(), 0, resource.initial_state, None, [])  # type: ignore[arg-type,misc]

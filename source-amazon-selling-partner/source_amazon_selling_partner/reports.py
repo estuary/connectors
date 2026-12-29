@@ -503,6 +503,31 @@ async def reuse_matching_report(
     return report
 
 
+async def finish_report(
+    log: Logger,
+    client: SPAPIClient,
+    report: Report,
+    priority: Priority,
+) -> Report:
+    """
+    Returns a listed report once it is DONE or CANCELLED, waiting on it if
+    Amazon is still making it. An aborted report fails.
+    """
+    # Stands in for the request that made the report, which isn't known.
+    request = ReportRequest(
+        report.reportType,
+        tuple(report.marketplaceIds or ()),
+        report.dataStartTime or report.createdTime,
+        report.dataEndTime or report.createdTime,
+    )
+    if report.processingStatus not in TERMINAL_STATUSES:
+        # As if we had just created it, so that a field it leaves out isn't a mismatch.
+        report = await _wait_for(log, client, report.reportId, request, priority, created=True)
+    if report.processingStatus == ProcessingStatus.FATAL:
+        raise await _fatal_error(log, client, report, request, priority)
+    return report
+
+
 async def request_report(
     log: Logger,
     client: SPAPIClient,

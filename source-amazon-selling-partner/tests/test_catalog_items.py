@@ -42,7 +42,7 @@ def fixture(asins: list[str], markets: list[str] = MARKETS[:1]):
 
 
 async def refresh(fake: FakeAmazon, markets: list[str] = MARKETS[:1], cursor: datetime = NOW - DAY, interval: timedelta = DAY):
-    return await collect(fetch_catalog_items(client_for(fake), markets, interval, LOG, cursor))
+    return await collect(fetch_catalog_items(client_for(fake), markets, interval, NOW, LOG, cursor))
 
 
 # Guards a catalog row: the marketplace's summary, extra fields, sorted SKUs, status, refreshedAt.
