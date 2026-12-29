@@ -459,6 +459,16 @@ class ArchivedCRMObject(BaseDocument, extra="allow"):
     archivedAt: AwareDatetime
 
 
+class DeletionsCursor(NamedTuple):
+    """A sweep reads HubSpot's whole list of archived records and emits the ones
+    archived after `since`, up to and including `until`. `next_page_token` is where
+    the sweep continues. Between sweeps, only `since` is set."""
+
+    since: str
+    until: str
+    next_page_token: str
+
+
 class TimestampedId(NamedTuple):
     """An object's id paired with its last-modified timestamp. The unit that the
     ID fetchers return and that flows through the batch-read chunking layer."""
