@@ -1,4 +1,5 @@
 import asyncio
+import math
 import re
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
@@ -65,6 +66,13 @@ DETAILS_TIMEOUT = aiohttp.ClientTimeout(total=60)
 SERVER_ERROR_PATIENCE_SECONDS = 300
 SERVER_ERROR_MAX_BACKOFF_SECONDS = 60
 MAX_QUOTES_SET_ASIDE = 12
+# A quote that has failed this many syncs in a row, while DealHub answered for
+# others, no longer fails the next one. Otherwise one broken quote would block both
+# quote snapshots for good.
+MAX_FAILED_SYNCS_PER_QUOTE = 3
+# A quote DealHub returns within this time means that it was almost surely up when
+# the read just before failed.
+QUICK_ANSWER_SECONDS = 10
 # The detail endpoint's plain-text 400 body for a quote that no longer exists.
 QUOTE_NOT_FOUND = re.compile(r"Entity \(ID = [^)]*\) not found\.")
 # Below this many quotes, refusals for all of them are more likely a few
@@ -161,30 +169,40 @@ async def snapshot_quotes(
     *,
     had_rows: bool = False,
     refused: RefusedQuotes | None = None,
+    failing: dict[str, int] | None = None,
     pacer: DetailsPacer | None = None,
 ) -> AsyncGenerator[Quote, None]:
     """Every quote, each with its details where DealHub returns them.
 
     `had_rows` says whether the last snapshot had any (see _list_quotes), and
-    `refused` how many quotes it was refused.
+    `refused` how many quotes it was refused. `failing` is updated (see _read_each).
     Without a shared `pacer`, only this snapshot's own requests are paced."""
     refused = refused or RefusedQuotes()
     pacer = pacer or DetailsPacer()
     items = await _list_quotes(http, base_url, log, had_rows)
+    failing = failing if failing is not None else {}
+    not_returned: list[str] = []
     quotes_not_gone = refused_quotes = unexplained = gone = 0
     async for item, result in _read_each(
-        items, lambda item: _fetch_quote_details(log, http, base_url, item, pacer)
+        items,
+        lambda item: _fetch_quote_details(log, http, base_url, item, pacer),
+        failing,
     ):
         if result == "gone":
             gone += 1
             continue
         quotes_not_gone += 1
-        if result == "refused":
-            refused.now += 1
-            unexplained += not _needs_upgrade(item)
-            result = Quote.model_validate(
+        if result == "refused" or result == "failing":
+            if result == "failing":
+                not_returned.append(item.dealhub_quote_id)
+            else:
+                refused.now += 1
+                unexplained += not _needs_upgrade(item)
+                refused_quotes += 1
+            yield Quote.model_validate(
                 {**item.model_dump(), "details_available": False}
             )
+            continue
         refused_quotes += not result.details_available
         yield result
 
@@ -197,6 +215,7 @@ async def snapshot_quotes(
             "DealHub refused the details request for some quotes; they were captured with list fields only.",
             {"quotes_without_details": refused_quotes, "quotes": quotes_not_gone},
         )
+    _warn_not_returned(log, not_returned, failing, "captured with list fields only")
 
 
 async def snapshot_line_items(
@@ -206,24 +225,32 @@ async def snapshot_line_items(
     *,
     had_rows: bool = False,
     refused: RefusedQuotes | None = None,
+    failing: dict[str, int] | None = None,
     pacer: DetailsPacer | None = None,
 ) -> AsyncGenerator[LineItem, None]:
     """One document per product line on every quote, tagged with its quote.
 
     `had_rows` says whether the last snapshot had any (see _list_quotes), and
-    `refused` how many quotes it was refused.
+    `refused` how many quotes it was refused. `failing` is updated (see _read_each).
     Without a shared `pacer`, only this snapshot's own requests are paced."""
     refused = refused or RefusedQuotes()
     pacer = pacer or DetailsPacer()
     items = await _list_quotes(http, base_url, log, had_rows)
+    failing = failing if failing is not None else {}
+    not_returned: list[str] = []
     quotes_not_gone = refused_quotes = unexplained = gone = lines = 0
     async for item, result in _read_each(
-        items, lambda item: _fetch_line_items(log, http, base_url, item, pacer)
+        items,
+        lambda item: _fetch_line_items(log, http, base_url, item, pacer),
+        failing,
     ):
         if result == "gone":
             gone += 1
             continue
         quotes_not_gone += 1
+        if result == "failing":
+            not_returned.append(item.dealhub_quote_id)
+            continue
         if result == "refused" or result == "needs_upgrade":
             refused_quotes += 1
             if result == "refused":
@@ -238,19 +265,28 @@ async def snapshot_line_items(
     _check_quote_snapshot_outcome(
         len(items), gone, unexplained, refused, had_rows, "line items"
     )
-    if had_rows and refused_quotes and not lines:
+    if had_rows and (refused_quotes or not_returned) and not lines:
         # A few refusals pass the check above, but those quotes may be the only
-        # ones with line items. The same goes for quotes that now need an upgrade.
+        # ones with line items. The same goes for quotes that now need an upgrade,
+        # or whose requests keep failing. For those a reset is no way out: it would
+        # delete the stored rows and clear the counts.
+        advice = (
+            f"DealHub keeps failing to return these quotes, so send their IDs to "
+            f"DealHub support: {', '.join(not_returned)}."
+            if not_returned
+            else f"If that is right, {ACCEPT_BY_RESET}"
+        )
         raise RuntimeError(
-            f"DealHub gave no line items for {refused_quotes} quotes it refused or marked "
-            "as needing an upgrade, and the others have none, but the last snapshot had "
-            f"rows. If that is right, {ACCEPT_BY_RESET}"
+            f"DealHub gave no line items for {refused_quotes + len(not_returned)} quotes it "
+            "refused, marked as needing an upgrade or kept failing to return, and the "
+            f"others have none, but the last snapshot had rows. {advice}"
         )
     if refused_quotes:
         log.warning(
             "DealHub refused the line items request for some quotes; their line items are missing.",
             {"quotes_without_line_items": refused_quotes, "quotes": quotes_not_gone},
         )
+    _warn_not_returned(log, not_returned, failing, "captured without line items")
 
 
 async def snapshot_users(
@@ -359,8 +395,11 @@ def _needs_upgrade(item: QuoteListItem) -> bool:
 
 async def _read_each[T](
     items: list[QuoteListItem],
-    fetch: Callable[[QuoteListItem], Awaitable[T | Literal["refused"]]],
-) -> AsyncGenerator[tuple[QuoteListItem, T | Literal["refused"]], None]:
+    fetch: Callable[[QuoteListItem], Awaitable[T | Literal["refused", "gone"]]],
+    failing: dict[str, int],
+) -> AsyncGenerator[
+    tuple[QuoteListItem, T | Literal["refused", "gone", "failing"]], None
+]:
     """Fetch every quote, then the refused ones once more, each at least
     REFUSED_REREAD_DELAY_SECONDS after its refusal. A quote refused twice loses
     its stored details and line items, so a short DealHub outage gets time to
@@ -369,11 +408,28 @@ async def _read_each[T](
 
     A quote whose request keeps failing is read again at the end too. If it fails
     then as well, so does the snapshot: a server error doesn't say that the quote's
-    details are gone. Many such quotes are an outage and fail it early."""
+    details are gone. Many such quotes are an outage and fail it early.
+
+    `failing` holds how many syncs in a row each quote has failed that way, and is
+    updated here. After MAX_FAILED_SYNCS_PER_QUOTE, the quote is "failing" instead
+    of failing the snapshot. It is still read each time, so it recovers by itself.
+    A failure only counts if DealHub returns another quote right after it (see
+    _read_again), so an outage of every quote never adds to the counts or uses them."""
+    listed = {item.dealhub_quote_id for item in items}
+    for quote_id in failing.keys() - listed:
+        del failing[quote_id]
+
     # Each quote to read again, when it was last read, and whether it was refused.
     reread: list[tuple[QuoteListItem, float, bool]] = []
     set_aside = 0
+    # The last quote DealHub returned with its details or line items.
+    answered: QuoteListItem | None = None
     for item in items:
+        if failing.get(item.dealhub_quote_id, 0) >= MAX_FAILED_SYNCS_PER_QUOTE:
+            # Read it only at the end, since each failure takes at least five
+            # minutes. It isn't new, so it doesn't point at an outage either.
+            reread.append((item, -math.inf, False))
+            continue
         try:
             result = await fetch(item)
         except QuoteRequestFailed:
@@ -384,17 +440,88 @@ async def _read_each[T](
             continue
         if result == "refused":
             reread.append((item, time.monotonic(), True))
-        else:
-            yield item, result
+            continue
+        failing.pop(item.dealhub_quote_id, None)
+        if _has_details(result):
+            answered = item
+        yield item, result
+
+    newly_failing: dict[str, int] = {}
+    last_error: QuoteRequestFailed | None = None
     # Grows while it is read: a first refusal here gets its second read too.
     for item, read_at, was_refused in reread:
+        quote_id = item.dealhub_quote_id
         reread_at = read_at + REFUSED_REREAD_DELAY_SECONDS
         await asyncio.sleep(max(0.0, reread_at - time.monotonic()))
-        result = await fetch(item)
+        result = await _read_again(item, fetch, answered)
+        if isinstance(result, QuoteRequestFailed):
+            failing[quote_id] = failing.get(quote_id, 0) + 1
+            if failing[quote_id] > MAX_FAILED_SYNCS_PER_QUOTE:
+                yield item, "failing"
+            else:
+                # Fail only after the other quotes to read again, so that several
+                # broken ones are counted in the same sync.
+                newly_failing[quote_id] = failing[quote_id]
+                last_error = result
+            continue
         if result == "refused" and not was_refused:
             reread.append((item, time.monotonic(), True))
-        else:
-            yield item, result
+            continue
+        failing.pop(quote_id, None)
+        if _has_details(result):
+            answered = item
+        yield item, result
+
+    if last_error:
+        raise QuoteRequestFailed(
+            "DealHub kept failing for some quotes while it answered for others. Failed "
+            f"syncs in a row by quote ID: {newly_failing}. After "
+            f"{MAX_FAILED_SYNCS_PER_QUOTE}, the next sync no longer fails for such a "
+            f"quote. {last_error}"
+        ) from last_error
+
+
+async def _read_again[T](
+    item: QuoteListItem,
+    fetch: Callable[[QuoteListItem], Awaitable[T | Literal["refused", "gone"]]],
+    answered: QuoteListItem | None,
+) -> T | Literal["refused", "gone"] | QuoteRequestFailed:
+    """Read a quote again. If that fails, read `answered`, which DealHub returned
+    earlier in this snapshot. Returns the error if DealHub still returns that one,
+    so only this quote is broken, and raises it if not, since that is an outage."""
+    read_twice = False
+    while True:
+        try:
+            return await fetch(item)
+        except QuoteRequestFailed as err:
+            error = err
+        asked_at = time.monotonic()
+        try:
+            up = answered is not None and _has_details(await fetch(answered))
+        except QuoteRequestFailed:
+            up = False
+        if not up:
+            other = (
+                "DealHub returned no quote's details or line items in this sync"
+                if answered is None
+                else "DealHub didn't return another quote either"
+            )
+            raise QuoteRequestFailed(
+                f"{error} {other}, so this looks like an outage."
+            ) from error
+        if read_twice or time.monotonic() - asked_at <= QUICK_ANSWER_SECONDS:
+            return error
+        # That read was slow or needed retries, so an outage may have ended during
+        # it. Give the quote another chance.
+        read_twice = True
+
+
+def _has_details(result: object) -> bool:
+    """Whether DealHub returned a quote's details or line items. A refusal or a
+    draft that needs an upgrade doesn't show that it could."""
+    if isinstance(result, Quote):
+        return result.details_available
+    return isinstance(result, list)
 
 
 class QuoteRequestFailed(Exception):
@@ -443,7 +570,7 @@ async def _request_quote_details(
                 raise QuoteRequestFailed(
                     f"DealHub's detail requests for quote {item.dealhub_quote_id} kept "
                     "failing. If this quote fails in every sync, send its ID to DealHub "
-                    f"support. Last error: {type(err).__name__} {err}"
+                    f"support. Last error: {type(err).__name__} {err}."
                 ) from err
             log.warning(
                 "DealHub server or connection error for a quote (will retry)",
@@ -613,6 +740,20 @@ def _log_gone(log: Logger, gone: int) -> None:
         log.info(
             "Some quotes were deleted after the quote list was read; they were skipped.",
             {"deleted_quotes": gone},
+        )
+
+
+def _warn_not_returned(
+    log: Logger, quote_ids: list[str], failing: dict[str, int], outcome: str
+) -> None:
+    for quote_id in quote_ids:
+        log.warning(
+            f"DealHub keeps failing to return this quote, so it was {outcome}. Send its "
+            "ID to DealHub support. Every sync tries it again.",
+            {
+                "dealhub_quote_id": quote_id,
+                "syncs_in_a_row_without_an_answer": failing[quote_id],
+            },
         )
 
 

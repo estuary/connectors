@@ -99,6 +99,11 @@ class ResourceConfig(common.ResourceConfig):
         return v
 
 
+class FailingQuote(BaseModel, extra="forbid"):
+    dealhub_quote_id: str
+    syncs: int
+
+
 class SyncHistory(BaseModel, extra="forbid"):
     """How a binding's last syncs went. It is kept apart from the CDK's snapshot
     state, whose `updated_at` only moves when a sync succeeds.
@@ -120,6 +125,13 @@ class SyncHistory(BaseModel, extra="forbid"):
     )
     failed_at: AwareDatetime | None = Field(
         default=None, description="Time of the last failure"
+    )
+    # A list, because a merge patch can't drop a key from an object by leaving it
+    # out. None when empty: images from before this field can't load state that has
+    # it, so they only work again once no quote has a count.
+    failing_quotes: list[FailingQuote] | None = Field(
+        default=None,
+        description="Quotes DealHub failed to return in the last syncs in a row, while it returned others",
     )
 
 
@@ -189,9 +201,9 @@ class QuoteDetails(BaseModel, extra="allow"):
 class Quote(BaseDocument, extra="allow"):
     dealhub_quote_id: str
     status: str
-    # False when DealHub refuses the details request for this quote or answers
-    # it without details (see api._fetch_quote_details); the document then has
-    # only the list fields.
+    # False when DealHub refuses the details request for this quote, answers it
+    # without details (see api._fetch_quote_details), or keeps failing it (see
+    # api._read_each); the document then has only the list fields.
     details_available: bool
 
 
