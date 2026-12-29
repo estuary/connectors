@@ -14,6 +14,16 @@
   `sales_and_traffic_by_date` from Start Date. The added marketplace's history was
   missing before.
 
+## 2026-12-23
+
+### Added
+
+- `orders`, `order_item` and `order_item_serial_number` hold the orders in
+  `raw_orders` as flat tables. `raw_orders` fills them from the orders it reads,
+  with no extra requests to Amazon. They are discovered disabled, because they
+  add to the data volume. Turning one on in an existing capture reads the orders
+  created since Start Date again.
+
 ## 2026-12-21
 
 ### Added
