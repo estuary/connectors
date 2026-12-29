@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-23
+
+### Fixed
+- Change stream captures of Amazon DocumentDB 8.0.3 no longer fail to start.
+
 ## 2026-12-17
 
 ### Added

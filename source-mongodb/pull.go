@@ -647,6 +647,9 @@ func probeChangeStreamSupport(ctx context.Context, client *mongo.Client, databas
 // short of using the MongoDB Atlas admin API (which requires a separate API
 // key) is to just try opening a change stream with the option enabled and
 // seeing if it works or not.
+//
+// Amazon DocumentDB 8.0.3 has the stage but not the option for requesting
+// pre-images, so the stream is opened with both, as captures do.
 func supportsPreImages(ctx context.Context, client *mongo.Client, database string, b buildInfo) (bool, error) {
 	ll := log.WithField("version", b.Version)
 
@@ -666,17 +669,18 @@ func supportsPreImages(ctx context.Context, client *mongo.Client, database strin
 	}
 
 	// Try opening a change stream with the $changeStreamSplitLargeEvent
-	// pipeline stage.
-	cs, err := client.Database(database).Watch(ctx, mongo.Pipeline{bson.D{{Key: "$changeStreamSplitLargeEvent", Value: bson.D{}}}})
+	// pipeline stage and the fullDocumentBeforeChange option.
+	cs, err := client.Database(database).Watch(
+		ctx,
+		mongo.Pipeline{bson.D{{Key: "$changeStreamSplitLargeEvent", Value: bson.D{}}}},
+		options.ChangeStream().SetFullDocumentBeforeChange(options.WhenAvailable),
+	)
 	if err != nil {
-		// Servers reject the stage with varying wording. Treat any command
-		// error naming the stage as meaning the server won't run it, and
-		// capture without pre-images.
-		if commandError, ok := errors.AsType[mongo.CommandError](err); ok && strings.Contains(commandError.Message, "$changeStreamSplitLargeEvent") {
-			ll.WithField("error", err).Info("not requesting pre-images because this server does not support the $changeStreamSplitLargeEvent stage")
+		if rejectsPreImages(err) {
+			ll.WithField("error", err).Info("not requesting pre-images because this server does not support them")
 			return false, nil
 		}
-		return false, fmt.Errorf("opening change stream to test for $changeStreamSplitLargeEvent support: %w", err)
+		return false, fmt.Errorf("opening change stream to test for pre-image support: %w", err)
 	}
 
 	if err := cs.Close(ctx); err != nil {
@@ -684,4 +688,13 @@ func supportsPreImages(ctx context.Context, client *mongo.Client, database strin
 	}
 
 	return true, nil
+}
+
+// rejectsPreImages returns whether an error of a change stream with pre-images means
+// that the server doesn't support them. Servers reject the option, or the stage that
+// it needs, with varying wording. So it is any command error naming one of them.
+func rejectsPreImages(err error) bool {
+	commandError, ok := errors.AsType[mongo.CommandError](err)
+	return ok && (strings.Contains(commandError.Message, "$changeStreamSplitLargeEvent") ||
+		strings.Contains(commandError.Message, "fullDocumentBeforeChange"))
 }
