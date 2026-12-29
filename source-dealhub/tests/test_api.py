@@ -397,7 +397,8 @@ async def test_a_quote_that_still_gets_server_errors_at_the_end_fails(
     ):
         await collect(getattr(api, snapshot)(http, BASE, LOG))
     read = [int(url[-16:]) for url, _ in http.calls if "/api/v2/quote/" in url]
-    assert read == [*range(40), 1]
+    # The last read is the check that DealHub still answers for another quote.
+    assert read == [*range(40), 1, 39]
 
 
 @pytest.mark.asyncio

@@ -34,6 +34,7 @@ from .models import (
     ConnectorState,
     DealHubResourceState,
     EndpointConfig,
+    FailingQuote,
     ResourceConfig,
     ScheduleState,
     SyncHistory,
@@ -132,6 +133,11 @@ class SyncRecorder:
         self._stopping = task.stopping
         self._pacer = pacer
         self._history = state.sync_history or SyncHistory()
+        # How many syncs in a row each quote has failed. The fetch updates it.
+        self._failing = {
+            quote.dealhub_quote_id: quote.syncs
+            for quote in self._history.failing_quotes or []
+        }
         self._had_rows = (
             isinstance(state.snapshot, ResourceState.Snapshot)
             and state.snapshot.last_count > 0
@@ -282,7 +288,7 @@ class SyncRecorder:
     ) -> AsyncGenerator[BaseDocument, None]:
         """A snapshot of a binding that reads every quote. It is told whether the
         one before had rows and how many quotes it was refused, so that an unexpected
-        empty list or a jump in refusals fails it."""
+        empty list or a jump in refusals fails it, and which quotes keep failing."""
         self._plan_next_sync()
         refused = RefusedQuotes(
             last_good=self._history.refused,
@@ -292,7 +298,12 @@ class SyncRecorder:
         rows = 0
         try:
             with self._pacer.snapshot():
-                async for doc in fetch(log, had_rows=self._had_rows, refused=refused):
+                async for doc in fetch(
+                    log,
+                    had_rows=self._had_rows,
+                    refused=refused,
+                    failing=self._failing,
+                ):
                     rows += 1
                     yield doc
         except Exception as err:
@@ -303,9 +314,16 @@ class SyncRecorder:
                 refused=refused.now,
                 unexplained=refused.unexplained,
                 listed=refused.listed,
+                failing_quotes=self._failing_quotes(),
             )
         )
         self._had_rows = rows > 0
+
+    def _failing_quotes(self) -> list[FailingQuote] | None:
+        return [
+            FailingQuote(dealhub_quote_id=quote_id, syncs=syncs)
+            for quote_id, syncs in self._failing.items()
+        ] or None
 
     async def _failed(self, log: Logger, err: Exception) -> None:
         # The snapshots reading quotes now, not any that start later.
@@ -314,6 +332,7 @@ class SyncRecorder:
             update={
                 "failures": self._history.failures + 1,
                 "failed_at": datetime.now(tz=UTC),
+                "failing_quotes": self._failing_quotes(),
             }
         )
         log.error(
