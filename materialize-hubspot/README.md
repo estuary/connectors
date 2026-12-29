@@ -47,8 +47,9 @@ transactor.Store: unexpected response: 400 Bad Request: HOWDY was not one of the
 
 Record IDs cannot be controlled by the connector, they are created
 automatically when the record is created and are not editable.  Because of this
-a separate property for the record must be used to match the record to the
-documents in your collection.
+a binding which creates records must use a separate property to match the
+records to the documents in your collection.  Only an update only binding can
+match records by their Record ID, see [Update Only](#update-only).
 
 Properties in HubSpot can be unique or non-unique.  It is highly recommended to
 use a unique property as the match property.  If you use a non-unique property
@@ -67,6 +68,30 @@ However, the search API has a few known limitations:
 These issues can cause it to appear as if a record does not exist when in
 actuality it does, and trigger an insert instead of an update creating a
 duplicate record.
+
+## Update Only
+
+With `update_only` set on a binding, existing records are updated and
+documents that do not match a record are skipped with a warning.  Records are
+never created.
+
+Update only bindings can match records by their Record ID by using a key field
+named `hs_object_id`, an integer or a string of digits.  The Record ID is
+read-only so it is used to match the record but not written.  Records are
+looked up with the batch read API and then updated by Record ID with the batch
+update API.  Bindings matching a unique property look up records with the
+batch read API, and those matching a non-unique property use the search API
+with its limitations described above.  Searches for a string property ignore
+case, and prefer a record with the same case if there is one.
+
+Contacts matched by `email` are found by their primary email or any secondary
+email, ignoring case.  The email itself is not written, because writing a
+secondary email would make it the contact's primary email.
+
+More than one document can match the same record, for example by the old Record
+IDs of records that were merged.  All of them update the record, but the order
+is not guaranteed, so if they have different values for a property any one of
+them may be kept.
 
 ## Tests
 

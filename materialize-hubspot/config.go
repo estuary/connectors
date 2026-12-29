@@ -140,6 +140,10 @@ type Resource struct {
 	// CustomObjectName is the name of the custom object, if the object type is
 	// not CustomObject then this field has no meaning.
 	CustomObjectName string `json:"custom_object_name,omitempty"`
+	// UpdateOnly updates existing records and never creates new ones.
+	// Documents which do not match an existing record are skipped. With it
+	// the binding may match records by their Record ID (hs_object_id).
+	UpdateOnly bool `json:"update_only,omitempty"`
 }
 
 // JSONSchema defines the jsonschema for the Resource.
@@ -198,6 +202,18 @@ func (Resource) JSONSchema() *jsonschema.Schema {
 					Description: "If Custom Object is selected, the plural internal name of the object.",
 					Extras: map[string]any{
 						"order": 3,
+					},
+				},
+			},
+			orderedmap.Pair[string, *jsonschema.Schema]{
+				Key: "update_only",
+				Value: &jsonschema.Schema{
+					Type:        "boolean",
+					Title:       "Update Only",
+					Description: "Only update existing records, never create new ones. Documents that do not match an existing record are skipped. Enables matching on the Record ID (hs_object_id).",
+					Default:     false,
+					Extras: map[string]any{
+						"order": 4,
 					},
 				},
 			},

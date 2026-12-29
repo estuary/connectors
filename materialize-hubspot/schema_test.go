@@ -4,6 +4,13 @@ var (
 	// companiesProperties contains some of the default property data for the
 	// Companies object.
 	companiesProperties = map[string]*Property{
+		"hs_object_id": {
+			Name: "hs_object_id",
+			Type: NumberPropertyType,
+			ModificationMetadata: PropertyModificationMetadata{
+				ReadOnlyValue: true,
+			},
+		},
 		"domain": {
 			Name: "domain",
 			Type: StringPropertyType,

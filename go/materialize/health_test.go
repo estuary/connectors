@@ -41,7 +41,7 @@ type healthLine struct {
 	}
 	Actual struct {
 		Inserted, Updated, Deleted, Total int64
-		Staged, Truncated                 *int64
+		Staged, Truncated, Skipped        *int64
 	}
 	Pending    int
 	Recovery   bool
@@ -594,6 +594,26 @@ func TestHealthChecks(t *testing.T) {
 			want:  []healthMismatch{{Check: "staged", ResourcePath: []string{"schema", "alpha"}, Expected: 3, Actual: 2}},
 		},
 		{
+			name:  "skipped documents",
+			stats: TotalRowStats(2).WithSkipped(1),
+		},
+		{
+			name:  "skipped documents and a lost row",
+			stats: TotalRowStats(1).WithSkipped(1),
+			want:  []healthMismatch{{Check: "total", ResourcePath: []string{"schema", "alpha"}, Expected: 2, Actual: 1}},
+		},
+		{
+			name:       "exact with skipped documents checks the total",
+			hardDelete: true,
+			stats:      ExactRowStats(0, 2, 0).WithSkipped(1),
+		},
+		{
+			name:       "exact with skipped documents and a lost row",
+			hardDelete: true,
+			stats:      ExactRowStats(0, 1, 0).WithSkipped(1),
+			want:       []healthMismatch{{Check: "total", ResourcePath: []string{"schema", "alpha"}, Expected: 2, Actual: 1}},
+		},
+		{
 			name:     "delta binding that merged",
 			bindings: deltaBindings,
 			stats:    ExactRowStats(1, 2, 0),
@@ -877,6 +897,27 @@ func TestHealthTruncation(t *testing.T) {
 		require.Equal(t, int64(2), lines[0].Expected.Truncate)
 		require.Nil(t, lines[0].Actual.Truncated)
 	})
+}
+
+func TestHealthSkipped(t *testing.T) {
+	// Each binding stores one document and reports it skipped, as an
+	// update-only binding does for a document matching no record.
+	tr := &scriptedTransactor{
+		bindings: twoBindings,
+		report: func(_, _ int, stored int64) *RowStats {
+			s := TotalRowStats(0).WithSkipped(stored)
+			return &s
+		},
+	}
+	lines := runHealthScenario(t, tr, openRequest(twoBindings, nil), []txn{{
+		stores: []pm.Request{storeReq(0, "a", false, false), storeReq(1, "b", false, false)},
+	}}, nil, nil)
+	require.Len(t, lines, 1)
+	require.Equal(t, "ok", lines[0].Verdict)
+	require.Equal(t, int64(2), lines[0].Expected.Insert)
+	require.Equal(t, int64(0), lines[0].Actual.Total)
+	require.NotNil(t, lines[0].Actual.Skipped)
+	require.Equal(t, int64(2), *lines[0].Actual.Skipped)
 }
 
 func TestHealthUnknownBinding(t *testing.T) {

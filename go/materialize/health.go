@@ -82,6 +82,11 @@ type RowStats struct {
 	// Truncated is the number of rows deleted because they were published
 	// before a completed backfill. It is visibility only, never checked.
 	Truncated *int64
+	// Skipped is the number of stored documents the connector deliberately
+	// did not write as rows of their own, such as documents of an update-only
+	// binding that match no existing record, or documents folded into another
+	// document's write. The checks expect the stored documents less these.
+	Skipped *int64
 }
 
 // ExactRowStats reports a full breakdown of affected rows.
@@ -120,6 +125,13 @@ func (s RowStats) WithTruncated(n int64) RowStats {
 	return s
 }
 
+// WithSkipped sets the number of stored documents the connector deliberately
+// did not write as rows of their own.
+func (s RowStats) WithSkipped(n int64) RowStats {
+	s.Skipped = &n
+	return s
+}
+
 func (s RowStats) add(o RowStats) RowStats {
 	s.Fidelity = minFidelity(s.Fidelity.orNone(), o.Fidelity.orNone())
 	s.Inserted += o.Inserted
@@ -128,6 +140,7 @@ func (s RowStats) add(o RowStats) RowStats {
 	s.Total += o.Total
 	s.Staged = addOptional(s.Staged, o.Staged)
 	s.Truncated = addOptional(s.Truncated, o.Truncated)
+	s.Skipped = addOptional(s.Skipped, o.Skipped)
 	return s
 }
 
@@ -635,14 +648,24 @@ func (h *healthTracker) evaluate(r *healthRound) {
 			}
 		}
 
-		switch a.Fidelity {
-		case FidelityExact:
+		var skipped int64
+		if a.Skipped != nil {
+			skipped = *a.Skipped
+		}
+
+		switch {
+		case a.Fidelity == FidelityExact && skipped != 0:
+			// Skipped documents can't be attributed to an operation, so only
+			// the total is checked.
+			check("totalSum", a.Inserted+a.Updated+a.Deleted, a.Total)
+			check("total", e.stores()-skipped, a.Total)
+		case a.Fidelity == FidelityExact:
 			check("insert", e.insert, a.Inserted)
 			check("update", e.update, a.Updated)
 			check("delete", e.delete, a.Deleted)
 			check("totalSum", a.Inserted+a.Updated+a.Deleted, a.Total)
-		case FidelityTotal:
-			check("total", e.stores(), a.Total)
+		case a.Fidelity == FidelityTotal:
+			check("total", e.stores()-skipped, a.Total)
 		}
 		if a.Staged != nil {
 			check("staged", e.stores(), *a.Staged)
@@ -745,6 +768,9 @@ func (h *healthTracker) emit(w *healthWindow, verdict string, extra log.Fields) 
 	}
 	if w.actual.Truncated != nil {
 		actual["truncated"] = *w.actual.Truncated
+	}
+	if w.actual.Skipped != nil {
+		actual["skipped"] = *w.actual.Skipped
 	}
 	expected := log.Fields{
 		"insert":      w.expected.insert,

@@ -182,6 +182,7 @@ type mappedBinding struct {
 	objectName ObjectName
 	fields     []*MappedField
 	docField   *MappedField
+	updateOnly bool
 }
 
 func (m *mappedBinding) Key() *MappedField {
@@ -234,6 +235,7 @@ func (m *materialization) NewTransactor(
 			"object":          mapped.objectName,
 			"id_property":     idProperty.Name,
 			"unique_property": idProperty.HasUniqueValue,
+			"update_only":     mapped.updateOnly,
 		}).Info("add binding")
 
 		bindings = append(bindings, &binding{
@@ -243,6 +245,7 @@ func (m *materialization) NewTransactor(
 			idProperty: idProperty,
 			fields:     mapped.fields,
 			docField:   mapped.docField,
+			updateOnly: mapped.updateOnly,
 		})
 	}
 
@@ -381,6 +384,7 @@ func buildMappedBinding(resource Resource, b *pf.MaterializationSpec_Binding, co
 	mappedBinding := &mappedBinding{
 		objectName: objectName,
 		fields:     make([]*MappedField, 0, len(fields)),
+		updateOnly: resource.UpdateOnly,
 	}
 
 	mapField := func(field string) (*MappedField, error) {

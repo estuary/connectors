@@ -241,3 +241,21 @@ func TestBuildMappedBindingsResolvesCollections(t *testing.T) {
 		require.Equal(t, ObjectName(ContactsObject.String()), mapped[1].objectName)
 	})
 }
+
+func TestBuildMappedBindingUpdateOnly(t *testing.T) {
+	collection := companiesCollection()
+	binding := &pf.MaterializationSpec_Binding{
+		FieldSelection: pf.FieldSelection{Keys: []string{"domain"}, Values: []string{"name"}},
+	}
+
+	for _, updateOnly := range []bool{false, true} {
+		resource := Resource{Name: "companies", Object: "Companies", UpdateOnly: updateOnly}
+		mapped, err := buildMappedBinding(resource, binding, &collection)
+		require.NoError(t, err)
+		require.Equal(t, updateOnly, mapped.updateOnly)
+	}
+
+	var resource Resource
+	require.NoError(t, json.Unmarshal([]byte(`{"name":"companies","object":"Companies","update_only":true}`), &resource))
+	require.True(t, resource.UpdateOnly)
+}
