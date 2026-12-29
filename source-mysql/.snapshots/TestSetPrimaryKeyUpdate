@@ -1,0 +1,13 @@
+# ================================
+# Collection "acmeCo/test/test/setprimarykeyupdate_39182746": 5 Documents
+# ================================
+{"_meta":{"op":"c","source":{"schema":"test","snapshot":true,"table":"SetPrimaryKeyUpdate_39182746","cursor":"backfill:0"}},"data":"one","id":1,"tags":"a"}
+{"_meta":{"op":"c","source":{"schema":"test","snapshot":true,"table":"SetPrimaryKeyUpdate_39182746","cursor":"backfill:1"}},"data":"two","id":2,"tags":"a,b"}
+{"_meta":{"op":"c","source":{"ts_ms":1111111111111,"schema":"test","table":"SetPrimaryKeyUpdate_39182746","cursor":"binlog.000123:56789:123","txid":"11111111-1111-1111-1111-111111111111:111"}},"data":"three","id":3,"tags":"c"}
+{"_meta":{"op":"d","source":{"ts_ms":1111111111111,"schema":"test","table":"SetPrimaryKeyUpdate_39182746","cursor":"binlog.000123:56789:123","txid":"11111111-1111-1111-1111-111111111111:111"}},"data":"one","id":1,"tags":"a"}
+{"_meta":{"op":"c","source":{"ts_ms":1111111111111,"schema":"test","table":"SetPrimaryKeyUpdate_39182746","cursor":"binlog.000123:56789:123","txid":"11111111-1111-1111-1111-111111111111:111"}},"data":"one","id":1,"tags":"c,b"}
+# ================================
+# Final State Checkpoint
+# ================================
+{"bindingStateV1":{"test%2FSetPrimaryKeyUpdate_39182746":{"backfilled":2,"key_columns":["tags","id"],"metadata":{"charset":"utf8mb4","schema":{"columns":["tags","id","data"],"types":{"data":{"charset":"utf8mb4","type":"text"},"id":{"type":"int"},"tags":{"enum":["c","a","b"],"type":"set"}}}},"mode":"Active"}},"cursor":"binlog.000123:56789"}
+

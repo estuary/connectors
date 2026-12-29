@@ -103,55 +103,47 @@ func TestIntegration(t *testing.T) {
 				ConfigOverrides: map[string]any{"advanced.no_flow_document": true}})
 	})
 
-	t.Run("truncate", func(t *testing.T) {
-		if testutil.RuntimeV1() {
-			t.Skip("backfill signals require runtime-next")
+	t.Run("materialize-indirect", func(t *testing.T) {
+		partitionedResourceFn := func(table string, delta bool) tableConfig {
+			return tableConfig{Table: table, Delta: delta, PartitionBy: "DATE(flow_published_at)"}
 		}
-		testutil.RunTestAllTasks(t, "testdata/truncate.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
-			var ctx = context.Background()
-			// Unlike makeResourceFn, keeps delta updates, which the delta binding's
-			// assertion depends on.
-			var task = sql.PrepareTestTask(t, NewDriver().sqlDriver, bundled, taskName, cfg, func(table string, delta bool) tableConfig {
+		sql.RunMaterializationTest(t, NewDriver().sqlDriver, "testdata/materialize-indirect.flow.yaml", partitionedResourceFn, actionDescSanitizers,
+			sql.RuntimeConfig{Shards: 1, Fidelity: m.FidelityExact, IndirectSpecs: true})
+	})
+
+	t.Run("inferred-deletes", func(t *testing.T) {
+		sql.InferredDeletesTest[config, tableConfig]{
+			Driver: NewDriver().sqlDriver,
+			// Unlike makeResourceFn, keeps delta updates, which the delta
+			// binding's assertion depends on.
+			MakeResource: func(table string, delta bool) tableConfig {
 				return tableConfig{Table: table, Delta: delta}
-			})
-			var bq = bqTestClient(t, cfg)
-
-			// Two shards, so that the primary truncates after applying a peer's
-			// staged stores.
-			testutil.RunFlowctl(t, "raw", "preview-next",
-				"--name", task.Name,
-				"--source", task.SourcePath,
-				"--fixture", "testdata/truncate.fixture.json",
-				"--shards", "2",
-				"--timeout", "10m",
-				"--network", "flow-test",
-				"--log-json",
-			)
-
-			// The fixture stores ids 1-3, then re-stores only id 1 during a
-			// backfill. Only the standard table with a flow_published_at column
-			// loses the rows published before the backfill.
-			for table, want := range map[string][]int64{
-				"truncate_standard":        {1},
-				"truncate_delta":           {1, 1, 2, 3},
-				"truncate_no_published_at": {1, 2, 3},
-			} {
-				var query = bq.Query(fmt.Sprintf("SELECT id FROM `%s.%s.%s` ORDER BY id;", cfg.ProjectID, cfg.Dataset, task.Resource(t, table)))
+			},
+			Shards:  2,
+			Timeout: "10m",
+			Network: "flow-test",
+			ReadRows: func(t *testing.T, cfg config, task testutil.TestTask, table string, _ bool) []string {
+				var query = bqTestClient(t, cfg).Query(fmt.Sprintf("SELECT id, %s FROM `%s.%s.%s` ORDER BY id;",
+					testDialect.Identifier("_meta/op"), cfg.ProjectID, cfg.Dataset, task.Resource(t, table)))
 				query.Location = cfg.Region
-				it, err := query.Read(ctx)
+				it, err := query.Read(t.Context())
 				require.NoError(t, err)
-				var ids []int64
+				var got []string
 				for {
 					var row []bigquery.Value
 					if err := it.Next(&row); err == iterator.Done {
 						break
 					}
 					require.NoError(t, err)
-					ids = append(ids, row[0].(int64))
+					var op *string
+					if s, ok := row[1].(string); ok {
+						op = &s
+					}
+					got = append(got, sql.InferredDeletesRow(row[0].(int64), op))
 				}
-				require.Equal(t, want, ids, table)
-			}
-		})
+				return got
+			},
+		}.Run(t)
 	})
 
 	t.Run("apply", func(t *testing.T) {

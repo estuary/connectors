@@ -6,6 +6,15 @@ description: Use Estuary's Zendesk Support connector to sync support data like t
 
 This connector captures data from Zendesk into Estuary collections.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Data sync interval | ✅ | Configure sync interval by data stream |
+| [Terraform configuration](/guides/terraform) | ✅ | Manage Zendesk Support connector tasks with Terraform |
+
 ## Supported data resources
 
 The following data resources are supported through the Zendesk API:

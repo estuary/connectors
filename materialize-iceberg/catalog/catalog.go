@@ -25,8 +25,9 @@ import (
 )
 
 var (
-	// ErrTableNotFound may be returned when attempting to get metadata for a
-	// non-Iceberg table present in a Glue catalog.
+	// ErrTableNotFound is returned when attempting to get metadata for a
+	// table the catalog doesn't have, or for a non-Iceberg table present in a
+	// Glue catalog.
 	ErrTableNotFound = fmt.Errorf("table not found")
 
 	// ErrAlreadyExists is returned when a POST to create a table or namespace
@@ -158,6 +159,101 @@ func UpgradeFormatVersionUpdate(version int) TableUpdate {
 	return &upgradeFormatVersionUpdateReq{
 		baseUpdate:    baseUpdate{Action: "upgrade-format-version"},
 		FormatVersion: version,
+	}
+}
+
+type assertDefaultSpecIDReq struct {
+	baseRequirement
+	DefaultSpecID int `json:"default-spec-id"`
+}
+
+func (assertDefaultSpecIDReq) isTableRequirement() {}
+
+// AssertDefaultSpecID requires the table's default partition spec to be id.
+func AssertDefaultSpecID(id int) TableRequirement {
+	return &assertDefaultSpecIDReq{
+		baseRequirement: baseRequirement{Type: "assert-default-spec-id"},
+		DefaultSpecID:   id,
+	}
+}
+
+type assertLastAssignedPartitionIDReq struct {
+	baseRequirement
+	LastAssignedPartitionID int `json:"last-assigned-partition-id"`
+}
+
+func (assertLastAssignedPartitionIDReq) isTableRequirement() {}
+
+// AssertLastAssignedPartitionID requires the highest partition field ID the
+// table has assigned to be id.
+func AssertLastAssignedPartitionID(id int) TableRequirement {
+	return &assertLastAssignedPartitionIDReq{
+		baseRequirement:         baseRequirement{Type: "assert-last-assigned-partition-id"},
+		LastAssignedPartitionID: id,
+	}
+}
+
+type addSpecUpdateReq struct {
+	baseUpdate
+	Spec struct {
+		SpecID int              `json:"spec-id"`
+		Fields []PartitionField `json:"fields"`
+	} `json:"spec"`
+}
+
+func (addSpecUpdateReq) isTableUpdate() {}
+
+// AddSpecUpdate adds a partition spec of the fields to the table.
+func AddSpecUpdate(specID int, fields []PartitionField) TableUpdate {
+	u := &addSpecUpdateReq{baseUpdate: baseUpdate{Action: "add-spec"}}
+	u.Spec.SpecID = specID
+	u.Spec.Fields = append([]PartitionField{}, fields...)
+	return u
+}
+
+type setDefaultSpecUpdateReq struct {
+	baseUpdate
+	SpecID int `json:"spec-id"`
+}
+
+func (setDefaultSpecUpdateReq) isTableUpdate() {}
+
+// SetDefaultSpecUpdate makes spec id the table's default partition spec. An
+// id of -1 names the spec added last in the same request.
+func SetDefaultSpecUpdate(id int) TableUpdate {
+	return &setDefaultSpecUpdateReq{
+		baseUpdate: baseUpdate{Action: "set-default-spec"},
+		SpecID:     id,
+	}
+}
+
+type setPropertiesUpdateReq struct {
+	baseUpdate
+	Updates map[string]string `json:"updates"`
+}
+
+func (setPropertiesUpdateReq) isTableUpdate() {}
+
+// SetPropertiesUpdate sets table properties.
+func SetPropertiesUpdate(props map[string]string) TableUpdate {
+	return &setPropertiesUpdateReq{
+		baseUpdate: baseUpdate{Action: "set-properties"},
+		Updates:    props,
+	}
+}
+
+type removePropertiesUpdateReq struct {
+	baseUpdate
+	Removals []string `json:"removals"`
+}
+
+func (removePropertiesUpdateReq) isTableUpdate() {}
+
+// RemovePropertiesUpdate removes table properties.
+func RemovePropertiesUpdate(keys ...string) TableUpdate {
+	return &removePropertiesUpdateReq{
+		baseUpdate: baseUpdate{Action: "remove-properties"},
+		Removals:   keys,
 	}
 }
 
@@ -482,7 +578,9 @@ func (c *Catalog) GetTable(ctx context.Context, ns string, name string) (*Table,
 	}
 
 	res, err := doGet[resp](ctx, c, fmt.Sprintf("/namespaces/%s/tables/%s", ns, name))
-	if err != nil {
+	if re, ok := errors.AsType[*RequestError](err); ok && re.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("%w: %w", ErrTableNotFound, err)
+	} else if err != nil {
 		return nil, err
 	}
 
@@ -514,7 +612,16 @@ func (c *Catalog) GetTable(ctx context.Context, ns string, name string) (*Table,
 	}, nil
 }
 
-func (c *Catalog) CreateTable(ctx context.Context, ns string, name string, sch *iceberg.Schema, sortFieldIDs []int, location *string, properties map[string]string) error {
+// PartitionField is a field of a partition spec in the form the REST
+// create-table request takes it.
+type PartitionField struct {
+	Name      string `json:"name"`
+	Transform string `json:"transform"`
+	SourceID  int    `json:"source-id"`
+	FieldID   int    `json:"field-id"`
+}
+
+func (c *Catalog) CreateTable(ctx context.Context, ns string, name string, sch *iceberg.Schema, sortFieldIDs []int, partitionFields []PartitionField, location *string, properties map[string]string) error {
 	type sortField struct {
 		SourceID  int    `json:"source-id"`
 		Transform string `json:"transform"`  // always "identity"
@@ -527,13 +634,19 @@ func (c *Catalog) CreateTable(ctx context.Context, ns string, name string, sch *
 		Fields  []sortField `json:"fields"`
 	}
 
+	type partitionSpec struct {
+		SpecID int              `json:"spec-id"` // always 0, because a new table has no existing spec ID to reference
+		Fields []PartitionField `json:"fields"`
+	}
+
 	type createTableRequest struct {
-		Name        string            `json:"name"`
-		Schema      *iceberg.Schema   `json:"schema"`
-		Location    *string           `json:"location,omitempty"`
-		WriteOrder  *sortOrder        `json:"write-order,omitempty"`
-		Properties  map[string]string `json:"properties,omitempty"`
-		StageCreate bool              `json:"stage-create"` // always false, required to exist & be false for s3tables catalogs
+		Name          string            `json:"name"`
+		Schema        *iceberg.Schema   `json:"schema"`
+		Location      *string           `json:"location,omitempty"`
+		PartitionSpec *partitionSpec    `json:"partition-spec,omitempty"`
+		WriteOrder    *sortOrder        `json:"write-order,omitempty"`
+		Properties    map[string]string `json:"properties,omitempty"`
+		StageCreate   bool              `json:"stage-create"` // always false, required to exist & be false for s3tables catalogs
 	}
 
 	req := createTableRequest{
@@ -542,6 +655,10 @@ func (c *Catalog) CreateTable(ctx context.Context, ns string, name string, sch *
 		Location:    location,
 		Properties:  properties,
 		StageCreate: false,
+	}
+
+	if len(partitionFields) > 0 {
+		req.PartitionSpec = &partitionSpec{Fields: partitionFields}
 	}
 
 	if len(sortFieldIDs) > 0 {
@@ -657,7 +774,7 @@ func doGet[T any](ctx context.Context, client *Catalog, path string, params ...[
 		if e.Error.Type == "IcebergTableNotFoundException" {
 			return nil, ErrTableNotFound
 		}
-		return nil, fmt.Errorf("failed to GET %s: %s %s", got.Request.URL, got.Status(), e)
+		return nil, &RequestError{StatusCode: got.StatusCode(), msg: fmt.Sprintf("failed to GET %s: %s %s", got.Request.URL, got.Status(), e)}
 	}
 
 	return &res, nil
@@ -670,10 +787,29 @@ func doPost(ctx context.Context, client *Catalog, path string, body any) error {
 		if got.StatusCode() == http.StatusConflict {
 			return ErrAlreadyExists
 		}
-		return fmt.Errorf("failed to POST %s: %s %s", got.Request.URL, got.Status(), got.Error().(*errorResponse))
+		return &RequestError{
+			StatusCode: got.StatusCode(),
+			msg:        fmt.Sprintf("failed to POST %s: %s %s", got.Request.URL, got.Status(), got.Error().(*errorResponse)),
+		}
 	}
 
 	return nil
+}
+
+// RequestError is a catalog's failure of a request, with the HTTP status the
+// catalog answered with.
+type RequestError struct {
+	StatusCode int
+	msg        string
+}
+
+func (e *RequestError) Error() string { return e.msg }
+
+// Refused reports whether err is a catalog's refusal of the request itself,
+// as opposed to a transient failure or a conflict with a concurrent writer.
+func Refused(err error) bool {
+	re, ok := errors.AsType[*RequestError](err)
+	return ok && re.StatusCode >= 400 && re.StatusCode < 500 && re.StatusCode != http.StatusRequestTimeout && re.StatusCode != http.StatusTooManyRequests
 }
 
 // from https://pkg.go.dev/github.com/aws/aws-sdk-go-v2/aws/signer/v4#Signer.SignHTTP

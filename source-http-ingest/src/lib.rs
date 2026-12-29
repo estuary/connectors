@@ -8,14 +8,15 @@ use anyhow::Context;
 
 use proto_flow::{
     capture::{
-        request::validate::Binding as ValidateBinding,
+        request,
         request::Open,
+        response,
         response::validated::Binding as ValidatedBinding,
         response::{discovered::Binding as DiscoveredBinding, Applied},
         response::{Discovered, Opened, Spec, Validated},
         Request, Response,
     },
-    flow::{capture_spec::Binding as ApplyBinding, CaptureSpec, CollectionSpec},
+    flow::CollectionSpec,
 };
 use schemars::{generate, JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
@@ -375,34 +376,21 @@ pub async fn run_connector(
     mut stdout: io::Stdout,
 ) -> Result<(), anyhow::Error> {
     while let Some(req) = read_capture_request(&mut stdin).await? {
-        let Request {
-            spec,
-            discover,
-            validate,
-            apply,
-            open,
-            ..
-        } = &req;
-
-        if let Some(_) = spec {
-            () = do_spec(&mut stdout).await?;
-        } else if let Some(discover_req) = discover {
-            () = do_discover(&discover_req.config_json, &mut stdout).await?;
-        } else if let Some(validate_req) = validate {
-            () = do_validate(
-                &validate_req.config_json,
-                &validate_req.bindings,
-                &mut stdout,
-            )
-            .await?;
-        } else if let Some(_) = apply {
-            () = do_apply(&mut stdout).await?;
-        } else if let Some(open_req) = open {
-            return do_pull(open_req, stdin, stdout).await;
-        } else {
-            return Err(anyhow::anyhow!(
-                "expected spec|discover|validate|apply|open, but received {req:?}"
-            ));
+        match &req.kind {
+            Some(request::Kind::Spec(_)) => do_spec(&mut stdout).await?,
+            Some(request::Kind::Discover(discover_req)) => {
+                do_discover(&discover_req.config_json, &mut stdout).await?
+            }
+            Some(request::Kind::Validate(validate_req)) => {
+                do_validate(validate_req, &mut stdout).await?
+            }
+            Some(request::Kind::Apply(_)) => do_apply(&mut stdout).await?,
+            Some(request::Kind::Open(open_req)) => return do_pull(open_req, stdin, stdout).await,
+            _ => {
+                return Err(anyhow::anyhow!(
+                    "expected spec|discover|validate|apply|open, but received {req:?}"
+                ))
+            }
         }
     }
     Ok(())
@@ -413,39 +401,30 @@ async fn do_pull(
     stdin: io::BufReader<io::Stdin>,
     mut stdout: io::Stdout,
 ) -> anyhow::Result<()> {
-    let Some(CaptureSpec {
-        config_json,
-        bindings,
-        ..
-    }) = &capture
-    else {
+    let Some(capture) = capture else {
         anyhow::bail!("open request is missing capture spec");
     };
 
-    let config = serde_json::from_slice::<EndpointConfig>(&config_json)
+    let config = serde_json::from_slice::<EndpointConfig>(&capture.config_json)
         .context("deserializing endpoint config")?;
-    let mut typed_bindings = Vec::with_capacity(bindings.len());
-    for ApplyBinding {
-        collection,
-        resource_config_json,
-        ..
-    } in bindings
-    {
-        let Some(collection) = collection else {
+    let mut typed_bindings = Vec::with_capacity(capture.bindings.len());
+    for binding in &capture.bindings {
+        let Some((collection, _)) = capture.binding_collection(binding) else {
             anyhow::bail!("binding is missing collection spec");
         };
-        let resource_config = serde_json::from_slice::<ResourceConfig>(&resource_config_json)
-            .context("deserializing resource config")?;
+        let resource_config =
+            serde_json::from_slice::<ResourceConfig>(&binding.resource_config_json)
+                .context("deserializing resource config")?;
         typed_bindings.push(Binding {
-            collection: collection.clone(),
+            collection: (**collection).clone(),
             resource_config,
         });
     }
 
     let resp = Response {
-        opened: Some(Opened {
+        kind: Some(response::Kind::Opened(Opened {
             explicit_acknowledgements: true,
-        }),
+        })),
         ..Default::default()
     };
     write_capture_response(resp, &mut stdout).await?;
@@ -457,10 +436,10 @@ async fn do_apply(stdout: &mut io::Stdout) -> anyhow::Result<()> {
     // There's nothing to apply
     write_capture_response(
         Response {
-            applied: Some(Applied {
+            kind: Some(response::Kind::Applied(Applied {
                 action_description: String::new(),
                 state: None,
-            }),
+            })),
             ..Default::default()
         },
         stdout,
@@ -472,14 +451,14 @@ async fn do_spec(stdout: &mut io::Stdout) -> anyhow::Result<()> {
     let config_schema_json = serde_json::to_vec(&schema_for::<EndpointConfig>())?;
     let resource_config_schema_json = serde_json::to_vec(&schema_for::<ResourceConfig>())?;
     let response = Response {
-        spec: Some(Spec {
+        kind: Some(response::Kind::Spec(Box::new(Spec {
             protocol: 3032023,
             config_schema_json: config_schema_json.into(),
             resource_config_schema_json: resource_config_schema_json.into(),
             documentation_url: "https://go.estuary.dev/http-ingest".to_string(),
             oauth2: None,
             resource_path_pointers: vec!["/stream".to_string()],
-        }),
+        }))),
         ..Default::default()
     };
     write_capture_response(response, stdout).await
@@ -490,7 +469,7 @@ async fn do_discover(config: &[u8], stdout: &mut io::Stdout) -> anyhow::Result<(
         serde_json::from_slice::<EndpointConfig>(config).context("parsing endpoint config")?;
     let discovered = generate_discover_response(config)?;
     let response = Response {
-        discovered: Some(discovered),
+        kind: Some(response::Kind::Discovered(discovered)),
         ..Default::default()
     };
     write_capture_response(response, stdout).await
@@ -504,15 +483,17 @@ fn generate_discover_response(endpoint_config: EndpointConfig) -> anyhow::Result
     if bindings.is_empty() {
         bindings.push(discovered_webhook_collection(None));
     }
-    Ok(Discovered { bindings })
+    Ok(Discovered {
+        bindings,
+        linked_collections: Vec::new(),
+    })
 }
 
 async fn do_validate(
-    config: &[u8],
-    bindings: &[ValidateBinding],
+    validate_req: &request::Validate,
     stdout: &mut io::Stdout,
 ) -> anyhow::Result<()> {
-    let config = serde_json::from_slice::<EndpointConfig>(config)
+    let config = serde_json::from_slice::<EndpointConfig>(&validate_req.config_json)
         .context("deserializing endpoint config")?;
     // So that we can validate that they are all present in the bindings.
     let mut endpoint_paths = config
@@ -520,20 +501,16 @@ async fn do_validate(
         .iter()
         .map(|s| s.as_str())
         .collect::<HashSet<_>>();
-    let mut output = Vec::with_capacity(bindings.len());
-    let mut typed_bindings = Vec::with_capacity(bindings.len());
+    let mut output = Vec::with_capacity(validate_req.bindings.len());
+    let mut typed_bindings = Vec::with_capacity(validate_req.bindings.len());
     let mut existing_paths = HashMap::new();
-    for ValidateBinding {
-        collection,
-        resource_config_json,
-        backfill: _,
-    } in bindings
-    {
-        let Some(collection) = collection else {
+    for binding in &validate_req.bindings {
+        let Some((collection, _)) = validate_req.binding_collection(binding) else {
             anyhow::bail!("missing collection in binding");
         };
-        let resource_config = serde_json::from_slice::<ResourceConfig>(&resource_config_json)
-            .context("deserializing resource config")?;
+        let resource_config =
+            serde_json::from_slice::<ResourceConfig>(&binding.resource_config_json)
+                .context("deserializing resource config")?;
 
         if let Some(rp) = &resource_config.path {
             endpoint_paths.remove(rp.as_str());
@@ -554,7 +531,7 @@ async fn do_validate(
             resource_path: resource_config.resource_path(),
         });
         typed_bindings.push(Binding {
-            collection: collection.clone(),
+            collection: (**collection).clone(),
             resource_config,
         });
     }
@@ -579,7 +556,10 @@ async fn do_validate(
     let _: Box<dyn WebhookSignatureVerifier> = config.signature_config.try_into()?;
 
     let response = Response {
-        validated: Some(Validated { bindings: output }),
+        kind: Some(response::Kind::Validated(Validated {
+            bindings: output,
+            generated_files: Default::default(),
+        })),
         ..Default::default()
     };
     write_capture_response(response, stdout).await
@@ -649,6 +629,7 @@ fn discovered_webhook_collection(path: Option<&str>) -> DiscoveredBinding {
         .collect::<serde_json::Map<_, _>>();
 
     DiscoveredBinding {
+        collection_index: 0,
         disable: false,
         recommended_name: path.map(|p| p.trim_matches('/')).unwrap_or("webhook-data").to_string(),
         resource_config_json: serde_json::to_vec(&resource_config).unwrap().into(),

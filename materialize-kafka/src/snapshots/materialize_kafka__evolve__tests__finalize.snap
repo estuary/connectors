@@ -1,0 +1,48 @@
+---
+source: src/evolve.rs
+expression: finalize(schema)
+---
+{
+  "type": "record",
+  "namespace": "com.acme",
+  "name": "Order",
+  "fields": [
+    {
+      "name": "a",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null
+    },
+    {
+      "name": "b",
+      "type": "string"
+    },
+    {
+      "name": "c",
+      "type": {
+        "type": "array",
+        "items": [
+          "null",
+          "string"
+        ]
+      }
+    },
+    {
+      "name": "d",
+      "type": {
+        "type": "record",
+        "namespace": "com.acme",
+        "name": "Order_d_RawJSON",
+        "fields": [
+          {
+            "name": "json",
+            "type": "string",
+            "order": "ignore"
+          }
+        ]
+      }
+    }
+  ]
+}

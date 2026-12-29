@@ -1,1 +1,1 @@
-SELECT * FROM "test"."foobar" ORDER BY "updated_at";
+SELECT * FROM "test"."foobar" ORDER BY CASE WHEN "updated_at" IS NULL THEN 0 ELSE 1 END, "updated_at";

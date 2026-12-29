@@ -26,6 +26,7 @@ type mockDatabase struct {
 
 	// FallbackKey is returned by FallbackCollectionKey calls.
 	FallbackKey []string
+	Rules       DiscoveryRules
 
 	// ScanTableChunkFunc handles ScanTableChunk calls. The default reports the
 	// table as fully backfilled without emitting any rows.
@@ -45,6 +46,10 @@ type mockDatabase struct {
 	// ShouldBackfillFunc handles ShouldBackfill calls. The default is to
 	// backfill every table.
 	ShouldBackfillFunc func(streamID StreamID) bool
+
+	// Signals and SignalsErr are returned by BackfillSignals calls.
+	Signals    BackfillSignals
+	SignalsErr error
 }
 
 func (db *mockDatabase) Close(ctx context.Context) error { return nil }
@@ -62,6 +67,8 @@ func (db *mockDatabase) ScanTableChunk(ctx context.Context, info *DiscoveryInfo,
 	}
 	return true, nil, nil
 }
+
+func (db *mockDatabase) DiscoveryRules() DiscoveryRules { return db.Rules }
 
 func (db *mockDatabase) ListTables(ctx context.Context) ([]TableID, error) {
 	if db.ListTablesFunc != nil {
@@ -86,6 +93,10 @@ func (db *mockDatabase) EstimatedRowCounts(ctx context.Context, tables []TableID
 		counts[table] = 0
 	}
 	return counts, nil
+}
+
+func (db *mockDatabase) BackfillSignals() (BackfillSignals, error) {
+	return db.Signals, db.SignalsErr
 }
 
 func (db *mockDatabase) ShouldBackfill(streamID StreamID) bool {

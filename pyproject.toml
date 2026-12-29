@@ -38,6 +38,7 @@ members = [
     "source-cosmosdb-nosql",
     "source-criteo",
     "source-datadog",
+    "source-dealhub",
     "source-dynamics-365-finance-and-operations",
     "source-estuary",
     "source-facebook-marketing-native",

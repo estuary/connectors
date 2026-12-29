@@ -129,3 +129,14 @@ docs:
       1,001 is rejected with code 3032.
     - `Campaigns / all types space`: over REST, multiple `CampaignType`
       values must be comma-joined; the docs' space-delimited form is rejected.
+    - `Seeding / submit daily past retention`: a report range must end
+      inside Microsoft's retention and by today, or the submit fails with
+      code 2010 (also `Seeding / submit range ending after today`). A range
+      may start before the retention (`Seeding / submit range starting past
+      retention`).
+    - `Seeding / submit unknown column`: a column that the report type does
+      not have fails the submit with code 100, which gives only the
+      column's position in the list.
+    - `Seeding / submit without a required column`: a report type's
+      required columns must be requested, or the submit fails with code
+      2015, which does not name them.

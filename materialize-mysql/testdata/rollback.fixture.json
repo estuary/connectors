@@ -1,0 +1,6 @@
+["tests/rollback", {"id": 1, "number": 1, "_meta": {"op": "c"}}]
+["tests/rollback", {"id": 2, "number": 1, "_meta": {"op": "c"}}]
+{"commit": true}
+["tests/rollback", {"id": 1, "number": 1, "_meta": {"op": "d"}}]
+["tests/rollback", {"id": 2, "number": 2, "_meta": {"op": "u"}}]
+{"commit": true}

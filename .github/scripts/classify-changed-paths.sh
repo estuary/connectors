@@ -111,6 +111,8 @@ while IFS= read -r path || [ -n "$path" ]; do
     case "$path" in
         # Documentation and agent tooling build nothing.
         docs/* | .claude/*) lane="none" ;;
+        # Dependabot's config only changes which update PRs it opens.
+        .github/dependabot.yml) lane="none" ;;
         # Except a connector's own docs, such as its README or CHANGELOG. A
         # change to them says the connector changed, so they build it like
         # any other file in its directory.
@@ -130,6 +132,9 @@ while IFS= read -r path || [ -n "$path" ]; do
         # The shared ruff config builds no connector, since connector lint only
         # reports, but estuary-cdk's lint gates on it.
         ruff.toml) lane="none"; cdk=true ;;
+        # Connector tests set UV_PYTHON and images don't copy this file, so only
+        # estuary-cdk's checks use it.
+        .python-version) lane="none"; cdk=true ;;
 
         # The Python connector matrix, which python.yaml reads as data.
         .github/python-connectors.yaml) lane="python" ;;
@@ -139,6 +144,15 @@ while IFS= read -r path || [ -n "$path" ]; do
         # because the directory heuristic below only looks at a path's first
         # segment, and theirs is the file itself.
         uv.lock | pyproject.toml) lane="python" ;;
+
+        # What decides an image scan's verdict without changing any image: the
+        # scan policy, the exceptions shared by every image, and the scan
+        # itself. A change to them runs image-scan.yaml against the published
+        # images rather than rebuilding every connector, so a shared exception
+        # can merge without waiting on every connector's tests. A connector's
+        # own .trivyignore.yaml is in its directory, and builds it. CODEOWNERS
+        # changes no image either.
+        trivy.yaml | .trivyignore.yaml | .github/actions/scan-images/* | .github/CODEOWNERS) lane="none" ;;
 
         # Shared build plumbing that both workflows invoke. Both workflows also
         # build images with the repo root as the Docker context, so the root

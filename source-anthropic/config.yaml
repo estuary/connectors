@@ -1,6 +1,6 @@
 credentials:
     credentials_title: API Key
-    access_token_sops: ENC[AES256_GCM,data:C4mgLWQkRFOUWtR+1+EkHH/tg4hs3kFyIVI2ApFEP0G5BzGDoWC4pQFrY6dAe+dpAX/4o+R4rulwJWqk7xnqIcFOhVbVg5kbc1SdQeghugZiYuDDP4RWk9JMwj+lZOdnYHGFnwsCk+IFEcChfEY=,iv:EGVizmt+OOzbo3XmXTe1gJA1JYEPSIWMsMZVRLUsZ6g=,tag:/SdQCOmjRWwYkny1CalgrQ==,type:str]
+    access_token_sops: ENC[AES256_GCM,data:gqFU9NHFTfDXhDaFE6o12AYSKuzopV5JjoCuVPaskQMJNWzOA9lb8F4XxEg7jvJ77Fq7LISPlyfgnSIUSCJRkiXBU26L65WvewUWfPvmdJpyKuhMi/2LDrWD77mTXeXD1RAOwAjrER0Lc7/QgCY=,iv:KGtid59tUfLh3/3uuZg5Ja6Fs9WvP2GiZLhEEqft6sM=,tag:d+6gkmbUVlMLa9F7WzXs5A==,type:str]
 start_date: "2026-11-10T00:00:00Z"
 organization_type: Claude Console
 sops:
@@ -9,6 +9,6 @@ sops:
         - created_at: "2026-11-16T15:16:53Z"
           enc: CiUAdmEdwsh40b33VqyqbQ6PFycaER72FeR/jmvA/tF6kQV1MAb1EkkAvE+nk7OFmqsoTIcQsFkJOoXpbO2pEV0gFG5fC8/CBRgz+Lgay43C+IDafr8kNn31lA3cnIOLKnZK9UluOXWp8cODcU6QvObg
           resource_id: projects/estuary-theatre/locations/us-central1/keyRings/connector-keyring/cryptoKeys/connector-repository
-    lastmodified: "2026-11-19T16:29:34Z"
-    mac: ENC[AES256_GCM,data:CuMY+2VMrfxPvwjv/6IvjTOYI/kDoX5efcdHQ4MplfqfZbEsXE24/qq+NN6GScaxjf0SypnVcvbBjlQ2x6Rf6uax3Gk8mUbTB+k1L9HfDZhtz1SYsapqmsUX0p52DyHnOAo9UtiHD8AIG1Kz5G9pOQuYI7nEWMDRkYV/1yKmJKI=,iv:w2zV08Gy2ZTskQIvofVtnwMRG8HVW2bz0C8BvmRi/Y4=,tag:uylSUNSWU4lT1NUHD+N1uQ==,type:str]
+    lastmodified: "2026-12-17T20:11:52Z"
+    mac: ENC[AES256_GCM,data:APYG6QvWqqW7MMhPkZpY/xuGGcwBOVLLz247Hible5S0MmjrbpHwWoCpiqsUo9yaAgarIdumUlI3SCTp4VAc+GhLEokttMWjC0xfHaCoRGoH4TkjMz/93z5vpe/zhYda46WZj/bV3DEfplyezFu9117Q+vs0NS1VVcpEMqWIsig=,iv:y9foRgwayJDjWBYhY7sEC9Xxh2qNrcBuKG9MGLA0hvk=,tag:uUyUWfw3PE7s/aq71ceuHw==,type:str]
     version: 3.13.1

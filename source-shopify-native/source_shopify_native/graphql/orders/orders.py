@@ -52,7 +52,7 @@ class Orders(ShopifyGraphQLResource):
     NAME = "orders"
     QUERY_ROOT = "orders"
     SORT_KEY = SortKey.UPDATED_AT
-    QUALIFYING_SCOPES = {"read_orders", "read_marketplace_orders", "read_quick_sale"}
+    QUALIFYING_SCOPES = [{"read_orders", "read_marketplace_orders", "read_quick_sale"}]
     QUERY = """
     app {
         id
@@ -235,6 +235,8 @@ class Orders(ShopifyGraphQLResource):
                 # identifiers
                 id
                 name
+                title
+                variantTitle
                 sku
                 vendor
                 image {

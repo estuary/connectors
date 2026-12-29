@@ -23,6 +23,19 @@
           "title": "AccessToken",
           "type": "object"
         },
+        "Advanced": {
+          "properties": {
+            "feature_flags": {
+              "default": "",
+              "description": "This property is intended for Estuary internal use. You should only modify this field as directed by Estuary support.",
+              "nonsensitive": true,
+              "title": "Feature Flags",
+              "type": "string"
+            }
+          },
+          "title": "Advanced",
+          "type": "object"
+        },
         "BaseOAuth2Credentials": {
           "properties": {
             "credentials_title": {
@@ -87,6 +100,12 @@
           "title": "Use Legacy Naming for Custom Objects",
           "type": "boolean",
           "x-hidden-field": true
+        },
+        "advanced": {
+          "$ref": "#/$defs/Advanced",
+          "advanced": true,
+          "description": "Advanced settings for the connector.",
+          "title": "Advanced Config"
         }
       },
       "required": [

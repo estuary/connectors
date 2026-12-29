@@ -132,20 +132,41 @@ func (d driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Res
 		return nil, err
 	}
 
-	// Bindings are uniquely identified by their topic & identifier, but may have duplicated topic
-	// names among bindings. Topic names are collected here in a set to be later verified.
+	out, topicNames, err := validateBindings(req)
+	if err != nil {
+		return nil, err
+	}
+
+	for t := range topicNames {
+		// The topic may or may not exist yet, but we want to make sure this configuration can check
+		// without error. This confirms that the provided authentication credentials are valid to
+		// check for the existence of a topic.
+		_, err = client.Topic(t).Exists(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("pubsub validation error: %w", err)
+		}
+	}
+
+	return &pm.Response_Validated{Bindings: out}, nil
+}
+
+// validateBindings returns the validated binding for each of req's bindings,
+// and the set of topic names those bindings publish to.
+func validateBindings(req *pm.Request_Validate) ([]*pm.Response_Validated_Binding, map[string]struct{}, error) {
+	// Bindings are uniquely identified by their topic & identifier, but may share
+	// a topic name, so topic names are collected in a set.
 	topicNames := make(map[string]struct{})
 	var out []*pm.Response_Validated_Binding
 	for _, b := range req.Bindings {
 		res, err := resolveResourceConfig(b.ResourceConfigJson)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		topicNames[res.TopicName] = struct{}{}
 
 		var constraints []*pm.Response_Validated_ProjectionConstraint
-		for _, projection := range b.Collection.Projections {
+		for _, projection := range req.BindingCollection(b).Projections {
 			var constraint = new(pm.Response_Validated_Constraint)
 			switch {
 			case projection.IsRootDocumentProjection():
@@ -177,17 +198,7 @@ func (d driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Res
 		})
 	}
 
-	for t := range topicNames {
-		// The topic may or may not exist yet, but we want to make sure this configuration can check
-		// without error. This confirms that the provided authentication credentials are valid to
-		// check for the existence of a topic.
-		_, err = client.Topic(t).Exists(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("pubsub validation error: %w", err)
-		}
-	}
-
-	return &pm.Response_Validated{Bindings: out}, nil
+	return out, topicNames, nil
 }
 
 // Apply creates any new topics for the materialization, leaving existing topics as-is.

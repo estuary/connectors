@@ -4,6 +4,7 @@ No live credentials are available, so a stub session answers Submit and Poll
 and serves zipped CSVs shaped after Microsoft's documented report format.
 """
 
+import dataclasses
 import io
 import json
 from json import dumps
@@ -26,6 +27,8 @@ from source_bing_ads_native.reports import (
     fetch_report,
     fetch_report_rows,
     months_before,
+    period_end,
+    period_start,
 )
 
 LOG = getLogger(__name__)
@@ -41,7 +44,7 @@ CONTEXT = AccountContext(
 )
 
 
-def _zipped_csv(rows: list[dict[str, str]]) -> bytes:
+def zipped_csv(rows: list[dict[str, str]]) -> bytes:
     text = io.StringIO()
     if rows:
         header = list(rows[0])
@@ -86,6 +89,7 @@ class ReportStub:
         self.empty = empty
         self.submitted: list[dict[str, Any]] = []
         self.downloads: list[tuple[str, bool]] = []
+        self.download_timeouts: list[Any] = []
         self._poll_count: dict[str, int] = {}
 
     async def request(
@@ -110,6 +114,7 @@ class ReportStub:
 
     async def request_stream(self, log: Any, url: str, with_token: bool = True, **kwargs: Any):
         self.downloads.append((url, with_token))
+        self.download_timeouts.append(kwargs.get("timeout"))
         request = self.submitted[int(url.rsplit("-", 1)[1].removesuffix(".zip")) - 1]
         time = request["ReportRequest"]["Time"]
         first = date(**{k.lower(): v for k, v in time["CustomDateRangeStart"].items()})
@@ -119,7 +124,7 @@ class ReportStub:
         while day <= last:
             rows.append(_campaign_row(day.isoformat()))
             day += timedelta(days=1)
-        payload = _zipped_csv(rows)
+        payload = zipped_csv(rows)
 
         async def body() -> AsyncGenerator[bytes, None]:
             # Split the archive to exercise streamed decompression.
@@ -133,7 +138,7 @@ def _encode(value: Any) -> bytes:
     return json.dumps(value).encode()
 
 
-def _session(stub: ReportStub) -> HTTPSession:
+def report_session(stub: ReportStub) -> HTTPSession:
     return cast(HTTPSession, stub)
 
 
@@ -145,7 +150,7 @@ def _range(request: dict[str, Any]) -> tuple[date, date]:
 
 @pytest.fixture(autouse=True)
 def no_poll_wait(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(reports, "POLL_INTERVAL", timedelta(0))
+    monkeypatch.setattr(reports, "FIRST_POLL_INTERVAL", timedelta(0))
 
 
 def test_report_keys_are_the_grain_columns():
@@ -164,13 +169,34 @@ def test_report_keys_are_the_grain_columns():
 
 
 @pytest.mark.asyncio
+async def test_polls_start_at_a_second_and_double_to_a_minute(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(reports, "FIRST_POLL_INTERVAL", timedelta(seconds=1))
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(reports.asyncio, "sleep", sleep)
+    stub = ReportStub(polls=["Pending"] * 9 + ["Success"])
+
+    await _drain(
+        fetch_report_rows(
+            LOG, report_session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            date(2026, 10, 1), date(2026, 10, 1),
+        )
+    )
+
+    assert waits == [1, 2, 4, 8, 16, 32, 60, 60, 60]
+
+
+@pytest.mark.asyncio
 async def test_report_job_submits_polls_and_parses_the_download():
     stub = ReportStub(polls=["Pending", "Pending", "Success"])
 
     rows = [
         row
         async for row in fetch_report_rows(
-            _session(stub), LOG, CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            LOG, report_session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 2),
         )
     ]
@@ -183,6 +209,9 @@ async def test_report_job_submits_polls_and_parses_the_download():
     # London time, as in Airbyte's connector.
     assert request["Time"]["ReportTimeZone"] == "GreenwichMeanTimeDublinEdinburghLisbonLondon"
     assert stub.downloads == [("https://blob/job-1.zip", False)]
+    # Longer than aiohttp's 5-minute default, with a read timeout for stalls.
+    [timeout] = stub.download_timeouts
+    assert timeout.total > 300 and timeout.sock_read is not None
 
     assert [r.TimePeriod for r in rows] == ["2026-10-01", "2026-10-02"]  # type: ignore[attr-defined]
     row = rows[0].model_dump()
@@ -199,7 +228,7 @@ async def test_success_without_a_url_is_an_empty_report():
     rows = [
         row
         async for row in fetch_report_rows(
-            _session(stub), LOG, CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            LOG, report_session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 1),
         )
     ]
@@ -213,7 +242,7 @@ async def test_failed_report_raises():
 
     with pytest.raises(RuntimeError, match="account 1 .* status Error"):
         async for _ in fetch_report_rows(
-            _session(stub), LOG, CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            LOG, report_session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 1),
         ):
             pass
@@ -226,7 +255,7 @@ async def test_report_still_pending_past_the_deadline_raises(monkeypatch: pytest
 
     with pytest.raises(RuntimeError, match="still pending"):
         async for _ in fetch_report_rows(
-            _session(stub), LOG, CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            LOG, report_session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 1),
         ):
             pass
@@ -244,12 +273,18 @@ async def test_report_faults_log_the_account_and_tracking_id(caplog: pytest.LogC
             headers: dict[str, str] | None = None,
             **kwargs: Any,
         ) -> bytes:
-            body = {"TrackingId": "t-9", "Errors": [{"Code": 106, "ErrorCode": "UserIsNotAuthorized", "Message": "no"}]}
-            raise HTTPError("Encountered HTTP error status 400.", 400, dumps(body).encode())
+            # Shaped as recorded (bruno: Campaigns/unreachable account).
+            body = {
+                "TrackingId": "t-9",
+                "Type": "ApiFaultDetail",
+                "BatchErrors": [],
+                "OperationErrors": [{"Code": 106, "ErrorCode": "UserIsNotAuthorized", "Message": "no"}],
+            }
+            raise HTTPError("Encountered HTTP error status 403.", 403, dumps(body).encode())
 
-    with pytest.raises(HTTPError, match="status 400"):
+    with pytest.raises(HTTPError, match="status 403"):
         async for _ in fetch_report_rows(
-            _session(Rejecting()), LOG, CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            LOG, report_session(Rejecting()), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 1),
         ):
             pass
@@ -261,10 +296,86 @@ async def test_report_faults_log_the_account_and_tracking_id(caplog: pytest.LogC
 
 
 @pytest.mark.asyncio
+async def test_long_pending_report_is_logged_with_its_request_id(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    monkeypatch.setattr(reports, "PENDING_LOG_INTERVAL", timedelta(0))
+    stub = ReportStub(polls=["Pending", "Pending", "Success"])
+    caplog.set_level("DEBUG")
+
+    await _drain(
+        fetch_report_rows(
+            LOG, report_session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            date(2026, 10, 1), date(2026, 10, 1),
+        )
+    )
+
+    pending = [r for r in caplog.records if r.getMessage().startswith("report still pending")]
+    assert len(pending) == 2
+    fields: Any = pending[0].args
+    assert fields["report_request_id"] == "job-1" and fields["account_id"] == CONTEXT.id
+
+
+@pytest.mark.asyncio
+async def test_failed_report_names_its_request_id():
+    with pytest.raises(RuntimeError, match="request job-1"):
+        await _drain(
+            fetch_report_rows(
+                LOG, report_session(ReportStub(polls=["Error"])), CONTEXT, CAMPAIGN_REPORT,
+                CAMPAIGN_REPORT.row_model(), date(2026, 10, 1), date(2026, 10, 1),
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_download_url_that_isnt_https_is_refused():
+    class PlainHTTP(ReportStub):
+        async def request(
+            self,
+            log: Any,
+            url: str,
+            method: str = "GET",
+            json: Any = None,
+            headers: dict[str, str] | None = None,
+            **kwargs: Any,
+        ) -> bytes:
+            body = await super().request(log, url, method, json, headers, **kwargs)
+            return body.replace(b"https://blob/", b"http://blob/")
+
+    stub = PlainHTTP()
+    with pytest.raises(RuntimeError, match="isn't HTTPS"):
+        await _drain(
+            fetch_report_rows(
+                LOG, report_session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+                date(2026, 10, 1), date(2026, 10, 1),
+            )
+        )
+    assert stub.downloads == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_download_hides_the_signed_url():
+    class Expired(ReportStub):
+        async def request_stream(self, log: Any, url: str, with_token: bool = True, **kwargs: Any):
+            raise HTTPError(f"Encountered HTTP error status 403.\nURL: {url}?sig=secret", 403, b"expired")
+
+    with pytest.raises(HTTPError) as err:
+        await _drain(
+            fetch_report_rows(
+                LOG, report_session(Expired()), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+                date(2026, 10, 1), date(2026, 10, 1),
+            )
+        )
+
+    assert "sig=secret" not in str(err.value) and "blob" not in str(err.value)
+    assert err.value.code == 403 and "request job-1" in str(err.value)
+
+
+@pytest.mark.asyncio
 async def test_budget_summary_has_no_aggregation_and_keeps_its_dates():
     class BudgetStub(ReportStub):
         async def request_stream(self, log: Any, url: str, with_token: bool = True, **kwargs: Any):
-            payload = _zipped_csv(
+            payload = zipped_csv(
                 [
                     {
                         "AccountName": "a", "AccountNumber": "X1", "AccountId": "1",
@@ -284,7 +395,7 @@ async def test_budget_summary_has_no_aggregation_and_keeps_its_dates():
     rows = [
         r
         async for r in fetch_report_rows(
-            _session(stub), LOG, CONTEXT, BUDGET_REPORT, BUDGET_REPORT.row_model(),
+            LOG, report_session(stub), CONTEXT, BUDGET_REPORT, BUDGET_REPORT.row_model(),
             date(2026, 10, 1), date(2026, 10, 1),
         )
     ]
@@ -327,7 +438,7 @@ async def _incremental(
 ) -> list[Any]:
     return await _drain(
         fetch_report(
-            _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            report_session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             start, lookback_window_days, LOG, cursor,
         )
     )
@@ -426,35 +537,238 @@ async def test_lookback_windows_before_the_cursor_are_not_checkpointed(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_backfill_runs_from_start_to_cutoff_and_resumes_by_date(monkeypatch: pytest.MonkeyPatch):
+async def test_backfill_fetches_one_window_per_call_and_resumes_by_date(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(reports, "BACKFILL_WINDOW_DAYS", 4)
-    stub = ReportStub()
     start = datetime(2026, 10, 1, tzinfo=UTC)
     cutoff = datetime(2026, 10, 10, tzinfo=UTC)
 
-    items = await _drain(
-        backfill_report(
-            _session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
-            start, LOG, None, cutoff,
+    # Each call fetches one window and checkpoints the next one's first day,
+    # as the runtime would, until a call ends without a cursor.
+    page: str | None = None
+    ranges: list[tuple[date, date]] = []
+    pages: list[str] = []
+    while True:
+        stub = ReportStub()
+        items = await _drain(
+            backfill_report(
+                report_session(stub), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+                start, LOG, page, cutoff,
+            )
         )
-    )
+        ranges += [_range(r) for r in stub.submitted]
+        cursors = [i for i in items if isinstance(i, str)]
+        assert len(stub.submitted) == 1 and len(cursors) <= 1
+        if not cursors:
+            break
+        page = cursors[0]
+        pages.append(page)
 
-    assert [_range(r) for r in stub.submitted] == [
+    assert ranges == [
         (date(2026, 10, 1), date(2026, 10, 4)),
         (date(2026, 10, 5), date(2026, 10, 8)),
         (date(2026, 10, 9), date(2026, 10, 10)),
     ]
-    # The final window ends the backfill without a trailing cursor.
-    assert [i for i in items if isinstance(i, str)] == ["2026-10-05", "2026-10-09"]
+    assert pages == ["2026-10-05", "2026-10-09"]
 
-    resumed = ReportStub()
-    await _drain(
-        backfill_report(
-            _session(resumed), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
-            start, LOG, "2026-10-09", cutoff,
+
+
+WEEKLY_REPORT = dataclasses.replace(CAMPAIGN_REPORT, aggregation="Weekly")
+MONTHLY_REPORT = dataclasses.replace(CAMPAIGN_REPORT, aggregation="Monthly")
+
+
+@pytest.mark.parametrize(
+    "aggregation, first, last",
+    [
+        # 2026-10-14 is a Wednesday.
+        ("Weekly", date(2026, 10, 11), date(2026, 10, 17)),
+        ("WeeklyStartingMonday", date(2026, 10, 12), date(2026, 10, 18)),
+        ("Monthly", date(2026, 10, 1), date(2026, 10, 31)),
+        ("Daily", date(2026, 10, 14), date(2026, 10, 14)),
+        ("Hourly", date(2026, 10, 14), date(2026, 10, 14)),
+        (None, date(2026, 10, 14), date(2026, 10, 14)),
+    ],
+)
+def test_periods_are_whole_weeks_and_months(aggregation: str | None, first: date, last: date):
+    day = date(2026, 10, 14)
+
+    assert period_start(day, aggregation) == first
+    assert period_end(day, aggregation) == last
+    # The first and last day of a period are in that same period.
+    assert period_start(first, aggregation) == first
+    assert period_end(last, aggregation) == last
+
+
+def test_months_end_on_their_last_day():
+    assert period_end(date(2026, 2, 10), "Monthly") == date(2026, 2, 28)
+    assert period_end(date(2026, 12, 31), "Monthly") == date(2026, 12, 31)
+    assert period_start(date(2027, 1, 1), "Weekly") == date(2026, 12, 27)
+
+
+async def _period_incremental(
+    stub: ReportStub, definition: reports.ReportDefinition, cursor: datetime, lookback: int
+) -> list[Any]:
+    return await _drain(
+        fetch_report(
+            report_session(stub), CONTEXT, definition, definition.row_model(),
+            datetime(2026, 1, 1, tzinfo=UTC), lookback, LOG, cursor,
         )
     )
-    assert [_range(r) for r in resumed.submitted] == [(date(2026, 10, 9), date(2026, 10, 10))]
+
+
+@pytest.mark.asyncio
+async def test_the_month_in_progress_is_fetched_from_its_first_day(monkeypatch: pytest.MonkeyPatch):
+    now = datetime(2026, 10, 14, 8, tzinfo=UTC)
+    monkeypatch.setattr(reports, "utc_now", _at(now))
+    stub = ReportStub()
+
+    # A later run the same day asks for today only, which is part of a
+    # month. The range grows to start on the first day of that month.
+    await _period_incremental(stub, MONTHLY_REPORT, datetime(2026, 10, 14, 3, tzinfo=UTC), 30)
+
+    assert [_range(r) for r in stub.submitted] == [(date(2026, 10, 1), date(2026, 10, 14))]
+
+
+@pytest.mark.asyncio
+async def test_a_finished_month_is_fetched_whole_on_the_next_day(monkeypatch: pytest.MonkeyPatch):
+    now = datetime(2026, 11, 1, 0, 30, tzinfo=UTC)
+    monkeypatch.setattr(reports, "utc_now", _at(now))
+    stub = ReportStub()
+
+    # With no lookback, the first run of November still fetches all of
+    # October, so October's row gets its final numbers.
+    await _period_incremental(stub, MONTHLY_REPORT, datetime(2026, 10, 31, 23, tzinfo=UTC), 0)
+
+    assert [_range(r) for r in stub.submitted] == [(date(2026, 10, 1), date(2026, 11, 1))]
+
+
+@pytest.mark.asyncio
+async def test_a_weekly_lookback_grows_to_whole_weeks(monkeypatch: pytest.MonkeyPatch):
+    now = datetime(2026, 10, 14, 8, tzinfo=UTC)
+    monkeypatch.setattr(reports, "utc_now", _at(now))
+    stub = ReportStub()
+
+    await _period_incremental(stub, WEEKLY_REPORT, datetime(2026, 10, 13, 15, tzinfo=UTC), 3)
+
+    # The cursor's day minus 3 days is Saturday Oct 10; its week starts on
+    # Sunday Oct 4.
+    assert [_range(r) for r in stub.submitted] == [(date(2026, 10, 4), date(2026, 10, 14))]
+
+
+@pytest.mark.asyncio
+async def test_a_long_catch_up_splits_at_the_end_of_a_period(monkeypatch: pytest.MonkeyPatch):
+    now = datetime(2026, 10, 14, 8, tzinfo=UTC)
+    monkeypatch.setattr(reports, "utc_now", _at(now))
+    monkeypatch.setattr(reports, "INCREMENTAL_WINDOW_DAYS", 40)
+    stub = ReportStub()
+
+    items = await _period_incremental(stub, MONTHLY_REPORT, datetime(2026, 7, 20, tzinfo=UTC), 0)
+
+    # No window ends inside a month, except the one that ends today.
+    assert [_range(r) for r in stub.submitted] == [
+        (date(2026, 7, 1), date(2026, 8, 31)),
+        (date(2026, 9, 1), date(2026, 10, 14)),
+    ]
+    assert [i for i in items if isinstance(i, datetime)] == [
+        datetime(2026, 9, 1, tzinfo=UTC),
+        now,
+    ]
+
+
+async def _backfill_ranges(
+    definition: reports.ReportDefinition, start: datetime, cutoff: datetime
+) -> list[tuple[date, date]]:
+    page: str | None = None
+    ranges: list[tuple[date, date]] = []
+    while True:
+        stub = ReportStub()
+        items = await _drain(
+            backfill_report(
+                report_session(stub), CONTEXT, definition, definition.row_model(), start, LOG, page, cutoff,
+            )
+        )
+        ranges += [_range(r) for r in stub.submitted]
+        cursors = [i for i in items if isinstance(i, str)]
+        if not cursors:
+            return ranges
+        page = cursors[0]
+
+
+@pytest.mark.asyncio
+async def test_monthly_backfill_fetches_whole_months_up_to_the_last_finished_one(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(reports, "utc_now", _at(datetime(2026, 10, 15, 8, tzinfo=UTC)))
+
+    ranges = await _backfill_ranges(
+        MONTHLY_REPORT,
+        # The start date is inside July. July is fetched whole.
+        datetime(2026, 7, 20, tzinfo=UTC),
+        datetime(2026, 10, 14, tzinfo=UTC),
+    )
+
+    # October is in progress at the cutoff, so the incremental task owns it.
+    assert ranges == [
+        (date(2026, 7, 1), date(2026, 7, 31)),
+        (date(2026, 8, 1), date(2026, 8, 31)),
+        (date(2026, 9, 1), date(2026, 9, 30)),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_weekly_backfill_and_incremental_cover_every_week_once(monkeypatch: pytest.MonkeyPatch):
+    # Wednesday. The account is new, so the cutoff is yesterday.
+    now = datetime(2026, 10, 14, 8, tzinfo=UTC)
+    monkeypatch.setattr(reports, "utc_now", _at(now))
+    monkeypatch.setattr(reports, "BACKFILL_WINDOW_DAYS", 10)
+
+    backfilled = await _backfill_ranges(
+        WEEKLY_REPORT, datetime(2026, 9, 15, tzinfo=UTC), datetime(2026, 10, 13, tzinfo=UTC)
+    )
+    stub = ReportStub()
+    await _period_incremental(stub, WEEKLY_REPORT, now, 30)
+
+    # Sep 15 is a Tuesday, in the week that starts on Sunday Sep 13.
+    assert backfilled == [
+        (date(2026, 9, 13), date(2026, 9, 26)),
+        (date(2026, 9, 27), date(2026, 10, 10)),
+    ]
+    assert [_range(r) for r in stub.submitted] == [(date(2026, 10, 11), date(2026, 10, 14))]
+
+
+@pytest.mark.asyncio
+async def test_backfill_ends_on_the_cutoff_when_it_is_the_last_day_of_a_period(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(reports, "utc_now", _at(datetime(2026, 11, 1, 8, tzinfo=UTC)))
+
+    ranges = await _backfill_ranges(
+        MONTHLY_REPORT, datetime(2026, 10, 5, tzinfo=UTC), datetime(2026, 10, 31, tzinfo=UTC)
+    )
+
+    assert ranges == [(date(2026, 10, 1), date(2026, 10, 31))]
+
+
+def test_retention_given_in_days_replaces_the_months():
+    hourly = dataclasses.replace(CAMPAIGN_REPORT, aggregation="Hourly", retention_days=14)
+
+    assert earliest_day(hourly, datetime(2020, 1, 1, tzinfo=UTC), date(2026, 10, 27)) == date(2026, 10, 14)
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_backfill_starts_inside_the_retention(monkeypatch: pytest.MonkeyPatch):
+    hourly = dataclasses.replace(CAMPAIGN_REPORT, aggregation="Hourly", retention_days=14)
+    # The saved page is 40 days old, and the cutoff is 5 days old.
+    monkeypatch.setattr(reports, "utc_now", _at(datetime(2026, 10, 27, 8, tzinfo=UTC)))
+    stub = ReportStub()
+
+    await _drain(
+        backfill_report(
+            report_session(stub), CONTEXT, hourly, hourly.row_model(),
+            datetime(2026, 1, 1, tzinfo=UTC), LOG, "2026-09-17", datetime(2026, 10, 22, tzinfo=UTC),
+        )
+    )
+
+    assert [_range(r) for r in stub.submitted] == [(date(2026, 10, 14), date(2026, 10, 22))]
 
 
 @pytest.mark.asyncio
@@ -520,7 +834,7 @@ async def test_new_account_backfill_and_incremental_cover_every_day_once(monkeyp
     backfilled = ReportStub()
     await _drain(
         backfill_report(
-            _session(backfilled), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
+            report_session(backfilled), CONTEXT, CAMPAIGN_REPORT, CAMPAIGN_REPORT.row_model(),
             start, LOG, backfill.next_page, backfill.cutoff,
         )
     )

@@ -6,6 +6,15 @@ description: Use Estuary's connector to materialize collections into Amazon Dyna
 
 This connector materializes Estuary collections into tables in an Amazon DynamoDB.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| [IAM authentication](/guides/iam-auth/aws) | ✅ | AWS IAM support |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Support for AWS PrivateLink |
+
 ## Prerequisites
 
 To use this connector, you'll need:
@@ -18,9 +27,10 @@ To use this connector, you'll need:
   - `DeleteTable` on all resources
   - `DescribeTable` on all resources
 
-  The following permission is optional:
-  - `Scan` on all resources, to delete the items published before a backfill once the backfill
-    completes.
+  The following permissions are optional, and are both needed to apply inferred deletes to
+  the items published before a backfill once the backfill completes:
+  - `Scan` on all resources
+  - `UpdateItem` on all resources
 
   These permissions should be specified with the `dynamodb:` prefix in an IAM policy document. For
   more details and examples, see [Using identity-based policies with Amazon

@@ -61,6 +61,7 @@ acmeCo/test_capture/dbo/capture_droppedandrecreatedtable_904356
 {
   "bindingStateV1": {
     "dbo%2FCapture_DroppedAndRecreatedTable_904356": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"
@@ -130,6 +131,7 @@ sql> INSERT INTO dbo.Capture_DroppedAndRecreatedTable_904356 VALUES (3, 'three')
 {
   "bindingStateV1": {
     "dbo%2FCapture_DroppedAndRecreatedTable_904356": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"
@@ -256,6 +258,7 @@ sql> INSERT INTO dbo.Capture_DroppedAndRecreatedTable_904356 VALUES (6, 'six'), 
 {
   "bindingStateV1": {
     "dbo%2FCapture_DroppedAndRecreatedTable_904356": {
+      "awaiting_backfill_complete": false,
       "backfilled": 6,
       "key_columns": [
         "id"
@@ -325,6 +328,7 @@ sql> INSERT INTO dbo.Capture_DroppedAndRecreatedTable_904356 VALUES (9, 'nine'),
 {
   "bindingStateV1": {
     "dbo%2FCapture_DroppedAndRecreatedTable_904356": {
+      "awaiting_backfill_complete": false,
       "backfilled": 6,
       "key_columns": [
         "id"

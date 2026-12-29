@@ -91,8 +91,8 @@ func TestComputeSchemas(t *testing.T) {
 	}
 
 	originalSchema := iceberg.NewSchemaWithIdentifiers(1, []int{1, 2}, originalFields...)
-	nextSchema := computeSchemaForUpdatedTable(12, originalSchema, update)
-	afterMigrateSchema := computeSchemaForCompletedMigrations(nextSchema, update.FieldsToMigrate)
+	nextSchema := computeSchemaForUpdatedTable(12, originalSchema, update, func(int) bool { return false })
+	afterMigrateSchema := computeSchemaForCompletedMigrations(nextSchema, update.FieldsToMigrate, func(int) bool { return false })
 
 	var snap strings.Builder
 

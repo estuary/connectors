@@ -6,19 +6,25 @@ This directory contains tests for the `source-facebook-marketing-native` connect
 
 ```
 tests/
-├── README.md              # This file
-├── conftest.py            # Shared pytest fixtures
+├── README.md                      # This file
+├── conftest.py                    # Shared pytest fixtures
 ├── factories/
-│   ├── __init__.py        # Exports MockHTTPSession and response factories
-│   ├── http.py            # MockHTTPSession class
-│   └── responses.py       # Response factory functions
+│   ├── __init__.py                # Exports MockHTTPSession and response factories
+│   ├── http.py                    # MockHTTPSession class
+│   └── responses.py               # Response factory functions
 ├── unit/
-│   └── test_job_manager.py    # Unit tests for job splitting logic
+│   ├── test_edge_client.py        # EdgeClient's rate-limit handling
+│   ├── test_errors.py             # Error parsing that decides when a job splits
+│   ├── test_field_split.py        # Field-split join key, key check, and merge
+│   ├── test_graph_api_client.py   # GraphAPIClient's rate-limit handling
+│   ├── test_permissions.py        # Permission lookup's rate-limit handling
+│   ├── test_runner.py             # Binary splitting of a job's entities
+│   └── test_types.py              # When an insights job can split
 ├── integration/
-│   └── test_job_manager.py    # Integration tests with mocked HTTP
+│   └── test_scheduler.py          # Integration tests with mocked HTTP
 └── e2e/
-    ├── test_snapshots.py      # End-to-end tests using flowctl
-    └── snapshots/             # Snapshot files for e2e tests
+    ├── test_snapshots.py          # End-to-end tests using flowctl
+    └── snapshots/                 # Snapshot files for e2e tests
 ```
 
 ## Running Tests
@@ -32,11 +38,11 @@ uv run --group dev pytest tests/unit/ -v
 uv run --group dev pytest tests/integration/ -v
 uv run --group dev pytest tests/e2e/ -v
 
-# Run with DEBUG logging (see job manager logs)
+# Run with DEBUG logging (see the insights job logs)
 uv run --group dev pytest tests/integration/ -v --log-cli-level=DEBUG
 
 # Run specific test
-uv run --group dev pytest tests/integration/test_job_manager.py::TestJobSplitting::test_binary_split_at_campaign_level -v
+uv run --group dev pytest tests/integration/test_scheduler.py::TestJobSplitting::test_binary_split_at_campaign_level -v
 
 # Run with coverage
 uv run --group dev pytest tests/ --cov=source_facebook_marketing_native.insights
@@ -51,12 +57,12 @@ Fast, isolated tests for pure functions and data structures. No mocking of exter
 | Test Class | Description |
 |------------|-------------|
 | `TestInsightsJobCanSplit` | Tests `InsightsJob.can_split()` decision logic |
-| `TestBinarySplit` | Tests `_binary_split()` algorithm for dividing entity lists |
+| `TestBinarySplit` | Tests `binary_split()` algorithm for dividing entity lists |
 | `TestTryParseFacebookApiError` | Tests error parsing that triggers job splitting |
 
 ### Integration Tests (`tests/integration/`)
 
-Tests that verify the `FacebookInsightsJobManager` orchestration using mocked HTTP responses. No network access required.
+Tests that verify the `InsightsScheduler` orchestration using mocked HTTP responses. No network access required.
 
 | Test Class | Description |
 |------------|-------------|
@@ -154,7 +160,7 @@ Pytest fixtures available to all tests:
 |---------|-------------|
 | `mock_http` | Fresh `MockHTTPSession` instance |
 | `mock_log` | Logger that outputs when running with `-v` |
-| `job_manager` | Pre-configured `FacebookInsightsJobManager` |
+| `scheduler` | Pre-configured `InsightsScheduler` |
 | `mock_model` | Mock insights model with required attributes |
 | `time_range` | Standard time range `{"since": "2024-01-01", "until": "2024-01-01"}` |
 | `mock_sleep` | Patches `asyncio.sleep` to be instant |
@@ -190,7 +196,7 @@ CAMPAIGNS (filtered by campaign.id)
 ADSETS (filtered by adset.id)
     ↓ fails → binary split OR descend to ads
 ADS (filtered by ad.id)
-    ↓ fails → binary split OR CannotSplitFurtherError
+    ↓ fails → binary split OR split the ad's fields
 ```
 
 **Binary Split**: When multiple entities exist, split the list in half:
@@ -200,7 +206,9 @@ ADS (filtered by ad.id)
 **Hierarchy Descent**: When a single entity fails, discover child entities:
 - 1 campaign fails → discover its adsets
 - 1 adset fails → discover its ads
-- 1 ad fails → `CannotSplitFurtherError`
+- 1 ad fails → split its fields
+
+**Field Splitting**: When a single ad fails, split its fields in half, and keep halving any part that fails. Every part keeps the key fields, and the parts' rows are merged back into whole rows. A field that fails twice on its own is dropped and logged. If every field fails, or a row is missing a key column, the field split raises `CannotSplitFurtherError`.
 
 ### Data Limit Error
 
@@ -224,7 +232,7 @@ Facebook returns error code 100 with subcode 1487534 when query scope is too bro
 
 ```python
 @pytest.mark.asyncio
-async def test_example(self, job_manager, mock_http, mock_log, mock_model, time_range, mock_sleep):
+async def test_example(self, scheduler, mock_http, mock_log, mock_model, time_range, mock_sleep):
     """Describe what this test verifies."""
 
     # 1. Track state if needed
@@ -260,7 +268,7 @@ async def test_example(self, job_manager, mock_http, mock_log, mock_model, time_
 
     # 4. Execute
     results = []
-    async for record in job_manager.fetch_insights(
+    async for record in scheduler.fetch_insights(
         mock_log, mock_model, "act_123", time_range
     ):
         results.append(record)
@@ -322,9 +330,9 @@ assert all(r["account_id"] == "act_123" for r in results)
 
 ## Debugging Tips
 
-1. **Run with DEBUG logging** to see job manager decisions:
+1. **Run with DEBUG logging** to see scheduling and splitting decisions:
    ```bash
-   uv run --group dev pytest tests/integration/test_job_manager.py -v --log-cli-level=DEBUG
+   uv run --group dev pytest tests/integration/test_scheduler.py -v --log-cli-level=DEBUG
    ```
 
 2. **Print mock requests** to see what URLs were called:

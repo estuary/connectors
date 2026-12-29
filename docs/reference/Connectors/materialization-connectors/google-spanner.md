@@ -6,6 +6,15 @@ description: Materialize Estuary data collection into Google Spanner tables, wit
 
 This connector materializes Estuary collections into tables in Google Spanner.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Support for GCP Private Service Connect |
+| [Hard deletes](/reference/deletions/#hard-deletes) | ✅ |  |
+
 ## Prerequisites
 
 To use this connector, you'll need:

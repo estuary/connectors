@@ -2,7 +2,7 @@ use crate::{
     configuration::{EndpointConfig, FlowConsumerContext, Resource, SchemaRegistryConfig},
     document::MergeSerializer,
     schema_registry::{RegisteredSchema, SchemaRegistryClient},
-    write_captured,
+    write_captured, KAFKA_METADATA_TIMEOUT,
 };
 use anyhow::{anyhow, Context, Result};
 use apache_avro::{types::Value as AvroValue, Schema as AvroSchema};
@@ -344,7 +344,9 @@ async fn setup_consumer(
     bindings: &[Binding],
     range: &Option<RangeSpec>,
 ) -> Result<HashMap<String, BindingInfo>> {
-    let meta = consumer.fetch_metadata(None, None)?;
+    let meta = consumer
+        .fetch_metadata(None, KAFKA_METADATA_TIMEOUT)
+        .context("Could not connect to bootstrap server with the provided configuration. This may be due to an incorrect configuration for authentication or bootstrap servers. Double check your configuration and try again.")?;
 
     let extant_partitions: HashMap<String, &[MetadataPartition]> = meta
         .topics()
@@ -442,14 +444,98 @@ fn partition_key(topic: &str, partition: i32) -> u32 {
     topic_hash ^ (partition as u32).reverse_bits()
 }
 
+/// Levels of a JSON payload that `parse_json` keeps. Flow's runtime empties any
+/// object or array nested more than 126 levels deep in a captured document, and
+/// a payload is the document root, so a placeholder at level 126 is the deepest
+/// one that survives.
+const MAX_JSON_DEPTH: usize = 125;
+
+/// Parses a JSON payload, cutting anything nested past `MAX_JSON_DEPTH` if
+/// serde_json's recursion limit rejects it. A single such message would
+/// otherwise fail the capture on every restart, since restarts resume at that
+/// same offset.
+fn parse_json(bytes: &[u8]) -> serde_json::Result<serde_json::Value> {
+    match serde_json::from_slice(bytes) {
+        Ok(value) => Ok(value),
+        // serde_json has no public error variant for this, only its message.
+        Err(err) if err.to_string().starts_with("recursion limit exceeded") => {
+            match truncate_deeply_nested_json(bytes, MAX_JSON_DEPTH) {
+                // Report the original error if the cut text still isn't valid
+                // JSON, so malformed payloads fail the same way they always have.
+                Some(truncated) => serde_json::from_slice(&truncated).map_err(|_| err),
+                None => Err(err),
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Replaces each object or array nested deeper than `max_depth` levels with
+/// `{"flow_truncated":true}`, or returns None if nothing is that deep. This
+/// works on the raw bytes because parsing such a value at all is what fails.
+/// Brackets inside strings are skipped, and no byte of a multi-byte UTF-8
+/// character can be a quote, backslash or bracket, so each cut swaps one whole
+/// value for another and the result stays valid JSON.
+fn truncate_deeply_nested_json(value: &[u8], max_depth: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(value.len());
+    let mut copied = 0; // `value[..copied]` is already in `out` or cut.
+    let mut depth = 0usize;
+    let mut cut = false;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for (i, &b) in value.iter().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' | b'[' => {
+                depth += 1;
+                if depth == max_depth + 1 {
+                    out.extend_from_slice(&value[copied..i]);
+                    out.extend_from_slice(br#"{"flow_truncated":true}"#);
+                    copied = i;
+                    cut = true;
+                }
+            }
+            b'}' | b']' => {
+                if depth == max_depth + 1 {
+                    copied = i + 1;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+
+    if !cut {
+        return None;
+    }
+    out.extend_from_slice(&value[copied..]);
+    Some(out)
+}
+
 async fn parse_datum(
     datum: &[u8],
     is_key: bool,
     schema_cache: &mut HashMap<u32, RegisteredSchema>,
     schema_client: Option<&SchemaRegistryClient>,
 ) -> Result<Parsed> {
-    match (schema_client, datum[0]) {
-        (Some(schema_client), 0) => {
+    // Data encoded with a registered schema starts with a 0 byte and a 4-byte
+    // schema ID. Data shorter than 5 bytes, such as an empty key, can't have
+    // that header.
+    let has_schema_header = datum.len() >= 5 && datum[0] == 0;
+
+    match (schema_client, has_schema_header) {
+        (Some(schema_client), true) => {
             // Schema registry is available, and this message was encoded with a
             // schema.
             let schema_id = u32::from_be_bytes(datum[1..5].try_into()?);
@@ -476,7 +562,7 @@ async fn parse_datum(
                         Ok(Parsed::Value(json_value))
                     }
                 }
-                RegisteredSchema::Json(_) => Ok(Parsed::Value(serde_json::from_slice(&datum[5..])?)),
+                RegisteredSchema::Json(_) => Ok(Parsed::Value(parse_json(&datum[5..])?)),
                 RegisteredSchema::Protobuf(proto_schema) => {
                     // Parse message indexes (bytes after schema ID)
                     let (indexes, payload_offset) = crate::protobuf::parse_message_indexes(&datum[5..])?;
@@ -515,15 +601,15 @@ async fn parse_datum(
                 }
             }
         }
-        (None, 0) => {
+        (None, true) => {
             // Schema registry is not available, but the data was encoded with a
             // schema. We might as well try to see if the data is a valid JSON
             // document.
-            Ok(Parsed::Value(serde_json::from_slice(&datum[5..]).context(
+            Ok(Parsed::Value(parse_json(&datum[5..]).context(
                 "received a message with a schema magic byte, but schema registry is not configured and the message is not valid JSON"
             )?))
         }
-        (_, _) => {
+        (_, false) => {
             // If there is no schema information available for how to parse the
             // document, we make our best guess at parsing into something that
             // would be useful. A present key will always be able to be captured
@@ -536,7 +622,7 @@ async fn parse_datum(
                         .into(),
                 ))
             } else {
-                Ok(Parsed::Value(serde_json::from_slice(datum)?))
+                Ok(Parsed::Value(parse_json(datum)?))
             }
         }
     }
@@ -1122,5 +1208,118 @@ mod tests {
         assert!(owns(key, key));
         assert!(!owns(0, key - 1));
         assert!(!owns(key + 1, u32::MAX));
+    }
+
+    #[tokio::test]
+    async fn short_keys_are_captured_as_base64() {
+        let client = SchemaRegistryClient::new(String::new(), String::new(), String::new());
+
+        for schema_client in [None, Some(&client)] {
+            // An empty key and the integer 1000 as a 4-byte big-endian key.
+            for (key, want) in [(&[][..], ""), (&[0, 0, 3, 232][..], "AAAD6A==")] {
+                let Parsed::Value(parsed) =
+                    parse_datum(key, true, &mut HashMap::new(), schema_client)
+                        .await
+                        .unwrap()
+                else {
+                    panic!("keys are parsed to a Value");
+                };
+                assert_eq!(parsed, json!({ "_key": want }));
+            }
+        }
+    }
+
+    /// A JSON object `{"a":{"a":...{"a":1}...}}` with `levels` levels of objects.
+    fn nested_object(levels: usize) -> String {
+        format!("{}1{}", r#"{"a":"#.repeat(levels), "}".repeat(levels))
+    }
+
+    /// The number of levels of objects and arrays in `value`.
+    fn json_depth(value: &serde_json::Value) -> usize {
+        match value {
+            serde_json::Value::Object(m) => 1 + m.values().map(json_depth).max().unwrap_or(0),
+            serde_json::Value::Array(a) => 1 + a.iter().map(json_depth).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn deeply_nested_payloads_are_truncated() {
+        for levels in [MAX_JSON_DEPTH + 5, 1000] {
+            let payload = nested_object(levels);
+            let Parsed::Value(parsed) =
+                parse_datum(payload.as_bytes(), false, &mut HashMap::new(), None)
+                    .await
+                    .unwrap()
+            else {
+                panic!("JSON payloads are parsed to a Value");
+            };
+
+            // The payload keeps MAX_JSON_DEPTH levels, and the placeholder is the
+            // last one, so the whole document survives the runtime's depth limit.
+            assert_eq!(json_depth(&parsed), MAX_JSON_DEPTH + 1);
+            let pointer = "/a".repeat(MAX_JSON_DEPTH);
+            assert_eq!(
+                parsed.pointer(&pointer),
+                Some(&json!({"flow_truncated": true}))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn payloads_serde_json_accepts_are_not_truncated() {
+        // serde_json rejects 128 levels, so only payloads at least that deep
+        // are cut. Anything shallower parses exactly as before.
+        for (levels, want_depth) in [(126, 126), (127, 127), (128, MAX_JSON_DEPTH + 1)] {
+            let payload = nested_object(levels);
+            let Parsed::Value(parsed) =
+                parse_datum(payload.as_bytes(), false, &mut HashMap::new(), None)
+                    .await
+                    .unwrap()
+            else {
+                panic!("JSON payloads are parsed to a Value");
+            };
+            assert_eq!(json_depth(&parsed), want_depth, "{levels} levels");
+        }
+    }
+
+    #[test]
+    fn truncation_keeps_shallow_json_and_strings() {
+        // Nothing deep enough to cut.
+        assert_eq!(
+            truncate_deeply_nested_json(nested_object(MAX_JSON_DEPTH).as_bytes(), MAX_JSON_DEPTH),
+            None
+        );
+
+        // Brackets and escaped quotes inside strings are text, not nesting.
+        let shallow = r#"{"s":"[[[{{{\"]]]}}}","t":["x"]}"#;
+        assert_eq!(truncate_deeply_nested_json(shallow.as_bytes(), 2), None);
+
+        // Siblings past the limit are each replaced, and the text around them is kept.
+        let doc = r#"{"a":[{"b":"}]\"{"},[1,[2]]],"c":{"d":{}},"e":"[{"}"#;
+        let cut = truncate_deeply_nested_json(doc.as_bytes(), 2).unwrap();
+        let cut: serde_json::Value = serde_json::from_slice(&cut).unwrap();
+        assert_eq!(
+            cut,
+            json!({
+                "a": [{"flow_truncated": true}, {"flow_truncated": true}],
+                "c": {"d": {"flow_truncated": true}},
+                "e": "[{",
+            })
+        );
+    }
+
+    #[test]
+    fn malformed_json_is_still_an_error() {
+        // Invalid JSON that is not deeply nested fails as before.
+        assert!(parse_json(br#"{"a":[1,}"#).is_err());
+
+        // So does deeply nested JSON whose invalid part is outside the cut.
+        let bad = format!("{},]", &nested_object(200)[..nested_object(200).len() - 1]);
+        let err = parse_json(bad.as_bytes()).unwrap_err();
+        assert!(
+            err.to_string().starts_with("recursion limit exceeded"),
+            "{err}"
+        );
     }
 }

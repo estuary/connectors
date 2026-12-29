@@ -8,6 +8,7 @@ from tests.factories.responses import (
     create_discovery_response,
     create_data_limit_http_error,
     create_facebook_api_http_error,
+    create_reduce_data_http_error,
 )
 
 __all__ = [
@@ -18,4 +19,5 @@ __all__ = [
     "create_discovery_response",
     "create_data_limit_http_error",
     "create_facebook_api_http_error",
+    "create_reduce_data_http_error",
 ]

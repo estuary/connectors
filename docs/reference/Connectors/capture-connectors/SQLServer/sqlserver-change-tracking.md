@@ -143,6 +143,38 @@ To adjust the retention period:
 ALTER DATABASE <database> SET CHANGE_TRACKING (CHANGE_RETENTION = 3 DAYS);
 ```
 
+## Large Column Values
+
+The connector truncates large string and binary column values to their first 8 MiB. To find the largest value in a column to check if it would fit within these parameters, run `SELECT MAX(DATALENGTH(<column>)) FROM <table>` on the source database.
+
+## Inferred deletes
+
+This connector supports [inferred deletes](/reference/deletions/#inferred-deletes):
+rows deleted from SQL Server are removed from the destination when the connector
+reads a whole table again. This repairs deletes that change capture missed, for
+example while the connector was offline longer than the Change Tracking
+retention period. A row deleted while change capture is working is already
+removed by the delete event the connector captures.
+
+- Bindings with the automatic, **Normal**, or **Precise** backfill mode do this
+  for their first backfill and each time they are
+  [backfilled](/reference/backfilling-data/) again.
+- Bindings with the **Only Changes** backfill mode don't do this, because they
+  never backfill.
+- Bindings with an additional backfill filter don't do this, because the backfill
+  only reads the rows matching the filter. Adding the
+  [`ignore_config_for_backfill_signals`](/guides/advanced-usage/feature-flags/#ignore_config_for_backfill_signals)
+  feature flag turns it on for them. A backfill then removes every destination
+  row that doesn't match the filter, even if it still exists in SQL Server.
+- Tables listed in the `skip_backfills` advanced option don't do this. Adding a
+  table to it during a backfill stops the backfill without removing anything.
+
+This is on by default for captures created on or after 2027-01-09. Older
+captures keep their existing behavior unless the
+[`emit_backfill_signals`](/guides/advanced-usage/feature-flags/#emit_backfill_signals--no_emit_backfill_signals)
+feature flag is added, and adding `no_emit_backfill_signals` turns it off for
+newer captures.
+
 ## Configuration
 
 You configure connectors either in the Estuary web app, or by directly editing the catalog specification file.
@@ -164,6 +196,7 @@ See [connectors](/concepts/connectors.md#using-connectors) to learn more about u
 | `/discoveryFilters/exclude_schemas` | Exclude Schemas | Tables in the listed schemas are excluded from discovery. | string array |  |
 | `/discoveryFilters/table_patterns` | Table Patterns | If specified, only tables matching at least one of these glob patterns are discovered. A pattern containing a `.` matches against the qualified `schema.table` name. A pattern without a `.` matches the unqualified table name in any schema. Use `*` or `?` as wildcards. | string array |  |
 | `/discoveryFilters/discover_tables_without_ct` | Discover Tables Without Change Tracking | When set, the connector discovers all tables even if they do not have Change Tracking enabled. Combined as a union with the equivalent setting under Advanced Options. | boolean |  |
+| `/discoveryFilters/rules` | Discovery Rules | [Ordered rules](../sql-discovery-rules.md) that include or exclude tables or set their destination collections. | array of objects | |
 | `/advanced`                     | Advanced Options    | Options for advanced users. You should not typically need to modify these.                                                                  | object  |                            |
 | `/advanced/discover_tables_without_ct` | Discover Tables Without Change Tracking | When set, the connector will discover all tables even if they do not have Change Tracking enabled. By default, only CT-enabled tables are discovered. | boolean | `false` |
 | `/advanced/backfill_chunk_size` | Backfill Chunk Size | The number of rows which should be fetched from the database in a single backfill query.                                                    | integer | `50000`                     |

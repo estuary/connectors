@@ -40,6 +40,7 @@ from .deals import (
     fetch_delayed_deals,
     fetch_recent_deals,
 )
+from .deletions import fetch_deletions
 from .email_events import (
     fetch_delayed_email_events,
     fetch_email_events_page,
@@ -143,6 +144,7 @@ __all__ = [
     "fetch_delayed_products",
     "fetch_delayed_tickets",
     "fetch_delayed_workflows",
+    "fetch_deletions",
     "fetch_email_events_page",
     "fetch_form_submissions",
     "fetch_form_submissions_page",

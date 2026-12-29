@@ -1,0 +1,33 @@
+collections:
+  tests/bool-number:
+    schema:
+      type: object
+      properties:
+        id: {type: integer}
+        flag_key: {type: boolean}
+        flag: {type: boolean}
+        as_text: {type: boolean}
+      required: [id, flag_key]
+    key: [/id, /flag_key]
+
+materializations:
+  acmeCo/tests/materialize-oracle-bool-number:
+    endpoint:
+      local:
+        command: ["go", "run", "./cmd/connector"]
+        protobuf: true
+        config: config.local.yaml
+    bindings: &bindings
+    - resource:
+        table: bool_number
+      source: tests/bool-number
+      fields:
+        recommended: true
+
+  acmeCo/tests/materialize-oracle-bool-number-21c:
+    endpoint:
+      local:
+        command: ["go", "run", "./cmd/connector"]
+        protobuf: true
+        config: config.21c.yaml
+    bindings: *bindings

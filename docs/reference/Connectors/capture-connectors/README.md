@@ -15,6 +15,8 @@ Estuary is actively developing new connectors, so check back regularly for the l
 The SQL CDC group of database connectors share some common features, from
 real-time CDC ingestion to [extra backfill options](/reference/backfilling-data/#resource-configuration-backfill-modes)
 and other [advanced features](/guides/customize-dataflows/#sql-captures).
+Use [SQL discovery rules](./sql-discovery-rules.md) to select tables and
+map several tables to one collection during discovery.
 
 - [AlloyDB](./PostgreSQL/alloydb.md)
 - [Amazon RDS SQL Server](./SQLServer/amazon-rds-sqlserver.md)
@@ -94,6 +96,7 @@ Integrations with streaming systems, queue services, and webhooks.
 - [Klaviyo](./klaviyo-native.md)
 - [LinkedIn Pages](./linkedin-pages.md)
 - [Mailchimp](./mailchimp-native.md)
+- [Microsoft Advertising (Bing Ads)](./bing-ads-native.md)
 - [TikTok Ads](./tiktok-ads-native.md)
 
 #### BI and analytics
@@ -108,6 +111,7 @@ Integrations with streaming systems, queue services, and webhooks.
 
 - [Ada](./ada.md)
 - [Aircall](./aircall-native.md)
+- [DealHub](./dealhub.md)
 - [Front](./front.md)
 - [Gainsight NXT](./gainsight-nxt.md)
 - [Genesys](./genesys.md)
@@ -117,7 +121,7 @@ Integrations with streaming systems, queue services, and webhooks.
 - [Outreach](./outreach.md)
 - [Pylon](./pylon.md)
 - [RingCentral](./ringcentral.md)
-- [Salesforce](./Salesforce/salesforce-native.md)
+- [Salesforce](./salesforce-native.md)
 - [Zendesk Chat](./zendesk-chat.md)
 - [Zendesk Support](./zendesk-support-native.md)
 - [Zoho CRM](./zoho-crm.md)
@@ -139,6 +143,7 @@ Integrations with streaming systems, queue services, and webhooks.
 - [Ashby](./ashby.md)
 - [AWS Cost Explorer](./aws-cost-explorer.md)
 - [Greenhouse](./greenhouse-native.md)
+- [HiBob](./hibob.md)
 - [Microsoft Dynamics 365 Finance and Operations](./dynamics-365-finance-and-operations.md)
 - [Sage Intacct](./sage-intacct.md)
 
@@ -158,6 +163,7 @@ Integrations with streaming systems, queue services, and webhooks.
 
 #### Other applications
 
+- [Anthropic](./anthropic.md)
 - [Apple App Store](./apple-app-store.md)
 - [Estuary](./estuary.md)
 - [Google Play](./google-play.md)
@@ -179,7 +185,6 @@ Typically, we enable SaaS connectors from third parties to allow more diverse da
 
 - [Amazon Ads](./amazon-ads.md)
 - [Amplitude](./amplitude.md)
-- [Bing Ads](./bing-ads.md)
 - [Braze](./braze.md)
 - [Confluence](./confluence.md)
 - [Exchange Rates API](./exchange-rates.md)

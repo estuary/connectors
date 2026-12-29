@@ -55,6 +55,7 @@ acmeCo/test_capture/dbo/datatypes_scankeytypes_smalldatetime_196778
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_ScanKeyTypes_SmallDateTime_196778": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "k"

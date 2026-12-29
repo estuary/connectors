@@ -616,6 +616,11 @@ async def fetch_backfill_list_items(
         return
 
 
+def _list_polling_horizon() -> datetime:
+    """The exclusive upper bound of a list-polled window."""
+    return (datetime.now(tz=UTC) - LAG).replace(microsecond=0)
+
+
 async def fetch_incremental_list_items(
     cls: type[StripeObjectNoEvents],
     cls_child: type[StripeObjectNoEvents],
@@ -628,18 +633,19 @@ async def fetch_incremental_list_items(
     """
     Incrementally captures a list item stream — a child stream of items listed
     under a parent that has no events at the /events endpoint (e.g.
-    ValueListItems under ValueLists). Since Stripe emits no events for these
-    resources, "incremental" re-lists every parent and its items each sweep and
-    emits items whose `created` is at or after the cursor — the same
-    list-and-filter approach fetch_incremental_no_events uses for its base
-    streams, applied per parent.
+    ValueListItems under ValueLists). Each sweep re-lists every parent, emits
+    the items created in [cursor, horizon), and yields `horizon` as the next
+    cursor.
 
-    Items are filtered client-side so the cursor keeps millisecond precision
-    and boundary items aren't re-emitted, matching fetch_incremental_no_events.
+    `horizon` is `now − LAG` floored to the second. `created[gte]`
+    applies only when a parent's item preview is partial, and it has no upper
+    bound, so every item is also checked against [cursor, horizon) here.
     """
     assert isinstance(log_cursor, datetime)
 
-    max_ts = log_cursor
+    horizon = _list_polling_horizon()
+    if horizon - log_cursor < MIN_INCREMENTAL_INTERVAL:
+        return
 
     search_name = cls.SEARCH_NAME
     url = f"{API}/{search_name}"
@@ -652,8 +658,6 @@ async def fetch_incremental_list_items(
     )
     if account_id:
         headers["Stripe-Account"] = account_id
-
-    end = datetime.now(tz=UTC) - LAG
 
     parents = []
     while True:
@@ -669,9 +673,6 @@ async def fetch_incremental_list_items(
         else:
             break
 
-    # Floored to whole seconds, the client-side `doc_ts >= log_cursor` check
-    # below keeps the cursor's millisecond precision and prevents re-emitting
-    # boundary items.
     item_created_filter: dict[str, JsonValue] = {
         "created[gte]": int(log_cursor.timestamp()),
     }
@@ -683,21 +684,12 @@ async def fetch_incremental_list_items(
         async for doc in child_data:
             doc_ts = _s_to_dt(doc.created)
 
-            if doc_ts > max_ts:
-                max_ts = doc_ts
-
-            if doc_ts >= log_cursor:
+            if log_cursor <= doc_ts < horizon:
                 if account_id:
                     doc.account_id = account_id
                 yield doc
 
-    if max_ts != log_cursor:
-        yield max_ts + timedelta(milliseconds=1)  # startTimestamp is inclusive.
-    elif end > log_cursor:
-        # No new items were found. Advance the cursor to `end` (now - LAG) to avoid
-        # re-processing the same time window. Only yield if `end` is actually ahead
-        # of the current cursor; otherwise let the task sleep and try again later.
-        yield end
+    yield horizon
 
 
 async def _capture_substreams(
@@ -834,19 +826,22 @@ async def fetch_incremental_no_events(
     log_cursor: LogCursor,
 ) -> AsyncGenerator[StripeObjectNoEvents | LogCursor, None]:
     """
-    Note: Stripe's data is always served in reverse-chronological order.
-    fetch_incremental_no_events works very similar to fetch_backfilling. This method
-    handles streams that do not have valid Event Types.
-    It works by calling each individual stream endpoint and parsing each result,
-    created after the last log_cursor, with its model.
+    Emits records created in [cursor, horizon) and yields `horizon` as the next
+    cursor.
+
+    `horizon` is `now − LAG` floored to the second. The list
+    endpoint takes no time bounds here, so the window is applied client-side.
     """
     assert isinstance(log_cursor, datetime)
+
+    horizon = _list_polling_horizon()
+    if horizon - log_cursor < MIN_INCREMENTAL_INTERVAL:
+        return
 
     iterating = True
 
     url = f"{API}/{cls.SEARCH_NAME}"
     parameters: dict[str, str | int] = {"limit": MAX_PAGE_LIMIT}
-    max_ts = log_cursor
     headers = {}
     account_id = (
         connected_account_id
@@ -855,15 +850,6 @@ async def fetch_incremental_no_events(
     )
     if account_id:
         headers["Stripe-Account"] = account_id
-
-    end = datetime.now(tz=UTC) - LAG
-
-    # Note: Unlike the Events API-based fetch functions, this function does not have an
-    # early return guard when `end < log_cursor`. This is because this function queries
-    # the resource list endpoint directly (not the Events API) without time-bounded
-    # parameters - it fetches records in reverse chronological order and stops when it
-    # reaches records older than log_cursor. The guard at the end (`elif end > log_cursor`)
-    # ensures we don't yield a backwards cursor.
 
     while iterating:
         _, body = await http.request_stream(log, url, params=parameters, headers=headers)
@@ -885,17 +871,16 @@ async def fetch_incremental_no_events(
                 continue
             resource_ts = _s_to_dt(resource.created)
 
-            # Update the most recent timestamp seen.
-            if resource_ts > max_ts:
-                max_ts = resource_ts
+            if resource_ts >= horizon:
+                continue
 
-            # Emit documents if we haven't seen them yet.
             if resource_ts >= log_cursor:
                 doc = cls.model_validate(resource)
                 if account_id:
                     doc.account_id = account_id
                 yield doc
             elif resource_ts < log_cursor:
+                # Stripe lists newest first, so the rest predates the window.
                 iterating = False
                 break
 
@@ -910,16 +895,7 @@ async def fetch_incremental_no_events(
         else:
             break
 
-    if max_ts != log_cursor:
-        yield max_ts + timedelta(milliseconds=1)  # startTimestamp is inclusive.
-    elif end > log_cursor:
-        # No new documents were found. Advance the cursor to `end` (now - LAG) to avoid
-        # re-processing the same time window. This function polls the list endpoint directly
-        # (not the Events API), so documents are filtered by their `created` timestamp.
-        # Only yield if `end` is actually ahead of the current cursor.
-        yield end
-    # Otherwise, don't yield a cursor - the cursor is already ahead of `end`,
-    # so let the task sleep and try again later.
+    yield horizon
 
 
 async def fetch_incremental_usage_records(

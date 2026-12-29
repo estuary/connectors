@@ -1,0 +1,108 @@
+info:
+  name: submit no statistic
+  type: http
+  seq: 7
+
+http:
+  method: POST
+  url: "{{reporting_url}}/GenerateReport/Submit"
+  headers:
+    - name: CustomerId
+      value: "{{customer_id}}"
+    - name: CustomerAccountId
+      value: "{{account_id}}"
+  body:
+    type: json
+    data: |-
+      {
+        "ReportRequest": {
+          "Type": "CampaignPerformanceReportRequest",
+          "Format": "Csv",
+          "FormatVersion": "2.0",
+          "ReportName": "custom_report_probe",
+          "ExcludeColumnHeaders": false,
+          "ExcludeReportHeader": true,
+          "ExcludeReportFooter": true,
+          "ReturnOnlyCompleteData": false,
+          "Columns": [
+            "AccountId",
+            "TimePeriod",
+            "CampaignId"
+          ],
+          "Scope": {
+            "AccountIds": [
+              "555638908"
+            ]
+          },
+          "Time": {
+            "CustomDateRangeStart": "SET_BY_SCRIPT",
+            "CustomDateRangeEnd": "SET_BY_SCRIPT",
+            "ReportTimeZone": "GreenwichMeanTimeDublinEdinburghLisbonLondon"
+          },
+          "Aggregation": "Daily"
+        }
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        // Dates relative to today's UTC day, like the connector's windows.
+        const day = (back) => {
+          const d = new Date(Date.now() - back * 86400000);
+          return { Day: d.getUTCDate(), Month: d.getUTCMonth() + 1, Year: d.getUTCFullYear() };
+        };
+        const body = req.getBody();
+        body.ReportRequest.Time.CustomDateRangeStart = day(1);
+        body.ReportRequest.Time.CustomDateRangeEnd = day(1);
+        req.setBody(body);
+    - type: after-response
+      code: |-
+        // Chain the job into `Seeding / poll`. Not a credential.
+        bru.setVar("report_request_id", res.getBody()?.ReportRequestId || "");
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://learn.microsoft.com/en-us/advertising/reporting-service/submitgeneratereport?view=bingads-13
+
+  **WHY:** a column list with no performance statistic, which Microsoft documents as
+  fault 2017.
+  A submit starts a report job, so the request is filed under `Seeding/`,
+  but it changes no account data.
+
+  **VERIFIED (2026-12-07):** the submit fails with HTTP 400 and fault 2017
+  `NoMeasureSelected`.
+
+examples:
+  - name: 400 - fault 2017 NoMeasureSelected
+    request:
+      url: "{{reporting_url}}/GenerateReport/Submit"
+      method: POST
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "OperationErrors": [
+              {
+                "Code": 2017,
+                "ErrorCode": "NoMeasureSelected",
+                "Details": null,
+                "Message": "The specified report request does not specify measurement columns (at least one is required). Please submit a report request with the required columns for this report type, and optionally additional columns that are to be included in the report."
+              }
+            ],
+            "BatchErrors": [],
+            "TrackingId": "b349dac0-48cb-4c65-8d09-ae9866a181a9",
+            "Type": "ApiFaultDetail"
+          }

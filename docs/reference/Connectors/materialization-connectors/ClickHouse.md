@@ -22,6 +22,16 @@ Choose Dekaf when:
 - You are required to use ClickPipes for data ingestion (e.g., organizational policy)
 - You want ClickHouse Cloud to manage the ingestion infrastructure via ClickPipes
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Standard and [delta](#delta-updates) updates | ✅ | Choose between merge or delta updates on a per-binding basis |
+| [Sync schedules](/reference/materialization-sync-schedule) | ✅ | Configurable intervals for data materialization |
+| [Hard deletes](/reference/deletions/#hard-deletes) | ✅ | See [handling deletions in ClickHouse](#handling-deletions) |
+
 ## Prerequisites
 
 To use this connector, you'll need:

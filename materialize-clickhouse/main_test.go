@@ -16,8 +16,32 @@ var (
 	dockerUp   bool
 )
 
+// testServers are the ClickHouse releases docker-compose.yaml starts. 26.5
+// changed how the server renders sorting and partition keys, so the tests that
+// depend on it run against a release from each side. Other tests use the first.
+var testServers = []struct{ version, address string }{
+	{"25.8", "localhost:9900"},
+	{"26.6", "localhost:9901"},
+}
+
+// forEachServer runs a database test against each of testServers.
+func forEachServer(t *testing.T, test func(t *testing.T, cfg config)) {
+	if testing.Short() {
+		t.Skip()
+	}
+	ensureDockerUp(t)
+
+	for _, server := range testServers {
+		t.Run(server.version, func(t *testing.T) {
+			var cfg = testConfig()
+			cfg.Address = server.address
+			test(t, cfg)
+		})
+	}
+}
+
 // ensureDockerUp starts the ClickHouse docker-compose services and waits until
-// the server accepts Go client connections. Tests that need a running database
+// each server accepts Go client connections. Tests that need a running database
 // must call this after their testing.Short() check. The docker-compose
 // healthcheck uses clickhouse-client, which can succeed before the native TCP
 // endpoint is ready to handshake with ch-go, so we poll with the real client
@@ -33,21 +57,28 @@ func ensureDockerUp(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
-		var lastErr error
-		for ctx.Err() == nil {
-			conn, err := clickhouse.Open(testConfig().newClickhouseOptions())
-			if err == nil {
-				if err = conn.Ping(ctx); err == nil {
-					conn.Close()
-					dockerUp = true
-					return
+		for _, server := range testServers {
+			var cfg = testConfig()
+			cfg.Address = server.address
+
+			var lastErr error
+			for {
+				if ctx.Err() != nil {
+					t.Fatalf("clickhouse %s not accepting connections: %s", server.version, lastErr)
 				}
-				conn.Close()
+				conn, err := clickhouse.Open(cfg.newClickhouseOptions())
+				if err == nil {
+					err = conn.Ping(ctx)
+					conn.Close()
+				}
+				if err == nil {
+					break
+				}
+				lastErr = err
+				time.Sleep(250 * time.Millisecond)
 			}
-			lastErr = err
-			time.Sleep(250 * time.Millisecond)
 		}
-		t.Fatalf("clickhouse not accepting connections: %s", lastErr)
+		dockerUp = true
 	})
 	if !dockerUp {
 		t.Fatal("docker compose setup previously failed")

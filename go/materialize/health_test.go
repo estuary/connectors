@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	pc "github.com/estuary/flow/go/gazette/consumer/protocol"
 	"github.com/estuary/flow/go/protocols/fdb/tuple"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
@@ -19,7 +20,6 @@ import (
 	log "github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
-	pc "go.gazette.dev/core/consumer/protocol"
 )
 
 // healthLine is a decoded "transaction health" log line.

@@ -171,6 +171,7 @@ sql> INSERT INTO dbo.Datatypes_RowversionTypes_timestamp_404369 (id, data) VALUE
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_RowversionTypes_timestamp_404369": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -238,6 +239,7 @@ sql> UPDATE dbo.Datatypes_RowversionTypes_timestamp_404369 SET data = 'updated' 
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_RowversionTypes_timestamp_404369": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"

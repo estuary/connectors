@@ -200,6 +200,7 @@ func TestPartitionedBackfill(t *testing.T) {
 
 // rewindToBackfill edits the checkpoint of the only binding back into an unfiltered
 // backfill resuming after the row key (a, b), and with the given metadata if non-nil.
+// The backfill has sent its BackfillBegin and awaits its BackfillComplete.
 func rewindToBackfill(t *testing.T, db *sqlserverTestDatabase, capture *blackbox.Capture, cursor partitionedRow, metadata any) {
 	t.Helper()
 	var key []tuple.TupleElement
@@ -215,9 +216,25 @@ func rewindToBackfill(t *testing.T, db *sqlserverTestDatabase, capture *blackbox
 	var stateKey = "bindingStateV1." + strings.Replace(tableName, ".", "%2F", 1)
 	require.NoError(t, capture.EditCheckpoint(stateKey+".mode", sqlcapture.TableStateUnfilteredBackfill))
 	require.NoError(t, capture.EditCheckpoint(stateKey+".scanned", base64.StdEncoding.EncodeToString(packed)))
+	require.NoError(t, capture.EditCheckpoint(stateKey+".awaiting_backfill_complete", true))
 	if metadata != nil {
 		require.NoError(t, capture.EditCheckpoint(stateKey+".metadata", metadata))
 	}
+}
+
+// countRestartSignals returns a function which reports how many times the capture has sent
+// another BackfillBegin for a restarted backfill. It counts log messages, since the capture
+// output doesn't show the signals.
+func countRestartSignals(capture *blackbox.Capture) func() int {
+	var count int
+	var logger = capture.Logger
+	capture.Logger = func(args ...any) {
+		if strings.Contains(fmt.Sprint(args...), "sending another BackfillBegin") {
+			count++
+		}
+		logger(args...)
+	}
+	return func() int { return count }
 }
 
 // partitionMetadata is the backfill metadata of a partition-ordered backfill reading
@@ -285,7 +302,9 @@ func TestPartitionedBackfillDDL(t *testing.T) {
 
 			rewindToBackfill(t, db, capture.Capture, cursor, partitionMetadata(function))
 			db.Exec(t, strings.ReplaceAll(tc.ddl, "<FUNCTION>", function))
+			var restartSignals = countRestartSignals(capture.Capture)
 			var resumed = backfilledRows(t, capture.Run("Resumed Backfill", -1))
+			require.Zero(t, restartSignals(), "rereading one partition is not a restart")
 			for _, row := range pending {
 				require.Contains(t, resumed, row, "row %v was not backfilled", row)
 			}
@@ -301,7 +320,7 @@ func TestPartitionedBackfillDDL(t *testing.T) {
 // was moved to a RANGE LEFT partition function with the same boundaries. The stored range
 // [2000, 3000) has the same lower bound in the new layout, but row (10, 2000), which comes
 // after the cursor, is now in (1000, 2000], below it. Only a restart from the first
-// partition reads that row again.
+// partition reads that row again, and it sends another BackfillBegin.
 func TestPartitionedBackfillRepartitioned(t *testing.T) {
 	t.Parallel()
 	var boundaries = []int{1000, 2000, 3000}
@@ -319,7 +338,9 @@ func TestPartitionedBackfillRepartitioned(t *testing.T) {
 	db.Exec(t, fmt.Sprintf(`DECLARE @pk sysname = (SELECT name FROM sys.key_constraints WHERE parent_object_id = OBJECT_ID('<NAME>') AND type = 'PK');
 		DECLARE @sql nvarchar(max) = 'CREATE UNIQUE CLUSTERED INDEX ' + QUOTENAME(@pk) + ' ON <NAME> (a, b) WITH (DROP_EXISTING = ON) ON [%s](b)';
 		EXEC(@sql)`, leftScheme))
+	var restartSignals = countRestartSignals(tc.Capture)
 	require.Equal(t, partitionOrder(rows, boundaries, false), backfilledRows(t, tc.Run("Resumed Backfill", -1)))
+	require.Equal(t, 1, restartSignals())
 	cupaloy.SnapshotT(t, tc.Transcript.String())
 }
 
@@ -381,8 +402,9 @@ func TestPartitionedBackfillLegacyState(t *testing.T) {
 
 // TestPartitionedBackfillDisabledMidway checks that a partition-ordered backfill which
 // can no longer continue by partition, here because no_partition_aware_backfill was set
-// while it was in progress, restarts from the beginning in key order. Resuming its cursor in
-// key order would skip the rows of later partitions which sort below it.
+// while it was in progress, restarts from the beginning in key order and sends another
+// BackfillBegin. Resuming its cursor in key order would skip the rows of later partitions
+// which sort below it.
 func TestPartitionedBackfillDisabledMidway(t *testing.T) {
 	t.Parallel()
 	var rows = partitionedRows([4]int{0, 1000, 2000, 3000})
@@ -395,13 +417,15 @@ func TestPartitionedBackfillDisabledMidway(t *testing.T) {
 
 	rewindToBackfill(t, db, tc.Capture, cursor, partitionMetadata(function))
 	require.NoError(t, tc.Capture.EditConfig("advanced.feature_flags", "no_partition_aware_backfill"))
+	var restartSignals = countRestartSignals(tc.Capture)
 	require.Equal(t, keyOrder(rows), backfilledRows(t, tc.Run("Resumed Backfill", -1)))
+	require.Equal(t, 1, restartSignals())
 	cupaloy.SnapshotT(t, tc.Transcript.String())
 }
 
 // TestPartitionLayoutRepartitioned checks that a stored partition range is only located in
 // a layout of the partition function, column and range direction it was recorded under.
-// For any other layout the backfill starts over from the first partition.
+// For any other layout the backfill restarts from the first partition.
 func TestPartitionLayoutRepartitioned(t *testing.T) {
 	var lo, hi = "2000", "3000"
 	var layout = &partitionLayout{Function: "pf", Column: "b", Boundaries: []string{"1000", "2000", "3000"}, RangeRight: true}
@@ -410,21 +434,17 @@ func TestPartitionLayoutRepartitioned(t *testing.T) {
 		name             string
 		function, column string
 		rangeRight       bool
-		partition        int
-		unchanged        bool
+		want             bool
 	}{
-		{"Unchanged", "pf", "b", true, 3, true},
-		{"OtherFunction", "pf_old", "b", true, 1, false},
-		{"OtherColumn", "pf", "c", true, 1, false},
-		{"OtherRangeDirection", "pf", "b", false, 1, false},
-		{"NoIdentity", "", "", true, 1, false},
+		{"Unchanged", "pf", "b", true, true},
+		{"OtherFunction", "pf_old", "b", true, false},
+		{"OtherColumn", "pf", "c", true, false},
+		{"OtherRangeDirection", "pf", "b", false, false},
+		{"NoIdentity", "", "", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stored = partitionRange{Function: tc.function, Column: tc.column, Lo: &lo, Hi: &hi, RangeRight: tc.rangeRight}
-			n, unchanged, ok := layout.locatePartitionNumber(stored)
-			require.True(t, ok)
-			require.Equal(t, tc.partition, n)
-			require.Equal(t, tc.unchanged, unchanged)
+			require.Equal(t, tc.want, layout.canLocate(stored))
 		})
 	}
 }

@@ -1,5 +1,10 @@
 import json
 import subprocess
+from pathlib import Path
+
+import pytest
+
+from estuary_cdk.utils import compare_capture_records
 
 # Fields redacted from capture snapshots. Anything listed here must also be
 # redacted in the bruno collection's saved examples (see the redaction note in
@@ -50,7 +55,23 @@ def test_capture(request, snapshot):
             unique_stream_lines.append(line)
             seen.add(stream)
 
-    assert snapshot("capture.stdout.json") == _redact(unique_stream_lines)
+    redacted_lines = _redact(unique_stream_lines)
+
+    snapshot_path = (
+        Path(request.fspath.dirname)
+        / "snapshots"
+        / "snapshots__capture__capture.stdout.json"
+    )
+    insta_mode = request.config.getoption("--insta", default=None)
+
+    if insta_mode == "update" or not snapshot_path.exists():
+        assert snapshot("capture.stdout.json") == redacted_lines
+    else:
+        # New fields are allowed, but missing or changed fields cause a failure.
+        expected = json.loads(snapshot_path.read_text())
+        errors = compare_capture_records(actual=redacted_lines, expected=expected)
+        if errors:
+            pytest.fail("Capture snapshots are different:\n" + "\n".join(errors))
 
 
 def test_discover(request, snapshot):

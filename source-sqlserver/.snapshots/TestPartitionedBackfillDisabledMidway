@@ -313,6 +313,7 @@ acmeCo/test_capture/dbo/partitionedbackfilldisabledmidway_820281
 {
   "bindingStateV1": {
     "dbo%2FPartitionedBackfillDisabledMidway_820281": {
+      "awaiting_backfill_complete": false,
       "backfilled": 16,
       "key_columns": [
         "a",
@@ -632,6 +633,7 @@ acmeCo/test_capture/dbo/partitionedbackfilldisabledmidway_820281
 {
   "bindingStateV1": {
     "dbo%2FPartitionedBackfillDisabledMidway_820281": {
+      "awaiting_backfill_complete": false,
       "backfilled": 32,
       "key_columns": [
         "a",

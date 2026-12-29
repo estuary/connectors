@@ -45,6 +45,7 @@ acmeCo/test_capture/dbo/catalogprimarykey_358130
 {
   "bindingStateV1": {
     "dbo%2FCatalogPrimaryKey_358130": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -98,6 +99,7 @@ sql> INSERT INTO dbo.CatalogPrimaryKey_358130 VALUES (3, 'carol', 300), (4, 'dav
 {
   "bindingStateV1": {
     "dbo%2FCatalogPrimaryKey_358130": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"

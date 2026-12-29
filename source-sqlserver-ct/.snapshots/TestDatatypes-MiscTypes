@@ -88,6 +88,7 @@ acmeCo/test_capture/dbo/datatypes_misctypes_768850
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_MiscTypes_768850": {
+      "awaiting_backfill_complete": false,
       "backfilled": 4,
       "key_columns": [
         "id"
@@ -141,6 +142,7 @@ sql> INSERT INTO dbo.Datatypes_MiscTypes_768850 VALUES
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_MiscTypes_768850": {
+      "awaiting_backfill_complete": false,
       "backfilled": 4,
       "key_columns": [
         "id"
