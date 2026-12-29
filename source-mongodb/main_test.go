@@ -23,6 +23,7 @@ import (
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/mongo/writeconcern"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -576,6 +577,81 @@ func TestCaptureSkipBackfillsMidBackfill(t *testing.T) {
 	advanceCapture(ctx, t, cs)
 
 	cupaloy.SnapshotT(t, cs.Summary())
+}
+
+// Documents which are updated once while the capture starts must not be captured
+// only as they were before the update. That happens if the backfill reads older
+// data than the position its change stream starts from.
+func TestCaptureWritesDuringStartup(t *testing.T) {
+	const database, collection, numDocs = "testDb", "collection", 200
+
+	ctx := context.Background()
+	client, cfg := testClient(t)
+
+	cleanup := func() { require.NoError(t, client.Database(database).Drop(ctx)) }
+	cleanup()
+	t.Cleanup(cleanup)
+
+	docs := make([]any, numDocs)
+	for i := range docs {
+		docs[i] = bson.M{"_id": strconv.Itoa(i), "updated": false}
+	}
+	// Acknowledge writes before they are majority-committed, so that some are not
+	// when the change stream is opened.
+	coll := client.Database(database).Collection(collection, options.Collection().SetWriteConcern(writeconcern.W1()))
+	_, err := coll.InsertMany(ctx, docs)
+	require.NoError(t, err)
+
+	writes := make(chan error, 1)
+	go func() {
+		for i := range numDocs {
+			if _, err := coll.UpdateByID(ctx, strconv.Itoa(i), bson.M{"$set": bson.M{"updated": true}}); err != nil {
+				writes <- err
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		writes <- nil
+	}()
+
+	captureCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+
+	cs := &st.CaptureSpec{
+		Driver:       &driver{},
+		EndpointSpec: &cfg,
+		Checkpoint:   []byte("{}"),
+		Validator:    &st.OrderedCaptureValidator{},
+		Bindings:     []*flow.CaptureSpec_Binding{makeBinding(t, database, collection, captureModeChangeStream, "")},
+	}
+
+	notUpdated := make(map[string]struct{})
+	for i := range numDocs {
+		notUpdated[strconv.Itoa(i)] = struct{}{}
+	}
+	idle := time.AfterFunc(time.Minute, cancel)
+	defer idle.Stop()
+	cs.Capture(captureCtx, t, func(data json.RawMessage) {
+		var doc struct {
+			ID      string `json:"_id"`
+			Updated bool   `json:"updated"`
+		}
+		if err := json.Unmarshal(data, &doc); err != nil || doc.ID == "" {
+			return
+		}
+		if doc.Updated {
+			delete(notUpdated, doc.ID)
+		} else {
+			notUpdated[doc.ID] = struct{}{}
+		}
+		if doc.ID == strconv.Itoa(numDocs-1) && doc.Updated {
+			// The last update is captured. Anything still missing isn't coming.
+			idle.Reset(time.Second)
+		}
+	})
+
+	require.NoError(t, <-writes)
+	require.Empty(t, notUpdated, "updates which were not captured")
 }
 
 // TestCaptureStressChangeStreamCorrectness is based on the sqlcapture

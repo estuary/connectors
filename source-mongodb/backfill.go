@@ -375,7 +375,8 @@ func (c *capture) doBackfill(
 	progress.setOperation("find")
 	logEntry.WithField("query", string(queryJSON)).Info("querying backfill documents")
 	findStarted := time.Now()
-	cursor, err := collection.Find(ctx, filter, opts)
+	cursor, endSession, err := c.openBackfillCursor(ctx, binding, collection, filter, opts, logEntry)
+	defer endSession()
 	if err != nil {
 		return fmt.Errorf("collection.Find: %w", err)
 	}
@@ -418,6 +419,76 @@ func (c *capture) doBackfill(
 			}
 		}
 	}
+}
+
+// openBackfillCursor starts a backfill query. The returned function must be called
+// after closing the cursor.
+//
+// A change stream starts at the latest write of the server which opens it. That
+// write may not be majority-committed yet, so a majority read can still return
+// documents from before it. A lagging secondary can do so at any time. A document
+// read like that is lost data: the change stream is already past the change that
+// the read didn't see.
+//
+// The primary's latest operation time is at or after the position of every change
+// stream, so backfills of change stream collections wait to read at that time. Some
+// MongoDB-compatible servers can't do that, and are read without waiting.
+func (c *capture) openBackfillCursor(
+	ctx context.Context,
+	binding bindingInfo,
+	collection *mongo.Collection,
+	filter bson.D,
+	opts *options.FindOptions,
+	logEntry *log.Entry,
+) (*mongo.Cursor, func(), error) {
+	if binding.resource.getMode() != captureModeChangeStream {
+		cursor, err := collection.Find(ctx, filter, opts)
+		return cursor, func() {}, err
+	}
+
+	opTime, err := getClusterOpTime(ctx, c.client)
+	if err != nil {
+		return nil, func() {}, fmt.Errorf("getting cluster op time: %w", err)
+	}
+	// Reads of a causally consistent session use its operation time as the
+	// 'afterClusterTime' of their read concern.
+	sess, err := c.client.StartSession(options.Session().SetCausalConsistency(true))
+	if err != nil {
+		return nil, func() {}, fmt.Errorf("starting session: %w", err)
+	}
+	endSession := func() { sess.EndSession(ctx) }
+	if err := sess.AdvanceOperationTime(&opTime); err != nil {
+		return nil, endSession, fmt.Errorf("advancing session operation time: %w", err)
+	}
+
+	cursor, err := collection.Find(mongo.NewSessionContext(ctx, sess), filter, opts)
+	if isCausalReadUnsupported(err) {
+		logEntry.WithError(err).Warn("server does not support causally consistent reads, backfilling without waiting for the latest write")
+		cursor, err = collection.Find(ctx, filter, opts)
+	}
+	return cursor, endSession, err
+}
+
+// isCausalReadUnsupported returns whether a server rejected a read of a causally
+// consistent session because it doesn't implement them.
+func isCausalReadUnsupported(err error) bool {
+	if err == nil {
+		return false
+	}
+	cmdErr, ok := errors.AsType[mongo.CommandError](err)
+	if !ok {
+		// The driver has no exported error for a server without sessions.
+		return strings.Contains(err.Error(), "does not support sessions")
+	}
+	if cmdErr.Code == 72 {
+		// InvalidOptions is how MongoDB, which does implement them, rejects a time.
+		return false
+	}
+	msg := strings.ToLower(cmdErr.Message)
+	return cmdErr.Code == 115 || // CommandNotSupported
+		cmdErr.Code == 303 || // Amazon DocumentDB: "Feature not supported: 'causal consistency'"
+		strings.Contains(msg, "afterclustertime") ||
+		strings.Contains(msg, "causal consistency")
 }
 
 // pullCursor requests a batch of documents for the provided cursor. It returns
