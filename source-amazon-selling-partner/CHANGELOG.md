@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-28
+
+### Fixed
+
+- `financial_transactions` captures every `currencyAmount` as text. Whole amounts
+  were numbers and fractional ones text, which destinations can't load as one
+  numeric column.
+
 ## 2026-12-21
 
 ### Added

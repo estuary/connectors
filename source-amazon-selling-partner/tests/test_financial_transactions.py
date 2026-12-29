@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 from estuary_cdk.http import HTTPError
+from estuary_cdk.incremental_json_processor import IncrementalJsonProcessor
 from pydantic import ValidationError as PydanticValidationError
 
 from source_amazon_selling_partner import api, resources
@@ -22,7 +23,9 @@ from source_amazon_selling_partner.client import (
 )
 from source_amazon_selling_partner.models import (
     FinancialTransaction,
+    ListTransactionsResponse,
     ResourceState,
+    TransactionReadTime,
 )
 
 from .fake_amazon import FakeAmazon, transaction
@@ -962,3 +965,68 @@ async def test_scheduled_backfill_with_a_raised_lookback(monkeypatch: pytest.Mon
     assert lookback == NOW - timedelta(days=90)
     assert isinstance(task.persisted.backfill, ResourceState.Backfill)
     assert task.persisted.backfill.cutoff == inc_cursor(stored, resources.REALTIME)
+
+
+# Guards that every amount is captured as text, so whole and fractional amounts share one type,
+# while counts stay numbers.
+@pytest.mark.asyncio
+async def test_amounts_are_text_at_every_level():
+    def amount(value: int | float | str | None) -> dict[str, Any]:
+        return {"currencyAmount": value, "currencyCode": "USD"}
+
+    nested = {
+        "breakdownType": "Sales",
+        "breakdownAmount": amount(-3),
+        "breakdowns": [{"breakdownType": "Tax", "breakdownAmount": amount(0.05), "breakdowns": None}],
+    }
+    posted = NOW - timedelta(hours=1)
+    fake = FakeAmazon(now=NOW, orders=[], transactions=[
+        {
+            **transaction("t1", posted),
+            "totalAmount": amount(10),
+            "breakdowns": [nested],
+            "items": [{
+                "totalAmount": amount(12.34),
+                "contexts": [{"contextType": "ProductContext", "quantityShipped": 2}],
+                "breakdowns": [nested],
+            }],
+        },
+        {**transaction("t2", posted), "totalAmount": amount("7.10"), "breakdowns": [{"breakdownAmount": amount(None)}]},
+    ])
+    out = await collect(fetch_financial_transactions(
+        client_for(fake), api.TRANSACTIONS_REALTIME_LAG, DAY, LOG, NOW - timedelta(hours=2),
+    ))
+    first, second = [t.model_dump(mode="json") for t in out if isinstance(t, FinancialTransaction)]
+
+    captured = {
+        "breakdownType": "Sales",
+        "breakdownAmount": amount("-3"),
+        "breakdowns": [{"breakdownType": "Tax", "breakdownAmount": amount("0.05"), "breakdowns": None}],
+    }
+    assert first["totalAmount"] == amount("10")
+    assert first["breakdowns"] == [captured]
+    assert first["items"] == [{
+        "totalAmount": amount("12.34"),
+        "contexts": [{"contextType": "ProductContext", "quantityShipped": 2}],
+        "breakdowns": [captured],
+    }]
+    assert second["totalAmount"] == amount("7.10")
+    assert second["breakdowns"] == [{"breakdownAmount": amount(None)}]
+
+
+# Guards that text amounts keep Amazon's digits and never use an exponent.
+@pytest.mark.parametrize("sent, captured", [
+    ("10", "10"), ("10.00", "10.00"), ("-0.5", "-0.5"), ("0", "0"),
+    ("1E+3", "1000"), ("1.5e-7", "0.00000015"), ("12345678901234567.89", "12345678901234567.89"),
+])
+@pytest.mark.asyncio
+async def test_amounts_keep_their_digits(sent: str, captured: str):
+    async def body():
+        yield f'{{"payload":{{"transactions":[{{"transactionId":"t","totalAmount":{{"currencyAmount":{sent}}}}}]}}}}'.encode()
+
+    processor = IncrementalJsonProcessor(
+        body(), FinancialTransaction.ITEMS_PREFIX, FinancialTransaction, ListTransactionsResponse,
+        validation_context=TransactionReadTime(NOW),
+    )
+    (document,) = [t.model_dump(mode="json") async for t in processor]
+    assert document["totalAmount"] == {"currencyAmount": captured}

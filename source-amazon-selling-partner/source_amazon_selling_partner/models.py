@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Any, ClassVar, Literal
 
@@ -273,6 +274,26 @@ class MarketplaceParticipationsResponse(BaseModel, extra="allow"):
     payload: list[Participation] = []
 
 
+def _amounts_as_text(value: Any) -> Any:
+    """
+    `value` with every `currencyAmount` in it, at any depth, written as plain
+    decimal text. Amazon sends amounts as JSON numbers, which are read as an
+    int when whole and as a Decimal, captured as text, when not: a field of
+    both types, which destinations can't load as one numeric column. Other
+    numbers, such as quantities, are left alone.
+    """
+    if isinstance(value, list):
+        return [_amounts_as_text(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    return {
+        key: format(Decimal(str(item)), "f")
+        if key == "currencyAmount" and isinstance(item, (int, float, Decimal))
+        else _amounts_as_text(item)
+        for key, item in value.items()
+    }
+
+
 @dataclass
 class TransactionReadTime:
     """Validation context that stamps each transaction with when its page was read."""
@@ -305,6 +326,11 @@ class FinancialTransaction(
     transactionId: str
     # When the connector read this copy, not a time from Amazon.
     readAt: AwareDatetime
+
+    @model_validator(mode="before")
+    @classmethod
+    def _write_amounts_as_text(cls, values: Any) -> Any:
+        return _amounts_as_text(values)
 
     @model_validator(mode="before")
     @classmethod

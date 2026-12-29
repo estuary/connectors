@@ -69,6 +69,8 @@ Schema inference fills in other fields.
   A released transaction can show as deferred until the next of these reads.
   Changes after the last read are not captured.
   Each transaction's `readAt` is when the connector read it, and the collection keeps the copy read last.
+- `financial_transactions` captures every `currencyAmount` as text, such as `"10"` and `"12.34"`, so whole and fractional amounts have one type.
+  Destinations that support numbers in text form load them as numeric columns.
 - Raising Financial Transactions Lookback reads the newly covered time again, back to Start Date.
   A blank Start Date allows only 30 days, so set an earlier Start Date first.
 - A daily orders sweep reads each order update once more, after it is Orders Lookback old.
