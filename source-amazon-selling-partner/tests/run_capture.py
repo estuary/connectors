@@ -176,8 +176,10 @@ class RunCapture:
                     await asyncio.sleep(0.01)
                 stopping.event.set()
 
-            group.create_task(stop_when_caught_up())
             await run(task)
+            # Only now has a backfill's reset state been saved. Before that, the
+            # state from the last run can look caught up.
+            group.create_task(stop_when_caught_up())
         if stopping.first_error is not None:
             raise stopping.first_error
         return session(crash_after)
