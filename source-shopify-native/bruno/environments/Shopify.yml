@@ -1,6 +1,6 @@
 variables:
   - name: base_url
-    value: https://STORE.myshopify.com/admin/api/2026-01
+    value: https://STORE.myshopify.com/admin/api/2026-10
   - name: config_path
     value: ../config.yaml
   - name: bulk_operation_id

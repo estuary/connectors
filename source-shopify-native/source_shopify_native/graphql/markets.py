@@ -25,8 +25,8 @@ operations {
 }
 """
 
-# Selection for each region of a Market. Every region is a country: MarketRegionCountry is
-# MarketRegion's only type (Bruno `Pricing / market regions`).
+# Selection for each region of a Market. A region is a country (MarketRegionCountry) or a
+# subdivision of one, such as a US state (MarketRegionSubdivision).
 _MARKET_REGION_SELECTION = """
 id
 name
@@ -103,10 +103,9 @@ class Markets(ShopifyGraphQLResource):
             parent_typename="RegionsCondition",
             field_name="regions",
             node_selection=_MARKET_REGION_SELECTION,
-            # Every region is a country and Shopify has 245 country codes (Bruno `Pricing /
-            # country codes`), so one page holds all of a market's regions. That matters because
-            # RegionsCondition is not a Node: an overflow would have no id to page from, and the
-            # resolver raises instead.
+            # One page holds all 245 of Shopify's country codes (Bruno `Pricing / country codes`),
+            # but a market can list subdivisions too. If it has more than 250 regions, the resolver
+            # raises because RegionsCondition is not a Node and has no id to page from.
             page_size=250,
         ),
     ]

@@ -5812,7 +5812,7 @@
         "amount": "885.95",
         "currencyCode": "USD"
       },
-      "evidenceDueBy": "2026-12-25T18:00:00-05:00",
+      "evidenceDueBy": "2026-12-25T23:00:00Z",
       "evidenceSentOn": null,
       "finalizedOn": null,
       "id": "gid://shopify/ShopifyPaymentsDispute/10919936045",
