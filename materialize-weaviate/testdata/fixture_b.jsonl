@@ -1,0 +1,7 @@
+["factory/materialize-weaviate/articles", {"doc_key": 1, "title": "Copper kite revised", "canary": "wv-a1-v2", "active": false, "details": {"city": "Lima", "rank": 4}}]
+["factory/materialize-weaviate/articles", {"doc_key": 2, "_meta": {"op": "d"}}]
+["factory/materialize-weaviate/articles", {"doc_key": 4, "title": "Velvet comet", "canary": "wv-a4-new"}]
+["factory/materialize-weaviate/embeddings", {"region": "us", "seq": 7, "canary": "wv-us7-v2", "embedding": [0.75, 0.5, 0.25]}]
+["factory/materialize-weaviate/embeddings", {"region": "us", "seq": 8, "_meta": {"op": "d"}}]
+["factory/materialize-weaviate/embeddings", {"region": "eu", "seq": 8, "canary": "wv-eu8-new", "embedding": [0.5, 0.75, 0.25]}]
+{"commit": true}

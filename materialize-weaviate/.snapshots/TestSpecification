@@ -1,0 +1,78 @@
+{
+  "config_schema_json": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://github.com/estuary/connectors/materialize-weaviate/config",
+    "properties": {
+      "endpoint": {
+        "type": "string",
+        "minLength": 1,
+        "format": "uri",
+        "title": "Endpoint",
+        "description": "HTTP or HTTPS URL of your Weaviate REST endpoint.",
+        "order": 0
+      },
+      "apiKey": {
+        "type": "string",
+        "minLength": 1,
+        "title": "API Key",
+        "description": "API key used to authenticate to Weaviate with Bearer authentication.",
+        "order": 1,
+        "secret": true
+      },
+      "hardDelete": {
+        "type": "boolean",
+        "title": "Hard Delete",
+        "description": "Delete objects from Weaviate when source documents are deleted. When disabled, deletion documents replace existing objects and must include any configured vector.",
+        "default": false,
+        "nonsensitive": true,
+        "order": 2
+      },
+      "advanced": {
+        "properties": {
+          "feature_flags": {
+            "type": "string",
+            "title": "Feature Flags",
+            "description": "This property is intended for Estuary internal use. You should only modify this field as directed by Estuary support.",
+            "nonsensitive": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "Advanced Options",
+        "description": "Options for advanced users. You should not typically need to modify these.",
+        "advanced": true
+      }
+    },
+    "type": "object",
+    "required": [
+      "endpoint",
+      "apiKey"
+    ],
+    "title": "Materialize Weaviate Spec"
+  },
+  "resource_config_schema_json": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://github.com/estuary/connectors/materialize-weaviate/resource",
+    "properties": {
+      "collection": {
+        "type": "string",
+        "pattern": "^[A-Z][A-Za-z0-9_]*$",
+        "title": "Collection",
+        "description": "Name of the Weaviate collection. Must start with an uppercase letter and contain only letters, numbers, and underscores. The name is used exactly as provided.",
+        "x-collection-name": true
+      },
+      "vectorField": {
+        "type": "string",
+        "pattern": "^(/([^~/]|~[01])*)*$",
+        "title": "Vector Field",
+        "description": "Optional JSON Pointer to a nonempty array of finite numbers in each source document. Vectors must have consistent dimensions. Omit this field to store objects without vectors."
+      }
+    },
+    "type": "object",
+    "required": [
+      "collection"
+    ],
+    "title": "Weaviate Collection"
+  },
+  "documentation_url": "https://go.estuary.dev/materialize-weaviate"
+}

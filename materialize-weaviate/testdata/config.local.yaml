@@ -1,0 +1,6 @@
+# Made-up credentials for docker-compose.yaml.
+endpoint: http://localhost:8089
+apiKey: factory-weaviate-made-up-key
+hardDelete: true
+advanced:
+  feature_flags: allow_existing_tables_for_new_bindings
