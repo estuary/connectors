@@ -508,6 +508,8 @@ func (c *capture) pullCursor(
 	} else {
 		progress.setOperation("processing batch")
 	}
+	// Only this goroutine advances BackfilledDocs for the binding.
+	rowOffset := int64(state.Backfill.BackfilledDocs)
 	for cursor.Next(ctx) {
 		if gettingMore {
 			progress.received(cursor.RemainingBatchLength()+1, cursor.ID())
@@ -523,11 +525,16 @@ func (c *capture) pullCursor(
 		rawCopy := make(bson.Raw, len(cursor.Current))
 		copy(rawCopy, cursor.Current)
 
-		rawDocBatch = append(rawDocBatch, RawDocumentInput{
+		input := RawDocumentInput{
 			Raw:        rawCopy,
 			Database:   binding.resource.Database,
 			Collection: binding.resource.Collection,
-		})
+		}
+		if binding.emitClusterTime {
+			input.ClusterTime = &clusterTime{-1, rowOffset, 0}
+		}
+		rowOffset++
+		rawDocBatch = append(rawDocBatch, input)
 		batchBytes += len(rawCopy)
 
 		if len(rawDocBatch) > backfillCheckpointSize || batchBytes > backfillBytesSize {

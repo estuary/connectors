@@ -45,10 +45,11 @@ var minimalSchema = generateMinimalSchema()
 const idProperty = "_id"
 
 const (
-	metaProperty   = "_meta"
-	opProperty     = "op"
-	beforeProperty = "before"
-	sourceProperty = "source"
+	metaProperty        = "_meta"
+	opProperty          = "op"
+	beforeProperty      = "before"
+	sourceProperty      = "source"
+	clusterTimeProperty = "clusterTime"
 )
 
 type documentMetadata struct {
@@ -61,6 +62,9 @@ type sourceMeta struct {
 	DB         string `json:"db" jsonschema:"description=Name of the source MongoDB database."`
 	Collection string `json:"collection" jsonschema:"description=Name of the source MongoDB collection."`
 	Snapshot   bool   `json:"snapshot,omitempty" jsonschema:"description=Snapshot is true if the record was produced from an initial backfill and unset if produced from the change stream."`
+
+	// Omitted from "required", because documents captured by older connector versions don't have it.
+	ClusterTime []int64 `json:"clusterTime,omitempty" jsonschema:"title=Cluster Time" jsonschema_description:"Position of this document in the order of changes, as [seconds, increment, ordinal]. The first two are the MongoDB cluster time of the change. The ordinal orders changes which share a cluster time, such as those of one transaction. Documents read from the collection itself, by a backfill or a batch capture mode, have [-1, row offset, 0]. A repeated snapshot counts its rows from zero again."`
 }
 
 func generateMinimalSchema() json.RawMessage {
