@@ -101,6 +101,14 @@ def format_error_body(body: bytes) -> str:
     return body.decode("utf-8", errors="backslashreplace")
 
 
+def _rate_limiter_argument(rate_limiter: "RateLimiter | None") -> dict[str, Any]:
+    """
+    The `rate_limiter` argument for `_request_stream`, left out if there is none.
+    Overrides of `_request_stream` written before the parameter don't accept it.
+    """
+    return {} if rate_limiter is None else {"rate_limiter": rate_limiter}
+
+
 class HTTPSession(abc.ABC):
     """
     HTTPSession is an abstract base class for an HTTP client implementation.
@@ -118,6 +126,10 @@ class HTTPSession(abc.ABC):
      * `form` is a form URL-encoded request body (if set, `json` cannot be)
      * `should_retry` determines whether 5xx errors are retried or bubbled up. If not provided, all 5xx errors are retried.
      * `timeout` is an aiohttp.ClientTimeout for the request. If not provided, the default aiohttp session timeout is used.
+     * `rate_limiter` paces this request and its retries, and learns from their responses, in place of the
+       session's. An API that limits each kind of request separately can use one RateLimiter per kind, so that
+       a throttled kind doesn't slow the others. Fetching an OAuth2 access token always uses the session's.
+       If not provided, the session's is used. An override of `_request_stream` must accept it and pass it on.
     """
 
     async def request(
@@ -132,6 +144,7 @@ class HTTPSession(abc.ABC):
         headers: dict[str, Any] | None = None,
         should_retry: ShouldRetryProtocol | None = None,
         timeout: aiohttp.ClientTimeout | None = None,
+        rate_limiter: "RateLimiter | None" = None,
     ) -> bytes:
         """Request a url and return its body as bytes"""
 
@@ -152,6 +165,7 @@ class HTTPSession(abc.ABC):
                     headers,
                     should_retry,
                     timeout,
+                    **_rate_limiter_argument(rate_limiter),
                 )
 
                 async for chunk in body_generator():
@@ -197,6 +211,7 @@ class HTTPSession(abc.ABC):
         headers: dict[str, Any] | None = None,
         should_retry: ShouldRetryProtocol | None = None,
         timeout: aiohttp.ClientTimeout | None = None,
+        rate_limiter: "RateLimiter | None" = None,
     ) -> tuple[Headers, BodyGeneratorFunction]:
         """Request a url and return its response as streaming lines, as they arrive"""
 
@@ -211,6 +226,7 @@ class HTTPSession(abc.ABC):
             headers,
             should_retry,
             timeout,
+            **_rate_limiter_argument(rate_limiter),
         )
 
         async def gen() -> AsyncGenerator[bytes, None]:
@@ -238,6 +254,7 @@ class HTTPSession(abc.ABC):
         headers: dict[str, Any] | None = None,
         should_retry: ShouldRetryProtocol | None = None,
         timeout: aiohttp.ClientTimeout | None = None,
+        rate_limiter: "RateLimiter | None" = None,
     ) -> tuple[Headers, BodyGeneratorFunction]:
         """Request a url and and return the raw response as a stream of bytes"""
 
@@ -252,6 +269,7 @@ class HTTPSession(abc.ABC):
             headers,
             should_retry,
             timeout,
+            **_rate_limiter_argument(rate_limiter),
         )
 
     @abc.abstractmethod
@@ -267,6 +285,7 @@ class HTTPSession(abc.ABC):
         headers: dict[str, Any] | None = None,
         should_retry: ShouldRetryProtocol | None = None,
         timeout: aiohttp.ClientTimeout | None = None,
+        rate_limiter: "RateLimiter | None" = None,
     ) -> HeadersAndBodyGenerator: ...
 
 
@@ -477,8 +496,12 @@ class RateLimiter:
     successes apply a linear decay.
 
     To avoid excessively long delays, `delay` cannot grow larger than `MAX_DELAY`.
+
+    `name` tells a session's limiters apart in the logs, if it has several.
     """
 
+    # A class attribute too, for subclasses that don't call __init__.
+    name: str | None = None
     delay: float = 1.0
     MAX_DELAY: float = 300.0  # 5 minutes
     gain: float = 0.01
@@ -486,6 +509,9 @@ class RateLimiter:
     failed: int = 0
     total: int = 0
     has_reached_max_delay: bool = False
+
+    def __init__(self, name: str | None = None) -> None:
+        self.name = name
 
     def update(self, log: Logger, cur_delay: float, failed: bool) -> None:
         self.total += 1
@@ -506,12 +532,17 @@ class RateLimiter:
             self.has_reached_max_delay = True
             log.warning(
                 "rate limiter has reached its maximum delay",
-                {
-                    "delay": self.delay,
-                    "failed": self.failed,
-                    "total": self.total,
-                },
+                self.log_fields,
             )
+
+    @property
+    def log_fields(self) -> dict[str, Any]:
+        fields: dict[str, Any] = {
+            "delay": self.delay,
+            "failed": self.failed,
+            "total": self.total,
+        }
+        return fields if self.name is None else {"rate_limiter": self.name, **fields}
 
     @property
     def error_ratio(self) -> float:
@@ -622,6 +653,7 @@ class HTTPMixin(Mixin, HTTPSession):
         headers: dict[str, Any] | None = None,
         should_retry: ShouldRetryProtocol | None = None,
         timeout: aiohttp.ClientTimeout | None = None,
+        rate_limiter: "RateLimiter | None" = None,
     ) -> HeadersAndBodyGenerator:
         if headers is None:
             headers = {}
@@ -629,7 +661,8 @@ class HTTPMixin(Mixin, HTTPSession):
         server_error_backoff = SERVER_ERROR_INITIAL_BACKOFF
 
         while True:
-            cur_delay = self.rate_limiter.delay
+            limiter = self.rate_limiter if rate_limiter is None else rate_limiter
+            cur_delay = limiter.delay
             await asyncio.sleep(cur_delay)
 
             attempt += 1
@@ -653,17 +686,13 @@ class HTTPMixin(Mixin, HTTPSession):
             should_release_response = True
             sleep_for = 0.0
             try:
-                self.rate_limiter.update(log, cur_delay, resp.status == 429)
+                limiter.update(log, cur_delay, resp.status == 429)
 
                 if resp.status == 429:
-                    if self.rate_limiter.failed / self.rate_limiter.total > 0.05:
+                    if limiter.failed / limiter.total > 0.05:
                         log.warning(
                             "rate limit errors are elevated",
-                            {
-                                "delay": self.rate_limiter.delay,
-                                "failed": self.rate_limiter.failed,
-                                "total": self.rate_limiter.total,
-                            },
+                            limiter.log_fields,
                         )
 
                 elif resp.status >= 500 and resp.status < 600:
