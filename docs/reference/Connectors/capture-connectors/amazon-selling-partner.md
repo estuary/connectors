@@ -71,6 +71,13 @@ Schema inference fills in other fields.
   Each transaction's `readAt` is when the connector read it, and the collection keeps the copy read last.
 - `financial_transactions` captures every `currencyAmount` as text, such as `"10"` and `"12.34"`, so whole and fractional amounts have one type.
   Destinations that support numbers in text form load them as numeric columns.
+- Adding a marketplace to a running capture backfills `raw_orders`, `all_orders` and `sales_and_traffic_by_date` from Start Date, so its history is captured.
+  The backfill reads the other marketplaces again too, which adds new copies of their `all_orders` rows.
+  Incremental syncs carry on from where they were.
+  If Start Date is blank, only the last 30 days are loaded, and the connector logs a warning.
+  To load more, set an earlier Start Date before adding the marketplace.
+  A marketplace that is removed and later added back is loaded again.
+  `catalog_items` includes an added marketplace from its next refresh.
 - Raising Financial Transactions Lookback reads the newly covered time again, back to Start Date.
   A blank Start Date allows only 30 days, so set an earlier Start Date first.
 - A daily orders sweep reads each order update once more, after it is Orders Lookback old.

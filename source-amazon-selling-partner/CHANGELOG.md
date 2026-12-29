@@ -10,6 +10,9 @@
 - Backfilling `catalog_items` requests a new listings report instead of reusing one
   from before the backfill. If Amazon cancels the request, the backfill uses an older
   report, with its age in `refreshedAt`, instead of finishing with no listings.
+- Adding a marketplace to a running capture backfills `raw_orders`, `all_orders` and
+  `sales_and_traffic_by_date` from Start Date. The added marketplace's history was
+  missing before.
 
 ## 2026-12-21
 

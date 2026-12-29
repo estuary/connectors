@@ -149,6 +149,9 @@ class FakeAmazon:
     brand_analytics: bool = True
     # Report types createReport refuses with a 403.
     forbidden_report_types: set[str] = field(default_factory=set)
+    # Return only the requested marketplaces' orders, from searchOrders and in
+    # order reports. An order line's marketplace is its "marketplace" key.
+    filter_marketplaces: bool = False
     # The marketplaces the account sells in.
     participating: tuple[str, ...] = ("ATVPDKIKX0DER",)
     requests: list[dict[str, Any]] = field(default_factory=list)
@@ -270,6 +273,10 @@ class FakeAmazon:
         return [
             o for o in self.orders
             if lo <= parse(o[field_name]) <= hi
+            and (
+                not self.filter_marketplaces
+                or o["salesChannel"]["marketplaceId"] in params["marketplaceIds"].split(",")
+            )
             and parse(o["lastUpdatedTime"]) + self.order_index_delays.get(o["orderId"], timedelta()) <= self.now
         ]
 
@@ -509,6 +516,7 @@ class FakeAmazon:
                     else lo <= parse(line["last-updated-date"]) <= hi
                 )
                 and parse(line["last-updated-date"]) + self.record_delay <= created
+                and (not self.filter_marketplaces or line["marketplace"] in report["marketplaceIds"])
             ]
             self.documents[document_id] = FakeDocument(all_orders_tsv(lines).encode())
             report["reportDocumentId"] = document_id

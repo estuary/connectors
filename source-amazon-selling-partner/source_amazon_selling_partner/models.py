@@ -18,7 +18,7 @@ from estuary_cdk.capture.common import (
     BaseDocument,
     ConnectorState as GenericConnectorState,
     ResourceConfigWithSchedule,
-    ResourceState,
+    ResourceState as GenericResourceState,
 )
 from estuary_cdk.flow import BaseOAuth2Credentials, OAuth2Spec
 
@@ -172,6 +172,13 @@ class EndpointConfig(BaseModel):
         if len(set(self.marketplace_ids)) != len(self.marketplace_ids):
             raise ValueError("Marketplace IDs must not repeat.")
         return self
+
+
+class ResourceState(GenericResourceState):
+    marketplaces: list[str] | None = Field(
+        default=None,
+        description="The marketplaces whose history this stream has read or is backfilling. Only streams that would otherwise miss the history of a marketplace added later keep it.",
+    )
 
 
 ConnectorState = GenericConnectorState[ResourceState]

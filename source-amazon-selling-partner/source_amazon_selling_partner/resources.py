@@ -3,8 +3,12 @@ from datetime import UTC, datetime, timedelta
 from logging import Logger
 from typing import Any, cast
 
-from estuary_cdk.capture import Task
-from estuary_cdk.capture.common import Resource, open_binding
+from estuary_cdk.capture import Task, request
+from estuary_cdk.capture.common import (
+    Resource,
+    ResourceState as GenericResourceState,
+    open_binding,
+)
 from estuary_cdk.flow import CaptureBinding, ValidationError
 from estuary_cdk.http import HTTPError, HTTPMixin, TokenSource
 
@@ -120,7 +124,7 @@ def raw_orders(
     async def open(
         binding: CaptureBinding[AmazonResourceConfig],
         binding_index: int,
-        state: ResourceState,
+        state: GenericResourceState,
         task: Task,
         all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
     ):
@@ -174,6 +178,7 @@ def raw_orders(
         model=Order,
         open=open,
         initial_state=ResourceState(
+            marketplaces=sorted(config.marketplace_ids),
             inc={
                 REALTIME: ResourceState.Incremental(cursor=cutoff - TICK),
                 SWEEP: ResourceState.Incremental(cursor=sweep_start),
@@ -187,6 +192,76 @@ def raw_orders(
         ),
         schema_inference=True,
     )
+
+
+def backfill_added_marketplaces(
+    log: Logger,
+    open: request.Open[EndpointConfig, AmazonResourceConfig, ConnectorState],
+    resolved: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
+) -> ConnectorState | None:
+    """
+    Backfills each stream that has not read the history of every configured
+    marketplace. Its incremental sync reads an added marketplace only from its
+    cursor on, which would leave a gap with no sign of it.
+
+    Updates `open.state`, and returns the same change to be checkpointed before
+    any binding opens. A stream's new list and its backfill are saved together,
+    so a crash can't leave a marketplace listed but not loaded.
+    """
+    changes: dict[str, ResourceState | None] = {}
+    for binding, resource in resolved:
+        initial = resource.initial_state
+        state = open.state.bindingStateV1.get(binding.stateKey)
+        # A new stream, or one being backfilled, starts from initial_state,
+        # which reads every configured marketplace.
+        if initial.marketplaces is None or state is None or binding.stateKey in open.state.backfillRequests:
+            continue
+        if state.marketplaces == initial.marketplaces:
+            continue
+
+        # State saved before the list was kept doesn't say what was loaded.
+        added = [] if state.marketplaces is None else sorted(set(initial.marketplaces) - set(state.marketplaces))
+        # A removed marketplace leaves the list, so adding it back backfills
+        # the updates missed meanwhile.
+        state.marketplaces = initial.marketplaces
+        changes[binding.stateKey] = change = ResourceState(marketplaces=state.marketplaces)
+        if not added:
+            continue
+        state.backfill = change.backfill = _restarted_backfill(state, initial)
+        log.info(
+            "backfilling a stream because marketplaces were added",
+            {"stream": resource.name, "added": added, "backfill_start": state.backfill.next_page},
+        )
+        if "start_date" not in open.capture.config.model_fields_set:
+            log.warning(
+                "Start Date is blank, so only the last 30 days of the added marketplaces are loaded. "
+                "To load more, set an earlier Start Date and backfill the stream.",
+                {"stream": resource.name, "added": added},
+            )
+
+    return ConnectorState(bindingStateV1=changes) if changes else None
+
+
+def _restarted_backfill(state: ResourceState, initial: ResourceState) -> ResourceState.Backfill:
+    """
+    A backfill from where `initial`, the stream's initial state, starts one to
+    where its incremental sync has reached. The incremental cursors stay where
+    they are: starting them again from now would skip updates made while the
+    capture was stopped.
+    """
+    assert isinstance(initial.backfill, ResourceState.Backfill)
+    start = initial.backfill.next_page
+    assert isinstance(start, str)
+    if isinstance(state.backfill, ResourceState.Backfill) and isinstance(state.backfill.next_page, str):
+        # A backfill still running may have more to read from before Start
+        # Date, which moves on every restart when blank. Orders add their
+        # window sizes to a page, after a `|`.
+        reached = state.backfill.next_page.split("|")[0]
+        start = min(start, reached, key=datetime.fromisoformat)
+
+    incremental = state.inc[REALTIME] if isinstance(state.inc, dict) else state.inc
+    assert incremental is not None
+    return ResourceState.Backfill(next_page=start, cutoff=incremental.cursor)
 
 
 def financial_transactions(
@@ -205,7 +280,7 @@ def financial_transactions(
     async def open(
         binding: CaptureBinding[AmazonResourceConfig],
         binding_index: int,
-        state: ResourceState,
+        state: GenericResourceState,
         task: Task,
         all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
     ):
@@ -271,7 +346,7 @@ async def _rewind_raised_lags(
     log: Logger,
     task: Task,
     binding: CaptureBinding[AmazonResourceConfig],
-    state: ResourceState,
+    state: GenericResourceState,
     lags: dict[str, timedelta],
     start_date: datetime,
 ) -> None:
@@ -308,7 +383,7 @@ async def _rewind_raised_lags(
 async def _extend_scheduled_backfill(
     task: Task,
     binding: CaptureBinding[AmazonResourceConfig],
-    state: ResourceState,
+    state: GenericResourceState,
     first_page: str,
 ) -> None:
     """
@@ -340,7 +415,7 @@ def settlement_reports(
     def open(
         binding: CaptureBinding[AmazonResourceConfig],
         binding_index: int,
-        state: ResourceState,
+        state: GenericResourceState,
         task: Task,
         all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
     ):
@@ -404,7 +479,7 @@ def all_orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Reso
     def open(
         binding: CaptureBinding[AmazonResourceConfig],
         binding_index: int,
-        state: ResourceState,
+        state: GenericResourceState,
         task: Task,
         all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
     ):
@@ -438,6 +513,7 @@ def all_orders(log: Logger, client: SPAPIClient, config: EndpointConfig) -> Reso
         model=AllOrdersRow,
         open=open,
         initial_state=ResourceState(
+            marketplaces=sorted(config.marketplace_ids),
             inc=ResourceState.Incremental(cursor=cutoff),
             backfill=ResourceState.Backfill(
                 next_page=floor_to_tick(config.start_date).isoformat(), cutoff=cutoff
@@ -454,7 +530,7 @@ def catalog_items(log: Logger, client: SPAPIClient, config: EndpointConfig) -> R
     def open(
         binding: CaptureBinding[AmazonResourceConfig],
         binding_index: int,
-        state: ResourceState,
+        state: GenericResourceState,
         task: Task,
         all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
     ):
@@ -496,7 +572,7 @@ def sales_and_traffic_by_date(
     def open(
         binding: CaptureBinding[AmazonResourceConfig],
         binding_index: int,
-        state: ResourceState,
+        state: GenericResourceState,
         task: Task,
         all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
     ):
@@ -530,6 +606,7 @@ def sales_and_traffic_by_date(
         model=SalesAndTrafficByDate,
         open=open,
         initial_state=ResourceState(
+            marketplaces=sorted(config.marketplace_ids),
             inc=ResourceState.Incremental(cursor=cutoff),
             backfill=ResourceState.Backfill(
                 next_page=floor_to_day(config.start_date).isoformat(), cutoff=cutoff

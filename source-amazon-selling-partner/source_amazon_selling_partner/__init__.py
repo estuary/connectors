@@ -12,7 +12,7 @@ from estuary_cdk.capture import (
 from estuary_cdk.flow import ConnectorSpec
 
 from .models import AmazonResourceConfig, ConnectorState, EndpointConfig
-from .resources import all_resources, validate_bindings, validate_credentials
+from .resources import all_resources, backfill_added_marketplaces, validate_bindings, validate_credentials
 
 
 class Connector(
@@ -54,4 +54,13 @@ class Connector(
     ) -> tuple[response.Opened, Callable[[Task], Awaitable[None]]]:
         resources = await all_resources(log, self, open.capture.config)
         resolved = common.resolve_bindings(open.capture.bindings, resources)
-        return common.open(open, resolved)
+        state_change = backfill_added_marketplaces(log, open, resolved)
+        opened, run = common.open(open, resolved)
+        if state_change is None:
+            return opened, run
+
+        async def save_then_run(task: Task) -> None:
+            await task.checkpoint(state_change)
+            await run(task)
+
+        return opened, save_then_run
