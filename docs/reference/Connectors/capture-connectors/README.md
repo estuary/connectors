@@ -110,6 +110,7 @@ Integrations with streaming systems, queue services, and webhooks.
 
 - [Ada](./ada.md)
 - [Aircall](./aircall-native.md)
+- [DealHub](./dealhub.md)
 - [Front](./front.md)
 - [Gainsight NXT](./gainsight-nxt.md)
 - [Genesys](./genesys.md)
