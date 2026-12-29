@@ -132,6 +132,10 @@ materializations:
         source: ${PREFIX}/${COLLECTION_NAME}
 ```
 
+## Materializing thousands of tables
+
+A task with thousands of bindings can fail with `out of shared memory`. To fix this, raise `max_locks_per_transaction` on your database. See [Materializing thousands of tables](./PostgreSQL.md#materializing-thousands-of-tables) for details.
+
 ## Delta updates
 
 This connector supports both standard (merge) and [delta updates](/concepts/materialization/#delta-updates).

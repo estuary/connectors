@@ -1,0 +1,5 @@
+---
+source: src/validate.rs
+expression: "check_key_unchanged(Some(&last), \"orders\",\n&[\"/id\".into(), \"/region\".into()]).unwrap_err().to_string()"
+---
+binding for topic "orders": the collection key changed from ["/id"] to ["/id", "/region"]. The key decides each message's partition, so materialize the collection to a new topic instead, or add no_reject_key_changes to the endpoint's advanced feature flags to allow the change

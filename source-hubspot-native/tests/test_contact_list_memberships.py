@@ -2,13 +2,17 @@
 
 import json
 from datetime import UTC, datetime, timedelta
-from logging import getLogger
+from logging import Logger, getLogger
 from typing import Any
 
 import estuary_cdk.emitted_changes_cache as cache
 import pytest
+from estuary_cdk.http import HTTPError, ShouldRetryProtocol
+from multidict import CIMultiDict, CIMultiDictProxy
 from source_hubspot_native.api.contact_list_memberships import (
+    MAX_JOIN_ORDER_ATTEMPTS,
     fetch_contact_list_memberships,
+    fetch_contact_list_memberships_page,
 )
 from source_hubspot_native.models import ContactListMembership, Names
 
@@ -139,3 +143,150 @@ async def test_only_memberships_the_next_run_can_refetch_are_cached():
     ]
 
     assert emitted == []
+
+
+BEFORE_WINDOW = LOG_CURSOR - timedelta(days=7)
+
+
+def _encode(body: dict[str, Any]) -> bytes:
+    return json.dumps(body).encode()
+
+
+class FakeHubSpot:
+    """Serves one list, one membership per page. `join_order` and `by_id` hold the
+    statuses each endpoint responds with, in order, before it starts succeeding. Like
+    the CDK's client, server errors are retried unless `should_retry` says otherwise."""
+
+    def __init__(
+        self,
+        memberships: dict[str, datetime],
+        join_order: list[int] | None = None,
+        by_id: list[int] | None = None,
+    ):
+        self.memberships = memberships
+        self.join_order = join_order or []
+        self.by_id = by_id or []
+        self.endpoints_used: set[str] = set()
+
+    async def request(
+        self,
+        log: Logger,
+        url: str,
+        method: str = "GET",
+        params: dict[str, Any] | None = None,
+        json: dict[str, Any] | None = None,
+        should_retry: ShouldRetryProtocol | None = None,
+    ) -> bytes:
+        if url.endswith("/lists/search"):
+            return _list_search_page()
+
+        endpoint = url.rsplit("/", 1)[1]
+        self.endpoints_used.add(endpoint)
+        is_join_order = endpoint == "join-order"
+
+        statuses = self.join_order if is_join_order else self.by_id
+        attempt = 0
+        while statuses and (status := statuses.pop(0)) != 200:
+            attempt += 1
+            headers = CIMultiDictProxy(CIMultiDict[str]())
+            if status < 500 or (
+                should_retry and not should_retry(status, headers, b"", attempt)
+            ):
+                raise HTTPError("failed", status)
+
+        ordered = sorted(
+            self.memberships.items(),
+            key=lambda kv: kv[1] if is_join_order else kv[0],
+            reverse=is_join_order,
+        )
+        index = int((params or {}).get("after", 0))
+        record_id, joined_at = ordered[index]
+        body: dict[str, Any] = {
+            "results": [
+                {"recordId": record_id, "membershipTimestamp": joined_at.isoformat()}
+            ]
+        }
+        if index + 1 < len(ordered):
+            body["paging"] = {"next": {"after": str(index + 1)}}
+        return _encode(body)
+
+
+async def _sweep(http: FakeHubSpot) -> set[str]:
+    cache.emitted_cache.pop(Names.contact_list_memberships, None)
+    return {
+        item.recordId
+        async for item in fetch_contact_list_memberships(http, log, LOG_CURSOR)  # type: ignore[arg-type]
+        if isinstance(item, ContactListMembership)
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "join_order",
+    [
+        pytest.param([500] * MAX_JOIN_ORDER_ATTEMPTS, id="500"),
+        pytest.param([504] * MAX_JOIN_ORDER_ATTEMPTS, id="504"),
+        pytest.param([200] + [500] * MAX_JOIN_ORDER_ATTEMPTS, id="second page"),
+    ],
+)
+async def test_a_list_that_fails_in_join_order_is_read_by_record_id(
+    join_order: list[int], caplog: pytest.LogCaptureFixture
+):
+    # The old membership is between the new ones when sorted by record id.
+    http = FakeHubSpot(
+        {"1": JOINED_AT, "2": BEFORE_WINDOW, "3": JOINED_AT + timedelta(minutes=1)},
+        join_order=join_order,
+        # The fallback has nothing to fall back to, so it's retried until it works.
+        by_id=[500] * 10,
+    )
+
+    assert await _sweep(http) == {"1", "3"}
+    assert [
+        r.list_id  # type: ignore[attr-defined]
+        for r in caplog.records
+        if "failed to return contact list in join order" in r.message
+    ] == [LIST_ID]
+
+
+@pytest.mark.asyncio
+async def test_join_order_is_retried_before_falling_back():
+    http = FakeHubSpot(
+        {"1": JOINED_AT}, join_order=[500] * (MAX_JOIN_ORDER_ATTEMPTS - 1)
+    )
+
+    assert await _sweep(http) == {"1"}
+    assert http.endpoints_used == {"join-order"}
+
+
+@pytest.mark.asyncio
+async def test_a_client_error_fails_the_sweep():
+    http = FakeHubSpot({"1": JOINED_AT}, join_order=[403])
+
+    with pytest.raises(ExceptionGroup) as exc_info:
+        await _sweep(http)
+
+    assert exc_info.group_contains(HTTPError)
+    assert http.endpoints_used == {"join-order"}
+
+
+@pytest.mark.asyncio
+async def test_the_backfill_falls_back_too():
+    http = FakeHubSpot(
+        {"1": JOINED_AT, "2": BEFORE_WINDOW},
+        join_order=[500] * MAX_JOIN_ORDER_ATTEMPTS,
+    )
+
+    *memberships, next_page = [
+        item
+        async for item in fetch_contact_list_memberships_page(
+            http,  # type: ignore[arg-type]
+            log,
+            None,
+            LOG_CURSOR,
+        )
+    ]
+
+    assert [
+        m.recordId for m in memberships if isinstance(m, ContactListMembership)
+    ] == ["1", "2"]
+    assert next_page == LIST_ID

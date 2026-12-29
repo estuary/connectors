@@ -47,6 +47,7 @@ acmeCo/test_capture/dbo/capture_deletedtextcolumn_986897
 {
   "bindingStateV1": {
     "dbo%2FCapture_DeletedTextColumn_986897": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -142,6 +143,7 @@ sql> DELETE FROM dbo.Capture_DeletedTextColumn_986897 WHERE id = 2
 {
   "bindingStateV1": {
     "dbo%2FCapture_DeletedTextColumn_986897": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"

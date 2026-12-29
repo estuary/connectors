@@ -12,6 +12,15 @@ If you want to send messages to your own Kafka broker, see the [Kafka](../apache
 
 <ReactPlayer controls url="https://www.youtube.com/watch?v=Oil8yNHRrqQ" />
 
+## Features
+
+This connector and its variants support the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Kafka consumer integration | ✅ | Integrate with Kafka consumers without managing your own broker |
+| [Terraform configuration](/guides/terraform) | ✅ | Manage Dekaf connector tasks with Terraform |
+
 ## Prerequisites
 
 To use this connector, you'll need:

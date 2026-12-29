@@ -47,7 +47,6 @@ ARG USAGE_RATE
 RUN apt-get update && \
   DEBIAN_FRONTEND=noninteractive apt-get upgrade -y && \
   apt install -y --no-install-recommends \
-  openssh-client \
   tzdata \
   tzdata-legacy && \
   rm -rf /var/lib/apt/lists/*
@@ -64,7 +63,6 @@ LABEL dev.estuary.usage-rate=${USAGE_RATE}
 
 COPY --from=builder /opt/workspace /opt/workspace
 COPY --from=builder /opt/venv /opt/venv
-COPY --from=ghcr.io/estuary/network-tunnel:dev /flow-network-tunnel /usr/bin/flow-network-tunnel
 
 ENV DOCS_URL=${DOCS_URL}
 ENV ENCRYPTION_URL=${ENCRYPTION_URL}

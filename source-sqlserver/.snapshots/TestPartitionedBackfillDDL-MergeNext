@@ -313,6 +313,7 @@ acmeCo/test_capture/dbo/partitionedbackfillddl_mergenext_507692
 {
   "bindingStateV1": {
     "dbo%2FPartitionedBackfillDDL_MergeNext_507692": {
+      "awaiting_backfill_complete": false,
       "backfilled": 16,
       "key_columns": [
         "a",
@@ -481,6 +482,7 @@ sql> ALTER PARTITION FUNCTION [pf_507692]() MERGE RANGE (3000)
 {
   "bindingStateV1": {
     "dbo%2FPartitionedBackfillDDL_MergeNext_507692": {
+      "awaiting_backfill_complete": false,
       "backfilled": 24,
       "key_columns": [
         "a",

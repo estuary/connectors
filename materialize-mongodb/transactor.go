@@ -11,11 +11,12 @@ import (
 	"time"
 
 	m "github.com/estuary/connectors/go/materialize"
+	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
+	"github.com/estuary/flow/go/gazette/message"
 	"github.com/estuary/flow/go/protocols/fdb/tuple"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
-	"go.gazette.dev/core/message"
 	"golang.org/x/sync/errgroup"
 
 	"go.mongodb.org/mongo-driver/bson"
@@ -52,12 +53,12 @@ type transactor struct {
 	bindings []*binding
 	be       *m.BindingEvents
 
-	// truncateAfterBackfill permits deleting the documents published before
+	// inferredDeletesEnabled permits deleting the documents published before
 	// a completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a completed
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a completed
 	// backfill, for deletion after this transaction's stores.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 }
 
 type binding struct {
@@ -88,19 +89,19 @@ func (t *transactor) RecoverCheckpoint(ctx context.Context, spec pf.Materializat
 func (t *transactor) UnmarshalState(state json.RawMessage) error { return nil }
 
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.truncations = make(map[int]time.Time, len(completes))
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
 	for binding, boundary := range completes {
 		var b = t.bindings[binding]
 		if b.deltaUpdates {
 			continue
-		} else if !t.truncateAfterBackfill {
+		} else if !t.inferredDeletesEnabled {
 			logrus.WithFields(logrus.Fields{
 				"collection": b.path,
 				"boundary":   boundary,
-			}).Info("documents published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
-		t.truncations[binding] = boundary
+		t.inferredDeletes[binding] = boundary
 	}
 	return nil
 }
@@ -249,32 +250,66 @@ func (t *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		return nil, err
 	}
 
-	// Truncations run after the stores, because a store of an existing
+	// Inferred deletes run after the stores, because a store of an existing
 	// document replaces it in place and would match nothing once deleted.
-	var truncations = t.truncations
-	t.truncations = nil
-	for binding, boundary := range truncations {
+	var inferredDeletes = t.inferredDeletes
+	t.inferredDeletes = nil
+	for binding, boundary := range inferredDeletes {
 		var b = t.bindings[binding]
-		// A BSON date holds milliseconds, so the boundary is floored to
-		// match the stored precision.
-		var before = primitive.NewDateTimeFromTime(boundary)
-		res, err := b.collection.DeleteMany(ctx, bson.D{{Key: "$or", Value: bson.A{
-			bson.D{{Key: publishedAtField, Value: bson.D{{Key: "$lt", Value: before}}}},
-			bson.D{{Key: publishedAtField, Value: bson.D{{Key: "$exists", Value: false}}}},
-		}}})
+		applied, err := applyInferredDeletes(ctx, b, boundary, t.cfg.HardDelete)
 		if err != nil {
-			return nil, fmt.Errorf("truncating %s after backfill: %w", b.path, err)
+			return nil, fmt.Errorf("applying inferred deletes to %s: %w", b.path, err)
 		}
-		logrus.WithFields(logrus.Fields{
+		boilerplate.LogInferredDeletes(map[string]any{
 			"collection": b.path,
 			"boundary":   boundary,
-			"before":     before.Time().UTC(),
-			"deleted":    res.DeletedCount,
-		}).Info("truncated documents published before the backfill")
-		t.be.ReportRowStats(it.Round, b.path, m.ExactRowStats(0, 0, 0).WithTruncated(res.DeletedCount))
+		}, applied, t.cfg.HardDelete)
+		t.be.ReportRowStats(it.Round, b.path, m.ExactRowStats(0, 0, 0).WithTruncated(applied))
 	}
 
 	return nil, nil
+}
+
+// applyInferredDeletes applies inferred deletes to the documents of b's
+// collection published before boundary, or stored without a publication time,
+// returning how many documents it applied them to. With hard deletes it
+// deletes those documents, and with soft deletes it sets their /_meta/op to
+// 'd'. A document already marked 'd' is left alone, so later backfills don't
+// rewrite or count it again. A document whose _meta is present but not an
+// object can't hold /_meta/op, so soft deletes skip it rather than fail the
+// whole update.
+func applyInferredDeletes(ctx context.Context, b *binding, boundary time.Time, hardDelete bool) (int64, error) {
+	// A BSON date holds milliseconds, so the boundary is floored to match the
+	// stored precision.
+	before := primitive.NewDateTimeFromTime(boundary)
+	match := bson.D{{Key: "$or", Value: bson.A{
+		bson.D{{Key: publishedAtField, Value: bson.D{{Key: "$lt", Value: before}}}},
+		bson.D{{Key: publishedAtField, Value: bson.D{{Key: "$exists", Value: false}}}},
+	}}}
+
+	if hardDelete {
+		res, err := b.collection.DeleteMany(ctx, match)
+		if err != nil {
+			return 0, err
+		}
+		return res.DeletedCount, nil
+	}
+
+	res, err := b.collection.UpdateMany(ctx,
+		bson.D{{Key: "$and", Value: bson.A{
+			match,
+			bson.D{{Key: "$or", Value: bson.A{
+				bson.D{{Key: "_meta", Value: bson.D{{Key: "$type", Value: "object"}}}},
+				bson.D{{Key: "_meta", Value: bson.D{{Key: "$exists", Value: false}}}},
+			}}},
+			bson.D{{Key: "_meta.op", Value: bson.D{{Key: "$ne", Value: "d"}}}},
+		}}},
+		bson.D{{Key: "$set", Value: bson.D{{Key: "_meta.op", Value: "d"}}}},
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.ModifiedCount, nil
 }
 
 func (t *transactor) Destroy() {}

@@ -2,7 +2,8 @@ use crate::{read_capture_request, write_capture_response};
 use anyhow::Context;
 use proto_flow::{
     capture::{
-        response::{Captured, Checkpoint},
+        request,
+        response::{self, Captured, Checkpoint},
         Response,
     },
     flow::ConnectorState,
@@ -17,7 +18,7 @@ pub struct Acknowledgements(io::BufReader<io::Stdin>);
 impl Acknowledgements {
     pub async fn next_ack(&mut self) -> anyhow::Result<u32> {
         let req = read_capture_request(&mut self.0).await?.context("expected acknowledgement, not EOF")?;
-        let Some(ack) = req.acknowledge else {
+        let Some(request::Kind::Acknowledge(ack)) = &req.kind else {
             anyhow::bail!("expected Acknowledge message, got: {:?}", req);
         };
         if ack.checkpoints == 0 {
@@ -34,7 +35,10 @@ impl Emitter {
         use tokio::io::AsyncWriteExt;
 
         let resp = Response {
-            captured: Some(Captured { binding, doc_json: doc_json.into() }),
+            kind: Some(response::Kind::Captured(Captured {
+                binding,
+                doc_json: doc_json.into(),
+            })),
             ..Default::default()
         };
         let resp = serde_json::to_vec(&resp).context("serializing response")?;
@@ -49,12 +53,12 @@ impl Emitter {
     pub async fn commit(&mut self, cp: &impl Serialize, merge_patch: bool) -> anyhow::Result<()> {
         let updated_json = serde_json::to_vec(cp).context("serializing driver checkpoint")?;
         let resp = Response {
-            checkpoint: Some(Checkpoint {
+            kind: Some(response::Kind::Checkpoint(Checkpoint {
                 state: Some(ConnectorState {
                     updated_json: updated_json.into(),
                     merge_patch,
                 }),
-            }),
+            })),
             ..Default::default()
         };
         write_capture_response(resp, &mut self.0)

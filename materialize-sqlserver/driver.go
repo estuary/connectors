@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"strings"
 	"text/template"
@@ -23,19 +22,19 @@ import (
 	schemagen "github.com/estuary/connectors/go/schema-gen"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	sql "github.com/estuary/connectors/materialize-sql"
+	"github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/invopop/jsonschema"
 	mssqldb "github.com/microsoft/go-mssqldb"
 	log "github.com/sirupsen/logrus"
-	"go.gazette.dev/core/consumer/protocol"
 )
 
 var featureFlagDefaults = map[string]common.FlagDefault{
 	"datetime_keys_as_string":          common.FlagEnabled,
 	"retain_existing_data_on_backfill": common.FlagDisabled,
 	"native_binary_column_type":        common.FlagEnabled,
-	"truncate_after_backfill":          common.FlagEnabled,
+	"inferred_deletes":                 common.FlagEnabled.WithAlias("truncate_after_backfill"),
 }
 
 type AuthType string
@@ -88,15 +87,6 @@ func (c *CredentialsConfig) Validate() error {
 	return fmt.Errorf("unknown 'auth_type'")
 }
 
-type sshForwarding struct {
-	SshEndpoint string `json:"sshEndpoint" jsonschema:"title=SSH Endpoint,description=Endpoint of the remote SSH server that supports tunneling (in the form of ssh://user@hostname[:port])" jsonschema_extras:"pattern=^ssh://.+@.+$"`
-	PrivateKey  string `json:"privateKey" jsonschema:"title=SSH Private Key,description=Private key to connect to the remote SSH server." jsonschema_extras:"secret=true,multiline=true"`
-}
-
-type tunnelConfig struct {
-	SshForwarding *sshForwarding `json:"sshForwarding,omitempty" jsonschema:"title=SSH Forwarding"`
-}
-
 type advancedConfig struct {
 	NoFlowDocument bool   `json:"no_flow_document,omitempty" jsonschema:"title=Exclude Flow Document,description=When enabled the root document will not be required for standard updates.,default=false" jsonschema_extras:"nonsensitive=true"`
 	FeatureFlags   string `json:"feature_flags,omitempty" jsonschema:"title=Feature Flags,description=This property is intended for Estuary internal use. You should only modify this field as directed by Estuary support." jsonschema_extras:"nonsensitive=true"`
@@ -114,7 +104,7 @@ type config struct {
 
 	DBTJobTrigger dbt.JobConfig `json:"dbt_job_trigger,omitempty" jsonschema:"title=dbt Cloud Job Trigger,description=Trigger a dbt Job when new data is available"`
 
-	NetworkTunnel *tunnelConfig `json:"networkTunnel,omitempty" jsonschema:"title=Network Tunnel,description=Connect to your system through an SSH server that acts as a bastion host for your network."`
+	NetworkTunnel *networkTunnel.TunnelConfig `json:"networkTunnel,omitempty" jsonschema:"title=Network Tunnel,description=Connect to your system through an SSH server that acts as a bastion host for your network."`
 
 	Advanced advancedConfig `json:"advanced,omitempty" jsonschema:"title=Advanced Options,description=Options for advanced users. You should not typically need to modify these." jsonschema_extras:"advanced=true"`
 }
@@ -168,7 +158,7 @@ func (c *config) ToURI() (*url.URL, error) {
 	var address = c.Address
 	// If SSH Tunnel is configured, we are going to create a tunnel from localhost:1433
 	// to address through the bastion server, so we use the tunnel's address
-	if c.NetworkTunnel != nil && c.NetworkTunnel.SshForwarding != nil && c.NetworkTunnel.SshForwarding.SshEndpoint != "" {
+	if c.NetworkTunnel.InUse() {
 		address = "localhost:" + defaultPort
 	}
 
@@ -292,24 +282,10 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 		DocumentationURL: "https://go.estuary.dev/materialize-sqlserver",
 		StartTunnel: func(ctx context.Context, cfg config) error {
 			// If SSH Endpoint is configured, then try to start a tunnel before establishing connections
-			if cfg.NetworkTunnel != nil && cfg.NetworkTunnel.SshForwarding != nil && cfg.NetworkTunnel.SshForwarding.SshEndpoint != "" {
-				host, port, err := net.SplitHostPort(cfg.Address)
-				if err != nil {
-					return fmt.Errorf("splitting address to host and port: %w", err)
-				}
-
-				var sshConfig = &networkTunnel.SshConfig{
-					SshEndpoint: cfg.NetworkTunnel.SshForwarding.SshEndpoint,
-					PrivateKey:  []byte(cfg.NetworkTunnel.SshForwarding.PrivateKey),
-					ForwardHost: host,
-					ForwardPort: port,
-					LocalPort:   defaultPort,
-				}
-				var tunnel = sshConfig.CreateTunnel()
-
+			if cfg.NetworkTunnel.InUse() {
 				// FIXME/question: do we need to shut down the tunnel manually if it is a child process?
 				// at the moment tunnel.Stop is not being called anywhere, but if the connector shuts down, the child process also shuts down.
-				if err := tunnel.Start(); err != nil {
+				if _, err := cfg.NetworkTunnel.Start(ctx, cfg.Address, defaultPort); err != nil {
 					return fmt.Errorf("error starting network tunnel: %w", err)
 				}
 			}
@@ -371,6 +347,7 @@ func NewDriver() *sql.Driver[config, tableConfig] {
 				NewTransactor:       prepareNewTransactor(templates),
 				ConcurrentApply:     false,
 				NoFlowDocument:      cfg.Advanced.NoFlowDocument,
+				MultiShard:          false,
 				Options: m.MaterializeOptions{
 					DBTJobTrigger: &cfg.DBTJobTrigger,
 				},
@@ -397,12 +374,12 @@ type transactor struct {
 	}
 	bindings []*binding
 	be       *m.BindingEvents
-	// truncateAfterBackfill permits deleting the rows published before a
+	// inferredDeletesEnabled permits deleting the rows published before a
 	// completed backfill.
-	truncateAfterBackfill bool
-	// truncations maps a binding index to the boundary of a completed
+	inferredDeletesEnabled bool
+	// inferredDeletes maps a binding index to the boundary of a completed
 	// backfill, for deletion in this transaction's commit.
-	truncations map[int]time.Time
+	inferredDeletes map[int]time.Time
 }
 
 func (t *transactor) RecoverCheckpoint(_ context.Context, _ pf.MaterializationSpec, _ pf.RangeSpec) (m.RuntimeCheckpoint, error) {
@@ -423,16 +400,12 @@ func prepareNewTransactor(
 		is *boilerplate.InfoSchema,
 		be *m.BindingEvents,
 	) (m.Transactor, error) {
-		if err := boilerplate.RequireSingleShard(open); err != nil {
-			return nil, err
-		}
-
 		var cfg = ep.Config
 		var d = &transactor{
-			templates:             templates,
-			cfg:                   cfg,
-			be:                    be,
-			truncateAfterBackfill: sql.TruncateAfterBackfill(featureFlags),
+			templates:              templates,
+			cfg:                    cfg,
+			be:                     be,
+			inferredDeletesEnabled: sql.InferredDeletesEnabled(featureFlags),
 		}
 		d.store.fence = fence
 
@@ -495,10 +468,11 @@ type binding struct {
 	mergeInto           string
 	directCopy          string
 
-	// truncateSQL deletes the rows published before a boundary. It is empty
-	// when truncateReason states why the table cannot be truncated.
-	truncateSQL    string
-	truncateReason error
+	// inferredDeletesSQL deletes the rows published before a boundary, or with
+	// soft deletes marks them deleted. It is empty when inferredDeletesReason
+	// states why inferred deletes cannot be applied to the table.
+	inferredDeletesSQL    string
+	inferredDeletesReason error
 }
 
 func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boilerplate.InfoSchema) error {
@@ -535,11 +509,7 @@ func (t *transactor) addBinding(ctx context.Context, target sql.Table, is *boile
 		}
 	}
 
-	if col, err := target.PublishedAtColumn(); err != nil {
-		b.truncateReason = err
-	} else {
-		b.truncateReason = addTruncation(b, col, is)
-	}
+	b.inferredDeletesSQL, b.inferredDeletesReason = setupInferredDeletes(target, is, t.cfg.HardDelete)
 
 	t.bindings = append(t.bindings, b)
 
@@ -567,50 +537,66 @@ func (t *transactor) tempTables(stmt func(*binding) string) []string {
 	return out
 }
 
-// addTruncation prepares b to delete the rows whose col is earlier than a
-// boundary, compared in the type that col has in the table. It returns why b
-// cannot be truncated, as a clause suited for an operator.
-func addTruncation(b *binding, col *sql.Column, is *boilerplate.InfoSchema) error {
-	var res = is.GetResource(b.target.Path)
-	if res == nil {
-		return fmt.Errorf("table %s was not found in the database", b.target.Identifier)
+// setupInferredDeletes returns the statement that removes the rows of target
+// published before the boundary bound as @p1, compared in the type that the
+// published column has in the table: deleting them, or with soft deletes
+// setting their _meta/op to 'd'. Rows already marked 'd' are left alone, so
+// they aren't rewritten or counted again by later backfills. If target can't
+// apply inferred deletes, it returns the reason instead, as a clause suited
+// for an operator.
+func setupInferredDeletes(target sql.Table, is *boilerplate.InfoSchema, hardDelete bool) (string, error) {
+	published, err := target.PublishedAtColumn()
+	if err != nil {
+		return "", err
 	}
-	var existing = res.GetField(col.Field)
+	var res = is.GetResource(target.Path)
+	if res == nil {
+		return "", fmt.Errorf("table %s was not found in the database", target.Identifier)
+	}
+	var existing = res.GetField(published.Field)
 	if existing == nil {
-		return fmt.Errorf("column %s was not found in the table", col.Identifier)
+		return "", fmt.Errorf("column %s was not found in the table", published.Identifier)
 	}
 	meta, ok := existing.Meta.(datetimeFieldMeta)
 	if !ok {
-		return fmt.Errorf("column %s is not a DATETIME, DATETIME2 or SMALLDATETIME", col.Identifier)
+		return "", fmt.Errorf("column %s is not a DATETIME, DATETIME2 or SMALLDATETIME", published.Identifier)
 	}
 
-	// Stored values reach col by conversion from a DATETIME2(7), so the
+	// Stored values reach the column by conversion from a DATETIME2(7), so the
 	// boundary takes the same conversion. It rounds monotonically, so a row
 	// published at or after the boundary never compares below it.
-	b.truncateSQL = fmt.Sprintf("DELETE FROM %s WHERE %s < CAST(CAST(@p1 AS DATETIME2(7)) AS %s);", b.target.Identifier, col.Identifier, meta.ddl)
-	return nil
+	var where = fmt.Sprintf("%s < CAST(CAST(@p1 AS DATETIME2(7)) AS %s)", published.Identifier, meta.ddl)
+	if hardDelete {
+		return fmt.Sprintf("DELETE FROM %s WHERE %s;", target.Identifier, where), nil
+	}
+	op, err := target.MetaOpColumn()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("UPDATE %s SET %s = 'd' WHERE %s AND (%s IS NULL OR %s <> 'd');",
+		target.Identifier, op.Identifier, where, op.Identifier, op.Identifier), nil
 }
 
 func (t *transactor) UnmarshalState(state json.RawMessage) error { return nil }
 
 func (t *transactor) Flush(_ context.Context, completes map[int]time.Time) error {
-	t.truncations = make(map[int]time.Time, len(completes))
+	t.inferredDeletes = make(map[int]time.Time, len(completes))
 	for binding, boundary := range completes {
 		var b = t.bindings[binding]
 		if b.target.DeltaUpdates {
 			continue
-		} else if !t.truncateAfterBackfill {
+		} else if !t.inferredDeletesEnabled {
 			log.WithFields(log.Fields{
 				"table":    b.target.Identifier,
 				"boundary": boundary,
-			}).Info("rows published before the backfill were not deleted because feature flags disable it")
+			}).Info("inferred deletes are disabled by feature flags")
 			continue
 		}
-		if b.truncateSQL == "" {
-			t.be.Warn(b.target.Identifier, fmt.Sprintf("Rows published before the backfill of table %s were not deleted because %s.", b.target.Identifier, b.truncateReason))
+		if b.inferredDeletesSQL == "" {
+			t.be.Warn(b.target.Identifier, fmt.Sprintf("Inferred deletes were not applied to table %s because %s.", b.target.Identifier, b.inferredDeletesReason))
 			continue
 		}
-		t.truncations[binding] = boundary
+		t.inferredDeletes[binding] = boundary
 	}
 	return nil
 }
@@ -769,7 +755,7 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 	}
 
 	round := it.Round
-	var truncations = d.truncations
+	var inferredDeletes = d.inferredDeletes
 
 	// Skip deleted, non-existent documents iff HardDelete is enabled.
 	for it.Next(d.cfg.HardDelete) {
@@ -832,13 +818,13 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 		defer txn.Rollback()
 
 		for i, b := range d.bindings {
-			var boundary, truncate = truncations[i]
-			if !b.hasData && !truncate {
+			var boundary, hasInferredDeletes = inferredDeletes[i]
+			if !b.hasData && !hasInferredDeletes {
 				continue
 			}
 
 			d.be.StartedResourceCommit(b.target.Path)
-			var stats, report = m.TotalRowStats(0), truncate
+			var stats, report = m.TotalRowStats(0), hasInferredDeletes
 			if b.hasData {
 				// A single-statement batch, so RowsAffected is the target rows
 				// this statement touched; MERGE counts every clause that fired.
@@ -857,23 +843,22 @@ func (d *transactor) Store(it *m.StoreIterator) (m.StartCommitFunc, error) {
 				}
 			}
 
-			// The truncation follows the binding's stores, so it removes only
-			// the rows they did not rewrite.
-			if truncate {
+			// The inferred deletes follow the binding's stores, so they remove
+			// only the rows the stores did not rewrite.
+			if hasInferredDeletes {
 				// The boundary is bound in UTC, because a cast to DATETIME2
 				// keeps the wall-clock time of its offset.
 				var n int64
-				if res, err := txn.ExecContext(ctx, b.truncateSQL, boundary.UTC()); err != nil {
-					return nil, m.FinishedOperation(fmt.Errorf("truncating %s after backfill: %w", b.target.Identifier, err))
+				if res, err := txn.ExecContext(ctx, b.inferredDeletesSQL, boundary.UTC()); err != nil {
+					return nil, m.FinishedOperation(fmt.Errorf("applying inferred deletes to %s: %w", b.target.Identifier, err))
 				} else if n, err = res.RowsAffected(); err != nil {
-					return nil, m.FinishedOperation(fmt.Errorf("truncating %s after backfill (rows affected): %w", b.target.Identifier, err))
+					return nil, m.FinishedOperation(fmt.Errorf("applying inferred deletes to %s (rows affected): %w", b.target.Identifier, err))
 				}
 				stats = stats.WithTruncated(n)
-				log.WithFields(log.Fields{
+				boilerplate.LogInferredDeletes(map[string]any{
 					"table":    b.target.Identifier,
 					"boundary": boundary,
-					"deleted":  n,
-				}).Info("truncated rows published before the backfill")
+				}, n, d.cfg.HardDelete)
 			}
 			if report {
 				d.be.ReportRowStats(round, b.target.Path, stats)

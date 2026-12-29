@@ -1,0 +1,65 @@
+info:
+  name: archived merged ticket by original id
+  type: http
+  seq: 6
+
+http:
+  method: GET
+  url: "{{base_url}}/crm/v3/objects/tickets/53284049742?archived=true&properties=hs_merged_object_ids"
+  params:
+    - name: archived
+      value: "true"
+      type: query
+    - name: properties
+      value: hs_merged_object_ids
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "200 - returns the ticket it was merged into"
+    request:
+      url: "{{base_url}}/crm/v3/objects/tickets/53284049742?archived=true&properties=hs_merged_object_ids"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "id": "53216022557",
+            "properties": {
+              "createdate": "2026-12-22T18:48:44.439Z",
+              "hs_lastmodifieddate": "2026-12-22T18:49:10.024Z",
+              "hs_merged_object_ids": "53284049742;53289237572",
+              "hs_object_id": "53216022557"
+            },
+            "createdAt": "2026-12-22T18:48:44.439Z",
+            "updatedAt": "2026-12-22T18:49:10.024Z",
+            "archived": true,
+            "archivedAt": "2026-12-22T18:50:19.922Z",
+            "url": "REDACTED"
+          }
+
+docs: |-
+  **REFERENCE:** [Retrieve a ticket](https://developers.hubspot.com/docs/api-reference/legacy/crm/objects/tickets/get-ticket)
+
+  **WHY:** `fetch_deletions` never emits a deletion for a merged ticket because
+  `Tickets / archived list` leaves it out. This shows what HubSpot says about one instead.
+  Ticket `53284049742` was a test record, merged with `53289237572` on 2026-12-22. The
+  request sends `archived=true` because the resulting ticket was deleted later.
+
+  **VERIFIED (2026-12-22):**
+  - Asking for `53284049742` returns a different ticket, `53216022557`. A merge creates a
+    new ticket, and the original's id then leads to it.
+  - The new ticket's `hs_merged_object_ids` lists both originals, separated by `;`. A
+    follow-up could read this property to emit deletions for merged records.

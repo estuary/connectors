@@ -28,6 +28,7 @@ acmeCo/test_capture/dbo/datatypes_oversizedfields_553061
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_OversizedFields_553061": {
+      "awaiting_backfill_complete": false,
       "backfilled": 1,
       "key_columns": [
         "id"
@@ -64,6 +65,7 @@ sql> INSERT INTO dbo.Datatypes_OversizedFields_553061 VALUES (200, REPLICATE(CAS
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_OversizedFields_553061": {
+      "awaiting_backfill_complete": false,
       "backfilled": 1,
       "key_columns": [
         "id"

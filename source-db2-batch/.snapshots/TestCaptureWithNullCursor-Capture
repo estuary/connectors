@@ -1,0 +1,305 @@
+# ================================
+# Collection "acmeCo/test/test/capturewithnullcursor_662607": 9 Documents
+# ================================
+{
+  "type": "object",
+  "required": [
+    "DATA",
+    "ID",
+    "SORT_COL",
+    "_meta"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "DATA": {
+      "maxLength": 100,
+      "description": "(source type: VARCHAR)",
+      "type": [
+        "string"
+      ]
+    },
+    "ID": {
+      "type": "integer",
+      "description": "(source type: non-nullable INTEGER)"
+    },
+    "SORT_COL": {
+      "description": "(source type: INTEGER)",
+      "type": [
+        "integer"
+      ]
+    },
+    "_meta": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://github.com/estuary/connectors/source-db2-batch/document-metadata",
+      "properties": {
+        "polled": {
+          "type": "string",
+          "format": "date-time",
+          "title": "Polled Timestamp",
+          "description": "The time at which the update query which produced this document was executed."
+        },
+        "index": {
+          "type": "integer",
+          "title": "Result Index",
+          "description": "The index of this document within the query execution which produced it."
+        },
+        "row_id": {
+          "type": "integer",
+          "title": "Row ID",
+          "description": "Row ID of the Document"
+        },
+        "op": {
+          "type": "string",
+          "enum": [
+            "c",
+            "u",
+            "d"
+          ],
+          "title": "Change Operation",
+          "description": "Operation type (c: Create / u: Update / d: Delete)",
+          "default": "u"
+        },
+        "source": {
+          "properties": {
+            "resource": {
+              "type": "string",
+              "description": "Resource name of the binding from which this document was captured."
+            },
+            "schema": {
+              "type": "string",
+              "description": "Database schema from which the document was read."
+            },
+            "table": {
+              "type": "string",
+              "description": "Database table from which the document was read."
+            },
+            "tag": {
+              "type": "string",
+              "description": "Optional 'Source Tag' property as defined in the endpoint configuration."
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "resource"
+          ]
+        }
+      },
+      "type": "object",
+      "required": [
+        "polled",
+        "index",
+        "row_id",
+        "source"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "x-infer-schema": true
+}
+{
+  "DATA": "Value with NULL cursor",
+  "ID": 0,
+  "SORT_COL": null,
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 0,
+    "row_id": 0,
+    "source": {
+      "resource": "test/capturewithnullcursor_662607",
+      "schema": "TEST",
+      "table": "CAPTUREWITHNULLCURSOR_662607"
+    }
+  }
+}
+{
+  "DATA": "Another NULL cursor",
+  "ID": 2,
+  "SORT_COL": null,
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 1,
+    "row_id": 1,
+    "source": {
+      "resource": "test/capturewithnullcursor_662607",
+      "schema": "TEST",
+      "table": "CAPTUREWITHNULLCURSOR_662607"
+    }
+  }
+}
+{
+  "DATA": "Third NULL cursor",
+  "ID": 4,
+  "SORT_COL": null,
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 2,
+    "row_id": 2,
+    "source": {
+      "resource": "test/capturewithnullcursor_662607",
+      "schema": "TEST",
+      "table": "CAPTUREWITHNULLCURSOR_662607"
+    }
+  }
+}
+{
+  "DATA": "Value with cursor 10",
+  "ID": 1,
+  "SORT_COL": 10,
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 3,
+    "row_id": 3,
+    "source": {
+      "resource": "test/capturewithnullcursor_662607",
+      "schema": "TEST",
+      "table": "CAPTUREWITHNULLCURSOR_662607"
+    }
+  }
+}
+{
+  "DATA": "Value with cursor 20",
+  "ID": 3,
+  "SORT_COL": 20,
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 4,
+    "row_id": 4,
+    "source": {
+      "resource": "test/capturewithnullcursor_662607",
+      "schema": "TEST",
+      "table": "CAPTUREWITHNULLCURSOR_662607"
+    }
+  }
+}
+{
+  "type": "object",
+  "required": [
+    "DATA",
+    "ID",
+    "SORT_COL",
+    "_meta"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "DATA": {
+      "maxLength": 100,
+      "description": "(source type: VARCHAR)",
+      "type": [
+        "string"
+      ]
+    },
+    "ID": {
+      "type": "integer",
+      "description": "(source type: non-nullable INTEGER)"
+    },
+    "SORT_COL": {
+      "description": "(source type: INTEGER)",
+      "type": [
+        "integer"
+      ]
+    },
+    "_meta": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://github.com/estuary/connectors/source-db2-batch/document-metadata",
+      "properties": {
+        "polled": {
+          "type": "string",
+          "format": "date-time",
+          "title": "Polled Timestamp",
+          "description": "The time at which the update query which produced this document was executed."
+        },
+        "index": {
+          "type": "integer",
+          "title": "Result Index",
+          "description": "The index of this document within the query execution which produced it."
+        },
+        "row_id": {
+          "type": "integer",
+          "title": "Row ID",
+          "description": "Row ID of the Document"
+        },
+        "op": {
+          "type": "string",
+          "enum": [
+            "c",
+            "u",
+            "d"
+          ],
+          "title": "Change Operation",
+          "description": "Operation type (c: Create / u: Update / d: Delete)",
+          "default": "u"
+        },
+        "source": {
+          "properties": {
+            "resource": {
+              "type": "string",
+              "description": "Resource name of the binding from which this document was captured."
+            },
+            "schema": {
+              "type": "string",
+              "description": "Database schema from which the document was read."
+            },
+            "table": {
+              "type": "string",
+              "description": "Database table from which the document was read."
+            },
+            "tag": {
+              "type": "string",
+              "description": "Optional 'Source Tag' property as defined in the endpoint configuration."
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "required": [
+            "resource"
+          ]
+        }
+      },
+      "type": "object",
+      "required": [
+        "polled",
+        "index",
+        "row_id",
+        "source"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "x-infer-schema": true
+}
+{
+  "DATA": "Value with cursor 25",
+  "ID": 7,
+  "SORT_COL": 25,
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 0,
+    "row_id": 5,
+    "source": {
+      "resource": "test/capturewithnullcursor_662607",
+      "schema": "TEST",
+      "table": "CAPTUREWITHNULLCURSOR_662607"
+    }
+  }
+}
+{
+  "DATA": "Final value cursor 30",
+  "ID": 9,
+  "SORT_COL": 30,
+  "_meta": {
+    "polled": "<TIMESTAMP>",
+    "index": 1,
+    "row_id": 6,
+    "source": {
+      "resource": "test/capturewithnullcursor_662607",
+      "schema": "TEST",
+      "table": "CAPTUREWITHNULLCURSOR_662607"
+    }
+  }
+}
+# ================================
+# Final State Checkpoint
+# ================================
+{"bindingStateV1":{"test/capturewithnullcursor_662607":{"CursorNames":["SORT_COL"],"CursorValues":[30],"DocumentCount":7,"LastPolled":"<TIMESTAMP>"}}}
+

@@ -1,1 +1,1 @@
-SELECT * FROM "test"."foobar" ORDER BY "major", "minor";
+SELECT * FROM "test"."foobar" ORDER BY CASE WHEN "major" IS NULL THEN 0 ELSE 1 END, "major", CASE WHEN "minor" IS NULL THEN 0 ELSE 1 END, "minor";

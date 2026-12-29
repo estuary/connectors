@@ -18,7 +18,7 @@ from .models import (
     ConnectorState,
     EndpointConfig,
 )
-from .resources import all_resources, validate_credentials
+from .resources import all_resources
 
 
 class Connector(
@@ -48,7 +48,14 @@ class Connector(
         log: Logger,
         validate: request.Validate[EndpointConfig, common.ResourceConfig],
     ) -> response.Validated:
-        await validate_credentials(self, validate.config, log)
+        # We don't check credentials here because there's no access token to
+        # check them with. Users paste in a refresh token instead of going through
+        # an OAuth flow, and it's possible users obtained the refresh token a while
+        # before setting up the capture. If we attempted to make an API call with the user
+        # provided refresh token & the refresh token is more than ~24 hours old,
+        # Intuit replaces it and invalidates the original. Validate can't
+        # save the replacement with a configUpdate event, so the capture would be
+        # stuck with the invalid original in its spec.
         resources = await all_resources(log, self, validate.config)
         resolved = common.resolve_bindings(validate.bindings, resources)
         return common.validated(resolved)

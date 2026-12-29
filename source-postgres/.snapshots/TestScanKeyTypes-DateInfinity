@@ -1,0 +1,87 @@
+sql> CREATE TABLE test.scankeytypes_dateinfinity_892212 (key DATE PRIMARY KEY, data TEXT)
+sql> INSERT INTO test.scankeytypes_dateinfinity_892212 VALUES ('infinity', 'Data 0'), ('2026-12-16', 'Data 1'), ('-infinity', 'Data 2'), ('1991-08-31', 'Data 3')
+=== Discover: Discover Tables ===
+acmeCo/test_capture/test/scankeytypes_dateinfinity_892212
+=== Run: Backfill ===
+[
+  "acmeCo/test_capture/test/scankeytypes_dateinfinity_892212",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "loc": "REDACTED",
+        "schema": "test",
+        "snapshot": true,
+        "table": "scankeytypes_dateinfinity_892212"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "Data 2",
+    "key": "0000-01-01"
+  }
+]
+[
+  "acmeCo/test_capture/test/scankeytypes_dateinfinity_892212",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "loc": "REDACTED",
+        "schema": "test",
+        "snapshot": true,
+        "table": "scankeytypes_dateinfinity_892212"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "Data 3",
+    "key": "1991-08-31"
+  }
+]
+[
+  "acmeCo/test_capture/test/scankeytypes_dateinfinity_892212",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "loc": "REDACTED",
+        "schema": "test",
+        "snapshot": true,
+        "table": "scankeytypes_dateinfinity_892212"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "Data 1",
+    "key": "2026-12-16"
+  }
+]
+[
+  "acmeCo/test_capture/test/scankeytypes_dateinfinity_892212",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "loc": "REDACTED",
+        "schema": "test",
+        "snapshot": true,
+        "table": "scankeytypes_dateinfinity_892212"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "Data 0",
+    "key": "9999-12-31"
+  }
+]
+--- Final Checkpoint ---
+{
+  "bindingStateV1": {
+    "test%2Fscankeytypes_dateinfinity_892212": {
+      "backfilled": 4,
+      "key_columns": [
+        "key"
+      ],
+      "mode": "Active"
+    }
+  },
+  "cursor": "REDACTED"
+}
+

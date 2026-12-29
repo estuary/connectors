@@ -39,10 +39,20 @@ const (
 	// callback for a very large transaction without yielding back to the walsender loop.
 	replicationStreamReceiveTimeout = 15 * time.Minute
 
+	// replicationHandshakeTimeout bounds how long StartReplication waits for the server to
+	// answer START_REPLICATION. The server normally answers within seconds.
+	replicationHandshakeTimeout = 2 * time.Minute
+
 	// replicationStreamReadTimeout is the maximum amount of time any single read operation may
 	// block for. But all we do when it's hit is check the context for cancellation and retry,
 	// so the precise value isn't very important.
 	replicationStreamReadTimeout = 100 * time.Millisecond
+
+	// standbyStatusInterval controls how often the connector sends a standby status update to PostgreSQL.
+	standbyStatusInterval = 10 * time.Second
+
+	// rxBufferInitialSize is the initial size of the receive buffer into which replication messages are read.
+	rxBufferInitialSize = 1 * 1024 * 1024
 )
 
 // PostgreSQL Message Types as defined in https://www.postgresql.org/docs/current/protocol-message-formats.html
@@ -62,18 +72,6 @@ var slotInUseRe = regexp.MustCompile(`replication slot ".*" is active for PID`)
 // derived context) when the replication stream goes silent for longer than the configured
 // liveness timeout, indicating a likely silently disconnected connection.
 var errReceiveTimeout = fmt.Errorf("no replication messages received from server within %s", replicationStreamReceiveTimeout)
-
-const standbyStatusInterval = 10 * time.Second
-
-var (
-	// rxBufferInitialSize is the initial size of the receive buffer into which replication messages are read.
-	rxBufferInitialSize = 1 * 1024 * 1024
-
-	// rxBufferMaximumSize is the maximum size to which the receive buffer may grow, and thus also the
-	// maximum size of a single message we can handle. Set to 50% of the container memory limit, which
-	// is determined at startup by common.ConfigureMemoryLimit reading the cgroup limit.
-	rxBufferMaximumSize = int(common.MemoryLimit() / 2)
-)
 
 // A replicationStream represents the process of receiving PostgreSQL
 // Logical Replication events, managing keepalives and status updates,
@@ -434,6 +432,25 @@ func (s *replicationStream) StartReplication(ctx context.Context, discovery map[
 		"slot":        s.replSlot,
 	}).Info("starting replication")
 
+	// Watchdog: if the server hasn't answered START_REPLICATION in time, log every goroutine's
+	// stack and our walsender's pg_stat_activity row so the stall can be investigated, then
+	// fail so the task restarts. The stacks are captured before cancelling, while the stalled
+	// goroutine is still parked where it stalled. The pg_stat_activity query goes over the
+	// normal connection pool, since the replication connection is the one that's stuck.
+	var errHandshakeTimeout = fmt.Errorf("server did not answer START_REPLICATION within %s", replicationHandshakeTimeout)
+	var handshakeCtx, cancelHandshake = context.WithCancelCause(ctx)
+	defer cancelHandshake(nil)
+	var watchdog = time.AfterFunc(replicationHandshakeTimeout, func() {
+		if handshakeCtx.Err() != nil {
+			return // The handshake finished just as the timer fired.
+		}
+		logrus.WithField("timeout", replicationHandshakeTimeout.String()).Warn("replication start stalled: no answer to START_REPLICATION, restarting")
+		sqlcapture.DumpGoroutineStacks("goroutine stack dump for stalled START_REPLICATION")
+		logBackendActivity(ctx, s.db.conn, s.conn.PID)
+		cancelHandshake(errHandshakeTimeout)
+	})
+	defer watchdog.Stop()
+
 	// Construct and send the START_REPLICATION command to the database.
 	var sql = fmt.Sprintf(`START_REPLICATION SLOT %s LOGICAL %s ("proto_version" '1', "publication_names" '%s')`, s.replSlot, startLSN, strings.ReplaceAll(s.pubName, `'`, `''`))
 	if bs, err := (&pgproto3.Query{String: sql}).Encode(nil); err != nil {
@@ -445,8 +462,11 @@ func (s *replicationStream) StartReplication(ctx context.Context, discovery map[
 	// Need to read response messages. The receiveMessage() method already does basically
 	// what we need here, but we'll need to handle the expected response message types.
 	for {
-		var msg, err = s.receiveMessage(ctx)
+		var msg, err = s.receiveMessage(handshakeCtx)
 		if err != nil {
+			if cause := context.Cause(handshakeCtx); errors.Is(cause, errHandshakeTimeout) {
+				return cause
+			}
 			return fmt.Errorf("failed to receive message: %w", err)
 		}
 
@@ -586,9 +606,9 @@ func (s *replicationStream) receiveMessage(ctx context.Context) ([]byte, error) 
 			s.rxoff = 0                              // Reset the offset to the start of the buffer.
 		}
 
-		// 3. Read more data from the connection into the buffer. If the buffer is full, return an error.
-		//    We will eventually need to handle this more gracefully by growing the buffer or something.
+		// 3. Read more data, growing the buffer up to half the configured container memory limit.
 		if len(s.rxbuf) >= cap(s.rxbuf) {
+			var rxBufferMaximumSize = int(common.MemoryLimit() / 2)
 			if cap(s.rxbuf) >= rxBufferMaximumSize {
 				// Attempt to generate a useful human-readable description of the offending message
 				var msgSize = float32(msgLen+1) / float32(1024*1024)

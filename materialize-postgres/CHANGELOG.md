@@ -1,5 +1,52 @@
 # materialize-postgres
 
+## 2026-12-21
+
+### Changed
+- Postgres JIT compilation is now turned off for the connector's own sessions.
+  It could add seconds to every transaction of tasks with many bindings or
+  large tables.
+
+### Fixed
+- A binding whose destination table or column was changed outside of Estuary
+  now fails with an error naming the missing table or column instead of
+  crashing.
+
+## 2026-12-17
+
+### Added
+- New `skipHostKeyVerification` network tunnel option connects without verifying the SSH server's host key.
+
+### Changed
+- Network tunnels now require `knownHosts` unless `skipHostKeyVerification` is set.
+
+## 2026-12-07
+
+### Added
+- Support for materialization specs that list each source collection once and refer to it from each binding.
+
+## 2026-12-02
+
+### Changed
+- When using soft deletes, inferred deletes now set `_meta/op` to `d` on the
+  rows published before a completed backfill instead of deleting them.
+
+## 2026-12-01
+
+### Fixed
+- The materialization now reconnects when a connection was closed while idle
+  between transactions, instead of failing with "broken pipe".
+
+## 2026-11-30
+
+### Changed
+- The `truncate_after_backfill` feature flag is now named `inferred_deletes`.
+
+## 2026-11-23
+
+### Added
+- New `knownHosts` network tunnel option makes the connector verify the SSH server's host key.
+
 ## 2026-11-03
 
 ### Changed

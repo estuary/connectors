@@ -1,0 +1,87 @@
+sql> CREATE TABLE test.scankeytypes_timestamptzinfinity_427450 (key TIMESTAMPTZ PRIMARY KEY, data TEXT)
+sql> INSERT INTO test.scankeytypes_timestamptzinfinity_427450 VALUES ('infinity', 'Data 0'), ('2026-12-16 00:00:00.5+00', 'Data 1'), ('-infinity', 'Data 2'), ('1991-08-31 12:34:56-07', 'Data 3')
+=== Discover: Discover Tables ===
+acmeCo/test_capture/test/scankeytypes_timestamptzinfinity_427450
+=== Run: Backfill ===
+[
+  "acmeCo/test_capture/test/scankeytypes_timestamptzinfinity_427450",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "loc": "REDACTED",
+        "schema": "test",
+        "snapshot": true,
+        "table": "scankeytypes_timestamptzinfinity_427450"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "Data 2",
+    "key": "0000-01-01T00:00:00Z"
+  }
+]
+[
+  "acmeCo/test_capture/test/scankeytypes_timestamptzinfinity_427450",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "loc": "REDACTED",
+        "schema": "test",
+        "snapshot": true,
+        "table": "scankeytypes_timestamptzinfinity_427450"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "Data 3",
+    "key": "1991-08-31T12:34:56-07:00"
+  }
+]
+[
+  "acmeCo/test_capture/test/scankeytypes_timestamptzinfinity_427450",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "loc": "REDACTED",
+        "schema": "test",
+        "snapshot": true,
+        "table": "scankeytypes_timestamptzinfinity_427450"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "Data 1",
+    "key": "2026-12-15T16:00:00.5-08:00"
+  }
+]
+[
+  "acmeCo/test_capture/test/scankeytypes_timestamptzinfinity_427450",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "loc": "REDACTED",
+        "schema": "test",
+        "snapshot": true,
+        "table": "scankeytypes_timestamptzinfinity_427450"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "Data 0",
+    "key": "9999-12-31T23:59:59Z"
+  }
+]
+--- Final Checkpoint ---
+{
+  "bindingStateV1": {
+    "test%2Fscankeytypes_timestamptzinfinity_427450": {
+      "backfilled": 4,
+      "key_columns": [
+        "key"
+      ],
+      "mode": "Active"
+    }
+  },
+  "cursor": "REDACTED"
+}
+

@@ -263,6 +263,7 @@ acmeCo/test_capture/dbo/datatypes_scankeytypes_uniqueidentifier_520079
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_ScanKeyTypes_UniqueIdentifier_520079": {
+      "awaiting_backfill_complete": false,
       "backfilled": 16,
       "key_columns": [
         "k"

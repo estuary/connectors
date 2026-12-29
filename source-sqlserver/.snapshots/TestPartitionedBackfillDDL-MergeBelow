@@ -313,6 +313,7 @@ acmeCo/test_capture/dbo/partitionedbackfillddl_mergebelow_999357
 {
   "bindingStateV1": {
     "dbo%2FPartitionedBackfillDDL_MergeBelow_999357": {
+      "awaiting_backfill_complete": false,
       "backfilled": 16,
       "key_columns": [
         "a",
@@ -443,6 +444,7 @@ sql> ALTER PARTITION FUNCTION [pf_999357]() MERGE RANGE (1000)
 {
   "bindingStateV1": {
     "dbo%2FPartitionedBackfillDDL_MergeBelow_999357": {
+      "awaiting_backfill_complete": false,
       "backfilled": 22,
       "key_columns": [
         "a",

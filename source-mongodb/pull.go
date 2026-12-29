@@ -598,8 +598,11 @@ func probeChangeStreamSupport(ctx context.Context, client *mongo.Client, databas
 
 	// Open a change stream to obtain a post-batch resume token. MongoDB returns
 	// one in the initial aggregate response, so it is available without
-	// iterating.
-	probe, err := client.Database(database).Watch(ctx, mongo.Pipeline{})
+	// iterating. The driver only keeps that token if the initial batch is empty,
+	// so the stream matches no events to keep busy databases from hiding it.
+	probe, err := client.Database(database).Watch(ctx, mongo.Pipeline{
+		{{Key: "$match", Value: bson.D{{Key: "operationType", Value: "__estuary_probe__"}}}},
+	})
 	if err != nil {
 		return out, fmt.Errorf("opening change stream: %w", err)
 	}

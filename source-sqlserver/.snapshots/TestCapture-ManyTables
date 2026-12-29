@@ -784,6 +784,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
 {
   "bindingStateV1": {
     "dbo%2FCapture_ManyTables_654300_000": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -791,6 +792,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_001": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -798,6 +800,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_002": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -805,6 +808,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_003": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -812,6 +816,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_004": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -819,6 +824,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_005": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -826,6 +832,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_006": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -833,6 +840,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_007": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -840,6 +848,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_008": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -847,6 +856,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_009": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -854,6 +864,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_010": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -861,6 +872,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_011": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -868,6 +880,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_012": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -875,6 +888,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_013": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -882,6 +896,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_014": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -889,6 +904,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_015": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -896,6 +912,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_016": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -903,6 +920,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_017": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -910,6 +928,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_018": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -917,6 +936,7 @@ acmeCo/test_capture/dbo/capture_manytables_654300_019
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_019": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1671,6 +1691,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
 {
   "bindingStateV1": {
     "dbo%2FCapture_ManyTables_654300_000": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1678,6 +1699,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_001": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1685,6 +1707,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_002": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1692,6 +1715,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_003": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1699,6 +1723,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_004": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1706,6 +1731,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_005": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1713,6 +1739,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_006": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1720,6 +1747,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_007": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1727,6 +1755,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_008": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1734,6 +1763,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_009": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1741,6 +1771,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_010": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1748,6 +1779,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_011": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1755,6 +1787,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_012": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1762,6 +1795,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_013": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1769,6 +1803,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_014": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1776,6 +1811,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_015": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1783,6 +1819,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_016": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1790,6 +1827,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_017": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1797,6 +1835,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_018": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -1804,6 +1843,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_019 VALUES (2, 'table 19 row two'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_019": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2188,6 +2228,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
 {
   "bindingStateV1": {
     "dbo%2FCapture_ManyTables_654300_000": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2195,6 +2236,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_001": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2202,6 +2244,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_002": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2209,6 +2252,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_003": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2216,6 +2260,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_004": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2223,6 +2268,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_005": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2230,6 +2276,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_006": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2237,6 +2284,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_007": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2244,6 +2292,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_008": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2251,6 +2300,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_009": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2258,6 +2308,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_010": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2265,6 +2316,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_011": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2272,6 +2324,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_012": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2279,6 +2332,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_013": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2286,6 +2340,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_014": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2293,6 +2348,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_015": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2300,6 +2356,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_016": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2307,6 +2364,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_017": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2314,6 +2372,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_018": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -2321,6 +2380,7 @@ sql> INSERT INTO dbo.Capture_ManyTables_654300_009 VALUES (4, 'table 9 row four'
       "mode": "Active"
     },
     "dbo%2FCapture_ManyTables_654300_019": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"

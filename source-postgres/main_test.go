@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/bradleyjkemp/cupaloy"
 	"github.com/estuary/connectors/go/capture/blackbox"
+	networkTunnel "github.com/estuary/connectors/go/network-tunnel"
 	"github.com/estuary/connectors/sqlcapture"
 	"github.com/estuary/flow/go/protocols/flow"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -296,10 +298,10 @@ func TestConfigURI(t *testing.T) {
 }
 
 func TestTLSServerHost(t *testing.T) {
-	var tunnel = &tunnelConfig{SSHForwarding: &sshForwarding{SSHEndpoint: "ssh://user@bastion"}}
+	var tunnel = &networkTunnel.TunnelConfig{SSHForwarding: &networkTunnel.SSHForwardingConfig{SSHEndpoint: "ssh://user@bastion"}}
 	for _, tc := range []struct {
 		address string
-		tunnel  *tunnelConfig
+		tunnel  *networkTunnel.TunnelConfig
 		want    string
 	}{
 		// Without a tunnel pgx checks each host against its own name.
@@ -311,5 +313,39 @@ func TestTLSServerHost(t *testing.T) {
 	} {
 		var cfg = Config{Address: tc.address, NetworkTunnel: tc.tunnel}
 		require.Equal(t, tc.want, cfg.tlsServerHost(), tc.address)
+	}
+}
+
+func TestAWSIAMTokenAddress(t *testing.T) {
+	for _, tc := range []struct {
+		rdsEndpoint string
+		want        string
+	}{
+		{"", "lb.example.com:6000"},
+		{"db.cluster-abc.us-east-1.rds.amazonaws.com", "db.cluster-abc.us-east-1.rds.amazonaws.com:5432"},
+		{"db.cluster-abc.us-east-1.rds.amazonaws.com:5433", "db.cluster-abc.us-east-1.rds.amazonaws.com:5433"},
+	} {
+		var rawConfig = fmt.Sprintf(`{
+			"address": "lb.example.com:6000",
+			"user": "flow_capture",
+			"database": "postgres",
+			"credentials": {
+				"auth_type": "AWSIAM",
+				"aws_region": "us-east-1",
+				"aws_role_arn": "arn:aws:iam::123456789012:role/flow-capture",
+				"aws_rds_endpoint": %q,
+				"aws_access_key_id": "AKIDEXAMPLE",
+				"aws_secret_access_key": "secret",
+				"aws_session_token": "session"
+			}
+		}`, tc.rdsEndpoint)
+		var cfg Config
+		require.NoError(t, flow.UnmarshalStrict(json.RawMessage(rawConfig), &cfg))
+		cfg.SetDefaults()
+		var token, err = cfg.EffectivePassword(context.Background())
+		require.NoError(t, err)
+		signed, err := url.Parse("https://" + token)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, signed.Host, tc.rdsEndpoint)
 	}
 }

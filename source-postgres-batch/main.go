@@ -26,20 +26,32 @@ import (
 )
 
 const (
-	truncateColumnThreshold = 1 * 1024 * 1024
+	truncateColumnThreshold         = 1 * 1024 * 1024
+	extendedTruncateColumnThreshold = 8 * 1024 * 1024
+	maxTruncateColumnThreshold      = 32 * 1024 * 1024
 
 	infinityTimestamp         = "9999-12-31T23:59:59Z"
 	negativeInfinityTimestamp = "0000-01-01T00:00:00Z"
 )
 
-var featureFlagDefaults = map[string]bool{
+var featureFlagDefaults = map[string]common.FlagDefault{
 	// When true, the fallback collection key for keyless source tables will be
 	// ["/_meta/row_id"] instead of ["/_meta/polled", "/_meta/index"].
-	"keyless_row_id": true,
+	"keyless_row_id": common.FlagEnabled,
 
 	// When set, discovered collection schemas will be emitted as SourcedSchema messages
 	// so that Flow can have access to 'official' schema information from the source DB.
-	"emit_sourced_schemas": true,
+	"emit_sourced_schemas": common.FlagEnabled,
+
+	// Raise the per-field truncation threshold from 1 MiB to 8 MiB. Tasks created
+	// before the cutoff keep 1 MiB, since a row with several values just under 8 MiB
+	// could exceed the 64 MiB document limit where it is captured today.
+	"8mb_field_truncation_threshold": common.FlagEnabledForTasksCreatedAfter("2027-01-05"),
+
+	// Raise the per-field truncation threshold to 32 MiB. Same name and limit as the
+	// source-postgres flag. Off by default, for captures with a single large column
+	// per row. The 64 MiB document limit still applies.
+	"extended_field_truncation_threshold": common.FlagDisabled,
 }
 
 // Config tells the connector how to connect to and interact with the source database.
@@ -55,7 +67,7 @@ type Config struct {
 
 type advancedConfig struct {
 	DiscoverViews    bool     `json:"discover_views,omitempty" jsonschema:"title=Discover Views,description=When set views will be automatically discovered as resources. If unset only tables will be discovered." jsonschema_extras:"nonsensitive=true"`
-	PollSchedule     string   `json:"poll,omitempty" jsonschema:"title=Default Polling Schedule,description=When and how often to execute fetch queries. Accepts a Go duration string like '5m' or '6h' for frequency-based polling or a string like 'daily at 12:34Z' to poll at a specific time (specified in UTC) every day. Defaults to '5m' if unset." jsonschema_extras:"pattern=^([-+]?([0-9]+([.][0-9]+)?(h|m|s|ms))+|daily at [0-9][0-9]?:[0-9]{2}Z)$,nonsensitive=true"`
+	PollSchedule     string   `json:"poll,omitempty" jsonschema:"title=Default Polling Schedule,description=When and how often to execute fetch queries. Accepts a Go duration string like '5m' or '6h' for frequency-based polling or a string like 'daily at 12:34Z' to poll at a specific time (specified in UTC) every day. Defaults to '5m' if unset." jsonschema_extras:"pattern=^([+]?([0-9]+([.][0-9]+)?(h|m|s|ms))+|daily at [0-9][0-9]?:[0-9]{2}Z)$,nonsensitive=true"`
 	DiscoverSchemas  []string `json:"discover_schemas,omitempty" jsonschema:"title=Discovery Schema Selection,description=If this is specified only tables in the selected schema(s) will be automatically discovered. Omit all entries to discover tables from all schemas." jsonschema_extras:"nonsensitive=true"`
 	SSLMode          string   `json:"sslmode,omitempty" jsonschema:"title=SSL Mode,description=Overrides SSL connection behavior by setting the 'sslmode' parameter. 'verify-ca' and 'verify-full' trust public certificate authorities and the CAs of Amazon RDS and Google Cloud SQL (shared CA).,enum=disable,enum=allow,enum=prefer,enum=require,enum=verify-ca,enum=verify-full"`
 	SourceTag        string   `json:"source_tag,omitempty" jsonschema:"title=Source Tag,description=When set the capture will add this value as the property 'tag' in the source metadata of each document." jsonschema_extras:"nonsensitive=true"`
@@ -87,13 +99,16 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("invalid statement timeout %q: %w", c.Advanced.StatementTimeout, err)
 		}
 	}
-	// Strictly speaking this feature-flag parsing isn't validation at all, but it's a convenient
-	// method that we can be sure always gets called before the config is used.
-	c.Advanced.parsedFeatureFlags = common.ParseFeatureFlags(c.Advanced.FeatureFlags, featureFlagDefaults)
+	return nil
+}
+
+// resolveFeatureFlags resolves the feature flags of a task created on createdAt.
+// It must be called before parsedFeatureFlags is read.
+func (c *Config) resolveFeatureFlags(createdAt common.CreatedAt) {
+	c.Advanced.parsedFeatureFlags = common.ResolveFlags(c.Advanced.FeatureFlags, featureFlagDefaults, createdAt)
 	if c.Advanced.FeatureFlags != "" {
 		log.WithField("flags", c.Advanced.parsedFeatureFlags).Info("parsed feature flags")
 	}
-	return nil
 }
 
 // SetDefaults fills in the default values for unset optional parameters.
@@ -288,27 +303,38 @@ func oversizePlaceholderJSON(orig []byte) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"flow_truncated":true,"original_size":%d}`, len(orig)))
 }
 
-func translatePostgresValue(val any, databaseTypeName string) (any, error) {
+func fieldTruncationThreshold(cfg *Config) int {
+	if cfg.Advanced.parsedFeatureFlags["extended_field_truncation_threshold"] {
+		return maxTruncateColumnThreshold
+	}
+	if cfg.Advanced.parsedFeatureFlags["8mb_field_truncation_threshold"] {
+		return extendedTruncateColumnThreshold
+	}
+	return truncateColumnThreshold
+}
+
+func translatePostgresValue(cfg *Config, val any, databaseTypeName string) (any, error) {
+	var threshold = fieldTruncationThreshold(cfg)
 	switch strings.ToUpper(databaseTypeName) {
 	case "CHAR", "BPCHAR", "TEXT", "VARCHAR":
 		if str, ok := val.(string); ok {
-			if len(str) > truncateColumnThreshold {
-				return str[:truncateColumnThreshold], nil
+			if len(str) > threshold {
+				return str[:threshold], nil
 			}
 			return str, nil
 		}
 		return val, nil
 	case "BYTEA":
 		if bs, ok := val.([]byte); ok {
-			if len(bs) > truncateColumnThreshold {
-				return bs[:truncateColumnThreshold], nil
+			if len(bs) > threshold {
+				return bs[:threshold], nil
 			}
 			return bs, nil
 		}
 		return val, nil
 	case "JSON", "JSONB":
 		if bs, ok := val.([]byte); ok {
-			if len(bs) > truncateColumnThreshold {
+			if len(bs) > threshold {
 				return oversizePlaceholderJSON(bs), nil
 			}
 			return json.RawMessage(bs), nil

@@ -45,6 +45,7 @@ acmeCo/test_capture/dbo/basics_primarykeyoverride_836524
 {
   "bindingStateV1": {
     "dbo%2FBasics_PrimaryKeyOverride_836524": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "name"
@@ -98,6 +99,7 @@ sql> INSERT INTO dbo.Basics_PrimaryKeyOverride_836524 VALUES (3, 'bob', 300), (4
 {
   "bindingStateV1": {
     "dbo%2FBasics_PrimaryKeyOverride_836524": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "name"

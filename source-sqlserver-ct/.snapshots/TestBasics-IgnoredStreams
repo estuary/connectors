@@ -42,6 +42,7 @@ acmeCo/test_capture/dbo/basics_ignoredstreams_350181_b
 {
   "bindingStateV1": {
     "dbo%2FBasics_IgnoredStreams_350181_b": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -74,6 +75,7 @@ sql> INSERT INTO dbo.Basics_IgnoredStreams_350181_b VALUES (5, 'five')
 {
   "bindingStateV1": {
     "dbo%2FBasics_IgnoredStreams_350181_b": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"

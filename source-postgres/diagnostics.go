@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/estuary/connectors/sqlcapture"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	log "github.com/sirupsen/logrus"
 )
@@ -136,6 +138,35 @@ func (db *postgresDatabase) PeriodicChecks(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// logBackendActivity logs the pg_stat_activity row of the backend with the given PID.
+func logBackendActivity(ctx context.Context, conn *pgxpool.Pool, pid uint32) {
+	const query = `
+    SELECT COALESCE(state, ''), COALESCE(wait_event_type, ''), COALESCE(wait_event, ''),
+           COALESCE(query, ''), COALESCE(state_change::text, ''), COALESCE(backend_start::text, '')
+      FROM pg_stat_activity
+      WHERE pid = $1;`
+
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	var logEntry = log.WithField("pid", pid)
+	var state, waitEventType, waitEvent, backendQuery, stateChange, backendStart string
+	if err := conn.QueryRow(ctx, query, int64(pid)).Scan(&state, &waitEventType, &waitEvent, &backendQuery, &stateChange, &backendStart); errors.Is(err, pgx.ErrNoRows) {
+		logEntry.Warn("backend not found in pg_stat_activity")
+	} else if err != nil {
+		logEntry.WithError(err).Warn("error querying backend activity")
+	} else {
+		logEntry.WithFields(log.Fields{
+			"state":           state,
+			"wait_event_type": waitEventType,
+			"wait_event":      waitEvent,
+			"query":           backendQuery,
+			"state_change":    stateChange,
+			"backend_start":   backendStart,
+		}).Warn("backend activity")
+	}
 }
 
 func queryAndLogCurrentXID(ctx context.Context, conn *pgxpool.Pool) {

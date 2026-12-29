@@ -169,7 +169,18 @@ func runSQLGen(t *testing.T, testDialect sql.Dialect, testTemplates templates) {
 
 	snap.WriteString("--- Begin Copy From S3 With Case Sensitive Identifiers and Truncation ---")
 	require.NoError(t, testTemplates.copyFromS3.Execute(snap, copyParams))
-	snap.WriteString("--- End Copy From S3 With Case Sensitive Identifiers and Truncation ---")
+	snap.WriteString("--- End Copy From S3 With Case Sensitive Identifiers and Truncation ---\n\n")
+
+	copyParams.ManifestURL = "s3://some_bucket/pre'fix/files.manifest"
+	copyParams.Config = config{
+		AWSAccessKeyID:     "access'KeyID",
+		AWSSecretAccessKey: "secret'Key",
+		Region:             "us-some'where-1",
+	}
+
+	snap.WriteString("--- Begin Copy From S3 With Quotes in Config Values ---")
+	require.NoError(t, testTemplates.copyFromS3.Execute(snap, copyParams))
+	snap.WriteString("--- End Copy From S3 With Quotes in Config Values ---")
 
 	cupaloy.SnapshotT(t, snap.String())
 }
@@ -227,4 +238,45 @@ func TestIdentifierer(t *testing.T) {
 			require.Equal(t, tt.expected, actual)
 		})
 	}
+}
+
+// literalRoundTripValues must come back unchanged when rendered as a literal.
+var literalRoundTripValues = []string{
+	`plain`,
+	`it's`,
+	`back\slash`,
+	`trailing\`,
+	`a\'b`,
+	`a\\'b`,
+	`a\nb`,
+	`100\%`,
+}
+
+func TestLiteral(t *testing.T) {
+	for in, want := range map[string]string{
+		`plain`:      `'plain'`,
+		`it's`:       `'it''s'`,
+		`back\slash`: `'back\\slash'`,
+		`trailing\`:  `'trailing\\'`,
+		`a\'b`:       `'a\\''b'`,
+	} {
+		require.Equal(t, want, testDialect.Literal(in))
+	}
+}
+
+func TestCommentLiterals(t *testing.T) {
+	var table = sql.Table{
+		TableShape: sql.TableShape{Comment: `table\`},
+		Identifier: "t",
+		Keys: []sql.Column{{
+			Projection: sql.Projection{Comment: `key\'`},
+			MappedType: sql.MappedType{DDL: "BIGINT"},
+			Identifier: "k",
+		}},
+	}
+
+	var out strings.Builder
+	require.NoError(t, testTemplates.createTargetTable.Execute(&out, &table))
+	require.Contains(t, out.String(), `COMMENT ON TABLE t IS 'table\\';`)
+	require.Contains(t, out.String(), `COMMENT ON COLUMN t.k IS 'key\\''';`)
 }

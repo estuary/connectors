@@ -55,6 +55,7 @@ acmeCo/test_capture/dbo/basics_simplecapture_888971
 {
   "bindingStateV1": {
     "dbo%2FBasics_SimpleCapture_888971": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"

@@ -1,24 +1,30 @@
 package connector
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/bradleyjkemp/cupaloy"
 	m "github.com/estuary/connectors/go/materialize"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate"
 	bptest "github.com/estuary/connectors/materialize-boilerplate/testutil"
+	pb "github.com/estuary/flow/go/gazette/broker/protocol"
+	pc "github.com/estuary/flow/go/gazette/consumer/protocol"
 	"github.com/estuary/flow/go/protocols/fdb/tuple"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
+	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 )
 
@@ -34,6 +40,47 @@ func TestSpec(t *testing.T) {
 	formatted, err := json.MarshalIndent(response, "", "  ")
 	require.NoError(t, err)
 	cupaloy.SnapshotT(t, string(formatted))
+}
+
+// TestOpenRestatesSealedHeaderValues verifies that the config restated on Open
+// carries a header value as its ciphertext.
+func TestOpenRestatesSealedHeaderValues(t *testing.T) {
+	// Connector events are only emitted with the runtime's JSON log format.
+	var logs bytes.Buffer
+	var logger = log.StandardLogger()
+	var priorFormatter, priorOut = logger.Formatter, logger.Out
+	logger.SetFormatter(&log.JSONFormatter{})
+	logger.SetOutput(&logs)
+	t.Cleanup(func() { logger.SetFormatter(priorFormatter); logger.SetOutput(priorOut) })
+
+	const plain = `{"address":"https://example.com/hooks/","headers":{"customHeaders":[{"name":"Authorization","value":"Bearer a-token"}]}}`
+	const sealed = `{"address":"https://example.com/hooks/","headers":{"customHeaders":[{"name":"Authorization","value_sops":"ENC[AES256_GCM,data:xx]"}]},"sops":{"encrypted_suffix":"_sops","mac":"ENC[AES256_GCM,data:yy]"}}`
+
+	_, _, _, err := driver{}.NewTransactor(context.Background(), pm.Request_Open{
+		Materialization: &pf.MaterializationSpec{
+			Name:          "acmeCo/webhook",
+			ConfigJson:    json.RawMessage(plain),
+			CreatedAt:     "2099-01-01",
+			ShardTemplate: &pc.ShardSpec{Id: "acmeCo/webhook/shard", MaxTxnDuration: time.Second},
+			RecoveryLogTemplate: &pb.JournalSpec{
+				Name:        "recovery/acmeCo/webhook/log",
+				Replication: 3,
+				Fragment: pb.JournalSpec_Fragment{
+					Length:           1 << 29,
+					CompressionCodec: pb.CompressionCodec_GZIP,
+					RefreshInterval:  30 * time.Second,
+				},
+			},
+		},
+		Version:          "aVersion",
+		Range:            &pf.RangeSpec{KeyEnd: math.MaxUint32, RClockEnd: math.MaxUint32},
+		SealedConfigJson: json.RawMessage(sealed),
+	}, nil)
+	require.NoError(t, err)
+
+	require.Contains(t, logs.String(), `"eventType":"configUpdate"`)
+	require.Contains(t, logs.String(), "ENC[AES256_GCM,data:xx]")
+	require.NotContains(t, logs.String(), "a-token")
 }
 
 func TestValidateConstraints(t *testing.T) {
@@ -102,12 +149,92 @@ func TestValidateConstraints(t *testing.T) {
 	}
 }
 
+func TestValidateBindingCollections(t *testing.T) {
+	var things = pf.CollectionSpec{
+		Name: "acmeCo/things",
+		Key:  []string{"/id"},
+		Projections: []pf.Projection{
+			{Field: "flow_document", Ptr: ""},
+			{Field: "id", Ptr: "/id", IsPrimaryKey: true},
+			{Field: "name", Ptr: "/name"},
+		},
+	}
+	var others = pf.CollectionSpec{
+		Name: "acmeCo/others",
+		Key:  []string{"/other_id"},
+		Projections: []pf.Projection{
+			{Field: "flow_document", Ptr: ""},
+			{Field: "other_id", Ptr: "/other_id", IsPrimaryKey: true},
+			{Field: "size", Ptr: "/size"},
+		},
+	}
+	var thingsConstraints = map[string]pm.Response_Validated_Constraint_Type{
+		"flow_document": pm.Response_Validated_Constraint_LOCATION_REQUIRED,
+		"id":            pm.Response_Validated_Constraint_LOCATION_REQUIRED,
+		"name":          pm.Response_Validated_Constraint_FIELD_FORBIDDEN,
+	}
+	var othersConstraints = map[string]pm.Response_Validated_Constraint_Type{
+		"flow_document": pm.Response_Validated_Constraint_LOCATION_REQUIRED,
+		"other_id":      pm.Response_Validated_Constraint_LOCATION_REQUIRED,
+		"size":          pm.Response_Validated_Constraint_FIELD_FORBIDDEN,
+	}
+
+	var inlineReq = func() *pm.Request_Validate {
+		return &pm.Request_Validate{
+			ConfigJson: json.RawMessage(`{"address":"https://example.com/hooks/","advanced":{"feature_flags":"no_field_selection"}}`),
+			Bindings: []*pm.Request_Validate_Binding{{
+				ResourceConfigJson: json.RawMessage(`{"relativePath":"a"}`),
+				Collection:         things,
+			}},
+		}
+	}
+	var validate = func(req *pm.Request_Validate) []map[string]pm.Response_Validated_Constraint_Type {
+		validated, err := driver{}.Validate(context.Background(), req)
+		require.NoError(t, err)
+		var out []map[string]pm.Response_Validated_Constraint_Type
+		for _, b := range validated.Bindings {
+			var constraints = make(map[string]pm.Response_Validated_Constraint_Type)
+			for _, c := range b.ProjectionConstraints {
+				constraints[c.Field] = c.Constraint.Type
+			}
+			out = append(out, constraints)
+		}
+		return out
+	}
+	var second = json.RawMessage(`{"relativePath":"b"}`)
+
+	t.Run("inline request", func(t *testing.T) {
+		var req = inlineReq()
+		req.Bindings = append(req.Bindings, &pm.Request_Validate_Binding{
+			ResourceConfigJson: second,
+			Collection:         others,
+		})
+		require.Equal(t, []map[string]pm.Response_Validated_Constraint_Type{thingsConstraints, othersConstraints},
+			validate(req))
+	})
+
+	t.Run("indirect request, shared collection", func(t *testing.T) {
+		var req = bptest.IndirectValidateReq(t, inlineReq(), second)
+		require.Equal(t, []map[string]pm.Response_Validated_Constraint_Type{thingsConstraints, thingsConstraints},
+			validate(req))
+	})
+
+	t.Run("indirect request, distinct collections", func(t *testing.T) {
+		var req = bptest.IndirectValidateReq(t, inlineReq(), second)
+		req.LinkedCollections = append(req.LinkedCollections, others)
+		req.Bindings[1].CollectionIndex = 1
+		require.Equal(t, []map[string]pm.Response_Validated_Constraint_Type{thingsConstraints, othersConstraints},
+			validate(req))
+	})
+}
+
 func TestStorePayloads(t *testing.T) {
 	var mu sync.Mutex
 	var requests = make(map[string][]string)
 	var server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
+		require.Equal(t, "Bearer a-token", r.Header.Get("Authorization"))
 		mu.Lock()
 		requests[r.URL.Path] = append(requests[r.URL.Path], string(body))
 		mu.Unlock()
@@ -116,7 +243,10 @@ func TestStorePayloads(t *testing.T) {
 
 	var open = func(fieldSelection bool, bindings ...pf.MaterializationSpec_Binding) m.Transactor {
 		var ctx = context.Background()
-		var cfg = config{Address: pf.Endpoint(server.URL + "/")}
+		var cfg = config{
+			Address: pf.Endpoint(server.URL + "/"),
+			Headers: headers{CustomHeaders: []customHeader{{Name: "Authorization", Value: "Bearer a-token"}}},
+		}
 		materializer, err := NewMaterializer(ctx, "acmeCo/webhook", cfg, map[string]bool{"field_selection": fieldSelection})
 		require.NoError(t, err)
 
@@ -126,7 +256,7 @@ func TestStorePayloads(t *testing.T) {
 			require.NoError(t, json.Unmarshal(b.ResourceConfigJson, &res))
 			mapped = append(mapped, boilerplate.MappedBinding[config, resource, mappedType]{MaterializationSpec_Binding: b, Config: res})
 		}
-		transactor, err := materializer.NewTransactor(ctx, pm.Request_Open{}, boilerplate.InfoSchema{}, mapped, nil)
+		transactor, err := materializer.NewTransactor(ctx, pm.Request_Open{}, mapped, nil)
 		require.NoError(t, err)
 		return transactor
 	}
@@ -214,6 +344,11 @@ func TestIntegration(t *testing.T) {
 	t.Run("materialize", func(t *testing.T) {
 		bptest.RunMaterializationTest(t, newMaterializerUnderTest, "testdata/materialize.flow.yaml", makeResourceFn, nil,
 			bptest.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal})
+	})
+
+	t.Run("materialize-indirect", func(t *testing.T) {
+		bptest.RunMaterializationTest(t, newMaterializerUnderTest, "testdata/materialize-indirect.flow.yaml", makeResourceFn, nil,
+			bptest.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal, IndirectSpecs: true})
 	})
 
 	t.Run("apply", func(t *testing.T) {

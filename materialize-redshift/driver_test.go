@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	stdsql "database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -68,43 +69,21 @@ func TestIntegration(t *testing.T) {
 			sql.RuntimeConfig{Shards: 2, Fidelity: m.FidelityTotal})
 	})
 
-	t.Run("truncate", func(t *testing.T) {
-		if testutil.RuntimeV1() {
-			t.Skip("backfill signals require runtime-next")
-		}
-		testutil.RunTestAllTasks(t, "testdata/truncate.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
-			var ctx = context.Background()
-			var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn)
-
-			conn, err := pgx.Connect(ctx, cfg.toURI())
-			require.NoError(t, err)
-			defer conn.Close(ctx)
-
-			// Two shards, so that the primary truncates after applying a peer's
-			// staged stores.
-			testutil.RunFlowctl(t, "raw", "preview-next",
-				"--name", task.Name,
-				"--source", task.SourcePath,
-				"--fixture", "testdata/truncate.fixture.json",
-				"--shards", "2",
-				"--timeout", "10m",
-			)
-
-			// The fixture stores ids 1-3, then re-stores only id 1 during a
-			// backfill. Only the standard table with a flow_published_at column
-			// loses the rows published before the backfill.
-			for table, want := range map[string][]int64{
-				"truncate_standard":        {1},
-				"truncate_delta":           {1, 1, 2, 3},
-				"truncate_no_published_at": {1, 2, 3},
-			} {
-				var rows, err = conn.Query(ctx, "SELECT id FROM "+pgx.Identifier(task.Path(t, table)).Sanitize()+" ORDER BY id;")
+	t.Run("inferred-deletes", func(t *testing.T) {
+		sql.InferredDeletesTest[config, tableConfig]{
+			Driver:       NewDriver(),
+			MakeResource: makeResourceFn,
+			Shards:       2,
+			Timeout:      "10m",
+			ReadRows: func(t *testing.T, cfg config, task testutil.TestTask, table string, _ bool) []string {
+				db, err := stdsql.Open("pgx", cfg.toURI())
 				require.NoError(t, err)
-				ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+				defer db.Close()
+				rows, err := db.QueryContext(t.Context(), "SELECT id, "+testDialect.Identifier("_meta/op")+" FROM "+pgx.Identifier(task.Path(t, table)).Sanitize()+" ORDER BY id;")
 				require.NoError(t, err)
-				require.Equal(t, want, ids, table)
-			}
-		})
+				return sql.ScanInferredDeletesRows(t, rows)
+			},
+		}.Run(t)
 	})
 
 	t.Run("apply", func(t *testing.T) {
@@ -148,7 +127,7 @@ func TestIntegration(t *testing.T) {
 				}
 
 				entry := stageRows(t, cfg, fields, [][]any{row})
-				return mustMarshal(t, connectorState{b.StateKey: {rangeKeyOf(0, math.MaxUint32): entry}})
+				return mustMarshal(t, map[string]map[string]*stateItem{b.StateKey: {boilerplate.RangeKey(0, math.MaxUint32): entry}})
 			}
 
 			verifyDrained := func(t *testing.T, _ *pf.MaterializationSpec, _ []string, rows [][]any) {
@@ -289,7 +268,7 @@ func runIdempotencyTest(t *testing.T, makeResourceFn func(string, bool) tableCon
 		return len(rows)
 	}
 	stateWith := func(t *testing.T, entry *stateItem) json.RawMessage {
-		return mustMarshal(t, connectorState{table.StateKey: {rangeKeyOf(0, math.MaxUint32): entry}})
+		return mustMarshal(t, map[string]map[string]*stateItem{table.StateKey: {boilerplate.RangeKey(0, math.MaxUint32): entry}})
 	}
 
 	t.Run("a committed token settles a recovered entry", func(t *testing.T) {
@@ -439,6 +418,21 @@ func TestPrereqs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, preReqs(ctx, tt.cfg(cfg), common.ResolveFlagDefaults(featureFlagDefaults, common.CreatedAt{})).Unwrap())
 		})
+	}
+}
+
+func TestLiteralRoundTrip(t *testing.T) {
+	cfg := mustGetCfg(t)
+	ctx := context.Background()
+
+	conn, err := pgx.Connect(ctx, cfg.toURI())
+	require.NoError(t, err)
+	defer conn.Close(ctx)
+
+	for _, want := range literalRoundTripValues {
+		var got string
+		require.NoError(t, conn.QueryRow(ctx, "SELECT "+testDialect.Literal(want)).Scan(&got), want)
+		require.Equal(t, want, got)
 	}
 }
 

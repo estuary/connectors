@@ -64,7 +64,8 @@ Collection documents are converted to Kafka messages:
 ### Limitations
 
 - Avro format requires a schema registry
-- Schema subjects use a hash-based naming strategy (`{topic}-{schema_hash}`)
+- Schema subjects are named `{topic}-{schema_hash}` by default, or
+  `{topic}-key` and `{topic}-value` under `TopicNameStrategy`
 - No support for custom partitioning strategies beyond key-based
 - Root document fields are always serialized as strings in Avro
 

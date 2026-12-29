@@ -267,6 +267,7 @@ func (d *materialization) Config() boilerplate.MaterializeCfg {
 		ConcurrentApply:     true,
 		NoCreateNamespaces:  true,
 		NoTruncateResources: true,
+		MultiShard:          false,
 	}
 }
 
@@ -362,14 +363,9 @@ func (d *materialization) MustRecreateResource(req *pm.Request_Apply, lastBindin
 func (d *materialization) NewTransactor(
 	ctx context.Context,
 	req pm.Request_Open,
-	is boilerplate.InfoSchema,
 	mappedBindings []boilerplate.MappedBinding[config, resource, mappedType],
 	be *m.BindingEvents,
 ) (m.Transactor, error) {
-	if err := boilerplate.RequireSingleShard(req); err != nil {
-		return nil, err
-	}
-
 	bindings := make([]bindingState, 0, len(mappedBindings))
 	for _, b := range mappedBindings {
 		bindings = append(bindings, bindingState{

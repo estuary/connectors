@@ -2,6 +2,8 @@ package writer
 
 import (
 	"fmt"
+	"math"
+	"math/big"
 	"slices"
 
 	"github.com/apache/arrow-go/v18/parquet"
@@ -216,13 +218,14 @@ func makeNode(e ParquetSchemaElement) schema.Node {
 }
 
 type parquetSchemaConfig struct {
-	durationAsString bool
-	arrayAsString    bool
-	objectAsString   bool
-	timeAsString     bool
-	uuidAsString     bool
-	timestampAsNanos bool
-	jsonAsVariant    bool
+	durationAsString   bool
+	arrayAsString      bool
+	objectAsString     bool
+	timeAsString       bool
+	uuidAsString       bool
+	timestampAsNanos   bool
+	jsonAsVariant      bool
+	intStringsByBounds bool
 }
 
 // jsonDataType resolves the data type of a JSON-shaped location (array,
@@ -280,6 +283,64 @@ func WithParquetSchemaJSONAsVariant() ParquetSchemaOption {
 	}
 }
 
+// WithParquetIntegerStringsSizedByBounds sizes a `format: integer` string's
+// column by its inferred bounds (x-str-minimum / x-str-maximum), as
+// integerStringType describes.
+func WithParquetIntegerStringsSizedByBounds() ParquetSchemaOption {
+	return func(cfg *parquetSchemaConfig) {
+		cfg.intStringsByBounds = true
+	}
+}
+
+var (
+	minInt64Big = big.NewInt(math.MinInt64)
+	maxInt64Big = big.NewInt(math.MaxInt64)
+	// A decimal(38, 0) can hold values whose absolute value is less than 10^38.
+	maxDecimal38Exclusive = new(big.Int).Exp(big.NewInt(10), big.NewInt(38), nil)
+)
+
+// integerStringType returns the smallest column type for a `format: integer`
+// string that holds its numeric-string bounds s: INT64 when they lie within
+// int64, DECIMAL(38, 0) when they fit in 38 digits, and STRING otherwise.
+//
+// An unset bound is assumed to fit the smallest type, as a location without
+// any bounds is assumed to fit INT64. A bound that doesn't parse as
+// an integer leaves the column INT64.
+func integerStringType(s *pf.Inference_String) ParquetDataType {
+	lo, okLo := parseStrBound(s.StrMinimum)
+	hi, okHi := parseStrBound(s.StrMaximum)
+	if !okLo || !okHi {
+		return PrimitiveTypeInteger
+	}
+
+	if fitsInt64(lo) && fitsInt64(hi) {
+		return PrimitiveTypeInteger
+	}
+	if fitsDecimal38(lo) && fitsDecimal38(hi) {
+		return LogicalTypeDecimal
+	}
+	return LogicalTypeString
+}
+
+// parseStrBound parses a numeric-string bound, returning nil for an unset one.
+func parseStrBound(b string) (*big.Int, bool) {
+	if b == "" {
+		return nil, true
+	}
+	return m.ParseStringFormatInteger(b)
+}
+
+// fitsInt64 reports whether bound n, or an unset bound, lies within int64.
+func fitsInt64(n *big.Int) bool {
+	return n == nil || (n.Cmp(minInt64Big) >= 0 && n.Cmp(maxInt64Big) <= 0)
+}
+
+// fitsDecimal38 reports whether bound n, or an unset bound, fits in a
+// DECIMAL(38, 0).
+func fitsDecimal38(n *big.Int) bool {
+	return n == nil || new(big.Int).Abs(n).Cmp(maxDecimal38Exclusive) < 0
+}
+
 func ProjectionToParquetSchemaElement(p pf.Projection, castToString bool, opts ...ParquetSchemaOption) ParquetSchemaElement {
 	cfg := parquetSchemaConfig{}
 	for _, o := range opts {
@@ -298,7 +359,11 @@ func ProjectionToParquetSchemaElement(p pf.Projection, castToString bool, opts .
 
 	if numFormat, ok := m.AsFormattedNumeric(&p); ok {
 		if numFormat == m.StringFormatInteger {
-			out.DataType = PrimitiveTypeInteger
+			if cfg.intStringsByBounds {
+				out.DataType = integerStringType(p.Inference.String_)
+			} else {
+				out.DataType = PrimitiveTypeInteger
+			}
 		} else {
 			out.DataType = PrimitiveTypeNumber
 		}

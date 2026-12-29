@@ -40,6 +40,11 @@ func (d *driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Re
 	}
 
 	for i, rb := range req.Bindings {
+		var collection = req.BindingCollection(rb)
+		if resp.Bindings[i].ProjectionConstraints, err = forbidUnwritableFields(collection, resp.Bindings[i].ProjectionConstraints); err != nil {
+			return nil, err
+		}
+
 		var rc tableConfig
 		if err := json.Unmarshal(rb.ResourceConfigJson, &rc); err != nil {
 			return nil, fmt.Errorf("parsing resource config: %w", err)
@@ -57,7 +62,7 @@ func (d *driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Re
 		// names can name it more than once. The sorting key holds each column
 		// once, so a repeat would read as a mismatch.
 		var keys = slices.Compact(slices.Sorted(slices.Values(
-			synthesizeFieldSelection(rb, resp.Bindings[i], rc.Delta || cfg.Advanced.NoFlowDocument).Keys)))
+			synthesizeFieldSelection(rb, collection, resp.Bindings[i], rc.Delta || cfg.Advanced.NoFlowDocument).Keys)))
 		if warning, err := checkSortingKey(dialect.Identifier(rc.Table), keys, meta, exists); err != nil {
 			return nil, err
 		} else if warning != "" {
@@ -85,7 +90,7 @@ func (d *driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Re
 		// fields entirely. Constraining every projection guarantees at least
 		// one lands on a selected field, which is what blocks the publication.
 		if last != nil && rb.Backfill == last.Backfill && newExpr != lastExpr {
-			for _, p := range rb.Collection.Projections {
+			for _, p := range collection.Projections {
 				resp.Bindings[i].ProjectionConstraints = append(resp.Bindings[i].ProjectionConstraints, &pm.Response_Validated_ProjectionConstraint{
 					Field: p.Field,
 					Constraint: &pm.Response_Validated_Constraint{
@@ -107,7 +112,7 @@ func (d *driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Re
 		if newExpr == "" || (last != nil && newExpr == lastExpr) {
 			continue
 		}
-		if err := dryRunPartitionBy(ctx, db, dialect, tpls, cfg, req.Name.String(), i, rb, resp.Bindings[i], rc); err != nil {
+		if err := dryRunPartitionBy(ctx, db, dialect, tpls, cfg, req.Name.String(), i, rb, collection, resp.Bindings[i], rc); err != nil {
 			return nil, cerrors.NewUserError(err, fmt.Sprintf("'partition_by' expression %q is not valid for table %q", rc.PartitionBy, rc.Table))
 		}
 	}
@@ -115,16 +120,62 @@ func (d *driver) Validate(ctx context.Context, req *pm.Request_Validate) (*pm.Re
 	return resp, nil
 }
 
+// forbidUnwritableFields forbids fields whose column name would need an escape
+// inside its quotes. The ClickHouse client reads the column names out of the
+// INSERT text without decoding them, so it cannot write to such a column.
+func forbidUnwritableFields(collection *pf.CollectionSpec, constraints []*pm.Response_Validated_ProjectionConstraint) ([]*pm.Response_Validated_ProjectionConstraint, error) {
+	var out = make([]*pm.Response_Validated_ProjectionConstraint, 0, len(constraints))
+	var forbidden = make(map[string]bool)
+	// Whether each required location has a projection that can be written.
+	var requiredLocations = make(map[string]bool)
+
+	for _, pc := range constraints {
+		var unwritable = strings.ContainsAny(pc.Field, "\\`")
+
+		switch pc.Constraint.Type {
+		case pm.Response_Validated_Constraint_FIELD_REQUIRED:
+			if unwritable {
+				return nil, fmt.Errorf("field '%s' is required to be materialized but its name contains a backslash or backtick, which this connector cannot write", pc.Field)
+			}
+		case pm.Response_Validated_Constraint_LOCATION_REQUIRED:
+			var ptr = collection.GetProjection(pc.Field).Ptr
+			requiredLocations[ptr] = requiredLocations[ptr] || !unwritable
+		}
+
+		if !unwritable {
+			out = append(out, pc)
+		} else if !forbidden[pc.Field] {
+			forbidden[pc.Field] = true
+			out = append(out, &pm.Response_Validated_ProjectionConstraint{
+				Field: pc.Field,
+				Constraint: &pm.Response_Validated_Constraint{
+					Type:        pm.Response_Validated_Constraint_FIELD_FORBIDDEN,
+					Reason:      fmt.Sprintf("Field '%s' contains a backslash or backtick, which this connector cannot write. Use an alternate projection without these characters to materialize this location", pc.Field),
+					FoldedField: pc.Constraint.FoldedField,
+				},
+			})
+		}
+	}
+
+	for ptr, writable := range requiredLocations {
+		if !writable {
+			return nil, fmt.Errorf("at least one field from location '%s' is required to be materialized, but the names of all its projections contain a backslash or backtick: must provide an alternate projection without these characters", ptr)
+		}
+	}
+
+	return out, nil
+}
+
 // dryRunPartitionBy creates and immediately drops a scratch table having the
 // binding's real column DDL and partition_by expression. The expression is
 // too open-ended to evaluate statically, so the server is the only authority
 // on whether it works: this surfaces its errors (bad syntax, missing columns,
 // non-deterministic functions) at Validate time rather than at Apply.
-func dryRunPartitionBy(ctx context.Context, db *stdsql.DB, dialect sql.Dialect, tpls templates, cfg config, materializationName string, bindingIdx int, rb *pm.Request_Validate_Binding, vb *pm.Response_Validated_Binding, rc tableConfig) error {
+func dryRunPartitionBy(ctx context.Context, db *stdsql.DB, dialect sql.Dialect, tpls templates, cfg config, materializationName string, bindingIdx int, rb *pm.Request_Validate_Binding, collection *pf.CollectionSpec, vb *pm.Response_Validated_Binding, rc tableConfig) error {
 	var synth = &pf.MaterializationSpec_Binding{
 		ResourceConfigJson: rb.ResourceConfigJson,
-		Collection:         rb.Collection,
-		FieldSelection:     synthesizeFieldSelection(rb, vb, rc.Delta || cfg.Advanced.NoFlowDocument),
+		Collection:         *collection,
+		FieldSelection:     synthesizeFieldSelection(rb, collection, vb, rc.Delta || cfg.Advanced.NoFlowDocument),
 	}
 
 	var nonce [8]byte
@@ -156,7 +207,7 @@ func dryRunPartitionBy(ctx context.Context, db *stdsql.DB, dialect sql.Dialect, 
 // out becomes a column, so an expression referencing any selectable field
 // passes the dry-run. The inverse error -- a false failure for a field that
 // would be selected -- cannot happen.
-func synthesizeFieldSelection(rb *pm.Request_Validate_Binding, vb *pm.Response_Validated_Binding, excludeDocument bool) pf.FieldSelection {
+func synthesizeFieldSelection(rb *pm.Request_Validate_Binding, collection *pf.CollectionSpec, vb *pm.Response_Validated_Binding, excludeDocument bool) pf.FieldSelection {
 	var selectable = make(map[string]bool)
 	for _, pc := range vb.ProjectionConstraints {
 		switch pc.Constraint.Type {
@@ -175,7 +226,7 @@ func synthesizeFieldSelection(rb *pm.Request_Validate_Binding, vb *pm.Response_V
 	var out pf.FieldSelection
 	out.Keys = append(out.Keys, rb.GroupBy...)
 	if len(out.Keys) == 0 {
-		for _, p := range rb.Collection.Projections {
+		for _, p := range collection.Projections {
 			if p.IsPrimaryKey && included(p.Field) {
 				out.Keys = append(out.Keys, p.Field)
 			}
@@ -186,7 +237,7 @@ func synthesizeFieldSelection(rb *pm.Request_Validate_Binding, vb *pm.Response_V
 	for _, k := range out.Keys {
 		seen[k] = true
 	}
-	for _, p := range rb.Collection.Projections {
+	for _, p := range collection.Projections {
 		if seen[p.Field] || !included(p.Field) {
 			continue
 		}

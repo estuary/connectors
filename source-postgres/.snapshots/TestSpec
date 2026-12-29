@@ -56,7 +56,6 @@
           },
           {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$id": "https://github.com/estuary/connectors/go/auth/iam/aws-config",
             "properties": {
               "auth_type": {
                 "type": "string",
@@ -73,6 +72,11 @@
                 "type": "string",
                 "title": "AWS Role ARN",
                 "description": "AWS Role which has access to the resource which will be assumed by Flow"
+              },
+              "aws_rds_endpoint": {
+                "type": "string",
+                "title": "RDS Endpoint",
+                "description": "The host or host:port of your RDS or Aurora endpoint. The connector generates its authentication tokens for this endpoint. Only needed when Server Address points at something in front of the database such as a PrivateLink endpoint or a load balancer. Defaults to Server Address."
               }
             },
             "type": "object",
@@ -185,6 +189,102 @@
             "title": "Discover Unpublished Tables",
             "description": "When set the capture will discover all tables including those not currently in the publication. Combined as a union with the equivalent setting under Advanced Options.",
             "nonsensitive": true
+          },
+          "rules": {
+            "items": {
+              "oneOf": [
+                {
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "const": "include",
+                      "default": "include",
+                      "nonsensitive": true,
+                      "order": 0
+                    },
+                    "pattern": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Glob matching a table name or a schema-qualified table name.",
+                      "nonsensitive": true
+                    }
+                  },
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "action",
+                    "pattern"
+                  ],
+                  "title": "Include"
+                },
+                {
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "const": "exclude",
+                      "default": "exclude",
+                      "nonsensitive": true,
+                      "order": 0
+                    },
+                    "pattern": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Glob matching a table name or a schema-qualified table name.",
+                      "nonsensitive": true
+                    }
+                  },
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "action",
+                    "pattern"
+                  ],
+                  "title": "Exclude"
+                },
+                {
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "const": "map",
+                      "default": "map",
+                      "nonsensitive": true,
+                      "order": 0
+                    },
+                    "pattern": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Glob matching a table name or a schema-qualified table name.",
+                      "nonsensitive": true
+                    },
+                    "collection": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Destination collection name. Use {schema} and {table} to substitute source names.",
+                      "nonsensitive": true
+                    }
+                  },
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "action",
+                    "pattern",
+                    "collection"
+                  ],
+                  "title": "Map to Collection"
+                }
+              ],
+              "type": "object",
+              "title": "Discovery Rule",
+              "default": {
+                "action": "include"
+              },
+              "discriminator": {
+                "propertyName": "action"
+              }
+            },
+            "type": "array",
+            "title": "Discovery Rules",
+            "description": "Rules run in order on tables that pass the existing discovery filters. Use them to include or exclude tables or to set their destination collections. Tables that share a collection must have the same structure and primary key."
           }
         },
         "additionalProperties": false,
@@ -330,6 +430,18 @@
                 "description": "Private key to connect to the remote SSH server.",
                 "multiline": true,
                 "secret": true
+              },
+              "knownHosts": {
+                "type": "string",
+                "title": "SSH Known Hosts",
+                "description": "Host keys of the SSH server in OpenSSH known_hosts format, one per line: the output of `ssh-keyscan -p 2222 bastion.example.com`, for example `[bastion.example.com]:2222 ssh-ed25519 AAAA...`.",
+                "multiline": true
+              },
+              "skipHostKeyVerification": {
+                "type": "boolean",
+                "title": "Skip Host Key Verification",
+                "description": "Connect without verifying the SSH server's host key. This leaves the task open to man-in-the-middle attacks.",
+                "nonsensitive": true
               }
             },
             "additionalProperties": false,

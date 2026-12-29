@@ -103,6 +103,7 @@ acmeCo/test_capture/dbo/datatypes_temporaltypes_151237
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_TemporalTypes_151237": {
+      "awaiting_backfill_complete": false,
       "backfilled": 4,
       "key_columns": [
         "id"
@@ -162,6 +163,7 @@ sql> INSERT INTO dbo.Datatypes_TemporalTypes_151237 VALUES
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_TemporalTypes_151237": {
+      "awaiting_backfill_complete": false,
       "backfilled": 4,
       "key_columns": [
         "id"

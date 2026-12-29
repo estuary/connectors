@@ -132,6 +132,10 @@ def dt_to_str(dt: datetime) -> str:
 
 
 def chunk_props(props: list[str], max_bytes: int) -> list[list[str]]:
+    """
+    Splits props into consecutive chunks whose comma-joined UTF-8 length is at
+    most max_bytes. A property longer than max_bytes gets a chunk to itself.
+    """
     result: list[list[str]] = []
 
     current_chunk: list[str] = []
@@ -140,11 +144,13 @@ def chunk_props(props: list[str], max_bytes: int) -> list[list[str]]:
     for p in props:
         sz = len(p.encode("utf-8"))
 
-        if current_size + sz > max_bytes:
+        if current_chunk and current_size + 1 + sz > max_bytes:
             result.append(current_chunk)
             current_chunk = []
             current_size = 0
 
+        if current_chunk:
+            current_size += 1  # The comma that joins p to the chunk.
         current_chunk.append(p)
         current_size += sz
 

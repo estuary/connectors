@@ -14,6 +14,7 @@ import (
 
 	firestore "cloud.google.com/go/firestore"
 	firestore_v1 "cloud.google.com/go/firestore/apiv1"
+	firestore_pb "cloud.google.com/go/firestore/apiv1/firestorepb"
 	boilerplate "github.com/estuary/connectors/source-boilerplate"
 	pc "github.com/estuary/flow/go/protocols/capture"
 	pf "github.com/estuary/flow/go/protocols/flow"
@@ -22,7 +23,6 @@ import (
 	"golang.org/x/sync/semaphore"
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
-	firestore_pb "google.golang.org/genproto/googleapis/firestore/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/keepalive"

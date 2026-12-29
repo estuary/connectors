@@ -86,10 +86,12 @@ func (db *sqlserverDatabase) ScanTableChunk(ctx context.Context, info *sqlcaptur
 			// The resume key is a position within one partition, and in key order it
 			// would skip the rows of later partitions which sort below it. So the only
 			// safe way to continue in key order is from the beginning.
+			// This chunk emits no rows, so that the restart is checkpointed before any are reread.
 			log.WithField("stream", scan.streamID).Warn("partition-ordered backfill can no longer continue by partition" +
 				" (partition-aware backfills disabled, or the table's key index is no longer partitioned on a non-leading key column)," +
 				" restarting its backfill in key order")
-			state.Scanned, state.Metadata = nil, clearedMetadata
+			state.Metadata = clearedMetadata
+			return false, nil, nil
 		}
 	}
 

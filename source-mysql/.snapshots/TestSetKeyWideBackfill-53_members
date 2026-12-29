@@ -1,0 +1,12 @@
+# ================================
+# Collection "acmeCo/test/test/setkeywidebackfill_53_members_71830453": 4 Documents
+# ================================
+{"_meta":{"op":"c","source":{"schema":"test","snapshot":true,"table":"SetKeyWideBackfill_53_members_71830453","cursor":"backfill:0"}},"data":"one","k":"m0"}
+{"_meta":{"op":"c","source":{"schema":"test","snapshot":true,"table":"SetKeyWideBackfill_53_members_71830453","cursor":"backfill:1"}},"data":"two","k":"m52"}
+{"_meta":{"op":"c","source":{"schema":"test","snapshot":true,"table":"SetKeyWideBackfill_53_members_71830453","cursor":"backfill:2"}},"data":"three","k":"m0,m52"}
+{"_meta":{"op":"c","source":{"schema":"test","snapshot":true,"table":"SetKeyWideBackfill_53_members_71830453","cursor":"backfill:3"}},"data":"four","k":"m1,m52"}
+# ================================
+# Final State Checkpoint
+# ================================
+{"bindingStateV1":{"test%2FSetKeyWideBackfill_53_members_71830453":{"backfilled":4,"key_columns":["k"],"metadata":{"charset":"utf8mb4","schema":{"columns":["k","data"],"types":{"data":{"charset":"utf8mb4","type":"text"},"k":{"enum":["m0","m1","m2","m3","m4","m5","m6","m7","m8","m9","m10","m11","m12","m13","m14","m15","m16","m17","m18","m19","m20","m21","m22","m23","m24","m25","m26","m27","m28","m29","m30","m31","m32","m33","m34","m35","m36","m37","m38","m39","m40","m41","m42","m43","m44","m45","m46","m47","m48","m49","m50","m51","m52"],"type":"set"}}}},"mode":"Active"}},"cursor":"binlog.000123:56789"}
+

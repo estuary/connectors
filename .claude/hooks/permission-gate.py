@@ -13,8 +13,9 @@ This hook keeps them loaded and guards the files they read:
   GATE-ENV                   a Bash command that sets or unsets PATH or NODE_OPTIONS (zsh's
                              `path` too), clears the environment (`env -i`) or runs sops by
                              absolute path is refused, because it can unload a gate
-  API-ROUTE-THROUGH-BRUNO    curl with a write method or a request body, and HTTPie / xh with
-                             a write method, are refused
+  API-ROUTE-THROUGH-BRUNO    while a create-capture-connector run is in progress (any
+                             connector has a permissions file), curl with a write method or
+                             a request body, and HTTPie / xh with a write method, are refused
   CONDUCT-PERMISSIONS-FILE   every `permissions.py set` asks the user, even in auto mode, so
                              they approve the exact flags recorded; Write/Edit never touch the
                              permissions file, nor a config.yaml git tracks
@@ -121,7 +122,25 @@ def check_file_write(path: str) -> None:
         )
 
 
-def check_command(command: str) -> None:
+def run_in_progress(cwd: str) -> bool:
+    """Whether any connector has a permissions file, which `permissions.py set` writes at the
+    start of a create-capture-connector run and `revoke` deletes at hand-off. The file lives in
+    the shared git directory, so a run in any worktree counts. Outside a git repository there
+    is no way to tell, so the run is assumed to be in progress."""
+    result = subprocess.run(
+        ["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        return True
+    perms_dir = os.path.join(result.stdout.strip(), "claude-permissions")
+    return os.path.isdir(perms_dir) and any(
+        name.endswith(".json") for name in os.listdir(perms_dir)
+    )
+
+
+def check_command(command: str, cwd: str) -> None:
     if MAY_UNLOAD_GATE_PATTERN.search(command):
         decide(
             "deny",
@@ -131,7 +150,7 @@ def check_command(command: str) -> None:
                 "shell's own environment. If the command only looks like one of these, rephrase it."
             ),
         )
-    if MUTATING_HTTP_CLIENT_PATTERN.search(command):
+    if MUTATING_HTTP_CLIENT_PATTERN.search(command) and run_in_progress(cwd):
         decide(
             "deny",
             (
@@ -165,7 +184,7 @@ def main() -> None:
             os.path.abspath(os.path.join(cwd, str_field(tool_input, "file_path")))
         )
     elif tool == "Bash":
-        check_command(str_field(tool_input, "command"))
+        check_command(str_field(tool_input, "command"), cwd)
 
 
 if __name__ == "__main__":

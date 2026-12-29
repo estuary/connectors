@@ -227,6 +227,7 @@ sql> INSERT INTO dbo.Capture_ComputedColumn_345410 (id, a, b) VALUES (0, 'a0', '
 {
   "bindingStateV1": {
     "dbo%2FCapture_ComputedColumn_345410": {
+      "awaiting_backfill_complete": false,
       "backfilled": 4,
       "key_columns": [
         "id"
@@ -318,6 +319,7 @@ sql> INSERT INTO dbo.Capture_ComputedColumn_345410 (id, a, b) VALUES (4, 'a4', '
 {
   "bindingStateV1": {
     "dbo%2FCapture_ComputedColumn_345410": {
+      "awaiting_backfill_complete": false,
       "backfilled": 4,
       "key_columns": [
         "id"
@@ -392,6 +394,7 @@ sql> UPDATE dbo.Capture_ComputedColumn_345410 SET a = 'a6-modified' WHERE id = 6
 {
   "bindingStateV1": {
     "dbo%2FCapture_ComputedColumn_345410": {
+      "awaiting_backfill_complete": false,
       "backfilled": 4,
       "key_columns": [
         "id"
@@ -483,6 +486,7 @@ sql> DELETE FROM dbo.Capture_ComputedColumn_345410 WHERE id IN (4, 5, 6, 7)
 {
   "bindingStateV1": {
     "dbo%2FCapture_ComputedColumn_345410": {
+      "awaiting_backfill_complete": false,
       "backfilled": 4,
       "key_columns": [
         "id"

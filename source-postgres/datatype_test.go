@@ -10,6 +10,44 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestTruncateDeeplyNestedJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "within limit",
+			input: `{"a":[1,2],"b":"x"}`,
+			want:  `{"a":[1,2],"b":"x"}`,
+		},
+		{
+			name:  "object past limit",
+			input: `{"a":{"b":{"c":{"d":[1]}}}}`,
+			want:  `{"a":{"b":{"flow_truncated":true}}}`,
+		},
+		{
+			name:  "arrays past limit",
+			input: `[[[1,2]],[[3]]]`,
+			want:  `[[{"flow_truncated":true}],[{"flow_truncated":true}]]`,
+		},
+		{
+			name:  "brackets and escaped quote in string",
+			input: `{"a":{"b":"[{\"[{"}}`,
+			want:  `{"a":{"b":"[{\"[{"}}`,
+		},
+		{
+			name:  "sibling kept next to cut",
+			input: `{"a":[1],"b":{"c":[2]},"d":3}`,
+			want:  `{"a":[1],"b":{"c":{"flow_truncated":true}},"d":3}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, string(truncateDeeplyNestedJSON([]byte(tc.input), 2)))
+		})
+	}
+}
+
 func TestScanKeyTimestamps(t *testing.T) {
 	var db, tc = blackboxTestSetup(t)
 	db.CreateTable(t, `<NAME>`, `(ts TIMESTAMP PRIMARY KEY, data TEXT)`)
@@ -82,6 +120,22 @@ func TestScanKeyTypes(t *testing.T) {
 			`(0.9, 'Data 4')`, `(1.0, 'Data 5')`, `(1.111, 'Data 6')`, `(1.222, 'Data 7')`,
 			`(1.333, 'Data 8')`, `(1.444, 'Data 9')`, `(1.555, 'Data 10')`, `(1.666, 'Data 11')`,
 			`(1.777, 'Data 12')`, `(1.888, 'Data 13')`, `(1.999, 'Data 14')`, `(2.000, 'Data 15')`,
+		}},
+		{"NumericSpecialValues", "NUMERIC", []string{
+			`('NaN', 'Data 0')`, `(2, 'Data 1')`, `('-Infinity', 'Data 2')`, `(0, 'Data 3')`,
+			`('Infinity', 'Data 4')`, `(-1.5, 'Data 5')`,
+		}},
+		{"TimestampInfinity", "TIMESTAMP", []string{
+			`('infinity', 'Data 0')`, `('2026-12-16 00:00:00.5', 'Data 1')`,
+			`('-infinity', 'Data 2')`, `('1991-08-31 12:34:56', 'Data 3')`,
+		}},
+		{"TimestamptzInfinity", "TIMESTAMPTZ", []string{
+			`('infinity', 'Data 0')`, `('2026-12-16 00:00:00.5+00', 'Data 1')`,
+			`('-infinity', 'Data 2')`, `('1991-08-31 12:34:56-07', 'Data 3')`,
+		}},
+		{"DateInfinity", "DATE", []string{
+			`('infinity', 'Data 0')`, `('2026-12-16', 'Data 1')`,
+			`('-infinity', 'Data 2')`, `('1991-08-31', 'Data 3')`,
 		}},
 		{"VarChar", "VARCHAR(10)", []string{
 			`('', 'Data 0')`, `('   ', 'Data 1')`, `('a', 'Data 2')`, `('b', 'Data 3')`,

@@ -31,15 +31,6 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-type sshForwarding struct {
-	SSHEndpoint string `json:"sshEndpoint" jsonschema:"title=SSH Endpoint,description=Endpoint of the remote SSH server that supports tunneling (in the form of ssh://user@hostname[:port])" jsonschema_extras:"pattern=^ssh://.+@.+$"`
-	PrivateKey  string `json:"privateKey" jsonschema:"title=SSH Private Key,description=Private key to connect to the remote SSH server." jsonschema_extras:"secret=true,multiline=true"`
-}
-
-type tunnelConfig struct {
-	SSHForwarding *sshForwarding `json:"sshForwarding,omitempty" jsonschema:"title=SSH Forwarding"`
-}
-
 var postgresDriver = &sqlcapture.Driver{
 	ConfigSchema:     configSchema(),
 	DocumentationURL: "https://go.estuary.dev/source-postgresql",
@@ -63,24 +54,10 @@ func connectPostgres(ctx context.Context, name string, cfg json.RawMessage, _ co
 	config.SetDefaults()
 
 	// If SSH Endpoint is configured, then try to start a tunnel before establishing connections
-	if config.NetworkTunnel != nil && config.NetworkTunnel.SSHForwarding != nil && config.NetworkTunnel.SSHForwarding.SSHEndpoint != "" {
-		host, port, err := net.SplitHostPort(config.Address)
-		if err != nil {
-			return nil, fmt.Errorf("splitting address to host and port: %w", err)
-		}
-
-		var sshConfig = &networkTunnel.SshConfig{
-			SshEndpoint: config.NetworkTunnel.SSHForwarding.SSHEndpoint,
-			PrivateKey:  []byte(config.NetworkTunnel.SSHForwarding.PrivateKey),
-			ForwardHost: host,
-			ForwardPort: port,
-			LocalPort:   "5432",
-		}
-		var tunnel = sshConfig.CreateTunnel()
-
+	if config.NetworkTunnel.InUse() {
 		// FIXME/question: do we need to shut down the tunnel manually if it is a child process?
 		// at the moment tunnel.Stop is not being called anywhere, but if the connector shuts down, the child process also shuts down.
-		if err := tunnel.Start(); err != nil {
+		if _, err := config.NetworkTunnel.Start(ctx, config.Address, "5432"); err != nil {
 			return nil, err
 		}
 	}
@@ -128,7 +105,7 @@ type Config struct {
 	DiscoveryFilters discoveryFilters `json:"discoveryFilters,omitempty" jsonschema:"title=Discovery Filters,description=Options that restrict which tables are visible to discovery."`
 	Advanced         advancedConfig   `json:"advanced,omitempty" jsonschema:"title=Advanced Options,description=Options for advanced users. You should not typically need to modify these." jsonschema_extras:"advanced=true"`
 
-	NetworkTunnel *tunnelConfig `json:"networkTunnel,omitempty" jsonschema:"title=Network Tunnel,description=Connect to your system through an SSH server that acts as a bastion host for your network."`
+	NetworkTunnel *networkTunnel.TunnelConfig `json:"networkTunnel,omitempty" jsonschema:"title=Network Tunnel,description=Connect to your system through an SSH server that acts as a bastion host for your network."`
 }
 
 type authType string
@@ -149,13 +126,31 @@ type credentialConfig struct {
 
 	userPassword
 	iam.IAMConfig
+	awsRDSEndpoint
+}
+
+// awsIAMConfig is the schema of the AWS IAM authentication option. The RDS
+// endpoint isn't part of the shared iam.AWSConfig because only connectors that
+// generate RDS authentication tokens can use it.
+type awsIAMConfig struct {
+	iam.AWSConfig
+	awsRDSEndpoint
+}
+
+// credentialConfig embeds awsRDSEndpoint instead of awsIAMConfig because
+// iam.IAMConfig already provides the iam.AWSConfig fields, and encoding/json
+// ignores a field that two embedded structs both provide.
+type awsRDSEndpoint struct {
+	RDSEndpoint string `json:"aws_rds_endpoint,omitempty" jsonschema:"title=RDS Endpoint,description=The host or host:port of your RDS or Aurora endpoint. The connector generates its authentication tokens for this endpoint. Only needed when Server Address points at something in front of the database such as a PrivateLink endpoint or a load balancer. Defaults to Server Address."`
 }
 
 func (credentialConfig) JSONSchema() *jsonschema.Schema {
 	subSchemas := []schemagen.OneOfSubSchemaT{
 		schemagen.OneOfSubSchema("Password", userPassword{}, string(UserPassword)),
+		schemagen.OneOfSubSchema("AWS IAM", awsIAMConfig{}, string(AWSIAM)),
+		schemagen.OneOfSubSchema("Google Cloud IAM", iam.GCPConfig{}, string(GCPIAM)),
+		schemagen.OneOfSubSchema("Azure IAM", iam.AzureConfig{}, string(AzureIAM)),
 	}
-	subSchemas = append(subSchemas, (iam.IAMConfig{}).OneOfSubSchemas()...)
 
 	schema := schemagen.OneOfSchema("Authentication", "", "auth_type", string(UserPassword), subSchemas...)
 
@@ -186,6 +181,11 @@ var featureFlagDefaults = map[string]bool{
 	// Raise the per-field truncation threshold from 8 MiB to 32 MiB for captures
 	// with a single large column per row. The 64 MiB document limit still applies.
 	"extended_field_truncation_threshold": false,
+
+	// Replace any part of a json or jsonb value nested more than 122 levels deep with
+	// {"flow_truncated":true}, for captures whose JSON values are nested more deeply
+	// than Flow's runtime can parse or store.
+	"truncate_deeply_nested_json": false,
 
 	// When set, discovered collection schemas will request that schema inference be
 	// used _in addition to_ the full column/types discovery we already do.
@@ -365,6 +365,9 @@ func (c *Config) SetDefaults() {
 	if !strings.Contains(c.Address, ":") {
 		c.Address += ":5432"
 	}
+	if c.Credentials != nil && c.Credentials.RDSEndpoint != "" && !strings.Contains(c.Credentials.RDSEndpoint, ":") {
+		c.Credentials.RDSEndpoint += ":5432"
+	}
 }
 
 // tlsServerHost returns the name that 'verify-full' checks the server
@@ -373,7 +376,7 @@ func (c *Config) SetDefaults() {
 // Without a tunnel it returns "", and pgx checks each host it parsed from the
 // address against that host's own name.
 func (c *Config) tlsServerHost() string {
-	if !(c.NetworkTunnel != nil && c.NetworkTunnel.SSHForwarding != nil && c.NetworkTunnel.SSHForwarding.SSHEndpoint != "") {
+	if !c.NetworkTunnel.InUse() {
 		return ""
 	}
 	if host, _, err := net.SplitHostPort(c.Address); err == nil {
@@ -382,16 +385,10 @@ func (c *Config) tlsServerHost() string {
 	return c.Address
 }
 
-// ToURI converts the Config to a DSN string.
-func (c *Config) ToURI(ctx context.Context) (string, error) {
-	var address = c.Address
-	// If SSH Tunnel is configured, we are going to create a tunnel from localhost:5432
-	// to address through the bastion server, so we use the tunnel's address
-	if c.NetworkTunnel != nil && c.NetworkTunnel.SSHForwarding != nil && c.NetworkTunnel.SSHForwarding.SSHEndpoint != "" {
-		address = "localhost:5432"
-	}
-
-	var user = c.User
+// EffectivePassword returns the secret to present as the Postgres password for the
+// configured authentication method. For AWS IAM, each call mints a new RDS auth token
+// from the session credentials the runtime injects.
+func (c *Config) EffectivePassword(ctx context.Context) (string, error) {
 	var pass = c.Password
 	if c.Credentials != nil {
 		switch c.Credentials.AuthType {
@@ -402,11 +399,18 @@ func (c *Config) ToURI(ctx context.Context) (string, error) {
 			if err != nil {
 				return "", err
 			}
+			// RDS only accepts a token generated for its own endpoint's host and port.
+			// Those differ from Address when we connect through a PrivateLink endpoint
+			// or a load balancer.
+			var tokenAddress = c.Address
+			if c.Credentials.RDSEndpoint != "" {
+				tokenAddress = c.Credentials.RDSEndpoint
+			}
 			pass, err = auth.BuildAuthToken(
 				ctx,
-				c.Address,
+				tokenAddress,
 				c.Credentials.AWSRegion,
-				user,
+				c.User,
 				credProvider,
 			)
 			if err != nil {
@@ -417,6 +421,23 @@ func (c *Config) ToURI(ctx context.Context) (string, error) {
 		case AzureIAM:
 			pass = c.Credentials.AzureToken()
 		}
+	}
+	return pass, nil
+}
+
+// ToURI converts the Config to a DSN string.
+func (c *Config) ToURI(ctx context.Context) (string, error) {
+	var address = c.Address
+	// If SSH Tunnel is configured, we are going to create a tunnel from localhost:5432
+	// to address through the bastion server, so we use the tunnel's address
+	if c.NetworkTunnel.InUse() {
+		address = "localhost:5432"
+	}
+
+	var user = c.User
+	pass, err := c.EffectivePassword(ctx)
+	if err != nil {
+		return "", err
 	}
 
 	var uri = url.URL{
@@ -509,6 +530,19 @@ func (db *postgresDatabase) connect(ctx context.Context) error {
 	pgtls.Configure(&config.ConnConfig.Config, db.config.Advanced.SSLMode, db.config.tlsServerHost())
 	if config.ConnConfig.ConnectTimeout == 0 {
 		config.ConnConfig.ConnectTimeout = 20 * time.Second
+	}
+	// By default the pool gives every connection it opens the password from connURI.
+	// With AWS IAM auth, that password is a token that expires after fifteen minutes,
+	// and the pool keeps opening connections for as long as the capture runs. We give
+	// each connection a fresh password to prevent the pool from using a potentially
+	// expired password when it opens a new connection.
+	config.BeforeConnect = func(ctx context.Context, cc *pgx.ConnConfig) error {
+		var pass, err = db.config.EffectivePassword(ctx)
+		if err != nil {
+			return err
+		}
+		cc.Password = pass
+		return nil
 	}
 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		// Register custom datatype handling details.
@@ -619,6 +653,11 @@ func (db *postgresDatabase) ShouldBackfill(streamID sqlcapture.StreamID) bool {
 		}
 	}
 	return true
+}
+
+// TODO: Implement backfill signals for this connector.
+func (db *postgresDatabase) BackfillSignals() (sqlcapture.BackfillSignals, error) {
+	return sqlcapture.BackfillSignals{}, sqlcapture.ErrBackfillSignalsNotImplemented
 }
 
 func (db *postgresDatabase) RequestTxIDs(schema, table string) {

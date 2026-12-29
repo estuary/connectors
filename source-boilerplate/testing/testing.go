@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -124,22 +125,28 @@ func (cs *CaptureSpec) Discover(ctx context.Context, t testing.TB, matchers ...*
 	})
 	require.NoError(t, err)
 
-	var matchedBindings = make(map[string]*pc.Response_Discovered_Binding)
-	var matchedNames []string
+	var result []*pc.Response_Discovered_Binding
 	for _, binding := range discovery.Bindings {
-		if matchers == nil || matchesAny(matchers, string(binding.ResourceConfigJson)) {
-			var name = binding.RecommendedName
-			matchedNames = append(matchedNames, name)
-			matchedBindings[name] = binding
+		if matchers != nil && !matchesAny(matchers, string(binding.ResourceConfigJson)) {
+			continue
 		}
+		if len(discovery.LinkedCollections) != 0 {
+			collection := discovery.LinkedCollections[binding.CollectionIndex]
+			binding.RecommendedName = collection.RecommendedName
+			binding.DocumentSchemaJson = collection.DocumentSchemaJson
+			binding.Key = collection.Key
+			binding.IsFallbackKey = collection.IsFallbackKey
+			binding.CollectionIndex = 0
+		}
+		result = append(result, binding)
 	}
-	sort.Strings(matchedNames)
-
-	var resultBindings []*pc.Response_Discovered_Binding
-	for _, name := range matchedNames {
-		resultBindings = append(resultBindings, matchedBindings[name])
-	}
-	return resultBindings
+	slices.SortFunc(result, func(a, b *pc.Response_Discovered_Binding) int {
+		if cmp := strings.Compare(a.RecommendedName, b.RecommendedName); cmp != 0 {
+			return cmp
+		}
+		return bytes.Compare(a.ResourceConfigJson, b.ResourceConfigJson)
+	})
+	return result
 }
 
 func matchesAny(matchers []*regexp.Regexp, text string) bool {

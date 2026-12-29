@@ -6,6 +6,7 @@ import (
 
 	"github.com/estuary/connectors/go/common"
 	sql "github.com/estuary/connectors/materialize-sql"
+	pf "github.com/estuary/flow/go/protocols/flow"
 	"github.com/stretchr/testify/require"
 )
 
@@ -17,19 +18,72 @@ func TestFlushFeatureFlags(t *testing.T) {
 		want  map[int]time.Time
 	}{
 		{flags: "", want: map[int]time.Time{0: boundary}},
-		{flags: "no_truncate_after_backfill", want: map[int]time.Time{}},
+		{flags: "no_inferred_deletes", want: map[int]time.Time{}},
 		{flags: "retain_existing_data_on_backfill", want: map[int]time.Time{}},
 	} {
 		t.Run(tc.flags, func(t *testing.T) {
 			var flags = common.ResolveFlags(tc.flags, featureFlagDefaults, common.CreatedAt{})
 			var b = &binding{target: sql.Table{}}
-			b.store.truncateSQL = "DELETE"
+			b.store.inferredDeletesSQL = "DELETE"
 			var d = &transactor{
-				bindings:              []*binding{b},
-				truncateAfterBackfill: sql.TruncateAfterBackfill(flags),
+				bindings:               []*binding{b},
+				inferredDeletesEnabled: sql.InferredDeletesEnabled(flags),
 			}
 			require.NoError(t, d.Flush(t.Context(), map[int]time.Time{0: boundary}))
-			require.Equal(t, tc.want, d.truncations)
+			require.Equal(t, tc.want, d.inferredDeletes)
+		})
+	}
+}
+
+func TestSetupInferredDeletes(t *testing.T) {
+	var published = sql.Column{
+		Identifier: "flow_published_at",
+		Projection: sql.Projection{Projection: pf.Projection{
+			Field:     "flow_published_at",
+			Ptr:       "/_meta/uuid",
+			Inference: pf.Inference{String_: &pf.Inference_String{Format: "date-time", ContentEncoding: "uuid"}},
+		}},
+	}
+	var op = sql.Column{
+		Identifier: `"_meta/op"`,
+		Projection: sql.Projection{Projection: pf.Projection{
+			Field:     "_meta/op",
+			Ptr:       "/_meta/op",
+			Inference: pf.Inference{Types: []string{"string"}},
+		}},
+	}
+
+	for _, tc := range []struct {
+		name    string
+		values  []sql.Column
+		want    string
+		wantErr string
+	}{
+		{
+			name:   "marks rows deleted",
+			values: []sql.Column{published, op},
+			want:   `UPDATE the_table SET "_meta/op" = 'd' WHERE flow_published_at < ?1 AND "_meta/op" IS NOT 'd';`,
+		},
+		{
+			name:    "without _meta/op",
+			values:  []sql.Column{published},
+			wantErr: "the binding excludes the _meta/op field, which must be included to apply inferred deletes as soft deletes",
+		},
+		{
+			name:    "published at excluded",
+			values:  []sql.Column{op},
+			wantErr: "the binding excludes the flow_published_at field, which must be included to apply inferred deletes",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := setupInferredDeletes(sql.Table{Identifier: "the_table", Values: tc.values})
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				require.Empty(t, got)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
 		})
 	}
 }
