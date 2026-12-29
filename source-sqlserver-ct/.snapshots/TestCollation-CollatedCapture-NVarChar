@@ -567,6 +567,7 @@ acmeCo/test_capture/dbo/collation_collatedcapture_nvarchar_101456
 {
   "bindingStateV1": {
     "dbo%2FCollation_CollatedCapture_NVarChar_101456": {
+      "awaiting_backfill_complete": false,
       "backfilled": 34,
       "key_columns": [
         "id"

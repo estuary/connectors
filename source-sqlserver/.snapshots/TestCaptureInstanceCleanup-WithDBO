@@ -6,6 +6,7 @@ acmeCo/test_capture/dbo/captureinstancecleanup_withdbo_469783
 {
   "bindingStateV1": {
     "dbo%2FCaptureInstanceCleanup_WithDBO_469783": {
+      "awaiting_backfill_complete": false,
       "backfilled": 0,
       "key_columns": [
         "id"

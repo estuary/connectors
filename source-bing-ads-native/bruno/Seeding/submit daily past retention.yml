@@ -1,0 +1,112 @@
+info:
+  name: submit daily past retention
+  type: http
+  seq: 11
+
+http:
+  method: POST
+  url: "{{reporting_url}}/GenerateReport/Submit"
+  headers:
+    - name: CustomerId
+      value: "{{customer_id}}"
+    - name: CustomerAccountId
+      value: "{{account_id}}"
+  body:
+    type: json
+    data: |-
+      {
+        "ReportRequest": {
+          "Type": "CampaignPerformanceReportRequest",
+          "Format": "Csv",
+          "FormatVersion": "2.0",
+          "ReportName": "custom_report_probe",
+          "ExcludeColumnHeaders": false,
+          "ExcludeReportHeader": true,
+          "ExcludeReportFooter": true,
+          "ReturnOnlyCompleteData": false,
+          "Columns": [
+            "AccountId",
+            "TimePeriod",
+            "CampaignId",
+            "Impressions",
+            "Clicks",
+            "Spend"
+          ],
+          "Scope": {
+            "AccountIds": [
+              "555638908"
+            ]
+          },
+          "Time": {
+            "CustomDateRangeStart": "SET_BY_SCRIPT",
+            "CustomDateRangeEnd": "SET_BY_SCRIPT",
+            "ReportTimeZone": "GreenwichMeanTimeDublinEdinburghLisbonLondon"
+          },
+          "Aggregation": "Daily"
+        }
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        // Dates relative to today's UTC day, like the connector's windows.
+        const day = (back) => {
+          const d = new Date(Date.now() - back * 86400000);
+          return { Day: d.getUTCDate(), Month: d.getUTCMonth() + 1, Year: d.getUTCFullYear() };
+        };
+        const body = req.getBody();
+        body.ReportRequest.Time.CustomDateRangeStart = day(1200);
+        body.ReportRequest.Time.CustomDateRangeEnd = day(1190);
+        req.setBody(body);
+    - type: after-response
+      code: |-
+        // Chain the job into `Seeding / poll`. Not a credential.
+        bru.setVar("report_request_id", res.getBody()?.ReportRequestId || "");
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://learn.microsoft.com/en-us/advertising/reporting-service/submitgeneratereport?view=bingads-13
+
+  **WHY:** a daily range older than the 36 months Microsoft keeps.
+  A submit starts a report job, so the request is filed under `Seeding/`,
+  but it changes no account data.
+
+  **VERIFIED (2026-12-07):** the submit fails with HTTP 400 and fault 2010
+  `InvalidCustomDateRangeEnd`. **LIMITATION (VERIFIED 2026-12-07):** the range
+  end must be inside the 36 months. The range start need not be: see `submit
+  range starting past retention`.
+
+examples:
+  - name: 400 - fault 2010 InvalidCustomDateRangeEnd
+    request:
+      url: "{{reporting_url}}/GenerateReport/Submit"
+      method: POST
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "OperationErrors": [
+              {
+                "Code": 2010,
+                "ErrorCode": "InvalidCustomDateRangeEnd",
+                "Details": null,
+                "Message": "The specified report time contains an invalid custom date range end. Please submit a report request with valid start and end dates for the custom date range."
+              }
+            ],
+            "BatchErrors": [],
+            "TrackingId": "414b68ba-c98f-464e-a8fd-3eab7774e7c9",
+            "Type": "ApiFaultDetail"
+          }

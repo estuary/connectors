@@ -313,6 +313,7 @@ acmeCo/test_capture/dbo/partitionedbackfillddl_splitinside_813032
 {
   "bindingStateV1": {
     "dbo%2FPartitionedBackfillDDL_SplitInside_813032": {
+      "awaiting_backfill_complete": false,
       "backfilled": 16,
       "key_columns": [
         "a",
@@ -481,6 +482,7 @@ sql> ALTER PARTITION FUNCTION [pf_813032]() SPLIT RANGE (2200)
 {
   "bindingStateV1": {
     "dbo%2FPartitionedBackfillDDL_SplitInside_813032": {
+      "awaiting_backfill_complete": false,
       "backfilled": 24,
       "key_columns": [
         "a",

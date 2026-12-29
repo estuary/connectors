@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"sync"
 	"testing"
 
 	boilerplate "github.com/estuary/connectors/source-boilerplate"
@@ -199,4 +201,39 @@ func TestUpdateResourceStates(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, got)
 	})
+}
+
+func TestProbeChangeStreamSupportWithConcurrentWrites(t *testing.T) {
+	ctx := context.Background()
+	client, cfg := testClient(t)
+
+	db := client.Database(cfg.Database)
+	coll := db.Collection("probeConcurrentWrites")
+	require.NoError(t, coll.Drop(ctx))
+	t.Cleanup(func() { require.NoError(t, coll.Drop(ctx)) })
+
+	// Keep the database busy so that change events are likely to be present in
+	// the probe's initial batch.
+	writeCtx, stopWrites := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for writeCtx.Err() == nil {
+				coll.InsertOne(writeCtx, bson.D{{Key: "value", Value: 1}})
+			}
+		}()
+	}
+	defer func() {
+		stopWrites()
+		wg.Wait()
+	}()
+
+	for range 50 {
+		support, err := probeChangeStreamSupport(ctx, client, cfg.Database)
+		require.NoError(t, err)
+		require.True(t, support.producesResumeToken)
+		require.True(t, support.supportsStartAfter)
+	}
 }

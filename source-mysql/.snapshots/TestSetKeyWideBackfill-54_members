@@ -1,0 +1,9 @@
+# ================================
+# Final State Checkpoint
+# ================================
+{"bindingStateV1":{"test%2FSetKeyWideBackfill_54_members_71830454":{"backfilled":0,"mode":"Pending"}},"cursor":"binlog.000123:56789"}
+# ================================
+# Captures Terminated With Errors
+# ================================
+error performing backfill: error scanning table "test.setkeywidebackfill_54_members_71830454": can't backfill by key column "k" because it's a SET with more than 53 members; use the "Without Primary Key" backfill mode instead
+

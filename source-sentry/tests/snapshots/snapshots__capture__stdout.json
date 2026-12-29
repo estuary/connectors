@@ -19,23 +19,7 @@
         "row_id": 0,
         "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
       },
-      "access": [
-        "alerts:read",
-        "alerts:write",
-        "event:admin",
-        "event:read",
-        "event:write",
-        "member:read",
-        "org:integrations",
-        "org:read",
-        "project:admin",
-        "project:read",
-        "project:releases",
-        "project:write",
-        "team:admin",
-        "team:read",
-        "team:write"
-      ],
+      "access": "redacted",
       "dateCreated": "2025-09-18T14:09:00.473777Z",
       "environments": [
         "production"
@@ -96,23 +80,7 @@
         "row_id": 0,
         "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
       },
-      "access": [
-        "alerts:read",
-        "alerts:write",
-        "event:admin",
-        "event:read",
-        "event:write",
-        "member:read",
-        "org:integrations",
-        "org:read",
-        "project:admin",
-        "project:read",
-        "project:releases",
-        "project:write",
-        "team:admin",
-        "team:read",
-        "team:write"
-      ],
+      "access": "redacted",
       "avatar": {
         "avatarType": "letter_avatar",
         "avatarUrl": null,

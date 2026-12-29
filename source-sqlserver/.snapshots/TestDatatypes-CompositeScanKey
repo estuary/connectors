@@ -87,6 +87,7 @@ acmeCo/test_capture/dbo/datatypes_compositescankey_333023
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_CompositeScanKey_333023": {
+      "awaiting_backfill_complete": false,
       "backfilled": 4,
       "key_columns": [
         "k",

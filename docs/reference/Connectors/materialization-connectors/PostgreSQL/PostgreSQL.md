@@ -6,6 +6,20 @@ description: Materialize data collections into PostgreSQL with Estuary's connect
 
 This connector materializes Estuary collections into tables in a PostgreSQL database.
 
+## Features
+
+This connector and its variants support the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Standard and [delta](#delta-updates) updates | ✅ | Choose between merge or delta updates on a per-binding basis |
+| [IAM authentication](#iam-authentication) | ✅<br/>Cloud-based variants can use the IAM option for the relevant platform | AWS, Azure, and GCP IAM options |
+| [SSH tunneling](/guides/connect-network) | ✅ | [Private and BYOC](/private-byoc) deployments can also support [reverse SSH](/guides/connect-network/#expose-ports-on-a-reverse-ssh-tunnel-bastion) |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Support for AWS PrivateLink, Azure Private Link, and GCP Private Service Connect |
+| [Terraform configuration](/guides/terraform) | ✅<br/>Self-hosted, Aurora, and RDS connector tasks supported | Manage Postgres connector tasks with Terraform |
+| [dbt Cloud integration](/guides/dbt-integration) | ✅ | Trigger dbt jobs on data load |
+| [Hard deletes](/reference/deletions/#hard-deletes) | ✅ |  |
+
 ## Prerequisites
 
 To use this connector, you'll need:
@@ -134,6 +148,33 @@ materializations:
           table: ${TABLE_NAME}
         source: ${PREFIX}/${COLLECTION_NAME}
 ```
+
+## Materializing thousands of tables
+
+Each load transaction locks every table that uses standard updates. PostgreSQL keeps these locks in a shared table of fixed size, so a task with thousands of bindings can fill it. The task then fails with this error:
+
+```
+ERROR: out of shared memory (SQLSTATE 53200)
+```
+
+In our tests with the PostgreSQL defaults, one task ran with 4,200 bindings and failed with 4,400. Your limit may be lower, because all tasks and applications on the server share the lock table.
+
+To fix the error, raise [`max_locks_per_transaction`](https://www.postgresql.org/docs/current/runtime-config-locks.html#GUC-MAX-LOCKS-PER-TRANSACTION) from its default of `64`. We recommend `256` for tasks with over 1,000 bindings:
+
+```sql
+ALTER SYSTEM SET max_locks_per_transaction = 256;
+```
+
+The change takes effect after you restart the server. If you have a standby server, raise the setting there first, because it must be at least as high as on the primary.
+
+Managed services have their own way to change this setting:
+
+- [Amazon RDS and Amazon Aurora](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_WorkingWithParamGroups.html): parameter groups
+- [Google Cloud SQL](https://cloud.google.com/sql/docs/postgres/flags) and [AlloyDB](https://cloud.google.com/alloydb/docs/reference/database-flags): database flags
+- [Azure Database for PostgreSQL](https://learn.microsoft.com/en-us/azure/postgresql/flexible-server/how-to-configure-server-parameters-using-portal): server parameters
+- [Supabase](https://supabase.com/docs/guides/database/custom-postgres-config): the Supabase CLI
+
+With `256`, one task ran with 7,250 bindings in our tests. Past that point, it failed with `stack depth limit exceeded`, which a higher `max_locks_per_transaction` doesn't fix. Split larger workloads into several materializations.
 
 ## Delta updates
 

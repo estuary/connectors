@@ -1,6 +1,6 @@
 use anyhow::Context;
 use proto_flow::capture::{
-    response::{Captured, Opened},
+    response::{self, Captured, Opened},
     Response,
 };
 use reqwest::header::HeaderMap;
@@ -74,6 +74,49 @@ async fn test_http_request_processing() -> Result<(), anyhow::Error> {
     Ok(())
 }
 
+#[tokio::test]
+async fn test_wrong_token_rejected_before_body() -> Result<(), anyhow::Error> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_source-http-ingest"))
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .env("SOURCE_HTTP_INGEST_PORT", "27174")
+        .env("LOG_LEVEL", "info")
+        .spawn()?;
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+
+    let mut open = open_json();
+    open["open"]["capture"]["config"] = serde_json::json!({"requireAuthToken": "secret"});
+    write_capture_request(&open, &mut stdin).await?;
+    read_response(&mut reader).await.context("reading opened")?;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+
+    // Promise a large body but send only its first byte, so the connector can
+    // only respond if it doesn't wait for the rest.
+    let mut conn = tokio::net::TcpStream::connect("127.0.0.1:27174").await?;
+    conn.write_all(
+        b"POST /aliceCo/test/webhook-data HTTP/1.1\r\n\
+          Host: localhost\r\n\
+          Authorization: Bearer wrong\r\n\
+          Content-Type: application/json\r\n\
+          Content-Length: 1000000\r\n\r\n[",
+    )
+    .await?;
+
+    let mut response = [0; 64];
+    let n = tokio::time::timeout(std::time::Duration::from_secs(5), conn.read(&mut response))
+        .await
+        .context("timed out waiting for a response")??;
+    let response = String::from_utf8_lossy(&response[..n]);
+    anyhow::ensure!(response.starts_with("HTTP/1.1 403"), "{response}");
+    Ok(())
+}
+
 async fn run_http_request_processing(
     mut stdin: ChildStdin,
     stdout: ChildStdout,
@@ -84,9 +127,10 @@ async fn run_http_request_processing(
     write_capture_request(&open_json(), &mut stdin).await?;
     match read_response(&mut reader).await.context("reading opened")? {
         Response {
-            opened: Some(Opened {
-                explicit_acknowledgements,
-            }),
+            kind:
+                Some(response::Kind::Opened(Opened {
+                    explicit_acknowledgements,
+                })),
             ..
         } => assert!(explicit_acknowledgements),
         _ => anyhow::bail!("unexpected repsonse type, expected opened"),
@@ -136,20 +180,14 @@ async fn run_http_request_processing(
         let send_ack = i % 4 == 3;
 
         let response = read_response(&mut reader).await?;
-        let Response {
-            checkpoint,
-            captured,
-            ..
-        } = &response;
-
-        match (checkpoint.as_ref(), captured.as_ref()) {
-            (Some(_), None) if send_ack => {
+        match &response.kind {
+            Some(response::Kind::Checkpoint(_)) if send_ack => {
                 write_capture_request(&ack_request, &mut stdin)
                     .await
                     .context("writing acknowledge")?;
             }
-            (Some(_), None) if expect_commit && !send_ack => { /* pass */ }
-            (None, Some(Captured { binding, doc_json })) if expect_document => {
+            Some(response::Kind::Checkpoint(_)) if expect_commit && !send_ack => { /* pass */ }
+            Some(response::Kind::Captured(Captured { binding, doc_json })) if expect_document => {
                 if *binding == 0 {
                     a_docs += 1;
                 } else if *binding == 1 {

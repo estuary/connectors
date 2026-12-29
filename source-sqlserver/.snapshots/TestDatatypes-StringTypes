@@ -111,6 +111,7 @@ acmeCo/test_capture/dbo/datatypes_stringtypes_719432
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_StringTypes_719432": {
+      "awaiting_backfill_complete": false,
       "backfilled": 4,
       "key_columns": [
         "id"
@@ -174,6 +175,7 @@ sql> INSERT INTO dbo.Datatypes_StringTypes_719432 VALUES
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_StringTypes_719432": {
+      "awaiting_backfill_complete": false,
       "backfilled": 4,
       "key_columns": [
         "id"

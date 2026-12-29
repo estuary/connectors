@@ -1,0 +1,5 @@
+---
+source: src/binding_info.rs
+expression: "format!(\"{err:#}\")"
+---
+binding for topic "orders": schema has two different records named com.acme.Order_a_b, which Avro forbids

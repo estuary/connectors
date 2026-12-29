@@ -1,0 +1,127 @@
+sql> CREATE TABLE dbo.BackfillSignals_257815 (id INTEGER PRIMARY KEY, data VARCHAR(32))
+sql> INSERT INTO dbo.BackfillSignals_257815 VALUES (1, 'one'), (2, 'two'), (3, 'three')
+=== Discover: Discover Tables ===
+acmeCo/test_capture/dbo/backfillsignals_257815
+=== Run: Initial Backfill ===
+[
+  "acmeCo/test_capture/dbo/backfillsignals_257815",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "lsn": "",
+        "schema": "dbo",
+        "seqval": "REDACTED",
+        "snapshot": true,
+        "table": "BackfillSignals_257815"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "one",
+    "id": 1
+  }
+]
+[
+  "acmeCo/test_capture/dbo/backfillsignals_257815",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "lsn": "",
+        "schema": "dbo",
+        "seqval": "REDACTED",
+        "snapshot": true,
+        "table": "BackfillSignals_257815"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "two",
+    "id": 2
+  }
+]
+[
+  "acmeCo/test_capture/dbo/backfillsignals_257815",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "lsn": "",
+        "schema": "dbo",
+        "seqval": "REDACTED",
+        "snapshot": true,
+        "table": "BackfillSignals_257815"
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "three",
+    "id": 3
+  }
+]
+--- Final Checkpoint ---
+{
+  "bindingStateV1": {
+    "dbo%2FBackfillSignals_257815": {
+      "awaiting_backfill_complete": false,
+      "backfilled": 3,
+      "key_columns": [
+        "id"
+      ],
+      "mode": "Active"
+    }
+  },
+  "cursor": "REDACTED"
+}
+sql> INSERT INTO dbo.BackfillSignals_257815 VALUES (4, 'four')
+sql> DELETE FROM dbo.BackfillSignals_257815 WHERE id = 2
+=== Run: Replication ===
+[
+  "acmeCo/test_capture/dbo/backfillsignals_257815",
+  {
+    "_meta": {
+      "op": "d",
+      "source": {
+        "lsn": "REDACTED",
+        "schema": "dbo",
+        "seqval": "REDACTED",
+        "table": "BackfillSignals_257815",
+        "updateMask": "Aw=="
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "two",
+    "id": 2
+  }
+]
+[
+  "acmeCo/test_capture/dbo/backfillsignals_257815",
+  {
+    "_meta": {
+      "op": "c",
+      "source": {
+        "lsn": "REDACTED",
+        "schema": "dbo",
+        "seqval": "REDACTED",
+        "table": "BackfillSignals_257815",
+        "updateMask": "Aw=="
+      },
+      "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+    },
+    "data": "four",
+    "id": 4
+  }
+]
+--- Final Checkpoint ---
+{
+  "bindingStateV1": {
+    "dbo%2FBackfillSignals_257815": {
+      "awaiting_backfill_complete": false,
+      "backfilled": 3,
+      "key_columns": [
+        "id"
+      ],
+      "mode": "Active"
+    }
+  },
+  "cursor": "REDACTED"
+}
+

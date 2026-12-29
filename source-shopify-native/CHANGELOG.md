@@ -1,5 +1,38 @@
 # Changelog
 
+## 2026-12-02
+
+### Added
+- New `payouts` and `balance_transactions` streams capture Shopify Payments
+  payouts and balance transactions.
+
+## 2026-12-01
+
+### Fixed
+- `inventory_levels` captures changes to a level's `available` quantity even when its inventory item hasn't changed.
+- `inventory_levels` emits each inventory level once per poll.
+
+### Changed
+- `inventory_levels` documents' `__parentId` is the level's location instead of its inventory item.
+
+### Removed
+- `inventory_levels` documents no longer include `scheduledChanges`, which was always empty.
+
+## 2026-11-24
+
+### Added
+- `order_refunds` refunds now include `orderAdjustments`, `refundShippingLines`
+  with the refunded shipping line's `id`, and `transactions` with each
+  transaction's `id`.
+- `orders` line items now include `title` and `variantTitle`.
+
+## 2026-11-23
+
+### Changed
+- Bulk query results are downloaded without the store's access token.
+- Waits at most 5 minutes at a time for Shopify's API rate limit to recover.
+- `store` only accepts letters, digits, dots, and hyphens.
+
 ## 2026-11-18
 
 ### Added

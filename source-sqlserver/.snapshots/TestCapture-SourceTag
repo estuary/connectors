@@ -45,6 +45,7 @@ acmeCo/test_capture/dbo/capture_sourcetag_446138
 {
   "bindingStateV1": {
     "dbo%2FCapture_SourceTag_446138": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"
@@ -98,6 +99,7 @@ sql> INSERT INTO dbo.Capture_SourceTag_446138 VALUES (2, 'two'), (3, 'three')
 {
   "bindingStateV1": {
     "dbo%2FCapture_SourceTag_446138": {
+      "awaiting_backfill_complete": false,
       "backfilled": 2,
       "key_columns": [
         "id"

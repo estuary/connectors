@@ -10,6 +10,20 @@ It allows both standard and [delta updates](#delta-updates).
 The connector uses your Google Cloud service account to materialize to BigQuery tables by way of files in a Google Cloud Storage (GCS) bucket.
 The tables in the bucket act as a temporary staging area for data storage and retrieval.
 
+## Features
+
+This connector supports the following features:
+
+| Feature | Availability | Notes |
+| --- | --- | --- |
+| Standard and [delta](#delta-updates) updates | ✅ | Choose between merge or delta updates on a per-binding basis |
+| [Sync schedules](/reference/materialization-sync-schedule) | ✅ | Configurable intervals for data materialization |
+| [IAM authentication](/guides/iam-auth/gcp) | ✅ | Option to use GCP IAM for authentication |
+| [Private networking](/private-byoc/privatelink) | ✅<br/>Only available for [private/BYOC](/private-byoc) deployments | Supports GCP Private Service Connect |
+| [Shard scaling](/guides/scaling) | ✅ | Scale task workers for higher throughput |
+| [dbt Cloud integration](/guides/dbt-integration) | ✅ | Trigger dbt jobs on data load |
+| [Hard deletes](/reference/deletions/#hard-deletes) | ✅ |  |
+
 ## Prerequisites
 
 To use this connector, you'll need:

@@ -44,7 +44,7 @@ func (driver) Validate(_ context.Context, req *pm.Request_Validate) (*pm.Respons
 			return nil, fmt.Errorf("parsing resource config: %w", err)
 		}
 		var constraints []*pm.Response_Validated_ProjectionConstraint
-		for _, p := range b.Collection.Projections {
+		for _, p := range req.BindingCollection(b).Projections {
 			var c = &pm.Response_Validated_Constraint{Type: pm.Response_Validated_Constraint_FIELD_OPTIONAL}
 			switch {
 			case p.IsPrimaryKey || p.IsRootDocumentProjection():

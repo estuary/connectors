@@ -67,6 +67,7 @@ acmeCo/test_capture/dbo/datatypes_booleantypes_334886
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_BooleanTypes_334886": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"
@@ -139,6 +140,7 @@ sql> INSERT INTO dbo.Datatypes_BooleanTypes_334886 VALUES
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_BooleanTypes_334886": {
+      "awaiting_backfill_complete": false,
       "backfilled": 3,
       "key_columns": [
         "id"

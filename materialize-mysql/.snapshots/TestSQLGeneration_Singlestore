@@ -115,12 +115,12 @@ CREATE TEMPORARY TABLE flow_temp_update_table_1 (
 
 --- Begin key_value truncateTempTable ---
 
-DELETE FROM  flow_temp_load_table_0;
+DELETE FROM flow_temp_load_table_0;
 --- End key_value truncateTempTable ---
 
 --- Begin delta_updates truncateTempTable ---
 
-DELETE FROM  flow_temp_load_table_1;
+DELETE FROM flow_temp_load_table_1;
 --- End delta_updates truncateTempTable ---
 
 --- Begin key_value loadLoad ---
@@ -399,12 +399,12 @@ FROM flow_temp_update_table_1;
 
 --- Begin key_value truncateUpdateTable ---
 
-DELETE FROM  flow_temp_update_table_0;
+DELETE FROM flow_temp_update_table_0;
 --- End key_value truncateUpdateTable ---
 
 --- Begin delta_updates truncateUpdateTable ---
 
-DELETE FROM  flow_temp_update_table_1;
+DELETE FROM flow_temp_update_table_1;
 --- End delta_updates truncateUpdateTable ---
 
 --- Begin key_value deleteQuery ---
@@ -453,12 +453,12 @@ LOAD DATA LOCAL INFILE 'Reader::flow_batch_data_delete' REPLACE INTO TABLE flow_
 
 --- Begin key_value truncateDeleteTable ---
 
-DELETE FROM  flow_temp_delete_table_0;
+DELETE FROM flow_temp_delete_table_0;
 --- End key_value truncateDeleteTable ---
 
 --- Begin delta_updates truncateDeleteTable ---
 
-DELETE FROM  flow_temp_delete_table_1;
+DELETE FROM flow_temp_delete_table_1;
 --- End delta_updates truncateDeleteTable ---
 
 --- Begin alter table add columns and drop not nulls ---

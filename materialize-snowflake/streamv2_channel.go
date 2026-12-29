@@ -17,7 +17,7 @@ import (
 // after the row that reaches the limit, so the limit undershoots 512 MiB by half to
 // leave room for that row.
 //
-// The limit is not checkpoint state. Recovery resumes from the offset that Snowflake
+// The limit is not connector state. Recovery resumes from the offset that Snowflake
 // reports as committed, whatever batch boundaries the interrupted attempt cut.
 var streamV2BatchSizeLimit = 256 * 1024 * 1024
 
@@ -57,7 +57,7 @@ type streamV2Channel struct {
 		// routed leads progress. It is the offset of the most recent document that
 		// the shard routed to this channel.
 		routed int64
-		// checkpointed is the offset that the last checkpoint item carried.
+		// checkpointed is the offset that the last state item carried.
 		checkpointed int64
 		// committed is the highest offset that Snowflake durably holds.
 		committed int64
@@ -190,7 +190,7 @@ func (c *streamV2Channel) reopen(ctx context.Context, checkpointed int64) error 
 	if err := status.validateRejectedRows(c.channelName, b.table); err != nil {
 		return err
 	}
-	var item = &streamV2ChannelCheckpointItem{ChannelName: c.channelName, Routed: checkpointed}
+	var item = &streamV2ChannelState{ChannelName: c.channelName, Routed: checkpointed}
 	committed, err := streamV2ValidateCommittedToken(c.channelName, b.table, status.CommittedToken, item, c.keyRange, 1)
 	if err != nil {
 		return err

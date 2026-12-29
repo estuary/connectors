@@ -6,6 +6,21 @@ expression: "serde_json::to_string_pretty(&got).unwrap()"
   "configSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "advanced": {
+        "advanced": true,
+        "description": "Options for advanced users. You should not typically need to modify these.",
+        "order": 9,
+        "properties": {
+          "feature_flags": {
+            "description": "This property is intended for Estuary internal use. You should only modify this field as directed by Estuary support.",
+            "nonsensitive": true,
+            "title": "Feature Flags",
+            "type": "string"
+          }
+        },
+        "title": "Advanced Options",
+        "type": "object"
+      },
       "avro_logical_types": {
         "default": true,
         "description": "Register Avro schemas with logical types, so that date-time fields such as flow_published_at are timestamps rather than strings. Changing this on an existing materialization changes the type of those fields in its topics.",
@@ -114,6 +129,18 @@ expression: "serde_json::to_string_pretty(&got).unwrap()"
             "title": "Schema Registry Password",
             "type": "string"
           },
+          "subject_name_strategy": {
+            "default": "Unique",
+            "description": "How schema registry subjects are named. Unique registers each distinct schema under a new subject named for the topic and a hash of the schema. TopicNameStrategy registers schemas under <topic>-key and <topic>-value, as new versions of those subjects. Bindings can override this.",
+            "enum": [
+              "Unique",
+              "TopicNameStrategy"
+            ],
+            "nonsensitive": true,
+            "order": 3,
+            "title": "Subject Name Strategy",
+            "type": "string"
+          },
           "username": {
             "description": "Schema registry username to use for authentication. If you are using Confluent Cloud, this will be the 'Key' from your schema registry API key.",
             "order": 1,
@@ -168,6 +195,21 @@ expression: "serde_json::to_string_pretty(&got).unwrap()"
   "resourceConfigSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "avro_record_name": {
+        "description": "Full name of the Avro record for this topic's messages, such as com.acme.orders.Order. Leave empty for the default name, and see the connector documentation for what that is. Changing this on a live binding means the topic will hold messages under both the old and new names.",
+        "title": "Avro Record Name",
+        "type": "string"
+      },
+      "subject_name_strategy": {
+        "description": "How schema registry subjects for this topic are named. Leave empty to use the endpoint's setting.",
+        "enum": [
+          "Unique",
+          "TopicNameStrategy"
+        ],
+        "nonsensitive": true,
+        "title": "Subject Name Strategy",
+        "type": "string"
+      },
       "topic": {
         "description": "Name of the Kafka topic to materialize to.",
         "title": "Topic",

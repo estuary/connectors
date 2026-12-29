@@ -10,7 +10,7 @@ from estuary_cdk.capture.common import (
     LogCursor,
     PageCursor,
 )
-from estuary_cdk.http import HTTPSession
+from estuary_cdk.http import Headers, HTTPError, HTTPSession, ShouldRetryProtocol
 from estuary_cdk.utils import format_error_message
 
 from ..models import (
@@ -27,6 +27,37 @@ from .shared import (
 
 AD_HOC_LIST_TYPE = "ADHOC"
 
+MAX_JOIN_ORDER_ATTEMPTS = 10
+
+
+def _should_retry_join_order(
+    status: int, headers: Headers, body: bytes, attempt: int
+) -> bool:
+    return attempt < MAX_JOIN_ORDER_ATTEMPTS
+
+
+async def _request_membership_pages(
+    http: HTTPSession,
+    log: Logger,
+    url: str,
+    list_id: int,
+    should_retry: ShouldRetryProtocol | None = None,
+) -> AsyncGenerator[ContactListMembership]:
+    params: dict[str, int | str] = {"limit": 250}
+
+    while True:
+        response = ContactListMembershipResponse.model_validate_json(
+            await http.request(log, url, params=params, should_retry=should_retry),
+            context=list_id,
+        )
+
+        for item in response.results:
+            yield item
+
+        if (next_cursor := response.get_next_cursor()) is None:
+            return
+        params["after"] = next_cursor
+
 
 async def _request_contact_list_memberships(
     http: HTTPSession,
@@ -35,16 +66,13 @@ async def _request_contact_list_memberships(
     start: datetime,
     end: datetime | None = None,
 ) -> AsyncGenerator[ContactListMembership]:
-    url = f"{HUB}/crm/v3/lists/{list_id}/memberships/join-order"
-    params: dict[str, int | str] = {"limit": 250}
+    url = f"{HUB}/crm/v3/lists/{list_id}/memberships"
+    join_order_url = f"{url}/join-order"
 
-    while True:
-        response = ContactListMembershipResponse.model_validate_json(
-            await http.request(log, url, params=params),
-            context=list_id,
-        )
-
-        for item in response.results:
+    try:
+        async for item in _request_membership_pages(
+            http, log, join_order_url, list_id, _should_retry_join_order
+        ):
             if end and item.membershipTimestamp >= end:
                 continue
             if item.membershipTimestamp < start:
@@ -54,10 +82,25 @@ async def _request_contact_list_memberships(
                 return
 
             yield item
+        return
+    except HTTPError as e:
+        if e.code < 500:
+            raise
 
-        if (next_cursor := response.get_next_cursor()) is None:
-            return
-        params["after"] = next_cursor
+        # HubSpot persistently fails to sort some lists by join date.
+        log.warning(
+            "HubSpot failed to return contact list in join order, reading all of it",
+            extra={"list_id": list_id, "status_code": e.code, "error": e.message},
+        )
+
+    # These are sorted by record id, so new memberships can be on any page.
+    async for item in _request_membership_pages(http, log, url, list_id):
+        if item.membershipTimestamp < start:
+            continue
+        if end and item.membershipTimestamp >= end:
+            continue
+
+        yield item
 
 
 @dataclass

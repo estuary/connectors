@@ -37,52 +37,50 @@ func TestIntegration(t *testing.T) {
 				ConfigOverrides: map[string]any{"advanced.no_flow_document": true}})
 	})
 
+	t.Run("materialize-indirect", func(t *testing.T) {
+		partitionedResourceFn := func(table string, delta bool) tableConfig {
+			return tableConfig{Table: table, Delta: delta, PartitionBy: "toYYYYMM(flow_published_at)"}
+		}
+		sql.RunMaterializationTest(t, NewDriver().sqlDriver, "testdata/materialize-indirect.flow.yaml", partitionedResourceFn, nil,
+			sql.RuntimeConfig{Shards: 1, Fidelity: m.FidelityTotal, IndirectSpecs: true})
+	})
+
 	t.Run("apply", func(t *testing.T) {
 		sql.RunApplyTest(t, NewDriver().sqlDriver, "testdata/apply.flow.yaml", makeResourceFn)
 	})
 
-	t.Run("truncate", func(t *testing.T) {
-		if testutil.RuntimeV1() {
-			t.Skip("backfill signals require runtime-next")
-		}
-		testutil.RunTestAllTasks(t, "testdata/truncate.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
-			var ctx = t.Context()
-			var task = sql.PrepareTestTask(t, NewDriver().sqlDriver, bundled, taskName, cfg, makeResourceFn)
-			conn, err := clickhouse.Open(cfg.newClickhouseOptions())
-			require.NoError(t, err)
-			defer conn.Close()
-
-			testutil.RunFlowctl(t, "raw", "preview-next",
-				"--name", task.Name,
-				"--source", task.SourcePath,
-				"--fixture", "testdata/truncate.fixture.json",
-				"--shards", "1",
-				"--timeout", "5m",
-				"--network", "flow-test",
-			)
-
-			// The fixture stores ids 1-3, then re-stores only id 1 during a
-			// backfill. Only the standard table loses the rows published before
-			// the backfill; a standard table always carries flow_published_at,
-			// because it is the ReplacingMergeTree version column. Rows are read
-			// without FINAL so that deduplication cannot stand in for deletion.
-			for table, want := range map[string][]int64{
-				"truncate_standard": {1},
-				"truncate_delta":    {1, 1, 2, 3},
-			} {
-				rows, err := conn.Query(ctx, fmt.Sprintf("SELECT id FROM `%s` ORDER BY id;", task.Resource(t, table)))
+	t.Run("inferred-deletes", func(t *testing.T) {
+		sql.InferredDeletesTest[config, tableConfig]{
+			Driver:       NewDriver().sqlDriver,
+			MakeResource: makeResourceFn,
+			Network:      "flow-test",
+			ReadRows: func(t *testing.T, cfg config, task testutil.TestTask, table string, hardDelete bool) []string {
+				conn, err := clickhouse.Open(cfg.newClickhouseOptions())
 				require.NoError(t, err)
-				var ids []int64
+				defer conn.Close()
+
+				// Soft deletes also mark the superseded version of id 1, so
+				// FINAL reads only each key's current version. Hard deletes
+				// don't use FINAL so that deduplication cannot stand in for
+				// deletion.
+				var final string
+				if !hardDelete && table == "inferred_deletes_standard" {
+					final = " FINAL"
+				}
+				rows, err := conn.Query(t.Context(), fmt.Sprintf("SELECT id, `_meta/op` FROM `%s`%s ORDER BY id;", task.Resource(t, table), final))
+				require.NoError(t, err)
+				defer rows.Close()
+				var got []string
 				for rows.Next() {
 					var id int64
-					require.NoError(t, rows.Scan(&id))
-					ids = append(ids, id)
+					var op string
+					require.NoError(t, rows.Scan(&id, &op))
+					got = append(got, sql.InferredDeletesRow(id, &op))
 				}
 				require.NoError(t, rows.Err())
-				require.NoError(t, rows.Close())
-				require.Equal(t, want, ids, table)
-			}
-		})
+				return got
+			},
+		}.Run(t)
 	})
 
 	t.Run("apply-drain", func(t *testing.T) {

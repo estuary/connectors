@@ -477,6 +477,7 @@ acmeCo/test_capture/dbo/collation_capturewithcompoundtextandintegerkey_316379
 {
   "bindingStateV1": {
     "dbo%2FCollation_CaptureWithCompoundTextAndIntegerKey_316379": {
+      "awaiting_backfill_complete": false,
       "backfilled": 24,
       "key_columns": [
         "k1",

@@ -79,6 +79,7 @@ acmeCo/test_capture/dbo/datatypes_scankeytypes_integer_108455
 {
   "bindingStateV1": {
     "dbo%2FDatatypes_ScanKeyTypes_Integer_108455": {
+      "awaiting_backfill_complete": false,
       "backfilled": 4,
       "key_columns": [
         "k"

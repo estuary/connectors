@@ -1,0 +1,51 @@
+collections:
+  tests/rollback:
+    schema:
+      type: object
+      if: { properties: { _meta: { properties: { op: { const: d } } } } }
+      then: { reduce: { strategy: lastWriteWins, delete: true } }
+      properties:
+        id: { type: integer }
+        number: { type: integer }
+        _meta:
+          type: object
+          properties:
+            op: { type: string }
+          required: [op]
+      required: [id, _meta]
+    key: [/id]
+
+materializations:
+  acmeCo/tests/materialize-mysql-rollback/mysql:
+    endpoint:
+      local:
+        command: ["go", "run", "./cmd/connector"]
+        protobuf: true
+        config: config.mysql.yaml
+    bindings: &bindings
+      - source: tests/rollback
+        resource: { table: rollback_standard }
+        fields:
+          recommended: true
+      - source: tests/rollback
+        resource: { table: rollback_delta, delta_updates: true }
+        fields:
+          recommended: true
+      # The foreign key makes storing any number other than 1 fail.
+      - source: tests/rollback
+        resource:
+          table: rollback_blocked
+          additional_table_create_sql: >-
+            CREATE TABLE rollback_allowed (number BIGINT NOT NULL PRIMARY KEY);
+            INSERT INTO rollback_allowed VALUES (1);
+            ALTER TABLE rollback_blocked ADD FOREIGN KEY (number) REFERENCES rollback_allowed (number);
+        fields:
+          recommended: true
+
+  acmeCo/tests/materialize-mysql-rollback/mariadb:
+    endpoint:
+      local:
+        command: ["go", "run", "./cmd/connector"]
+        protobuf: true
+        config: config.mariadb.yaml
+    bindings: *bindings

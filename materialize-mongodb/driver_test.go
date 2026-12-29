@@ -2,7 +2,9 @@ package connector
 
 import (
 	"context"
+	"fmt"
 	"os/exec"
+	"strconv"
 	"testing"
 
 	m "github.com/estuary/connectors/go/materialize"
@@ -65,52 +67,86 @@ func TestIntegration(t *testing.T) {
 		boilerplate.RunMigrationTest(t, NewMaterializer, "testdata/migrate.flow.yaml", makeResourceFn, nil, boilerplate.RuntimeConfig{})
 	})
 
-	t.Run("truncate", func(t *testing.T) {
+	t.Run("inferred-deletes", func(t *testing.T) {
 		if boilerplate.RuntimeV1() {
 			t.Skip("backfill signals require runtime-next")
 		}
-		boilerplate.RunTestAllTasks(t, "testdata/truncate.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
+		boilerplate.RunTestAllTasks(t, "testdata/inferred-deletes.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
 			var ctx = context.Background()
-			var task = boilerplate.PrepareTestTask(t, NewMaterializer, bundled, taskName, cfg, makeResourceFn)
 			client, err := connect(ctx, cfg)
 			require.NoError(t, err)
 			defer client.Disconnect(ctx)
 			var db = client.Database(cfg.Database)
 
-			// Each collection starts with a document stored by a connector
-			// version that predates the publication time field.
-			for _, name := range []string{"truncate_standard", "truncate_delta"} {
-				_, err = db.Collection(task.Resource(t, name)).InsertOne(ctx, bson.D{{Key: "id", Value: int64(99)}, {Key: "_meta", Value: bson.D{}}})
-				require.NoError(t, err)
-			}
-
-			boilerplate.RunFlowctl(t, "raw", "preview-next",
-				"--name", task.Name,
-				"--source", task.SourcePath,
-				"--fixture", "testdata/truncate.fixture.json",
-				"--shards", "1",
-				"--timeout", "5m",
-			)
-
-			// The fixture stores ids 1-3, then re-stores only id 1 during a
-			// backfill. Only the standard-updates collection loses the
-			// documents published before the backfill, including the one
-			// without a publication time.
-			for name, want := range map[string][]int64{
-				"truncate_standard": {1},
-				"truncate_delta":    {1, 1, 2, 3, 99},
+			// The fixture stores ids 1-3, then twice re-stores only id 1
+			// during a backfill. Only the standard-updates collection applies
+			// inferred deletes to the documents published before the
+			// backfill, including the ones without a publication time. Hard
+			// deletes remove them, and soft deletes mark them with _meta/op
+			// 'd', except id 98, whose null _meta can't hold an op.
+			for _, tc := range []struct {
+				hardDelete bool
+				want       map[string][]string
+			}{
+				{
+					hardDelete: true,
+					want: map[string][]string{
+						"inferred_deletes_standard": {"1"},
+						"inferred_deletes_delta":    {"1", "1", "1", "2", "3", "98", "99"},
+					},
+				},
+				{
+					hardDelete: false,
+					want: map[string][]string{
+						"inferred_deletes_standard": {"1", "2:d", "3:d", "98", "99:d"},
+						"inferred_deletes_delta":    {"1", "1", "1", "2", "3", "98", "99"},
+					},
+				},
 			} {
-				cur, err := db.Collection(task.Resource(t, name)).Find(ctx, bson.D{}, options.Find().SetSort(bson.D{{Key: "id", Value: 1}}))
-				require.NoError(t, err)
-				var docs []struct {
-					ID int64 `bson:"id"`
-				}
-				require.NoError(t, cur.All(ctx, &docs))
-				var ids []int64
-				for _, d := range docs {
-					ids = append(ids, d.ID)
-				}
-				require.Equal(t, want, ids, name)
+				t.Run(fmt.Sprintf("hardDelete=%t", tc.hardDelete), func(t *testing.T) {
+					var task = boilerplate.PrepareTestTask(t, NewMaterializer, bundled, taskName, cfg, makeResourceFn,
+						boilerplate.RuntimeConfig{ConfigOverrides: map[string]any{"hardDelete": tc.hardDelete}})
+
+					// Each collection starts with documents stored by a
+					// connector version that predates the publication time
+					// field, one of them with a _meta that isn't an object.
+					for name := range tc.want {
+						_, err := db.Collection(task.Resource(t, name)).InsertMany(ctx, []any{
+							bson.D{{Key: "id", Value: int64(98)}, {Key: "_meta", Value: nil}},
+							bson.D{{Key: "id", Value: int64(99)}, {Key: "_meta", Value: bson.D{}}},
+						})
+						require.NoError(t, err)
+					}
+
+					boilerplate.RunFlowctl(t, "raw", "preview-next",
+						"--name", task.Name,
+						"--source", task.SourcePath,
+						"--fixture", "testdata/inferred-deletes.fixture.json",
+						"--shards", "1",
+						"--timeout", "5m",
+					)
+
+					for name, want := range tc.want {
+						cur, err := db.Collection(task.Resource(t, name)).Find(ctx, bson.D{}, options.Find().SetSort(bson.D{{Key: "id", Value: 1}}))
+						require.NoError(t, err)
+						var docs []struct {
+							ID   int64 `bson:"id"`
+							Meta struct {
+								Op string `bson:"op"`
+							} `bson:"_meta"`
+						}
+						require.NoError(t, cur.All(ctx, &docs))
+						var got []string
+						for _, d := range docs {
+							var s = strconv.FormatInt(d.ID, 10)
+							if d.Meta.Op == "d" {
+								s += ":d"
+							}
+							got = append(got, s)
+						}
+						require.Equal(t, want, got, name)
+					}
+				})
 			}
 		})
 	})

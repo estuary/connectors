@@ -23,20 +23,20 @@ compute:
         aws_access_key_id: ENC[AES256_GCM,data:zyqgeuvshZy0tZzSCeM8ufOijcE=,iv:btjmnAu059f1OTxFKj+Fefwjwyqz5g+aX4tMi73YkZc=,tag:u0gtuCIVqbfxQSjmZdzW6Q==,type:str]
         aws_secret_access_key: ENC[AES256_GCM,data:zOZDP3AJZ6iOFP4jwDN5/asvIvl7jNzCwG3XE6E8WXm32CLuMMZJgw==,iv:CpOUNnxWN3eCHqqIZ25vBdS2KqNwC/oT6GWm5KD0XEk=,tag:bvySqHpQRlaMZ66OeJ/mvg==,type:str]
     region: ENC[AES256_GCM,data:2AhbdnyoQuBO,iv:srZFKe131PELmt+tvFZ3EQPIqdQxcj47ztE+PTHYDD8=,tag:z++9YXhF3KeEhVHSj2p5HA==,type:str]
-    application_id: ENC[AES256_GCM,data:VXxCk3OG3Ud/Pkv8Wt88Lw==,iv:RUsklkZMRbVhBMTrwlM5xXwdJ5swwdP0nXVUo3qHQ3w=,tag:W2B68HfJOrO593bU6RBBrg==,type:str]
+    application_id: ENC[AES256_GCM,data:p6tL3zkWoija4GkiKPbqiA==,iv:7GFtKlr8aGMyil2OiYo8iUhCsUuzpBGD9eIv1ajgv4k=,tag:5rDHRVFF8zNW3fvA9y4HjA==,type:str]
     execution_role_arn: ENC[AES256_GCM,data:TD0i4WZa0opiuoTjc8EPPp+OlwEaEeDM0LqpPIneEj9Gvf6stafGiHAiNmErGBtxig==,iv:RcIpww8/q9HJ/qmdkzwQrvClCRZGiS50CzlSYqTFMH4=,tag:Am2aHNYlLvSdPNoqoQm2Tw==,type:str]
     bucket: ENC[AES256_GCM,data:+EReqEMtXdlmAVfS0jbUb/JPDg==,iv:SjyEvkR2uuKN/BE4wheUl2nityBPdaoRc0lCSCzL2jM=,tag:wAHFEhDP1djDP+hDxwhBsg==,type:str]
     bucket_path: ENC[AES256_GCM,data:XU+JtgImRgfOtavLa6o=,iv:nDhTXd89Er6kS8eq6A0HSjvgrG1ItHxpo1f69egHPtE=,tag:9/VM7QuA3fIgSkOFYu08EA==,type:str]
 syncSchedule:
     syncFrequency: ENC[AES256_GCM,data:mjY=,iv:iuQMRl5RhKLo2PWhUs1kqRlk8VBsrz0w3pJ40aBp6ew=,tag:hdu8Uhny2bHJqy/2qK9IKw==,type:str]
 advanced:
-    feature_flags: ENC[AES256_GCM,data:gS/fdT9lYBgM6ss0OE5OZ3O+bCRrA9gYM1reLdGZVkiBgqhqVFQ=,iv:mpmHqG795pRxFUDLRwW82WcKKYdKY4PmCO6Jk+H0Qe8=,tag:Ze+O20R27Rti/twfV40M6A==,type:str]
+    feature_flags: ENC[AES256_GCM,data:SFi9R8mezqmN6j/GtkrrlOVwAOTMJkTpNKdNL2zzv0PLKrM5KDA/rfa4yHIvt45xUo4yttzD,iv:n9j3UcjigKbB/Mm6xJ+0jl30C17VVK/475LqclgGAXA=,tag:0ewiqBOV4FMpJ07Ie3/lrA==,type:str]
 sops:
     gcp_kms:
         - resource_id: projects/estuary-theatre/locations/us-central1/keyRings/connector-keyring/cryptoKeys/connector-repository
           created_at: "2026-03-13T13:40:41Z"
           enc: CiUAdmEdwkXsChWvwxvXGMey7kT7qT2H09/yKrQtDEVuzhBhYbDpEkkAJFAC3ZdZbfb9qd+1owxy+pqCz8Pc+6l4OCZiKDNVGL6J3xC970QhgtVOJTkKRnAAKDX0RvXfb3DCoTXYDf7xoluqa1SrOD/C
-    lastmodified: "2026-04-09T15:00:04Z"
-    mac: ENC[AES256_GCM,data:hCRgznxOk3/5qM/x5XW8wEC3Nn6DlwSLPuwl5liqZEXqi53PBCS8bZd+lo5JNljp7S+yy0bhsWCqxSHJtns1eG1BJp3hxbI+I6Q5u0t1QLRWEEenf19nQj/udaIngdehOUQAdRL8h32QT63OGWR3rOiuv+PfxrmgHjYa15hT0fA=,iv:OpcvzYOaL/kIRtvYqpnqWUZBSwLcU4YQyVTx5NqxWpY=,tag:BuSp4fUnBq9qANaJpKCR6w==,type:str]
+    lastmodified: "2026-12-08T01:08:30Z"
+    mac: ENC[AES256_GCM,data:KE1OV+Udow6OFxpGIcFnTQZTfsvlu2j6yRqakfHjg3FfD2lvQVaZDw9zK2RunUlaO5mrYNVOHzqLGGUNmxkA4ZTzTLm50o/y6ENJVIOpmHEdM7HcdlxN/4u4F0MT1dM/uXteNTjszkiqYnVR+3nGWIf/HKW63GLKcil19S2tKhA=,iv:ffZFnKVQjYpAfvZjm5tky+iXoo9yuijhO37kvrxzkfc=,tag:fx1U0C4uNwYJp19TWyGtxw==,type:str]
     unencrypted_suffix: _unencrypted
     version: 3.10.2

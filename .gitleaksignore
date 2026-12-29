@@ -11,3 +11,9 @@ docs/reference/Connectors/materialization-connectors/alloydb.md:private-key:72
 docs/reference/Connectors/materialization-connectors/PostgreSQL/google-cloud-sql-postgres.md:private-key:32
 docs/reference/Connectors/materialization-connectors/PostgreSQL/amazon-rds-postgres.md:private-key:37
 docs/reference/Connectors/materialization-connectors/Snowflake.md:private-key:180
+
+# Test fixtures, not real credentials.
+# A local test container's hardcoded password, and the standard jwt.io example
+# token used to exercise JWT parsing.
+materialize-elasticsearch/docker-compose.yaml:curl-auth-user:52
+materialize-motherduck/config_test.go:jwt:55

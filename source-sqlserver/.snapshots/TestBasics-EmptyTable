@@ -6,6 +6,7 @@ acmeCo/test_capture/dbo/basics_emptytable_821121
 {
   "bindingStateV1": {
     "dbo%2FBasics_EmptyTable_821121": {
+      "awaiting_backfill_complete": false,
       "backfilled": 0,
       "key_columns": [
         "id"
@@ -75,6 +76,7 @@ sql> INSERT INTO dbo.Basics_EmptyTable_821121 VALUES (1002, 'some'), (1000, 'mor
 {
   "bindingStateV1": {
     "dbo%2FBasics_EmptyTable_821121": {
+      "awaiting_backfill_complete": false,
       "backfilled": 0,
       "key_columns": [
         "id"

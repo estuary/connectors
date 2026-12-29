@@ -1,6 +1,10 @@
 import json
 import subprocess
 
+# Intercom changes whether the test workspace's admin has an inbox seat on its
+# own, so has_inbox_seat would break the snapshot whenever it flips.
+FIELDS_TO_REDACT = ["has_inbox_seat"]
+
 
 def _capture(request, flow_file):
     result = subprocess.run(
@@ -29,6 +33,11 @@ def _capture(request, flow_file):
         if stream not in seen:
             unique_stream_lines.append(line)
             seen.add(stream)
+
+    for _stream, doc in unique_stream_lines:
+        for field in FIELDS_TO_REDACT:
+            if field in doc:
+                doc[field] = "redacted"
 
     return unique_stream_lines
 

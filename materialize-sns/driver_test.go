@@ -17,11 +17,11 @@ import (
 	sqstypes "github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/bradleyjkemp/cupaloy"
 	testutil "github.com/estuary/connectors/materialize-boilerplate/testutil"
+	pb "github.com/estuary/flow/go/gazette/broker/protocol"
+	pc "github.com/estuary/flow/go/gazette/consumer/protocol"
 	pf "github.com/estuary/flow/go/protocols/flow"
 	pm "github.com/estuary/flow/go/protocols/materialize"
 	"github.com/stretchr/testify/require"
-	pb "go.gazette.dev/core/broker/protocol"
-	pc "go.gazette.dev/core/consumer/protocol"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -210,7 +210,7 @@ func applyOnBindings(t *testing.T, ctx context.Context, d driver, cfg *config, r
 		bindings = append(bindings, &pf.MaterializationSpec_Binding{
 			ResourceConfigJson: rJSON,
 			ResourcePath:       []string{r.TopicName},
-			Collection: dummyCollectionSpec("tests/dummy"),
+			Collection:         dummyCollectionSpec("tests/dummy"),
 		})
 	}
 
@@ -407,6 +407,102 @@ func TestIntegration(t *testing.T) {
 		require.NoError(t, eg.Wait())
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "exceeds the SNS")
+	})
+
+	t.Run("validate_indirect", func(t *testing.T) {
+		cfgJSON, err := json.Marshal(cfg)
+		require.NoError(t, err)
+		ordersResourceJSON := json.RawMessage(`{"topic_name":"validate-orders"}`)
+		ticketsResourceJSON := json.RawMessage(`{"topic_name":"validate-tickets"}`)
+
+		ordersValidateReq := func() *pm.Request_Validate {
+			return &pm.Request_Validate{
+				Name:       "tests/sns",
+				ConfigJson: cfgJSON,
+				Bindings: []*pm.Request_Validate_Binding{{
+					ResourceConfigJson: ordersResourceJSON,
+					Collection:         dummyCollectionSpec("tests/orders"),
+				}},
+			}
+		}
+
+		constraint := func(field string, typ pm.Response_Validated_Constraint_Type, reason string) *pm.Response_Validated_ProjectionConstraint {
+			return &pm.Response_Validated_ProjectionConstraint{
+				Field:      field,
+				Constraint: &pm.Response_Validated_Constraint{Type: typ, Reason: reason},
+			}
+		}
+		const rootRequired = "The root document must be materialized"
+		const forbidden = "SNS only materializes the full document"
+		ordersConstraints := []*pm.Response_Validated_ProjectionConstraint{
+			constraint("flow_document", pm.Response_Validated_Constraint_LOCATION_REQUIRED, rootRequired),
+			constraint("id", pm.Response_Validated_Constraint_FIELD_OPTIONAL, ""),
+		}
+		ticketsConstraints := []*pm.Response_Validated_ProjectionConstraint{
+			constraint("queue", pm.Response_Validated_Constraint_FIELD_OPTIONAL, ""),
+			constraint("ticket", pm.Response_Validated_Constraint_FIELD_OPTIONAL, ""),
+			constraint("status", pm.Response_Validated_Constraint_FIELD_FORBIDDEN, forbidden),
+			constraint("flow_document", pm.Response_Validated_Constraint_LOCATION_REQUIRED, rootRequired),
+		}
+		validated := func(topic string, constraints []*pm.Response_Validated_ProjectionConstraint) *pm.Response_Validated_Binding {
+			return &pm.Response_Validated_Binding{
+				ProjectionConstraints: constraints,
+				DeltaUpdates:          true,
+				ResourcePath:          []string{topic},
+			}
+		}
+
+		// ticketsCollection has a composite key and a value field, so its
+		// constraints differ from those of dummyCollectionSpec.
+		ticketsCollection := pf.CollectionSpec{
+			Name: "tests/tickets",
+			Key:  []string{"/queue", "/ticket"},
+			Projections: []pf.Projection{
+				{Field: "queue", Ptr: "/queue", IsPrimaryKey: true},
+				{Field: "ticket", Ptr: "/ticket", IsPrimaryKey: true},
+				{Field: "status", Ptr: "/status"},
+				{Field: "flow_document", Ptr: ""},
+			},
+		}
+
+		t.Run("inline", func(t *testing.T) {
+			req := ordersValidateReq()
+			req.Bindings = append(req.Bindings, &pm.Request_Validate_Binding{
+				ResourceConfigJson: ticketsResourceJSON,
+				Collection:         ticketsCollection,
+			})
+
+			resp, err := d.Validate(ctx, req)
+			require.NoError(t, err)
+			require.Equal(t, []*pm.Response_Validated_Binding{
+				validated("validate-orders", ordersConstraints),
+				validated("validate-tickets", ticketsConstraints),
+			}, resp.Bindings)
+		})
+
+		t.Run("indirect_shared_collection", func(t *testing.T) {
+			req := testutil.IndirectValidateReq(t, ordersValidateReq(), ticketsResourceJSON)
+
+			resp, err := d.Validate(ctx, req)
+			require.NoError(t, err)
+			require.Equal(t, []*pm.Response_Validated_Binding{
+				validated("validate-orders", ordersConstraints),
+				validated("validate-tickets", ordersConstraints),
+			}, resp.Bindings)
+		})
+
+		t.Run("indirect_binding_1_on_collection_1", func(t *testing.T) {
+			req := testutil.IndirectValidateReq(t, ordersValidateReq(), ticketsResourceJSON)
+			req.LinkedCollections = append(req.LinkedCollections, ticketsCollection)
+			req.Bindings[1].CollectionIndex = 1
+
+			resp, err := d.Validate(ctx, req)
+			require.NoError(t, err)
+			require.Equal(t, []*pm.Response_Validated_Binding{
+				validated("validate-orders", ordersConstraints),
+				validated("validate-tickets", ticketsConstraints),
+			}, resp.Bindings)
+		})
 	})
 }
 

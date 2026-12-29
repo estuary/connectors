@@ -3,7 +3,7 @@ package materialize
 import (
 	"fmt"
 
-	"go.gazette.dev/core/broker/client"
+	"github.com/estuary/flow/go/gazette/broker/client"
 )
 
 // OpFuture represents an operation which is executing in the background. The

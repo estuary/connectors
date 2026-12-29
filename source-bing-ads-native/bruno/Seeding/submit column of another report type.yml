@@ -1,0 +1,114 @@
+info:
+  name: submit column of another report type
+  type: http
+  seq: 14
+
+http:
+  method: POST
+  url: "{{reporting_url}}/GenerateReport/Submit"
+  headers:
+    - name: CustomerId
+      value: "{{customer_id}}"
+    - name: CustomerAccountId
+      value: "{{account_id}}"
+  body:
+    type: json
+    data: |-
+      {
+        "ReportRequest": {
+          "Type": "CampaignPerformanceReportRequest",
+          "Format": "Csv",
+          "FormatVersion": "2.0",
+          "ReportName": "custom_report_probe",
+          "ExcludeColumnHeaders": false,
+          "ExcludeReportHeader": true,
+          "ExcludeReportFooter": true,
+          "ReturnOnlyCompleteData": false,
+          "Columns": [
+            "AccountId",
+            "TimePeriod",
+            "CampaignId",
+            "Impressions",
+            "Clicks",
+            "Spend",
+            "KeywordId"
+          ],
+          "Scope": {
+            "AccountIds": [
+              "555638908"
+            ]
+          },
+          "Time": {
+            "CustomDateRangeStart": "SET_BY_SCRIPT",
+            "CustomDateRangeEnd": "SET_BY_SCRIPT",
+            "ReportTimeZone": "GreenwichMeanTimeDublinEdinburghLisbonLondon"
+          },
+          "Aggregation": "Daily"
+        }
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        // Dates relative to today's UTC day, like the connector's windows.
+        const day = (back) => {
+          const d = new Date(Date.now() - back * 86400000);
+          return { Day: d.getUTCDate(), Month: d.getUTCMonth() + 1, Year: d.getUTCFullYear() };
+        };
+        const body = req.getBody();
+        body.ReportRequest.Time.CustomDateRangeStart = day(1);
+        body.ReportRequest.Time.CustomDateRangeEnd = day(1);
+        req.setBody(body);
+    - type: after-response
+      code: |-
+        // Chain the job into `Seeding / poll`. Not a credential.
+        bru.setVar("report_request_id", res.getBody()?.ReportRequestId || "");
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://learn.microsoft.com/en-us/advertising/reporting-service/submitgeneratereport?view=bingads-13
+
+  **WHY:** a real column that belongs to another report type (`KeywordId` in a campaign
+  report). It checks that Microsoft treats it like a column that does not
+  exist.
+  A submit starts a report job, so the request is filed under `Seeding/`,
+  but it changes no account data.
+
+  **VERIFIED (2026-12-07):** the submit fails with HTTP 400 and fault 100
+  `NullRequest`, and its `Details` gives the position of the column, as for a
+  column that does not exist.
+
+examples:
+  - name: 400 - fault 100 NullRequest
+    request:
+      url: "{{reporting_url}}/GenerateReport/Submit"
+      method: POST
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "OperationErrors": [
+              {
+                "Code": 100,
+                "ErrorCode": "NullRequest",
+                "Details": "Invalid JSON at line 0 position 320. Path: $.Columns[6]",
+                "Message": "The request message is null."
+              }
+            ],
+            "BatchErrors": [],
+            "TrackingId": "c3231549-db79-4b65-887f-d1645c9eeec6",
+            "Type": "ApiFaultDetail"
+          }

@@ -10,6 +10,9 @@ import (
 	sql "github.com/estuary/connectors/materialize-sql"
 )
 
+// timestampDDL is the column type of a date-time value.
+const timestampDDL = "TIMESTAMPTZ"
+
 func createPgDialect(featureFlags map[string]bool) sql.Dialect {
 	primaryKeyTextType := sql.MapStatic("TEXT", sql.AlsoCompatibleWith("character varying"),
 		sql.UsingConverter(sql.StringCastConverter(func(in string) (any, error) {
@@ -19,7 +22,7 @@ func createPgDialect(featureFlags map[string]bool) sql.Dialect {
 
 	// Define base date/time mappings without primary key wrapper
 	dateMapping := sql.MapStatic("DATE", sql.UsingConverter(sql.ClampDate))
-	datetimeMapping := sql.MapStatic("TIMESTAMPTZ", sql.AlsoCompatibleWith("timestamp with time zone"), sql.UsingConverter(sql.ClampDatetime))
+	datetimeMapping := sql.MapStatic(timestampDDL, sql.AlsoCompatibleWith("timestamp with time zone"), sql.UsingConverter(sql.ClampDatetime))
 	timeMapping := sql.MapStatic("TIME", sql.AlsoCompatibleWith("time without time zone"))
 
 	// If feature flag is enabled, wrap with MapPrimaryKey to use string types for primary keys

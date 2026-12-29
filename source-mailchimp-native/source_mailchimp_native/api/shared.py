@@ -1,3 +1,4 @@
+import re
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from logging import Logger
@@ -34,6 +35,11 @@ from ..models import (
 API = "https://{dc}.api.mailchimp.com/3.0"
 OAUTH_METADATA_URL = "https://login.mailchimp.com/oauth2/metadata"
 
+# An API key's data center starts the API's hostname. Allowing only hostname
+# characters keeps requests on mailchimp.com, because a character such as "/"
+# or ":" would end the hostname before ".api.mailchimp.com".
+DATA_CENTER_PATTERN = re.compile(r"[A-Za-z0-9.-]+")
+
 
 async def resolve_base_url(
     log: Logger, http: HTTPSession, credentials: OAuth2Credentials | ApiKey
@@ -46,11 +52,11 @@ async def resolve_base_url(
     """
     if isinstance(credentials, ApiKey):
         _, sep, dc = credentials.password.rpartition("-")
-        if not sep or not dc:
+        if not sep or not DATA_CENTER_PATTERN.fullmatch(dc):
             raise ValidationError(
                 [
                     (
-                        "Mailchimp API key is missing its data center suffix "
+                        "Mailchimp API key is missing a valid data center suffix "
                         "(expected a key ending in e.g. -us21)."
                     )
                 ]
@@ -65,6 +71,12 @@ async def resolve_base_url(
 
 # Documented maximum `count` across Mailchimp collection endpoints.
 MAX_PAGE_SIZE = 1000
+
+
+# Mailchimp can read the `+` in an offset like `+00:00` as a space even when
+# it's percent-encoded, so dates are sent in UTC with a `Z`.
+def dt_to_str(dt: datetime) -> str:
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 async def fetch_collection_page[T: BaseModel](
@@ -314,8 +326,8 @@ def _campaign_params(
     return {
         "count": MAX_PAGE_SIZE,
         "offset": offset,
-        "since_create_time": since.isoformat(),
-        "before_create_time": before.isoformat(),
+        "since_create_time": dt_to_str(since),
+        "before_create_time": dt_to_str(before),
         "sort_field": "create_time",
         "sort_dir": "ASC",
     }
@@ -489,8 +501,8 @@ async def fetch_list_children[T: MailchimpIncrementalChildEntity](
             {
                 "count": MAX_PAGE_SIZE,
                 "offset": offset,
-                model.SINCE_PARAM: log_cursor.isoformat(),
-                model.BEFORE_PARAM: horizon.isoformat(),
+                model.SINCE_PARAM: dt_to_str(log_cursor),
+                model.BEFORE_PARAM: dt_to_str(horizon),
                 **extra_request_params,
             },
             log,
@@ -557,8 +569,8 @@ async def backfill_list_children[T: MailchimpIncrementalChildEntity](
             {
                 "count": MAX_PAGE_SIZE,
                 "offset": offset,
-                model.SINCE_PARAM: start_date.isoformat(),
-                model.BEFORE_PARAM: (cutoff - timedelta(seconds=1)).isoformat(),
+                model.SINCE_PARAM: dt_to_str(start_date),
+                model.BEFORE_PARAM: dt_to_str(cutoff - timedelta(seconds=1)),
                 **extra_request_params,
             },
             log,

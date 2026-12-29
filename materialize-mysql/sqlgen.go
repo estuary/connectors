@@ -200,7 +200,7 @@ var mysqlDialect = func(tzLocation *time.Location, database string, product stri
 				},
 				sql.QuoteTransform("`", "``"),
 			)))),
-		Literaler: sql.ToLiteralFn(sql.QuoteTransform("'", "''")),
+		Literaler: sql.ToLiteralFn(sql.QuoteTransformEscapedBackslash("'", "''")),
 		Placeholderer: sql.PlaceholderFn(func(index int) string {
 			return "?"
 		}),
@@ -352,7 +352,7 @@ func renderTemplates(dialect sql.Dialect, product string) templates {
 	var updateTableDDL = "DDL"
 	if product == "singlestore" {
 		jsonBuildFunction = "JSON_BUILD_OBJECT"
-		tempTruncateCommand = "DELETE FROM "
+		tempTruncateCommand = "DELETE FROM"
 		loadDataModifier = " REPLACE"
 		updateTableDDL = "NullableDDL"
 	}

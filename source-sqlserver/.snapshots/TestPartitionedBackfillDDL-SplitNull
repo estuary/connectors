@@ -313,6 +313,7 @@ acmeCo/test_capture/dbo/partitionedbackfillddl_splitnull_342579
 {
   "bindingStateV1": {
     "dbo%2FPartitionedBackfillDDL_SplitNull_342579": {
+      "awaiting_backfill_complete": false,
       "backfilled": 16,
       "key_columns": [
         "a",
@@ -443,6 +444,7 @@ sql> ALTER PARTITION FUNCTION [pf_342579]() SPLIT RANGE (NULL)
 {
   "bindingStateV1": {
     "dbo%2FPartitionedBackfillDDL_SplitNull_342579": {
+      "awaiting_backfill_complete": false,
       "backfilled": 22,
       "key_columns": [
         "a",

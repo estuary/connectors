@@ -1,0 +1,29 @@
+---
+source: src/evolve.rs
+expression: renamed
+---
+{
+  "type": "record",
+  "namespace": "com.acme",
+  "name": "Order",
+  "fields": [
+    {
+      "name": "x",
+      "type": {
+        "type": "record",
+        "namespace": "com.acme",
+        "name": "Order_x_RawJSON",
+        "aliases": [
+          "root.x.RawJSON"
+        ],
+        "fields": [
+          {
+            "name": "json",
+            "type": "string",
+            "order": "ignore"
+          }
+        ]
+      }
+    }
+  ]
+}

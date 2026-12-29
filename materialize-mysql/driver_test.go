@@ -15,6 +15,7 @@ import (
 	m "github.com/estuary/connectors/go/materialize"
 	boilerplate "github.com/estuary/connectors/materialize-boilerplate/testutil"
 	sql "github.com/estuary/connectors/materialize-sql"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	_ "github.com/go-sql-driver/mysql"
@@ -62,49 +63,20 @@ func TestIntegration(t *testing.T) {
 				ConfigOverrides: map[string]any{"advanced.no_flow_document": true}})
 	})
 
-	t.Run("truncate", func(t *testing.T) {
-		if boilerplate.RuntimeV1() {
-			t.Skip("backfill signals require runtime-next")
-		}
-		boilerplate.RunTestAllTasks(t, "testdata/truncate.flow.yaml", func(t *testing.T, bundled []byte, taskName string, cfg config) {
-			t.Run(taskName, func(t *testing.T) {
-				var ctx = context.Background()
-				var task = sql.PrepareTestTask(t, NewDriver(), bundled, taskName, cfg, makeResourceFn)
+	t.Run("inferred-deletes", func(t *testing.T) {
+		sql.InferredDeletesTest[config, tableConfig]{
+			Driver:       NewDriver(),
+			MakeResource: makeResourceFn,
+			Network:      "flow-test",
+			ReadRows: func(t *testing.T, cfg config, task boilerplate.TestTask, table string, _ bool) []string {
 				db, err := stdsql.Open("mysql", cfg.ToURI())
 				require.NoError(t, err)
 				defer db.Close()
-
-				boilerplate.RunFlowctl(t, "raw", "preview-next",
-					"--name", task.Name,
-					"--source", task.SourcePath,
-					"--fixture", "testdata/truncate.fixture.json",
-					"--shards", "1",
-					"--timeout", "5m",
-					"--network", "flow-test",
-				)
-
-				// The fixture stores ids 1-3, then re-stores only id 1 during a
-				// backfill. Only the standard table with a flow_published_at
-				// column loses the rows published before the backfill.
-				for table, want := range map[string][]int64{
-					"truncate_standard":        {1},
-					"truncate_delta":           {1, 1, 2, 3},
-					"truncate_no_published_at": {1, 2, 3},
-				} {
-					var rows, err = db.QueryContext(ctx, "SELECT id FROM "+task.Resource(t, table)+" ORDER BY id;")
-					require.NoError(t, err)
-					var ids []int64
-					for rows.Next() {
-						var id int64
-						require.NoError(t, rows.Scan(&id))
-						ids = append(ids, id)
-					}
-					require.NoError(t, rows.Err())
-					require.NoError(t, rows.Close())
-					require.Equal(t, want, ids, table)
-				}
-			})
-		})
+				rows, err := db.QueryContext(t.Context(), "SELECT id, `_meta/op` FROM "+task.Resource(t, table)+" ORDER BY id;")
+				require.NoError(t, err)
+				return sql.ScanInferredDeletesRows(t, rows)
+			},
+		}.Run(t)
 	})
 
 	t.Run("apply", func(t *testing.T) {
@@ -133,56 +105,173 @@ func TestIntegration(t *testing.T) {
 		)
 	})
 
+	// A transaction which fails to commit one binding must leave no trace of the
+	// others, or its replay duplicates the rows of delta updates tables. The
+	// fixture's second transaction deletes id 1 and updates id 2, and only the
+	// update of the last binding fails.
+	t.Run("failed commit rolls back every binding", func(t *testing.T) {
+		boilerplate.SkipRuntimeV1(t)
+		boilerplate.RunTestAllTasks(t, "testdata/rollback.flow.yaml", func(t *testing.T, _ []byte, taskName string, cfg config) {
+			t.Run(taskName, func(t *testing.T) {
+				db, err := stdsql.Open("mysql", cfg.ToURI())
+				require.NoError(t, err)
+				t.Cleanup(func() { db.Close() })
+
+				cleanup := func() {
+					db.Exec("DROP TABLE IF EXISTS rollback_blocked, rollback_allowed, rollback_delta, rollback_standard;")
+					db.Exec("DELETE FROM flow_checkpoints_v1 WHERE materialization = ?;", taskName)
+				}
+				cleanup()
+				t.Cleanup(cleanup)
+
+				out, err := exec.Command("flowctl",
+					"raw", "preview-next",
+					"--name", taskName,
+					"--source", "testdata/rollback.flow.yaml",
+					"--fixture", "testdata/rollback.fixture.json",
+					"--network", "flow-test",
+					"--timeout", "2m",
+				).CombinedOutput()
+				require.Error(t, err, string(out))
+				require.Contains(t, string(out), "a foreign key constraint fails")
+
+				for _, table := range []string{"rollback_standard", "rollback_delta", "rollback_blocked"} {
+					rows, err := db.QueryContext(t.Context(), "SELECT CONCAT(id, '=', number) FROM "+table+" ORDER BY id, number;")
+					require.NoError(t, err)
+					var got []string
+					for rows.Next() {
+						var row string
+						require.NoError(t, rows.Scan(&row))
+						got = append(got, row)
+					}
+					require.NoError(t, rows.Err())
+					// Continue past a mismatch, to report every table.
+					assert.Equal(t, []string{"1=1", "2=1"}, got, table)
+				}
+			})
+		})
+	})
+
+	// Rows staged by one transaction must not be applied again by a later one.
+	// The fixture's last transaction updates id 1 and deletes id 3, after an
+	// earlier one staged another update of id 1 and a delete of id 2.
+	t.Run("staged rows do not outlive their transaction", func(t *testing.T) {
+		boilerplate.SkipRuntimeV1(t)
+		boilerplate.RunTestAllTasks(t, "testdata/staging.flow.yaml", func(t *testing.T, _ []byte, taskName string, cfg config) {
+			t.Run(taskName, func(t *testing.T) {
+				db, err := stdsql.Open("mysql", cfg.ToURI())
+				require.NoError(t, err)
+				t.Cleanup(func() { db.Close() })
+
+				cleanup := func() {
+					db.Exec("DROP TABLE IF EXISTS staging;")
+					db.Exec("DELETE FROM flow_checkpoints_v1 WHERE materialization = ?;", taskName)
+				}
+				cleanup()
+				t.Cleanup(cleanup)
+
+				out, err := exec.Command("flowctl",
+					"raw", "preview-next",
+					"--name", taskName,
+					"--source", "testdata/staging.flow.yaml",
+					"--fixture", "testdata/staging.fixture.json",
+					"--network", "flow-test",
+					"--timeout", "2m",
+				).CombinedOutput()
+				require.NoError(t, err, string(out))
+
+				rows, err := db.QueryContext(t.Context(), "SELECT CONCAT(id, '=', number) FROM staging ORDER BY id;")
+				require.NoError(t, err)
+				var got []string
+				for rows.Next() {
+					var row string
+					require.NoError(t, rows.Scan(&row))
+					got = append(got, row)
+				}
+				require.NoError(t, rows.Err())
+				require.Equal(t, []string{"1=3", "2=2"}, got)
+			})
+		})
+	})
+
 	t.Run("additional table create sql", func(t *testing.T) {
 		boilerplate.SkipRuntimeV1(t)
-		ctx := context.Background()
-		cfg := testConfig()
+		for _, variant := range []string{"mysql", "mariadb"} {
+			t.Run(variant, func(t *testing.T) {
+				ctx := context.Background()
+				raw, err := boilerplate.ReadConfigFile("testdata/config." + variant + ".yaml")
+				require.NoError(t, err)
+				var cfg config
+				require.NoError(t, json.Unmarshal(raw, &cfg))
 
-		db, err := stdsql.Open("mysql", cfg.ToURI())
-		require.NoError(t, err)
-		defer db.Close()
+				db, err := stdsql.Open("mysql", cfg.ToURI())
+				require.NoError(t, err)
+				defer db.Close()
 
-		c := &client{db: db}
+				c := &client{db: db}
 
-		tableName := "test_additional_sql"
-		indexName := "idx_extra"
+				tableName := "test_additional_sql"
+				indexName := "idx_extra"
 
-		cleanup := func() { db.ExecContext(ctx, fmt.Sprintf("DROP TABLE %s;", testDialect.Identifier(tableName))) }
-		cleanup()
-		t.Cleanup(cleanup)
+				cleanup := func() { db.ExecContext(ctx, fmt.Sprintf("DROP TABLE %s;", testDialect.Identifier(tableName))) }
+				cleanup()
+				t.Cleanup(cleanup)
 
-		tc := sql.TableCreate{
-			Table: sql.Table{Identifier: testDialect.Identifier(tableName)},
-			TableCreateSql: fmt.Sprintf(
-				"CREATE TABLE %s (id INT NOT NULL, val VARCHAR(64) NOT NULL);",
-				testDialect.Identifier(tableName),
-			),
-			Resource: tableConfig{
-				Table: tableName,
-				AdditionalSql: fmt.Sprintf(
-					"CREATE INDEX %s ON %s (val); ALTER TABLE %s COMMENT = 'extra';",
-					indexName,
-					testDialect.Identifier(tableName),
-					testDialect.Identifier(tableName),
-				),
-			},
+				tc := sql.TableCreate{
+					Table: sql.Table{Identifier: testDialect.Identifier(tableName)},
+					TableCreateSql: fmt.Sprintf(
+						"CREATE TABLE %s (id INT NOT NULL, val VARCHAR(64) NOT NULL);",
+						testDialect.Identifier(tableName),
+					),
+					Resource: tableConfig{
+						Table: tableName,
+						AdditionalSql: fmt.Sprintf(
+							"CREATE INDEX %s ON %s (val); ALTER TABLE %s COMMENT = 'extra';",
+							indexName,
+							testDialect.Identifier(tableName),
+							testDialect.Identifier(tableName),
+						),
+					},
+				}
+
+				require.NoError(t, c.CreateTable(ctx, tc))
+
+				var indexCount int
+				require.NoError(t, db.QueryRowContext(ctx,
+					"SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = ? AND table_name = ? AND index_name = ?",
+					cfg.Database, tableName, indexName,
+				).Scan(&indexCount))
+				require.Equal(t, 1, indexCount, "expected index created by AdditionalSql")
+
+				var tableComment string
+				require.NoError(t, db.QueryRowContext(ctx,
+					"SELECT table_comment FROM information_schema.tables WHERE table_schema = ? AND table_name = ?",
+					cfg.Database, tableName,
+				).Scan(&tableComment))
+				require.Equal(t, "extra", tableComment, "expected comment set by AdditionalSql")
+			})
 		}
+	})
 
-		require.NoError(t, c.CreateTable(ctx, tc))
+	t.Run("literals", func(t *testing.T) {
+		for _, variant := range []string{"mysql", "mariadb", "singlestore"} {
+			t.Run(variant, func(t *testing.T) {
+				raw, err := boilerplate.ReadConfigFile("testdata/config." + variant + ".yaml")
+				require.NoError(t, err)
+				var cfg config
+				require.NoError(t, json.Unmarshal(raw, &cfg))
 
-		var indexCount int
-		require.NoError(t, db.QueryRowContext(ctx,
-			"SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = ? AND table_name = ? AND index_name = ?",
-			cfg.Database, tableName, indexName,
-		).Scan(&indexCount))
-		require.Equal(t, 1, indexCount, "expected index created by AdditionalSql")
+				db, err := stdsql.Open("mysql", cfg.ToURI())
+				require.NoError(t, err)
+				defer db.Close()
 
-		var tableComment string
-		require.NoError(t, db.QueryRowContext(ctx,
-			"SELECT table_comment FROM information_schema.tables WHERE table_schema = ? AND table_name = ?",
-			cfg.Database, tableName,
-		).Scan(&tableComment))
-		require.Equal(t, "extra", tableComment, "expected comment set by AdditionalSql")
+				for _, want := range literalRoundTripValues {
+					var got string
+					require.NoError(t, db.QueryRow("SELECT "+testDialect.Literal(want)).Scan(&got), want)
+					require.Equal(t, want, got)
+				}
+			})
+		}
 	})
 
 	t.Run("apply changes", func(t *testing.T) {

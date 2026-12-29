@@ -1,5 +1,45 @@
 # materialize-mysql
 
+## 2026-12-22
+
+### Fixed
+- A transaction that fails while committing no longer leaves some tables
+  updated. Previously, retrying it could duplicate rows in delta updates tables.
+
+## 2026-12-21
+
+### Fixed
+- A binding whose destination table or column was changed outside of Estuary
+  now fails with an error naming the missing table or column instead of
+  crashing.
+
+## 2026-12-17
+
+### Added
+- New `skipHostKeyVerification` network tunnel option connects without verifying the SSH server's host key.
+
+### Changed
+- Network tunnels now require `knownHosts` unless `skipHostKeyVerification` is set.
+
+## 2026-12-03
+
+### Added
+- Support for materialization specs that list each source collection once and refer to it from each binding.
+
+### Changed
+- When using soft deletes, inferred deletes now set `_meta/op` to `d` on the
+  rows published before a completed backfill instead of deleting them.
+
+## 2026-11-30
+
+### Changed
+- The `truncate_after_backfill` feature flag is now named `inferred_deletes`.
+
+## 2026-11-23
+
+### Added
+- New `knownHosts` network tunnel option makes the connector verify the SSH server's host key.
+
 ## 2026-11-03
 
 ### Changed

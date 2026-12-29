@@ -40,10 +40,15 @@ var sqlserverDriver = &sqlcapture.Driver{
 
 const defaultPort = "1433"
 
-var featureFlagDefaults = map[string]bool{
-	// Intentionally empty: all desired behaviors should be the default for a new connector.
-	// Feature flags should only be added when backwards-compatibility requires gating a
-	// behavior change for existing captures.
+var featureFlagDefaults = map[string]common.FlagDefault{
+	// When set, backfills which reread every row of a table are bracketed by BackfillBegin
+	// and BackfillComplete messages, so that materializations can delete rows which no
+	// longer exist in the source. See sqlcapture.BackfillSignals.
+	"emit_backfill_signals": common.FlagEnabledForTasksCreatedAfter("2027-01-09"),
+
+	// When set, backfill signals are also sent for bindings with an additional backfill
+	// filter, whose backfills only reread the rows matching the filter.
+	"ignore_config_for_backfill_signals": common.FlagDisabled,
 }
 
 // Config tells the connector how to connect to and interact with the source database.
@@ -58,7 +63,7 @@ type Config struct {
 	DiscoveryFilters discoveryFilters `json:"discoveryFilters,omitempty" jsonschema:"title=Discovery Filters,description=Options that restrict which tables are visible to discovery."`
 	Advanced         advancedConfig   `json:"advanced,omitempty" jsonschema:"title=Advanced Options,description=Options for advanced users. You should not typically need to modify these." jsonschema_extras:"advanced=true"`
 
-	NetworkTunnel *tunnelConfig `json:"networkTunnel,omitempty" jsonschema:"title=Network Tunnel,description=Connect to your system through an SSH server that acts as a bastion host for your network."`
+	NetworkTunnel *networkTunnel.TunnelConfig `json:"networkTunnel,omitempty" jsonschema:"title=Network Tunnel,description=Connect to your system through an SSH server that acts as a bastion host for your network."`
 }
 
 type advancedConfig struct {
@@ -70,15 +75,6 @@ type advancedConfig struct {
 	RediscoveryInterval string `json:"rediscovery_interval,omitempty" jsonschema:"title=Rediscovery Interval,default=15m,description=How often the connector re-runs discovery while a capture is running to notice schema changes and newly added tables. Accepts duration strings like '15m' or '1h'. Defaults to 15m when unspecified." jsonschema_extras:"pattern=^[0-9]+(ms|s|m|h)$"`
 	MaxStartupDelay     string `json:"max_startup_delay,omitempty" jsonschema:"title=Maximum Startup Delay,description=How long the connector waits at most before connecting to the database and replicating changes on startup. The actual wait is random between zero and this duration. This is useful when many captures against the same server start at once because it spreads out the load on the database. Accepts duration strings like '30s' or '10m30s' or '2h'. No delay when unspecified." jsonschema_extras:"pattern=^([0-9]+(ms|s|m|h))+$,nonsensitive=true"`
 	FeatureFlags        string `json:"feature_flags,omitempty" jsonschema:"title=Feature Flags,description=This property is intended for Estuary internal use. You should only modify this field as directed by Estuary support." jsonschema_extras:"nonsensitive=true"`
-}
-
-type tunnelConfig struct {
-	SSHForwarding *sshForwarding `json:"sshForwarding,omitempty" jsonschema:"title=SSH Forwarding"`
-}
-
-type sshForwarding struct {
-	SSHEndpoint string `json:"sshEndpoint" jsonschema:"title=SSH Endpoint,description=Endpoint of the remote SSH server that supports tunneling (in the form of ssh://user@hostname[:port])" jsonschema_extras:"pattern=^ssh://.+@.+$"`
-	PrivateKey  string `json:"privateKey" jsonschema:"title=SSH Private Key,description=Private key to connect to the remote SSH server." jsonschema_extras:"secret=true,multiline=true"`
 }
 
 // Validate checks that the configuration possesses all required properties.
@@ -232,7 +228,7 @@ func maxStartupDelay(cfg json.RawMessage) (time.Duration, error) {
 	return sqlcapture.ParseMaxStartupDelay(config.Advanced.MaxStartupDelay)
 }
 
-func connectSQLServer(ctx context.Context, name string, cfg json.RawMessage, _ common.CreatedAt) (sqlcapture.Database, error) {
+func connectSQLServer(ctx context.Context, name string, cfg json.RawMessage, createdAt common.CreatedAt) (sqlcapture.Database, error) {
 	var config Config
 	if err := pf.UnmarshalStrict(cfg, &config); err != nil {
 		return nil, fmt.Errorf("error parsing config json: %w", err)
@@ -241,7 +237,7 @@ func connectSQLServer(ctx context.Context, name string, cfg json.RawMessage, _ c
 
 	// Parse pseudo-flags for cursor overrides. These are internal mechanisms for Estuary support
 	// to use and are not exposed as real config options.
-	var featureFlags = common.ParseFeatureFlags(config.Advanced.FeatureFlags, featureFlagDefaults)
+	var featureFlags = common.ResolveFlags(config.Advanced.FeatureFlags, featureFlagDefaults, createdAt)
 	var initialBackfillCursor string
 	var forceResetCursor string
 	for flag, value := range featureFlags {
@@ -260,30 +256,17 @@ func connectSQLServer(ctx context.Context, name string, cfg json.RawMessage, _ c
 	}
 
 	// If SSH Endpoint is configured, then try to start a tunnel before establishing connections
-	if config.NetworkTunnel != nil && config.NetworkTunnel.SSHForwarding != nil && config.NetworkTunnel.SSHForwarding.SSHEndpoint != "" {
-		host, port, err := net.SplitHostPort(config.Address)
-		if err != nil {
-			return nil, fmt.Errorf("splitting address to host and port: %w", err)
-		}
-
-		var sshConfig = &networkTunnel.SshConfig{
-			SshEndpoint: config.NetworkTunnel.SSHForwarding.SSHEndpoint,
-			PrivateKey:  []byte(config.NetworkTunnel.SSHForwarding.PrivateKey),
-			ForwardHost: host,
-			ForwardPort: port,
-			LocalPort:   defaultPort,
-		}
-		var tunnel = sshConfig.CreateTunnel()
-
+	if config.NetworkTunnel.InUse() {
 		// FIXME/question: do we need to shut down the tunnel manually if it is a child process?
 		// at the moment tunnel.Stop is not being called anywhere, but if the connector shuts down, the child process also shuts down.
-		if err := tunnel.Start(); err != nil {
+		if _, err := config.NetworkTunnel.Start(ctx, config.Address, defaultPort); err != nil {
 			return nil, err
 		}
 	}
 
 	var db = &sqlserverDatabase{
 		config:                &config,
+		featureFlags:          featureFlags,
 		initialBackfillCursor: initialBackfillCursor,
 		forceResetCursor:      forceResetCursor,
 	}
@@ -297,9 +280,10 @@ type sqlserverDatabase struct {
 	config *Config
 	conn   *sql.DB
 
-	datetimeLocation      *time.Location // The location in which to interpret DATETIME column values as timestamps.
-	initialBackfillCursor string         // When set, this CT version will be used instead of the current version when initializing newly-added tables
-	forceResetCursor      string         // When set, this CT version will override all existing table versions. DO NOT USE unless you know exactly what you're doing.
+	featureFlags          map[string]bool // Parsed feature flag settings with defaults applied
+	datetimeLocation      *time.Location  // The location in which to interpret DATETIME column values as timestamps.
+	initialBackfillCursor string          // When set, this CT version will be used instead of the current version when initializing newly-added tables
+	forceResetCursor      string          // When set, this CT version will override all existing table versions. DO NOT USE unless you know exactly what you're doing.
 
 	datatypesConfig *datatypes.Config // Configuration for datatype handling
 
@@ -315,6 +299,13 @@ func (db *sqlserverDatabase) ActivateStreamsBeforeCatchup() bool {
 	return false
 }
 
+func (db *sqlserverDatabase) BackfillSignals() (sqlcapture.BackfillSignals, error) {
+	return sqlcapture.BackfillSignals{
+		Enabled:              db.featureFlags["emit_backfill_signals"],
+		IgnoreBackfillFilter: db.featureFlags["ignore_config_for_backfill_signals"],
+	}, nil
+}
+
 func (db *sqlserverDatabase) connect(ctx context.Context) error {
 	log.WithFields(log.Fields{
 		"address": db.config.Address,
@@ -327,7 +318,7 @@ func (db *sqlserverDatabase) connect(ctx context.Context) error {
 	}
 	// The tunnel itself is started in connectSQLServer. Here we just redirect the driver's TCP
 	// dial to its local listener while leaving the real hostname in the DSN.
-	if cfg := db.config.NetworkTunnel; cfg != nil && cfg.SSHForwarding != nil && cfg.SSHForwarding.SSHEndpoint != "" {
+	if db.config.NetworkTunnel.InUse() {
 		connector.Dialer = &tunnelDialer{localAddr: "localhost:" + defaultPort, address: db.config.Address}
 	}
 
