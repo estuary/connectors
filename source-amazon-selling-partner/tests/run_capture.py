@@ -18,6 +18,7 @@ from estuary_cdk.flow import CaptureBinding, CollectionSpec
 from source_amazon_selling_partner import Connector, api, models, reports, resources
 from source_amazon_selling_partner.client import SPAPIClient
 from source_amazon_selling_partner.models import AmazonResourceConfig, ConnectorState
+from source_amazon_selling_partner.order_tables import ORDER_TABLES
 
 from .fake_amazon import FakeAmazon
 from .helpers import LOG, FakeTime, _merge_patch, make_config  # pyright: ignore[reportPrivateUsage]
@@ -83,6 +84,9 @@ class Session:
 def _is_caught_up(name: str, state: dict[str, Any] | None, now: datetime) -> bool:
     if not state or state.get("backfill"):
         return False
+    if name in ORDER_TABLES:
+        # raw_orders fills these.
+        return True
     inc = state["inc"]
     if name == "raw_orders":
         # The sweep waits until a day of updates is due.

@@ -1,10 +1,12 @@
 import functools
+from collections.abc import AsyncGenerator, Callable
 from datetime import UTC, datetime, timedelta
 from logging import Logger
 from typing import Any, cast
 
 from estuary_cdk.capture import Task, request
 from estuary_cdk.capture.common import (
+    AssociatedDocument,
     Resource,
     ResourceState as GenericResourceState,
     open_binding,
@@ -54,9 +56,12 @@ from .models import (
     SettlementReportRow,
     lwa_credentials,
 )
+from .order_tables import ORDER_TABLES, OrderTable
 from .reports import REPORT_MARKETPLACE_LIMIT, RecentReports
 
 ACCESS_TOKEN_HEADER = "x-amz-access-token"
+
+RAW_ORDERS = "raw_orders"
 
 # Subtasks of the financial transactions stream. The realtime pass reads
 # transactions soon after they post; the late pass reads the same time again
@@ -129,34 +134,39 @@ def raw_orders(
         all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
     ):
         await _extend_scheduled_backfill(task, binding, state, first_page)
+        tables = {
+            index: ORDER_TABLES[resource.name]
+            for index, (_, resource) in enumerate(all_bindings)
+            if resource.name in ORDER_TABLES
+        }
         open_binding(
             binding,
             binding_index,
             state,
             task,
             fetch_changes={
-                REALTIME: functools.partial(
+                REALTIME: _filling_order_tables(tables, functools.partial(
                     fetch_orders,
                     client,
                     config.marketplace_ids,
                     config.advanced.window_size,
                     config.advanced.overlap,
-                ),
-                SWEEP: functools.partial(
+                )),
+                SWEEP: _filling_order_tables(tables, functools.partial(
                     fetch_orders_sweep,
                     client,
                     config.marketplace_ids,
                     config.advanced.orders_lookback,
                     config.advanced.window_size,
-                ),
+                )),
             },
-            fetch_page=functools.partial(
+            fetch_page=_filling_order_tables(tables, functools.partial(
                 backfill_orders,
                 client,
                 config.marketplace_ids,
                 config.start_date,
                 config.advanced.window_size,
-            ),
+            )),
         )
 
     cutoff = datetime.now(tz=UTC).replace(microsecond=0)
@@ -173,7 +183,7 @@ def raw_orders(
         min(ceil_to_tick(config.start_date), cutoff),
     )
     return Resource(
-        name="raw_orders",
+        name=RAW_ORDERS,
         key=["/orderId"],
         model=Order,
         open=open,
@@ -188,27 +198,99 @@ def raw_orders(
             ),
         ),
         initial_config=AmazonResourceConfig(
-            name="raw_orders", interval=timedelta(minutes=15)
+            name=RAW_ORDERS, interval=timedelta(minutes=15)
         ),
         schema_inference=True,
     )
 
 
-def backfill_added_marketplaces(
+def _filling_order_tables(
+    tables: dict[int, OrderTable],
+    fetch: Callable[..., AsyncGenerator[Any, None]],
+) -> Callable[..., AsyncGenerator[Any, None]]:
+    """
+    `fetch`, following each order it yields with that order's rows in every
+    enabled order table. `tables` is keyed by binding index. The rows are
+    checkpointed with the order, so the tables can't fall behind raw_orders.
+    """
+    if not tables:
+        return fetch
+
+    # The CDK tells kinds of fetch functions apart by their signature, which
+    # wraps() carries over.
+    @functools.wraps(fetch)
+    async def fetch_and_fill(log: Logger, *cursors: Any) -> AsyncGenerator[Any, None]:
+        async for item in fetch(log, *cursors):
+            yield item
+            if isinstance(item, Order):
+                for binding_index, table in tables.items():
+                    for row in table.rows(log, item):
+                        yield AssociatedDocument(doc=row, binding=binding_index)
+
+    return fetch_and_fill
+
+
+def order_table(table: OrderTable) -> Resource:
+    """A binding that reads nothing itself: raw_orders fills it."""
+
+    async def open(
+        binding: CaptureBinding[AmazonResourceConfig],
+        binding_index: int,
+        state: GenericResourceState,
+        task: Task,
+        all_bindings: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
+    ):
+        task.sourced_schema(binding_index, table.model.sourced_schema())
+        await task.checkpoint(ConnectorState())
+        open_binding(binding, binding_index, state, task)
+
+    return Resource(
+        name=table.name,
+        key=table.key,
+        model=table.model,
+        open=open,
+        initial_state=ResourceState(),
+        initial_config=AmazonResourceConfig(
+            name=table.name, interval=timedelta(minutes=15)
+        ),
+        schema_inference=True,
+        # Discovered disabled: the rows repeat much of what raw_orders captures,
+        # which adds to the data volume.
+        disable=True,
+    )
+
+
+def restart_backfills(
     log: Logger,
     open: request.Open[EndpointConfig, AmazonResourceConfig, ConnectorState],
     resolved: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
 ) -> ConnectorState | None:
     """
-    Backfills each stream that has not read the history of every configured
-    marketplace. Its incremental sync reads an added marketplace only from its
-    cursor on, which would leave a gap with no sign of it.
+    Backfills running streams again when a marketplace or an order table is
+    added. Neither would get any history otherwise, with no sign of the gap.
 
     Updates `open.state`, and returns the same change to be checkpointed before
-    any binding opens. A stream's new list and its backfill are saved together,
-    so a crash can't leave a marketplace listed but not loaded.
+    any binding opens. Everything is saved together: a crash after a stream's
+    new list of marketplaces, or a new table's state, was saved but before its
+    backfill was would leave the history looking loaded.
     """
     changes: dict[str, ResourceState | None] = {}
+    _backfill_added_marketplaces(log, open, resolved, changes)
+    _fill_new_order_tables(log, open, resolved, changes)
+    return ConnectorState(bindingStateV1=changes) if changes else None
+
+
+def _backfill_added_marketplaces(
+    log: Logger,
+    open: request.Open[EndpointConfig, AmazonResourceConfig, ConnectorState],
+    resolved: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
+    changes: dict[str, ResourceState | None],
+) -> None:
+    """
+    Backfills each stream that has not read the history of every configured
+    marketplace. Its incremental sync reads an added marketplace only from its
+    cursor on. A raw_orders backfill fills the order tables too.
+    """
     for binding, resource in resolved:
         initial = resource.initial_state
         state = open.state.bindingStateV1.get(binding.stateKey)
@@ -239,7 +321,62 @@ def backfill_added_marketplaces(
                 {"stream": resource.name, "added": added},
             )
 
-    return ConnectorState(bindingStateV1=changes) if changes else None
+
+def _fill_new_order_tables(
+    log: Logger,
+    open: request.Open[EndpointConfig, AmazonResourceConfig, ConnectorState],
+    resolved: list[tuple[CaptureBinding[AmazonResourceConfig], Resource]],
+    changes: dict[str, ResourceState | None],
+) -> None:
+    """
+    Starts a raw_orders backfill when an order table is new, enabled again or
+    being backfilled. Only raw_orders reads orders, so a table added after its
+    backfill gets no history otherwise.
+    """
+    states = open.state.bindingStateV1
+    enabled = {resource.name: binding.stateKey for binding, resource in resolved}
+    raw_orders_key = enabled.get(RAW_ORDERS)
+    if raw_orders_key is None:
+        # Nothing is reading orders, so no table can fall behind.
+        return
+
+    # raw_orders keeps reading while a table is disabled. Forget the disabled
+    # table's state, so it counts as new when it is enabled again.
+    changes.update({
+        state_key: None
+        for state_key, state in states.items()
+        # A state key is the resource name, then `.v` and a count once backfilled.
+        if state_key.partition(".")[0] in ORDER_TABLES
+        and state is not None
+        and state_key not in enabled.values()
+    })
+
+    requests = open.state.backfillRequests
+    unfilled = sorted(
+        name
+        for name, state_key in enabled.items()
+        if name in ORDER_TABLES and (states.get(state_key) is None or state_key in requests)
+    )
+    state = states.get(raw_orders_key)
+    # When raw_orders is new or being backfilled itself, that fills the tables.
+    if unfilled and state is not None and raw_orders_key not in requests:
+        initial = next(resource.initial_state for _, resource in resolved if resource.name == RAW_ORDERS)
+        state.backfill = _restarted_backfill(state, initial)
+        # Marketplaces added at the same time have already changed this state.
+        change = changes.get(raw_orders_key) or ResourceState()
+        change.backfill = state.backfill
+        changes[raw_orders_key] = change
+        log.info(
+            "backfilling raw_orders to fill order tables",
+            {"tables": unfilled, "orders_created_since": state.backfill.next_page},
+        )
+        if "start_date" not in open.capture.config.model_fields_set:
+            log.warning(
+                "Start Date is blank, so these order tables are filled from the last 30 days. "
+                "Older orders in raw_orders may be missing from them, or out of date if a table was "
+                "disabled. To include them, set an earlier Start Date and backfill the tables.",
+                {"tables": unfilled},
+            )
 
 
 def _restarted_backfill(state: ResourceState, initial: ResourceState) -> ResourceState.Backfill:
@@ -624,12 +761,24 @@ def sales_and_traffic_by_date(
 
 def validate_bindings(config: EndpointConfig, resolved: list[tuple[Any, Resource]]) -> None:
     """
-    Rejects catalog intervals that prevent report reuse and all_orders
-    bindings the capture could not run. Orders-only captures
-    may still use up to 50 marketplaces.
+    Rejects order tables that nothing would fill, catalog intervals that
+    prevent report reuse, and all_orders bindings the capture could not run.
+    Orders-only captures may still use up to 50 marketplaces.
     """
     errors: list[str] = []
+    names = {resource.name for _, resource in resolved}
     for binding, resource in resolved:
+        if resource.name in ORDER_TABLES:
+            if RAW_ORDERS not in names:
+                errors.append(
+                    f"{resource.name} is filled from the orders {RAW_ORDERS} reads. "
+                    f"Enable {RAW_ORDERS}, or disable {resource.name}."
+                )
+            if binding.resourceConfig.schedule:
+                errors.append(
+                    f"{resource.name} can't be backfilled on its own schedule. "
+                    f"Set the schedule on {RAW_ORDERS}, which fills it."
+                )
         if resource.name == "catalog_items" and binding.resourceConfig.interval < CATALOG_MIN_INTERVAL:
             errors.append(CATALOG_INTERVAL_ERROR)
         if resource.name != "all_orders":
@@ -660,6 +809,7 @@ async def all_resources(
     client = _client(http, config)
     return [
         raw_orders(log, client, config),
+        *(order_table(table) for table in ORDER_TABLES.values()),
         financial_transactions(log, client, config),
         settlement_reports(log, client, config),
         all_orders(log, client, config),
