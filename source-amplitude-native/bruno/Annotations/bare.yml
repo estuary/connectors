@@ -1,0 +1,124 @@
+info:
+  name: bare
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/api/3/annotations"
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "200 - one annotation"
+    request:
+      url: "{{base_url}}/api/3/annotations"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json; charset=UTF-8
+      body:
+        type: json
+        data: |-
+          {
+            "data": [
+              {
+                "id": 981991,
+                "start": "2026-12-29T00:00:00+00:00",
+                "label": "seed annotation",
+                "details": "Created by the source-amplitude-native Bruno collection.",
+                "category": {
+                  "id": 1,
+                  "category": "Uncategorized"
+                },
+                "end": null,
+                "chart_id": null
+              }
+            ]
+          }
+  - name: "200 - no annotations"
+    request:
+      url: "{{base_url}}/api/3/annotations"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json; charset=UTF-8
+      body:
+        type: json
+        data: |-
+          {
+            "data": []
+          }
+
+docs: |-
+  **REFERENCE:** [Get all annotations](https://amplitude.com/docs/apis/analytics/chart-annotations#get-all-annotations)
+
+  **WHY:** this is the request the `annotations` stream sends. It shows the
+  response envelope, whether one response holds every annotation in the
+  project, and what an empty project returns. The stream is a snapshot of this
+  list with no cursor.
+
+  **DOCUMENTED (2026-12-29):** "Retrieves all chart annotations in your
+  project. Supports filtering by category, chart, and date range." The
+  response is `{"data": [...]}`. The sample item has `id` (integer), `start`
+  and `end` (ISO 8601 strings with an offset, such as
+  `2025-11-10T07:00:00+01:00`), `label`, `details`, `chart_id` (null), and
+  `category` (`{"id": 45678, "name": "Releases"}`). The documented errors are
+  `400` "Invalid request" and `409` "Conflict". No 404 is listed for this
+  request. No pagination parameter, rate limit, plan requirement, or
+  permission is documented.
+
+  **DOCUMENTED (2026-12-29):** the optional filters are `category`,
+  `chart_id`, `start`, and `end`. `start` and `end` compare against the time
+  the annotation marks on a chart, not when it was created or changed, and the
+  item has no created or updated field. So no filter returns only changed
+  annotations, and the connector sends none of them.
+
+  **VERIFIED (2026-12-29):** with one annotation in the project, `data` is the
+  only top-level key. The connector's `AnnotationsResponse` model allows only
+  `data`.
+
+  **VERIFIED (2026-12-29):** a project with no annotations returns `200` with
+  `{"data": []}`. `Seeding / Delete Annotation` removed the project's only
+  annotation before this run, and `Seeding / Create Annotation` put one back
+  after it.
+
+  **PENDING:** the unfiltered list includes annotations tied to one chart. The
+  docs say an annotation without `chart_id` "is global and appears on all
+  charts". Run on a project that has an annotation with a `chart_id` and check
+  that it's listed.
+
+  **PENDING:** a request without `start` and `end` returns annotations for
+  every date. The docs call both filters optional but don't say what range
+  applies when they're left out. Run on a project that has an annotation
+  dated more than a year ago and one dated in the future, and check that both
+  are listed.
+
+  **PENDING:** the whole list arrives in one response. With one annotation the
+  response had no `next`, `cursor`, `total`, or similar key. Run on the project
+  with the most annotations available and compare the count with the web app.
+
+  **PENDING:** list order is the same from one request to the next. Run twice
+  and compare the order of `id`.
+
+  **VERIFIED (2026-12-29):** an annotation with no end, chart, or category has
+  `id` (integer), `start`, `label`, `details`, `category`, `end`, and
+  `chart_id`. `end` and `chart_id` are null. `category` is
+  `{"id": 1, "category": "Uncategorized"}`, keyed `category` and not `name` as
+  this request's documented sample shows.
+
+  **VERIFIED (2026-12-29):** the US host accepts the same Basic credentials as
+  the other APIs.
+
+  **PENDING:** the EU host. It needs the keys of an EU project.

@@ -1,0 +1,78 @@
+info:
+  name: empty hour
+  type: http
+  seq: 3
+
+http:
+  method: GET
+  url: "{{base_url}}/api/2/export?start={{empty_hour}}&end={{empty_hour}}"
+  params:
+    - name: start
+      value: "{{empty_hour}}"
+      type: query
+    - name: end
+      value: "{{empty_hour}}"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "404 - no export files"
+    request:
+      url: "{{base_url}}/api/2/export?start=20261201T05&end=20261201T05"
+      method: GET
+    response:
+      status: 404
+      statusText: Not Found
+      headers:
+        - name: content-type
+          value: application/json; charset=UTF-8
+      body:
+        type: json
+        data: |-
+          {
+            "error": {
+              "http_code": 404,
+              "type": "unspecified",
+              "message": "Unspecified Error",
+              "metadata": {
+                "details": "Raw data files were not found."
+              }
+            }
+          }
+
+docs: |-
+  **REFERENCE:** [Export API](https://amplitude.com/docs/apis/analytics/export)
+
+  **WHY:** both the backfill and the incremental read move past an hour that
+  returns `404`. This request shows what an hour with no events returns once it
+  is long past the export delay. Pin `empty_hour` to an hour before the
+  project's first event, and not before 2014-11-12 (see below).
+
+  **DOCUMENTED (2026-12-29):** "The API returns a `404` response if the requested
+  time range contains no data."
+  https://amplitude.com/docs/apis/analytics/export#response
+  The status table says "No export files exist for the requested range."
+  https://amplitude.com/docs/apis/analytics/export#status-codes
+
+  **VERIFIED (2026-12-29):** 404 with
+  `{"error": {"http_code": 404, "type": "unspecified", "message": "Unspecified Error", "metadata": {"details": "Raw data files were not found."}}}`.
+  The connector treats any `404` from this endpoint as an hour with no events
+  and doesn't read the body.
+
+  **VERIFIED (2026-12-29):** the body is the same as the one
+  `Export / hour inside the export delay` saved for an hour that had events
+  but couldn't be exported yet.
+
+  **DOCUMENTED (2026-12-29):** "Amplitude groups events before November 12, 2014
+  by day instead of by hour."
+  https://amplitude.com/docs/apis/analytics/export#response
+  **UNOBSERVABLE:** how a one-hour request behaves
+  before that date. It needs a project with events from 2014, and the docs don't
+  say. The connector rejects a `start_date` before 2014-11-12, so it never sends
+  such a request.

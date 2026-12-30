@@ -1,0 +1,199 @@
+info:
+  name: bare
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/api/3/cohorts"
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "200 - one cohort"
+    request:
+      url: "{{base_url}}/api/3/cohorts"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json; charset=UTF-8
+      body:
+        type: json
+        data: |-
+          {
+            "cohorts": [
+              {
+                "appId": 0,
+                "archived": false,
+                "definition": {
+                  "version": 3,
+                  "countGroup": {
+                    "name": "User",
+                    "is_computed": false
+                  },
+                  "cohortType": "UNIQUES",
+                  "andClauses": [
+                    {
+                      "negated": false,
+                      "orClauses": [
+                        {
+                          "type": "user_property",
+                          "time_type": "rolling",
+                          "time_value": 30,
+                          "offset": 0,
+                          "interval": 1,
+                          "exclude_current_interval": false,
+                          "type_value": "library",
+                          "operator_value": ["http/2.0"],
+                          "operator": "=",
+                          "group_type": {
+                            "name": "User",
+                            "is_computed": false
+                          },
+                          "metric": "ALL_OCCURRENCES",
+                          "event_type": "_active"
+                        }
+                      ]
+                    }
+                  ],
+                  "referenceFrameTimeParams": {},
+                  "orClauses": [
+                    [
+                      {
+                        "negated": false,
+                        "orClauses": [
+                          {
+                            "type": "user_property",
+                            "time_type": "rolling",
+                            "time_value": 30,
+                            "offset": 0,
+                            "interval": 1,
+                            "exclude_current_interval": false,
+                            "type_value": "library",
+                            "operator_value": ["http/2.0"],
+                            "operator": "=",
+                            "group_type": {
+                              "name": "User",
+                              "is_computed": false
+                            },
+                            "metric": "ALL_OCCURRENCES",
+                            "event_type": "_active"
+                          }
+                        ]
+                      }
+                    ]
+                  ]
+                },
+                "description": null,
+                "finished": true,
+                "id": "e4clamxk",
+                "name": "Example Cohort 1",
+                "published": true,
+                "type": "redshift",
+                "lastMod": 1798582537,
+                "createdAt": 1798582536,
+                "lastComputed": 1798582537,
+                "hidden": false,
+                "metadata": null,
+                "view_count": null,
+                "popularity": null,
+                "last_viewed": null,
+                "chart_id": null,
+                "edit_id": null,
+                "is_predictive": false,
+                "is_official_content": false,
+                "location_id": null,
+                "shortcut_ids": [],
+                "per_app_metadata": null,
+                "cohort_definition_type": null,
+                "cohort_output_type": "UNIQUES",
+                "is_generated_content": false,
+                "owners": ["REDACTED"],
+                "viewers": [],
+                "size": 3
+              }
+            ]
+          }
+  - name: "200 - no cohorts"
+    request:
+      url: "{{base_url}}/api/3/cohorts"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json; charset=UTF-8
+      body:
+        type: json
+        data: |-
+          {
+            "cohorts": []
+          }
+
+docs: |-
+  **REFERENCE:** [Get all cohorts](https://amplitude.com/docs/apis/analytics/behavioral-cohorts#get-all-cohorts)
+
+  **WHY:** the cohort list with no parameters. It shows the response envelope,
+  whether one response holds the whole list, and what the endpoint returns for
+  an empty project and for a project on the Free plan. The `cohorts` stream
+  is a snapshot of this list with no cursor. The connector sends
+  `Cohorts / includeSyncInfo`, so compare the two.
+
+  **DOCUMENTED (2026-12-29):** "Get all discoverable cohorts for an app." The
+  response is `{"cohorts": [COHORT_OBJECT, ...]}`. No pagination, filter, or
+  sort parameter is documented. In the sample, `id` is a string, `appId` and
+  `size` are integers, `lastMod`, `createdAt`, and `lastComputed` are integer
+  Unix seconds, and `metadata`, `view_count`, `popularity`, `last_viewed`,
+  `chart_id`, `edit_id`, and `location_id` are null.
+
+  **DOCUMENTED (2026-12-29):** "Behavioral Cohorts API is available as an
+  add-on on the Growth and Enterprise plans." Free and Plus are "Not
+  included".
+  **VERIFIED (2026-12-29):** the dev project is on the Free plan, and it lists
+  its cohorts with a `200`. So this request works on a plan that the docs list
+  as not including the add-on. The connector discovers `cohorts` for every
+  project and makes no access check.
+
+  **LIMITATION (DOCUMENTED 2026-12-29):** the list holds "discoverable"
+  cohorts. The schema describes `published` as "whether cohort is discoverable
+  by other users".
+  **PENDING:** whether archived, hidden, and unpublished cohorts are listed.
+  Run on a project that has one of each and compare with the cohort list in
+  the web app. A cohort that leaves the list is captured as a deletion.
+
+  **VERIFIED (2026-12-29):** an empty project returns `200` with
+  `{"cohorts": []}`, and `cohorts` is the only top-level key.
+
+  **VERIFIED (2026-12-29):** with one cohort in the project, `cohorts` is
+  still the only top-level key. The connector's `CohortsResponse` model allows
+  only `cohorts`.
+
+  **VERIFIED (2026-12-29):** a cohort made in the web app has the documented
+  types: `id` is a string, `size` is an integer, and `lastMod`, `createdAt`,
+  and `lastComputed` are integer Unix seconds. It also has fields the docs'
+  sample doesn't show, such as `finished`, `hidden`, `per_app_metadata`,
+  `cohort_definition_type`, `cohort_output_type`, and `is_generated_content`.
+  No number in it has a decimal point. `appId` is an integer, and the saved
+  examples hold 0 in its place.
+
+  **PENDING:** the whole list arrives in one response. With one cohort the
+  response had no `next`, `cursor`, `total`, or similar key. Run on the project
+  with the most cohorts available and compare the count with the web app.
+
+  **PENDING:** list order is the same from one request to the next. Run twice
+  and compare the order of `id`. The collection key is the row's position in
+  the list, so a changing order re-emits rows without losing any.
+
+  **PENDING:** which fields change when nobody edits a cohort. Run twice an
+  hour apart and diff. `lastComputed`, `size`, `view_count`, `last_viewed`, and
+  `popularity` are the candidates. Any change re-emits the whole list, which
+  is why the stream's default interval is one hour.

@@ -1,0 +1,669 @@
+info:
+  name: one hour
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/api/2/export?start={{export_hour}}&end={{export_hour}}"
+  params:
+    - name: start
+      value: "{{export_hour}}"
+      type: query
+    - name: end
+      value: "{{export_hour}}"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "200 - one hour with 5 events (summary of the zip)"
+    request:
+      url: "{{base_url}}/api/2/export?start=20261229T21&end=20261229T21"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/zip
+      body:
+        type: json
+        data: |-
+          {
+            "summary_of": "Export API zip archive. The events themselves are not kept.",
+            "zip_bytes": 1206,
+            "members": [
+              {
+                "name": "APP_ID/APP_ID_2026-12-29_21#0.json.gz",
+                "compression": "stored",
+                "has_data_descriptor": true,
+                "local_header_has_size": false,
+                "readable_as_a_stream": false,
+                "bytes": 1018,
+                "gzip_members": "one",
+                "ends_with_newline": true,
+                "events": 5,
+                "blank_lines": 0
+              }
+            ],
+            "events": 5,
+            "distinct_uuids": 5,
+            "events_without_uuid": 0,
+            "uuid_digest": "8d10ba9545f1bed1429132187ac9b69f894553760b3d2bb2f6a4f5ad205c105c",
+            "server_upload_time": {
+              "min": "2026-12-29 21:45:13.678000",
+              "max": "2026-12-29 21:45:13.678000"
+            },
+            "fields": {
+              "$insert_id": {
+                "events": 5,
+                "shapes": ["string a-9-9", "string a9a9-9a9a-9a9a-a9a-a9a9a9"]
+              },
+              "$insert_key": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "$schema": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "adid": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "amplitude_attribution_ids": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "amplitude_event_type": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "amplitude_id": {
+                "events": 5,
+                "shapes": ["integer"]
+              },
+              "app": {
+                "events": 5,
+                "shapes": ["integer"]
+              },
+              "city": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "client_event_time": {
+                "events": 5,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "client_upload_time": {
+                "events": 5,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "country": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "data": {
+                "events": 5,
+                "shapes": ["object"]
+              },
+              "data_type": {
+                "events": 5,
+                "shapes": ["string a"]
+              },
+              "device_brand": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "device_carrier": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "device_family": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "device_id": {
+                "events": 5,
+                "shapes": ["string a-a-a"]
+              },
+              "device_manufacturer": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "device_model": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "device_type": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "dma": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "event_id": {
+                "events": 5,
+                "shapes": ["integer"]
+              },
+              "event_properties": {
+                "events": 5,
+                "shapes": ["object"]
+              },
+              "event_time": {
+                "events": 5,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "event_type": {
+                "events": 5,
+                "shapes": ["string a_a_a", "string a_a"]
+              },
+              "global_user_properties": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "group_properties": {
+                "events": 5,
+                "shapes": ["object"]
+              },
+              "groups": {
+                "events": 5,
+                "shapes": ["object"]
+              },
+              "idfa": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "ip_address": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "is_attribution_event": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "language": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "library": {
+                "events": 5,
+                "shapes": ["string a/9.9"]
+              },
+              "location_lat": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "location_lng": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "os_name": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "os_version": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "partner_id": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "paying": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "plan": {
+                "events": 5,
+                "shapes": ["object"]
+              },
+              "platform": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "processed_time": {
+                "events": 5,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "region": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "sample_rate": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "server_received_time": {
+                "events": 5,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "server_upload_time": {
+                "events": 5,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "session_id": {
+                "events": 5,
+                "shapes": ["integer"]
+              },
+              "source_id": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "start_version": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "user_creation_time": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "user_id": {
+                "events": 5,
+                "shapes": ["string a-a-a", "null"]
+              },
+              "user_properties": {
+                "events": 5,
+                "shapes": ["object"]
+              },
+              "uuid": {
+                "events": 5,
+                "shapes": ["string 9a9-9a-9a9a-a9-a9a9a", "string a9a9a9a9-9a9-9a9a-a9a-9a9a9", "string 9a9a9-a9a-9a9-a9-9a9a9", "string 9a9a-9a9-9a9-9a-a9a9a", "string a9a9a-9a9-9a9-a9-9a9a9a"]
+              },
+              "version_name": {
+                "events": 5,
+                "shapes": ["null"]
+              }
+            }
+          }
+  - name: "200 - one hour with 7 events, two at whole-second times (summary of the zip)"
+    request:
+      url: "{{base_url}}/api/2/export?start=20261229T23&end=20261229T23"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/zip
+      body:
+        type: json
+        data: |-
+          {
+            "summary_of": "Export API zip archive. The events themselves are not kept.",
+            "zip_bytes": 1396,
+            "members": [
+              {
+                "name": "APP_ID/APP_ID_2026-12-29_23#0.json.gz",
+                "compression": "stored",
+                "has_data_descriptor": true,
+                "local_header_has_size": false,
+                "readable_as_a_stream": false,
+                "bytes": 1208,
+                "gzip_members": "one",
+                "ends_with_newline": true,
+                "events": 7,
+                "blank_lines": 0
+              }
+            ],
+            "events": 7,
+            "distinct_uuids": 7,
+            "events_without_uuid": 0,
+            "uuid_digest": "3458f87b0594eb052847a62ba0cac59c5d8637d580bf7470cc86f1824e1424e1",
+            "server_upload_time": {
+              "min": "2026-12-29 23:01:52.254000",
+              "max": "2026-12-29 23:31:32.849000"
+            },
+            "timestamp_forms": {
+              "client_event_time": {
+                "6 decimals": 5,
+                "6 decimals, all zero": 2
+              },
+              "client_upload_time": {
+                "6 decimals": 7
+              },
+              "event_time": {
+                "6 decimals": 5,
+                "6 decimals, all zero": 2
+              },
+              "processed_time": {
+                "6 decimals": 7
+              },
+              "server_received_time": {
+                "6 decimals": 7
+              },
+              "server_upload_time": {
+                "6 decimals": 7
+              }
+            },
+            "fields": {
+              "$insert_id": {
+                "events": 7,
+                "shapes": ["string a-9-9", "string 9a9a-a9-9a-a9-9a9a", "string a-a-a-9-9"]
+              },
+              "$insert_key": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "$schema": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "adid": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "amplitude_attribution_ids": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "amplitude_event_type": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "amplitude_id": {
+                "events": 7,
+                "shapes": ["integer"]
+              },
+              "app": {
+                "events": 7,
+                "shapes": ["integer"]
+              },
+              "city": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "client_event_time": {
+                "events": 7,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "client_upload_time": {
+                "events": 7,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "country": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "data": {
+                "events": 7,
+                "shapes": ["object"]
+              },
+              "data_type": {
+                "events": 7,
+                "shapes": ["string a"]
+              },
+              "device_brand": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "device_carrier": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "device_family": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "device_id": {
+                "events": 7,
+                "shapes": ["string a-a-a"]
+              },
+              "device_manufacturer": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "device_model": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "device_type": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "dma": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "event_id": {
+                "events": 7,
+                "shapes": ["integer"]
+              },
+              "event_properties": {
+                "events": 7,
+                "shapes": ["object"]
+              },
+              "event_time": {
+                "events": 7,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "event_type": {
+                "events": 7,
+                "shapes": ["string a_a_a", "string a_a"]
+              },
+              "global_user_properties": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "group_properties": {
+                "events": 7,
+                "shapes": ["object"]
+              },
+              "groups": {
+                "events": 7,
+                "shapes": ["object"]
+              },
+              "idfa": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "ip_address": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "is_attribution_event": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "language": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "library": {
+                "events": 7,
+                "shapes": ["string a/9.9"]
+              },
+              "location_lat": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "location_lng": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "os_name": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "os_version": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "partner_id": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "paying": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "plan": {
+                "events": 7,
+                "shapes": ["object"]
+              },
+              "platform": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "processed_time": {
+                "events": 7,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "region": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "sample_rate": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "server_received_time": {
+                "events": 7,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "server_upload_time": {
+                "events": 7,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "session_id": {
+                "events": 7,
+                "shapes": ["integer"]
+              },
+              "source_id": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "start_version": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "user_creation_time": {
+                "events": 7,
+                "shapes": ["null"]
+              },
+              "user_id": {
+                "events": 7,
+                "shapes": ["string a-a-a", "null"]
+              },
+              "user_properties": {
+                "events": 7,
+                "shapes": ["object"]
+              },
+              "uuid": {
+                "events": 7,
+                "shapes": ["string 9a9a9-9a-9-9a-a9a9a9a", "string a9a9-a9a-9-9a-9a9a9a9a9", "string a9a-a9-9-a9-a9a9a9", "string a9a9a-9a9-9a9-9a-a9a9a9a", "string 9-a9-9-9-9a9a", "string a9a9a-9a9a-9a9-a9-9a9a9a9a9", "string 9a9a9a-9a9-9-a9a-9a9a9"]
+              },
+              "version_name": {
+                "events": 7,
+                "shapes": ["null"]
+              }
+            }
+          }
+
+docs: |-
+  **REFERENCE:** [Export API](https://amplitude.com/docs/apis/analytics/export)
+
+  **WHY:** this is the request the `events` stream sends at its default window
+  size: one UTC hour, with `start` equal to `end`. The backfill's page and the
+  incremental cursor are both the edge of a window, so there is no other cursor
+  or filter to probe. Pin
+  `export_hour` to an hour that has events and ended more than 2 hours ago. The
+  collection's after-response script replaces the zip with a summary, and each
+  `**PENDING**` line names the part of the summary that settles it.
+
+  **DOCUMENTED (2026-12-29):** "Both `start` and `end` include the specified hour
+  and use UTC. For example, `start=20220201T05&end=20220201T05` exports one hour."
+  "For consecutive requests, start the next range one hour after the previous
+  range's `end` to avoid overlapping hours."
+  https://amplitude.com/docs/apis/analytics/export#data-availability-and-consistency
+
+  **DOCUMENTED (2026-12-29):** "Export ranges select events by
+  `server_upload_time`, not `event_time`. A late event with an earlier event
+  timestamp belongs to the hour when Amplitude uploaded it."
+  https://amplitude.com/docs/apis/analytics/export#data-availability-and-consistency
+
+  **DOCUMENTED (2026-12-29):** "The response is a ZIP archive of gzip-compressed
+  files. Each file contains one JSON event per line. Depending on data volume,
+  the archive can contain several files per hour."
+  https://amplitude.com/docs/apis/analytics/export#response
+
+  **DOCUMENTED (2026-12-29):** "Don't treat separate export requests as a single
+  snapshot or assume retries return identical archive bytes. Validate the
+  complete ZIP download before advancing your checkpoint."
+  https://amplitude.com/docs/apis/analytics/export#data-availability-and-consistency
+
+  **LIMITATION (DOCUMENTED 2026-12-29):** "The size limit is 6 GB. If the export
+  exceeds 6 GB, the request returns a `400` response." One hour is the smallest
+  range, so an hour over 6 GB can't be exported. The docs point to the Amazon S3
+  export for that case.
+  https://amplitude.com/docs/apis/analytics/export#considerations
+  **UNOBSERVABLE:** we can't produce a 6 GB hour. The connector fails on such an
+  hour and doesn't skip it.
+
+  **LIMITATION (VERIFIED 2026-12-29):** the zip can't be read by a streaming
+  zip reader. Its one member was `compression: stored` with
+  `has_data_descriptor: true` and no size in its local header, so
+  `readable_as_a_stream` was `false`. A reader that hasn't seen the zip's
+  central directory can't tell where such a member ends, and `stream-unzip`
+  raises `NotStreamUnzippable` on a zip built the same way. Python's `zipfile`
+  reads it, because it reads the central directory at the end of the zip first.
+  So the connector saves the zip to a temporary file and reads it with
+  `zipfile`.
+
+  **VERIFIED (2026-12-29):** the file was a single gzip member
+  (`gzip_members: one`) and ended with a newline.
+
+  **VERIFIED (2026-12-29):** the file had no blank line.
+
+  **VERIFIED (2026-12-29):** an hour with 5 events had one file, named
+  `<app id>/<app id>_2026-12-29_21#0.json.gz`. The saved example holds `APP_ID`
+  in place of the project's id.
+
+  **VERIFIED (2026-12-29):** every event had a string `uuid`, and the 5 were
+  distinct. That includes the event `Seeding / Send Events` sent without a
+  `user_id` or an `insert_id`. Amplitude gave that event an `$insert_id` of its
+  own.
+
+  **VERIFIED (2026-12-29):** two exports of the same hour two minutes apart had
+  the same `uuid_digest`.
+  **PENDING:** the same comparison at least a day later. The key only removes
+  duplicates if a later export still holds the same `uuid` values.
+
+  **VERIFIED (2026-12-29):** `server_upload_time.min` and `.max` were both
+  `2026-12-29 21:45:13.678000`, inside the pinned hour and 6 ms after the
+  `server_upload_time` that `Seeding / Send Events` returned (`1798580713672`).
+  So the export writes its times in UTC.
+
+  **VERIFIED (2026-12-29):** each of the 5 events had the same 55 fields. The
+  timestamps are strings like `2026-12-29 21:45:13.678000`, with a space and no
+  time zone, not ISO 8601 as documented.
+  `user_creation_time` and `amplitude_attribution_ids` were null in every event,
+  so their other shapes are still unseen. The connector rewrites the six
+  timestamps as RFC 3339, such as `2026-12-29T21:45:13.678000Z`, and fails on
+  one in any other form. It leaves `user_creation_time` as Amplitude sends it.
+
+  **VERIFIED (2026-12-29):** the summary's `timestamp_forms` counted six
+  decimals on all six timestamp fields of the 5 events in `20261229T21`.
+
+  **VERIFIED (2026-12-30):** a time that falls exactly on a second is written
+  with six zero decimals, such as `2026-12-29 23:26:32.000000`. In
+  `20261229T23`, `timestamp_forms` counted "6 decimals, all zero" for
+  `event_time` and `client_event_time` on the two events that
+  `Seeding / Send Whole-Second Events` sent, and six decimals for every other
+  timestamp of the hour's 7 events. The connector's timestamp pattern accepts
+  both.
+
+  **PENDING:** an hour's export doesn't change once the documented delay has
+  passed. Run this for one hour at 3, 6, and 24 hours after the hour started, and
+  compare `events` and `uuid_digest`. The connector reads each hour once.
+
+  **PENDING:** how long a busy hour takes to start responding and to download
+  (`bru` prints the response time). Pin the project's busiest hour. The
+  connector's read timeout is 5 minutes and it has no total timeout.

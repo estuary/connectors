@@ -1,0 +1,201 @@
+info:
+  name: bare
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/api/2/sessions/average?start=20261129&end=20261228"
+  params:
+    - name: start
+      value: "20261129"
+      type: query
+    - name: end
+      value: "20261228"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "200 - 30 days before the first session"
+    request:
+      url: "{{base_url}}/api/2/sessions/average?start=20261129&end=20261228"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json; charset=UTF-8
+      body:
+        type: json
+        data: |-
+          {
+            "data": {
+              "series": [
+                [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+              ],
+              "seriesCollapsed": [
+                [
+                  {
+                    "setId": "",
+                    "value": 0
+                  }
+                ]
+              ],
+              "seriesMeta": [
+                {
+                  "segmentIndex": 0,
+                  "sessionIndex": 0
+                }
+              ],
+              "xValues": ["2026-11-29T00:00:00", "2026-11-30T00:00:00", "2026-12-01T00:00:00", "2026-12-02T00:00:00", "2026-12-03T00:00:00", "2026-12-04T00:00:00", "2026-12-05T00:00:00", "2026-12-06T00:00:00", "2026-12-07T00:00:00", "2026-12-08T00:00:00", "2026-12-09T00:00:00", "2026-12-10T00:00:00", "2026-12-11T00:00:00", "2026-12-12T00:00:00", "2026-12-13T00:00:00", "2026-12-14T00:00:00", "2026-12-15T00:00:00", "2026-12-16T00:00:00", "2026-12-17T00:00:00", "2026-12-18T00:00:00", "2026-12-19T00:00:00", "2026-12-20T00:00:00", "2026-12-21T00:00:00", "2026-12-22T00:00:00", "2026-12-23T00:00:00", "2026-12-24T00:00:00", "2026-12-25T00:00:00", "2026-12-26T00:00:00", "2026-12-27T00:00:00", "2026-12-28T00:00:00"]
+            },
+            "timeComputed": 1798580767960,
+            "wasCached": false,
+            "cacheFreshness": "FRESH",
+            "allQueriesCached": false,
+            "novaRuntime": 623,
+            "novaRequestDuration": 669,
+            "wasDatasetCacheHit": false,
+            "novaCost": 12,
+            "throttleTime": 7,
+            "minSampleRate": 1,
+            "transformationIds": [],
+            "backend": "novaV2",
+            "realtimeDataMissing": false,
+            "timedOutRealtimeData": false,
+            "missedCacheAndNotComputed": false,
+            "realtimeProcessLag": {
+              "min": 350961,
+              "max": 361574,
+              "p50": 353244.25691614725,
+              "p75": 353768.99337829545,
+              "p95": 354525.8580663494,
+              "count": 150
+            },
+            "partialMergedAndNewUserInformation": false,
+            "prunedResult": false,
+            "hitChunkGroupByLimit": false,
+            "subcluster": 9,
+            "millisSinceComputed": 64,
+            "earliestServerReceivedTime": 9223372036854776000,
+            "queryIds": ["a2gG7VpW8l"],
+            "numQueries": 1,
+            "numDistinctQueries": 1,
+            "novaRequestStartAndEndTimes": [
+              [1798580767294, 1798580767963]
+            ],
+            "perQueryMetadata": [
+              {
+                "queryId": "a2gG7VpW8l",
+                "queryType": "QUERY_GRAPH",
+                "cached": false,
+                "cacheFreshness": "FRESH",
+                "maxCacheAge": 7200000,
+                "freshMaxCacheAge": 7200000,
+                "queryEnd": 1798502400000,
+                "queryTimeZone": "",
+                "throttleTime": 7,
+                "novaCost": 12,
+                "cachedCost": null,
+                "cachedDurationUnthrottled": null,
+                "cacheSource": null,
+                "minSampleRate": 1,
+                "realtimeDataMissing": false,
+                "externalDataMissing": false,
+                "timedOutRealtime": false,
+                "missedCacheAndNotComputed": false,
+                "prunedResult": false,
+                "hitChunkGroupByLimit": false,
+                "novaRequestDuration": 669,
+                "novaRuntime": 623,
+                "costMetadata": {
+                  "eventsInTimeRange": 31,
+                  "cpuTime": 1096360
+                },
+                "requestFreshness": "FRESH",
+                "qtsMetadata": {
+                  "qtsRate": 1,
+                  "numUsers": 0
+                }
+              }
+            ],
+            "prunedAmpIds": [],
+            "prunedApps": [],
+            "costMetadata": {
+              "cpuTime": 1096360,
+              "eventsInTimeRange": 31
+            },
+            "potentialCacheMissAnomaly": false,
+            "dacResolutionStartAndEndTimes": [],
+            "dacResolutionDuration": 0,
+            "crossCacheMetadata": {
+              "crossCache": false,
+              "offset": 0,
+              "cdcRunTime": 0
+            },
+            "potentialCDCHit": false,
+            "qtsMetadata": {
+              "qtsRate": 1,
+              "numUsers": 0
+            },
+            "longTimeRangeQuery": false,
+            "timeRangeSplitCount": 0,
+            "isPeriodOverPeriod": false,
+            "wasStreamed": false,
+            "overallFallbackReasons": null,
+            "datasetPhaseTimings": {
+              "single time range": {
+                "max_time": 1298,
+                "min_time": 1298,
+                "all_timings": [1298]
+              }
+            },
+            "containsCohorts": false
+          }
+
+docs: |-
+  **REFERENCE:** [Get average session length](https://amplitude.com/docs/apis/analytics/dashboard-rest#get-average-session-length)
+
+  **WHY:** The exact request the `average_session_length` stream sends, over
+  the 30-day range the connector uses per request. The connector reads this
+  endpoint with the same code as `/api/2/users`, so this response has to show
+  the same envelope: one document per date from `data.xValues[i]` and
+  `data.series[0][i]`.
+
+  **DOCUMENTED (2026-12-29):** same page. The endpoint returns "the average
+  session length (in seconds) for each day in the specified date range" and
+  takes only `start` ("First date included in data series, formatted YYYYMMDD")
+  and `end` ("Last date included in data series"). `series` is "An array
+  containing one array with the average session length for each day", and
+  `xValues` is "An array of date strings in `YYYY-MM-DD` format, one for each
+  date in the specified range". The sample is
+  `{"data": {"series": [[1204.0238276716443, 1197.4160169086904]], "seriesMeta": [{"segmentIndex": 0}], "xValues": ["2017-08-14", "2017-08-15"]}}`.
+
+  **VERIFIED (2026-12-29):** on a range with no sessions:
+
+  - `data.series` holds exactly one list, with one value per `xValues` entry.
+  - `xValues` has 30 entries for `2026-11-29` through `2026-12-28`, so both
+    bounds are inclusive.
+  - Each `xValues` entry is a date with a midnight time and no offset, such as
+    `2026-11-29T00:00:00`. The docs and `/api/2/users` give `2026-11-29`. The
+    connector emits the string as Amplitude sent it, and parses it with this
+    format for its cursor.
+  - Every value is the JSON number `0`, so a day without sessions isn't `null`.
+  - A 30-day range is accepted.
+  - Next to `data`, the response has about 40 top-level keys that describe how
+    the query ran, such as `novaCost`, `wasCached`, and `timeComputed`. None is
+    a pagination field, and the connector reads none of them.
+
+  **LIMITATION (DOCUMENTED 2026-12-29):** the two constraints on
+  `Active Users / bare` and `Active Users / end after today` apply here too.
+  The value is computed from the project's events, so events that arrive late
+  change a past day's average, and the dates are in the project's time zone.
+  **PENDING:** run this request again on a later day with the same dates and
+  compare the two saved examples to see which days moved.

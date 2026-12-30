@@ -1,0 +1,71 @@
+info:
+  name: Delete Annotation
+  type: http
+  seq: 3
+
+http:
+  method: DELETE
+  url: "{{base_url}}/api/3/annotations/{{seed_annotation_id}}"
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        // Deletes the annotation `Seeding / Create Annotation` made in this run,
+        // or the one pinned with `--env-var seed_annotation_id=<id>`. With
+        // neither, it creates one first so there is something to delete.
+        {
+          const pinnedAnnotationId = bru.getEnvVar('seed_annotation_id');
+          const isPinned = pinnedAnnotationId && !pinnedAnnotationId.startsWith('PIN_');
+          if (!bru.getVar('seed_annotation_id') && !isPinned) {
+            await bru.runRequest('Seeding/Create Annotation');
+          }
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "200 - deleted"
+    request:
+      url: "{{base_url}}/api/3/annotations/981987"
+      method: DELETE
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json; charset=UTF-8
+      body:
+        type: json
+        data: |-
+          {
+            "success": true
+          }
+
+docs: |-
+  **REFERENCE:** [Delete an annotation](https://amplitude.com/docs/apis/analytics/chart-annotations)
+
+  **WHY:** `Annotations / bare` has to show what a project without annotations
+  returns, and the dev project has one from `Seeding / Create Annotation`. This
+  removes it. Run `Annotations / bare` next, then `Seeding / Create Annotation`
+  to put an annotation back.
+
+  **DOCUMENTED (2026-12-29):** the request is
+  `DELETE /api/3/annotations/:annotation_id`, where `annotation_id` is
+  "Required. Integer. The ID of the annotation to delete." The sample response
+  is `{"success": true}`, with no status stated. The documented errors are
+  `400` "Invalid annotation ID" and `404` "Annotation not found".
+
+  **VERIFIED (2026-12-29):** 200 with `{"success": true}`.
+
+  **Outcome:** ran 2026-12-29 and deleted annotation `981987`. The empty list
+  is VERIFIED in `Annotations / bare`.
+
+  **Prerequisites:** the id of an annotation in the project. Pass it with
+  `--env-var seed_annotation_id=<id>`, or run `Seeding / Create Annotation` in
+  the same run. The project is left without that annotation.
