@@ -69,6 +69,7 @@ members = [
     "source-linkedin-pages",
     "source-looker",
     "source-mailchimp-native",
+    "source-marketo-native",
     "source-mixpanel-native",
     "source-monday",
     "source-navan",

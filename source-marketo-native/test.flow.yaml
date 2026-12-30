@@ -1,0 +1,10 @@
+captures:
+  acmeCo/source-marketo-native:
+    endpoint:
+      local:
+        command:
+          - python
+          - "-m"
+          - source_marketo_native
+        config: config.yaml
+    bindings: []

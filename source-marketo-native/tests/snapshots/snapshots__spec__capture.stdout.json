@@ -1,0 +1,117 @@
+[
+  {
+    "protocol": 3032023,
+    "configSchema": {
+      "$defs": {
+        "ClientCredentialsOAuth2Credentials": {
+          "properties": {
+            "credentials_title": {
+              "const": "OAuth Credentials",
+              "default": "OAuth Credentials",
+              "title": "Credentials Title",
+              "type": "string"
+            },
+            "client_id": {
+              "secret": true,
+              "title": "Client Id",
+              "type": "string"
+            },
+            "client_secret": {
+              "secret": true,
+              "title": "Client Secret",
+              "type": "string"
+            }
+          },
+          "required": [
+            "client_id",
+            "client_secret"
+          ],
+          "title": "OAuth",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "munchkin_id": {
+          "description": "The Munchkin Account ID of your Marketo instance, such as 123-ABC-456. It's the first part of the REST API endpoint shown in Marketo under Admin > Integration > Web Services.",
+          "pattern": "^[A-Za-z0-9.-]+$",
+          "title": "Munchkin Account ID",
+          "type": "string"
+        },
+        "start_date": {
+          "description": "UTC date and time in the format YYYY-MM-DDTHH:MM:SSZ. Leads and activities created before this date are not backfilled. If left blank, the start date will be set to 30 days before the present.",
+          "format": "date-time",
+          "title": "Start Date",
+          "type": "string"
+        },
+        "credentials": {
+          "description": "The Client ID and Client Secret of a Marketo custom service. Find them in Marketo under Admin > Integration > LaunchPoint by selecting View Details on the service.",
+          "discriminator": {
+            "mapping": {
+              "OAuth Credentials": "#/$defs/ClientCredentialsOAuth2Credentials"
+            },
+            "propertyName": "credentials_title"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ClientCredentialsOAuth2Credentials"
+            }
+          ],
+          "title": "Authentication"
+        }
+      },
+      "required": [
+        "munchkin_id",
+        "credentials"
+      ],
+      "title": "EndpointConfig",
+      "type": "object"
+    },
+    "resourceConfigSchema": {
+      "additionalProperties": false,
+      "description": "Identifies a binding. Every activity binding has the name `activities`,\nand `activityTypeId` tells them apart.",
+      "properties": {
+        "_meta": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Meta"
+        },
+        "name": {
+          "description": "Name of this resource",
+          "title": "Name",
+          "type": "string"
+        },
+        "interval": {
+          "default": "PT0S",
+          "description": "Interval between updates for this resource",
+          "format": "duration",
+          "nonsensitive": true,
+          "title": "Interval",
+          "type": "string"
+        },
+        "activityTypeId": {
+          "description": "The ID of the Marketo activity type this binding captures. Only activity bindings set it.",
+          "title": "Activity Type ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "MarketoResourceConfig",
+      "type": "object"
+    },
+    "documentationUrl": "https://go.estuary.dev/source-marketo-native",
+    "resourcePathPointers": [
+      "/name",
+      "/activityTypeId"
+    ]
+  }
+]
