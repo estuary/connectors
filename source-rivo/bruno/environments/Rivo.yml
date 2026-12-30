@@ -1,0 +1,11 @@
+variables:
+  - name: base_url
+    value: https://developer-api.rivo.io/merchant_api/v1
+  - name: config_path
+    value: ../config.yaml
+  - name: resource
+    value: points_events
+  - name: window_start
+    value: "2026-12-28T21:50:00Z"
+  - name: window_end
+    value: "2026-12-28T22:00:00Z"

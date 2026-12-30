@@ -1,0 +1,89 @@
+info:
+  name: bare
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/customers?pagination[since_id]=0&pagination[limit]=250"
+  params:
+    - name: "pagination[since_id]"
+      value: "0"
+      type: query
+    - name: "pagination[limit]"
+      value: "250"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "200 - one customer kept"
+    request:
+      url: "{{base_url}}/customers?pagination[since_id]=0&pagination[limit]=250"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "links": {
+              "self": "https://developer-api.rivo.io/merchant_api/v1/customers?pagination%5Bsince_id%5D=0&pagination%5Blimit%5D=250"
+            },
+            "data": [
+              {
+                "type": "customer",
+                "id": 31409884299537,
+                "attributes": {
+                  "id": 31409884299537,
+                  "email": "REDACTED",
+                  "first_name": "REDACTED",
+                  "last_name": "REDACTED",
+                  "accepts_marketing": false,
+                  "orders_count": 0,
+                  "verified_email": true,
+                  "total_spent": 0,
+                  "shopify_tags": [],
+                  "loyalty_status": "guest",
+                  "points_tally": 520,
+                  "credits_tally": "0.0",
+                  "dob": null,
+                  "dob_last_updated_at": null,
+                  "loyalty_status_last_changed_at": "2026-11-20T07:56:40.000Z",
+                  "referral_url": "REDACTED",
+                  "referral_code": "REDACTED",
+                  "vip_tier": null,
+                  "points_expire_at": null,
+                  "remote_updated_at": "2026-11-20T07:56:40.000Z",
+                  "next_vip_tier": null,
+                  "lifetime_earnings_tally": null,
+                  "completed_earning_rule_ids": [],
+                  "points_breakdown": null
+                }
+              }
+            ]
+          }
+
+docs: |-
+  **REFERENCE:** [API
+  reference](https://developer-docs.rivo.io/reference/list-all-customers)
+
+  **WHY:** the shape of the `customers` stream, and whether any field could be an
+  incremental cursor.
+
+  **VERIFIED (2026-12-28):** the top-level `id` is the Shopify customer id, which
+  the paging docs call `remote_id` and which `since_id` compares against.
+
+  **LIMITATION (VERIFIED 2026-12-28):** no usable updated time.
+  `remote_updated_at` is Shopify's and did not move when `points_tally` changed,
+  and the endpoint has no date filter. Balance changes need a full read, which the
+  connector does on a schedule.
