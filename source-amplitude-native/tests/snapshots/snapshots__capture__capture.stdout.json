@@ -1,0 +1,212 @@
+[
+  [
+    "acmeCo/active_users",
+    {
+      "_meta": {
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "date": "REDACTED",
+      "value": "REDACTED"
+    }
+  ],
+  [
+    "acmeCo/annotations",
+    {
+      "_meta": {
+        "op": "c",
+        "row_id": 0,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "category": {
+        "category": "Uncategorized",
+        "id": 1
+      },
+      "chart_id": null,
+      "details": "Created by the source-amplitude-native Bruno collection.",
+      "end": null,
+      "id": 981991,
+      "label": "seed annotation",
+      "start": "2026-12-29T00:00:00+00:00"
+    }
+  ],
+  [
+    "acmeCo/average_session_length",
+    {
+      "_meta": {
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "date": "REDACTED",
+      "value": "REDACTED"
+    }
+  ],
+  [
+    "acmeCo/cohorts",
+    {
+      "_meta": {
+        "op": "c",
+        "row_id": 0,
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "appId": "REDACTED",
+      "archived": false,
+      "chart_id": null,
+      "cohort_definition_type": null,
+      "cohort_output_type": "UNIQUES",
+      "createdAt": 1798582536,
+      "definition": {
+        "andClauses": [
+          {
+            "negated": false,
+            "orClauses": [
+              {
+                "event_type": "_active",
+                "exclude_current_interval": false,
+                "group_type": {
+                  "is_computed": false,
+                  "name": "User"
+                },
+                "interval": 1,
+                "metric": "ALL_OCCURRENCES",
+                "offset": 0,
+                "operator": "=",
+                "operator_value": [
+                  "http/2.0"
+                ],
+                "time_type": "rolling",
+                "time_value": 30,
+                "type": "user_property",
+                "type_value": "library"
+              }
+            ]
+          }
+        ],
+        "cohortType": "UNIQUES",
+        "countGroup": {
+          "is_computed": false,
+          "name": "User"
+        },
+        "orClauses": [
+          [
+            {
+              "negated": false,
+              "orClauses": [
+                {
+                  "event_type": "_active",
+                  "exclude_current_interval": false,
+                  "group_type": {
+                    "is_computed": false,
+                    "name": "User"
+                  },
+                  "interval": 1,
+                  "metric": "ALL_OCCURRENCES",
+                  "offset": 0,
+                  "operator": "=",
+                  "operator_value": [
+                    "http/2.0"
+                  ],
+                  "time_type": "rolling",
+                  "time_value": 30,
+                  "type": "user_property",
+                  "type_value": "library"
+                }
+              ]
+            }
+          ]
+        ],
+        "referenceFrameTimeParams": {},
+        "version": 3
+      },
+      "description": null,
+      "edit_id": null,
+      "finished": true,
+      "hidden": false,
+      "id": "e4clamxk",
+      "is_generated_content": false,
+      "is_official_content": false,
+      "is_predictive": false,
+      "lastComputed": "REDACTED",
+      "lastMod": 1798582537,
+      "last_viewed": null,
+      "location_id": null,
+      "metadata": null,
+      "name": "Example Cohort 1",
+      "owners": "REDACTED",
+      "per_app_metadata": null,
+      "popularity": null,
+      "published": true,
+      "shortcut_ids": [],
+      "size": "REDACTED",
+      "syncMetadata": [],
+      "type": "redshift",
+      "view_count": null,
+      "viewers": "REDACTED"
+    }
+  ],
+  [
+    "acmeCo/events",
+    {
+      "$insert_id": "seed-whole-second-1798587092617-1",
+      "$insert_key": null,
+      "$schema": null,
+      "_meta": {
+        "uuid": "DocUUIDPlaceholder-329Bb50aa48EAa9ef"
+      },
+      "adid": null,
+      "amplitude_attribution_ids": null,
+      "amplitude_event_type": null,
+      "amplitude_id": 1829982363864,
+      "app": "REDACTED",
+      "city": null,
+      "client_event_time": "2026-12-29T23:27:32.000000Z",
+      "client_upload_time": "2026-12-29T23:31:32.842000Z",
+      "country": null,
+      "data": {
+        "group_first_event": {},
+        "group_ids": {},
+        "path": "/2/httpapi"
+      },
+      "data_type": "event",
+      "device_brand": null,
+      "device_carrier": null,
+      "device_family": null,
+      "device_id": "seed-device-delta",
+      "device_manufacturer": null,
+      "device_model": null,
+      "device_type": null,
+      "dma": null,
+      "event_id": 825380002,
+      "event_properties": {},
+      "event_time": "2026-12-29T23:27:32.000000Z",
+      "event_type": "seed_whole_second",
+      "global_user_properties": null,
+      "group_properties": {},
+      "groups": {},
+      "idfa": null,
+      "ip_address": null,
+      "is_attribution_event": null,
+      "language": null,
+      "library": "http/2.0",
+      "location_lat": null,
+      "location_lng": null,
+      "os_name": null,
+      "os_version": null,
+      "partner_id": null,
+      "paying": null,
+      "plan": {},
+      "platform": null,
+      "processed_time": "2026-12-29T23:31:33.161000Z",
+      "region": null,
+      "sample_rate": null,
+      "server_received_time": "2026-12-29T23:31:32.842000Z",
+      "server_upload_time": "2026-12-29T23:31:32.849000Z",
+      "session_id": 1798586792000,
+      "source_id": null,
+      "start_version": null,
+      "user_creation_time": null,
+      "user_id": "seed-user-delta",
+      "user_properties": {},
+      "uuid": "5ef1b5bc-5cc9-4939-b46d-57e3b0402661",
+      "version_name": null
+    }
+  ]
+]

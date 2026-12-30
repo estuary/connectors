@@ -1,0 +1,169 @@
+info:
+  name: Send Events
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{ingestion_url}}/2/httpapi"
+  body:
+    type: json
+    data: |-
+      {
+        "api_key": "FILLED_FROM_CONFIG_BY_THE_COLLECTION_SCRIPT",
+        "events": [
+          {
+            "user_id": "seed-user-alpha",
+            "device_id": "seed-device-alpha",
+            "event_type": "seed_page_view",
+            "time": 0,
+            "session_id": 0,
+            "insert_id": "",
+            "event_properties": {
+              "path": "/pricing",
+              "load_seconds": 1.25,
+              "experiments": ["a", "b"],
+              "viewport": {"width": 1280, "height": 720}
+            },
+            "user_properties": {"plan": "seed"}
+          },
+          {
+            "user_id": "seed-user-alpha",
+            "device_id": "seed-device-alpha",
+            "event_type": "seed_purchase",
+            "time": 0,
+            "session_id": 0,
+            "insert_id": "",
+            "event_properties": {"price": 19.99, "quantity": 2, "is_gift": false}
+          },
+          {
+            "user_id": "seed-user-alpha",
+            "device_id": "seed-device-alpha",
+            "event_type": "seed_page_view",
+            "time": 0,
+            "session_id": 0,
+            "insert_id": "",
+            "event_properties": {"path": "/thanks", "load_seconds": 0.5}
+          },
+          {
+            "user_id": "seed-user-bravo",
+            "device_id": "seed-device-bravo",
+            "event_type": "seed_page_view",
+            "time": 0,
+            "session_id": 0,
+            "insert_id": "",
+            "event_properties": {"path": "/pricing", "load_seconds": 2}
+          },
+          {
+            "device_id": "seed-device-charlie",
+            "event_type": "seed_anonymous_view",
+            "time": 0,
+            "session_id": 0
+          }
+        ]
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        // Stamps this run's times on the events in the body. The events are one
+        // minute apart and end a few minutes ago, so `seed-user-alpha`'s three
+        // events make a two-minute session. An `insert_id` is filled in only on
+        // the events that list one, and it differs on every run because Amplitude
+        // ignores an event whose `insert_id` it has already seen from that device.
+        {
+          let seedBody = req.getBody();
+          if (typeof seedBody === 'string') seedBody = JSON.parse(seedBody);
+          const seedNow = Date.now();
+          const seedSessionStart = seedNow - 10 * 60 * 1000;
+          seedBody.events.forEach((seedEvent, index) => {
+            seedEvent.time = seedSessionStart + index * 60 * 1000;
+            seedEvent.session_id = seedSessionStart;
+            if ('insert_id' in seedEvent) seedEvent.insert_id = `seed-${seedNow}-${index}`;
+          });
+          req.setBody(seedBody);
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "200 - 5 events ingested"
+    request:
+      url: "{{ingestion_url}}/2/httpapi"
+      method: POST
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "code": 200,
+            "server_upload_time": 1798580713672,
+            "payload_size_bytes": 1208,
+            "events_ingested": 5
+          }
+
+docs: |-
+  **REFERENCE:** [HTTP V2 API](https://amplitude.com/docs/apis/analytics/http-v2)
+
+  **WHY:** the dev project has no events, so every Export and Dashboard request
+  in this collection has nothing to return. This sends five events from three
+  devices. Their `server_upload_time` is the time of the run, which is what the
+  Export API selects by, so the response's `server_upload_time` names the hour
+  to pin as `export_hour`. The events feed:
+
+  - `Export / hour inside the export delay`, run right after this and again
+    every 30 minutes.
+  - `Export / one hour`, once that hour ended more than 2 hours ago.
+  - `Export / several hours`, after a second run of this request at least two
+    hours after the first, so the range has an hour without events in it.
+  - Every request in `Active Users` and `Average Session Length`.
+
+  The last event has no `user_id` and no `insert_id`, to show whether an
+  exported event still has a `uuid` without them.
+
+  **DOCUMENTED (2026-12-29):** the API key goes in the body as `api_key`, and
+  there is no secret key. The collection's before-request script fills it in
+  from `../config.yaml` and leaves out the Basic header.
+
+  **DOCUMENTED (2026-12-29):** "Device IDs and User IDs must be strings of 5
+  characters or more." "Send the `time` parameter in each event as milliseconds
+  since epoch. Any other format (such as ISO format) results in a 400 Bad
+  Request response."
+
+  **DOCUMENTED (2026-12-29):** "Amplitude ignores subsequent events sent with
+  the same `insert_id` on the same `device_id` (if the event has a `device_id`
+  value) in each app within the past 7 days."
+
+  **DOCUMENTED (2026-12-29):** the EU host is `https://api.eu.amplitude.com`.
+  The page prints no EU URL with a path, so `/2/httpapi` on that host is an
+  assumption. The collection's script switches hosts by `data_region`.
+
+  **DOCUMENTED (2026-12-29):** a request holds up to 2,000 events and 1 MB, and
+  a device or user can send 30 events a second. This request is far below all
+  three.
+
+  **VERIFIED (2026-12-29):** 200 with `code`, `events_ingested`,
+  `payload_size_bytes`, and `server_upload_time` in Unix milliseconds.
+
+  **Outcome:** ran 2026-12-29 at 21:45 UTC. 5 events were ingested in the
+  `20261229T21` hour. `Active Users / end after today` and
+  `Average Session Length / end after today` showed them one minute later.
+  `Export / one hour` returned all 5 once the hour was exportable.
+
+  **Outcome:** ran a second time 2026-12-29 at 23:01 UTC. 5 events were
+  ingested in the `20261229T23` hour, which leaves `20261229T22` without
+  events for `Export / several hours`.
+
+  **Prerequisites:** none beyond the credentials. The events stay in the dev
+  project. This collection has no request that removes them.

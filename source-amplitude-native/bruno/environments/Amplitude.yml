@@ -1,0 +1,21 @@
+variables:
+  - name: base_url
+    value: https://amplitude.com
+  - name: ingestion_url
+    value: https://api2.amplitude.com
+  - name: config_path
+    value: ../config.yaml
+  - name: export_hour
+    value: PIN_A_UTC_HOUR_WITH_EVENTS_THAT_ENDED_OVER_2_HOURS_AGO_AS_YYYYMMDDTHH
+  - name: export_last_hour
+    value: PIN_A_UTC_HOUR_AFTER_EXPORT_HOUR_THAT_ENDED_OVER_2_HOURS_AGO_AS_YYYYMMDDTHH
+  - name: recent_hour
+    value: PIN_THE_PREVIOUS_UTC_HOUR_AS_YYYYMMDDTHH
+  - name: cutoff_probe_start
+    value: PIN_THE_CUTOFF_DATE_FROM_A_DATE_RESTRICTED_ERROR_OR_THE_DAY_BEFORE_AS_YYYYMMDD
+  - name: cutoff_probe_end
+    value: PIN_A_DAY_AFTER_CUTOFF_PROBE_START_AS_YYYYMMDD
+  - name: seed_annotation_id
+    value: PIN_THE_ID_OF_AN_ANNOTATION_TO_DELETE
+  - name: empty_hour
+    value: PIN_A_UTC_HOUR_BEFORE_THE_PROJECTS_FIRST_EVENT_AS_YYYYMMDDTHH

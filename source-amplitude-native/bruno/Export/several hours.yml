@@ -1,0 +1,612 @@
+info:
+  name: several hours
+  type: http
+  seq: 5
+
+http:
+  method: GET
+  url: "{{base_url}}/api/2/export?start={{export_hour}}&end={{export_last_hour}}"
+  params:
+    - name: start
+      value: "{{export_hour}}"
+      type: query
+    - name: end
+      value: "{{export_last_hour}}"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "200 - two hours, the first without events (summary of the zip)"
+    request:
+      url: "{{base_url}}/api/2/export?start=20261229T20&end=20261229T21"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/zip
+      body:
+        type: json
+        data: |-
+          {
+            "summary_of": "Export API zip archive. The events themselves are not kept.",
+            "zip_bytes": 1206,
+            "members": [
+              {
+                "name": "APP_ID/APP_ID_2026-12-29_21#0.json.gz",
+                "compression": "stored",
+                "has_data_descriptor": true,
+                "local_header_has_size": false,
+                "readable_as_a_stream": false,
+                "bytes": 1018,
+                "gzip_members": "one",
+                "ends_with_newline": true,
+                "events": 5,
+                "blank_lines": 0
+              }
+            ],
+            "events": 5,
+            "distinct_uuids": 5,
+            "events_without_uuid": 0,
+            "uuid_digest": "8d10ba9545f1bed1429132187ac9b69f894553760b3d2bb2f6a4f5ad205c105c",
+            "server_upload_time": {
+              "min": "2026-12-29 21:45:13.678000",
+              "max": "2026-12-29 21:45:13.678000"
+            },
+            "fields": {
+              "$insert_id": {
+                "events": 5,
+                "shapes": ["string a-9-9", "string a9a9-9a9a-9a9a-a9a-a9a9a9"]
+              },
+              "$insert_key": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "$schema": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "adid": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "amplitude_attribution_ids": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "amplitude_event_type": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "amplitude_id": {
+                "events": 5,
+                "shapes": ["integer"]
+              },
+              "app": {
+                "events": 5,
+                "shapes": ["integer"]
+              },
+              "city": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "client_event_time": {
+                "events": 5,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "client_upload_time": {
+                "events": 5,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "country": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "data": {
+                "events": 5,
+                "shapes": ["object"]
+              },
+              "data_type": {
+                "events": 5,
+                "shapes": ["string a"]
+              },
+              "device_brand": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "device_carrier": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "device_family": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "device_id": {
+                "events": 5,
+                "shapes": ["string a-a-a"]
+              },
+              "device_manufacturer": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "device_model": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "device_type": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "dma": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "event_id": {
+                "events": 5,
+                "shapes": ["integer"]
+              },
+              "event_properties": {
+                "events": 5,
+                "shapes": ["object"]
+              },
+              "event_time": {
+                "events": 5,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "event_type": {
+                "events": 5,
+                "shapes": ["string a_a_a", "string a_a"]
+              },
+              "global_user_properties": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "group_properties": {
+                "events": 5,
+                "shapes": ["object"]
+              },
+              "groups": {
+                "events": 5,
+                "shapes": ["object"]
+              },
+              "idfa": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "ip_address": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "is_attribution_event": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "language": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "library": {
+                "events": 5,
+                "shapes": ["string a/9.9"]
+              },
+              "location_lat": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "location_lng": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "os_name": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "os_version": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "partner_id": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "paying": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "plan": {
+                "events": 5,
+                "shapes": ["object"]
+              },
+              "platform": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "processed_time": {
+                "events": 5,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "region": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "sample_rate": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "server_received_time": {
+                "events": 5,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "server_upload_time": {
+                "events": 5,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "session_id": {
+                "events": 5,
+                "shapes": ["integer"]
+              },
+              "source_id": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "start_version": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "user_creation_time": {
+                "events": 5,
+                "shapes": ["null"]
+              },
+              "user_id": {
+                "events": 5,
+                "shapes": ["string a-a-a", "null"]
+              },
+              "user_properties": {
+                "events": 5,
+                "shapes": ["object"]
+              },
+              "uuid": {
+                "events": 5,
+                "shapes": ["string 9a9-9a-9a9a-a9-a9a9a", "string a9a9a9a9-9a9-9a9a-a9a-9a9a9", "string 9a9a9-a9a-9a9-a9-9a9a9", "string 9a9a-9a9-9a9-9a-a9a9a", "string a9a9a-9a9-9a9-a9-9a9a9a"]
+              },
+              "version_name": {
+                "events": 5,
+                "shapes": ["null"]
+              }
+            }
+          }
+  - name: "200 - three hours, the middle one without events (summary of the zip)"
+    request:
+      url: "{{base_url}}/api/2/export?start=20261229T21&end=20261229T23"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/zip
+      body:
+        type: json
+        data: |-
+          {
+            "summary_of": "Export API zip archive. The events themselves are not kept.",
+            "zip_bytes": 2580,
+            "members": [
+              {
+                "name": "APP_ID/APP_ID_2026-12-29_21#0.json.gz",
+                "compression": "stored",
+                "has_data_descriptor": true,
+                "local_header_has_size": false,
+                "readable_as_a_stream": false,
+                "bytes": 1018,
+                "gzip_members": "one",
+                "ends_with_newline": true,
+                "events": 5,
+                "blank_lines": 0
+              },
+              {
+                "name": "APP_ID/APP_ID_2026-12-29_23#0.json.gz",
+                "compression": "stored",
+                "has_data_descriptor": true,
+                "local_header_has_size": false,
+                "readable_as_a_stream": false,
+                "bytes": 1208,
+                "gzip_members": "one",
+                "ends_with_newline": true,
+                "events": 7,
+                "blank_lines": 0
+              }
+            ],
+            "events": 12,
+            "distinct_uuids": 12,
+            "events_without_uuid": 0,
+            "uuid_digest": "bee2ddee2c81ae2899aec2dcb46499a4fca20f754602894255a7796346cdbc69",
+            "server_upload_time": {
+              "min": "2026-12-29 21:45:13.678000",
+              "max": "2026-12-29 23:31:32.849000"
+            },
+            "timestamp_forms": {
+              "client_event_time": {
+                "6 decimals": 10,
+                "6 decimals, all zero": 2
+              },
+              "client_upload_time": {
+                "6 decimals": 12
+              },
+              "event_time": {
+                "6 decimals": 10,
+                "6 decimals, all zero": 2
+              },
+              "processed_time": {
+                "6 decimals": 12
+              },
+              "server_received_time": {
+                "6 decimals": 12
+              },
+              "server_upload_time": {
+                "6 decimals": 12
+              }
+            },
+            "fields": {
+              "$insert_id": {
+                "events": 12,
+                "shapes": ["string a-9-9", "string a9a9-9a9a-9a9a-a9a-a9a9a9", "string 9a9a-a9-9a-a9-9a9a", "string a-a-a-9-9"]
+              },
+              "$insert_key": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "$schema": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "adid": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "amplitude_attribution_ids": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "amplitude_event_type": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "amplitude_id": {
+                "events": 12,
+                "shapes": ["integer"]
+              },
+              "app": {
+                "events": 12,
+                "shapes": ["integer"]
+              },
+              "city": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "client_event_time": {
+                "events": 12,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "client_upload_time": {
+                "events": 12,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "country": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "data": {
+                "events": 12,
+                "shapes": ["object"]
+              },
+              "data_type": {
+                "events": 12,
+                "shapes": ["string a"]
+              },
+              "device_brand": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "device_carrier": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "device_family": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "device_id": {
+                "events": 12,
+                "shapes": ["string a-a-a"]
+              },
+              "device_manufacturer": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "device_model": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "device_type": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "dma": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "event_id": {
+                "events": 12,
+                "shapes": ["integer"]
+              },
+              "event_properties": {
+                "events": 12,
+                "shapes": ["object"]
+              },
+              "event_time": {
+                "events": 12,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "event_type": {
+                "events": 12,
+                "shapes": ["string a_a_a", "string a_a"]
+              },
+              "global_user_properties": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "group_properties": {
+                "events": 12,
+                "shapes": ["object"]
+              },
+              "groups": {
+                "events": 12,
+                "shapes": ["object"]
+              },
+              "idfa": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "ip_address": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "is_attribution_event": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "language": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "library": {
+                "events": 12,
+                "shapes": ["string a/9.9"]
+              },
+              "location_lat": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "location_lng": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "os_name": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "os_version": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "partner_id": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "paying": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "plan": {
+                "events": 12,
+                "shapes": ["object"]
+              },
+              "platform": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "processed_time": {
+                "events": 12,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "region": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "sample_rate": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "server_received_time": {
+                "events": 12,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "server_upload_time": {
+                "events": 12,
+                "shapes": ["string 9-9-9 9:9:9.9"]
+              },
+              "session_id": {
+                "events": 12,
+                "shapes": ["integer"]
+              },
+              "source_id": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "start_version": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "user_creation_time": {
+                "events": 12,
+                "shapes": ["null"]
+              },
+              "user_id": {
+                "events": 12,
+                "shapes": ["string a-a-a", "null"]
+              },
+              "user_properties": {
+                "events": 12,
+                "shapes": ["object"]
+              },
+              "uuid": {
+                "events": 12,
+                "shapes": ["string 9a9-9a-9a9a-a9-a9a9a", "string a9a9a9a9-9a9-9a9a-a9a-9a9a9", "string 9a9a9-a9a-9a9-a9-9a9a9", "string 9a9a-9a9-9a9-9a-a9a9a", "string a9a9a-9a9-9a9-a9-9a9a9a", "string 9a9a9-9a-9-9a-a9a9a9a", "string a9a9-a9a-9-9a-9a9a9a9a9", "string a9a-a9-9-a9-a9a9a9"]
+              },
+              "version_name": {
+                "events": 12,
+                "shapes": ["null"]
+              }
+            }
+          }
+
+docs: |-
+  **REFERENCE:** [Export API](https://amplitude.com/docs/apis/analytics/export)
+
+  **WHY:** with `advanced.window_size` above 1, the `events` stream asks for
+  several hours in one request. `start` names the window's first hour and `end`
+  names its last. Pin `export_hour` to an hour that has events, and
+  `export_last_hour` to a later hour, with at least one hour that has no events
+  between them. Both must have ended more than 2 hours ago.
+
+  **DOCUMENTED (2026-12-29):** "Both `start` and `end` include the specified hour
+  and use UTC." "To export a whole day, use `T00` to `T23`." "The maximum period
+  you can query at once is 365 days."
+  https://amplitude.com/docs/apis/analytics/export#considerations
+
+  **VERIFIED (2026-12-29):** `start=20261229T20&end=20261229T21` returned `200`
+  with 5 events, all uploaded in the 21:00 hour, and the same `uuid_digest` as
+  `Export / one hour` for `20261229T21`. The 20:00 hour had no events. So a
+  range that starts with an hour without events still returns the other hour's
+  file.
+  **VERIFIED (2026-12-30):** `start=20261229T21&end=20261229T23` returned `200`
+  with two files, one for the 21:00 hour with 5 events and one for the 23:00
+  hour with 7. The 22:00 hour had no events and no file. `events` was 12, the
+  sum of `Export / one hour` for the two hours. So an hour without events
+  inside a window doesn't turn the window into a `404`.
+
+  **LIMITATION (VERIFIED 2026-12-29):** a two-hour archive has the same shape
+  as a one-hour archive, so a streaming zip reader can't read it either. See
+  `Export / one hour`.
+
+  **VERIFIED (2026-12-30):** no two events shared a `uuid` in that range, which
+  has events in two hours. `distinct_uuids` and `events` were both 12.

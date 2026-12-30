@@ -1,0 +1,432 @@
+opencollection: 1.0.0
+
+info:
+  name: Amplitude
+
+request:
+  scripts:
+    - type: before-request
+      code: |-
+        // Amplitude auth via the connector's sops-encrypted config.yaml. The API key
+        // and secret key are re-derived from sops on every request and live only on
+        // `req`. They are never persisted to a var or env file. Requires the
+        // developer JS sandbox:
+        //   CLI: `bru run <request>.yml --env Amplitude --sandbox developer`
+        //   GUI: jsSandboxMode "developer" in ~/.config/bruno/collection-security.json
+        const { execFileSync } = require('child_process');
+        const path = require('path');
+        const configured = bru.getEnvVar('config_path');
+        if (!configured) throw new Error('config_path env var is not set');
+        // Resolve relative to the collection root, not the process cwd. The GUI's
+        // cwd is wherever Bruno was launched from, and only the CLI runs from bruno/.
+        const configPath = path.isAbsolute(configured)
+          ? configured
+          : path.resolve(bru.cwd(), configured);
+        const decrypted = execFileSync(
+          'sops', ['-d', '--output-type=json', configPath], { encoding: 'utf8' },
+        );
+        const config = JSON.parse(decrypted);
+        // Raw `sops -d` keeps the `_sops` encrypted-suffix on key names (the platform
+        // strips it at runtime, sops itself does not), so accept both spellings.
+        const creds = config?.credentials;
+        const apiKey = creds?.api_key ?? creds?.api_key_sops;
+        const secretKey = creds?.secret_key ?? creds?.secret_key_sops;
+        if (!apiKey || !secretKey) {
+          throw new Error('credentials.{api_key,secret_key}(_sops) missing from decrypted config');
+        }
+
+        // The base URL follows the config's data_region, the same way
+        // EndpointConfig.base_url does in source_amplitude_native/models.py. The
+        // environment file holds the US URL, and an EU config swaps it here.
+        const BASE_URLS = {
+          US: 'https://amplitude.com',
+          EU: 'https://analytics.eu.amplitude.com',
+        };
+        const region = config?.data_region ?? 'US';
+        const baseUrl = BASE_URLS[region];
+        if (!baseUrl) throw new Error(`unknown data_region: ${region}`);
+        // req.getUrl() may return the raw template or the interpolated URL
+        // depending on the Bruno version, so handle both.
+        req.setUrl(
+          req.getUrl()
+            .replace('{{base_url}}', baseUrl)
+            .replace(BASE_URLS.US, baseUrl),
+        );
+
+        // The HTTP V2 API that `Seeding / Send Events` posts to has its own host
+        // per region, and takes the API key in the JSON body with no secret key.
+        const INGESTION_URLS = {
+          US: 'https://api2.amplitude.com',
+          EU: 'https://api.eu.amplitude.com',
+        };
+        req.setUrl(
+          req.getUrl()
+            .replace('{{ingestion_url}}', INGESTION_URLS[region])
+            .replace(INGESTION_URLS.US, INGESTION_URLS[region]),
+        );
+        let requestBody = req.getBody();
+        if (typeof requestBody === 'string') {
+          try { requestBody = JSON.parse(requestBody); } catch (err) { requestBody = null; }
+        }
+        const takesApiKeyInBody =
+          requestBody !== null && typeof requestBody === 'object' && 'api_key' in requestBody;
+        if (takesApiKeyInBody) {
+          requestBody.api_key = apiKey;
+          req.setBody(requestBody);
+        } else {
+          // HTTP Basic: base64(api_key:secret_key). Mirrors the ApiKey(BasicAuth)
+          // credentials in source_amplitude_native/models.py.
+          const basic = Buffer.from(`${apiKey}:${secretKey}`).toString('base64');
+          req.setHeader('Authorization', `Basic ${basic}`);
+        }
+    - type: after-response
+      code: |-
+        // Redact personal data from the response so any Response Example saved from a
+        // run is already clean. `owners`, `viewers`, and `params` are the fields
+        // Amplitude's docs show holding email addresses, and `appId` is the project's
+        // id. FIELDS_TO_REDACT in tests/test_snapshots.py redacts `owners`, `viewers`,
+        // and `appId` from the capture snapshot too.
+        const FIELDS_TO_REDACT = ['owners', 'viewers', 'params', 'appId'];
+        function redactValue(v) {
+          // A number stays a number so an example still shows the field's type.
+          if (typeof v === 'number') return 0;
+          // Keep the container's shape so an example still shows whether the field
+          // is an array or an object and which keys it has.
+          if (Array.isArray(v)) return v.map(() => 'REDACTED');
+          if (v && typeof v === 'object') {
+            const o = {};
+            for (const k of Object.keys(v)) o[k] = 'REDACTED';
+            return o;
+          }
+          return v === null ? null : 'REDACTED';
+        }
+        function redact(v) {
+          if (Array.isArray(v)) return v.map(redact);
+          if (v && typeof v === 'object') {
+            const o = {};
+            for (const k of Object.keys(v)) {
+              o[k] = FIELDS_TO_REDACT.includes(k) ? redactValue(v[k]) : redact(v[k]);
+            }
+            return o;
+          }
+          return v;
+        }
+
+        // The Export API returns a zip of gzip files that hold end users' events. This
+        // replaces such a body with a summary of the archive, so `bru run` output and any
+        // saved Response Example show the archive's structure and never an event.
+        const archive = res.getDataBuffer();
+        const isZip =
+          Buffer.isBuffer(archive) && archive.length >= 22 && archive.readUInt32LE(0) === 0x04034b50;
+        if (isZip) {
+          try {
+            const zlib = require('zlib');
+            const crypto = require('crypto');
+
+            // A string with each run of letters and of digits collapsed. That keeps a
+            // timestamp's separators and drops what it says:
+            // "2026-12-01 05:13:09.369" becomes "9-9-9 9:9:9.9".
+            const shapeOf = (value) => {
+              if (value === null) return 'null';
+              if (Array.isArray(value)) return 'array';
+              if (typeof value === 'object') return 'object';
+              if (typeof value === 'number') return Number.isInteger(value) ? 'integer' : 'float';
+              if (typeof value === 'string') {
+                return 'string ' + value.replace(/\p{N}+/gu, '9').replace(/\p{L}+/gu, 'a');
+              }
+              return typeof value;
+            };
+
+            let end = archive.length - 22;
+            while (end >= 0 && archive.readUInt32LE(end) !== 0x06054b50) end -= 1;
+            if (end < 0) throw new Error('no end of central directory record');
+            const memberCount = archive.readUInt16LE(end + 10);
+            let entry = archive.readUInt32LE(end + 16);
+            if (memberCount === 0xffff || entry === 0xffffffff) {
+              throw new Error('ZIP64 archive. Pin an hour with fewer events for this probe.');
+            }
+
+            const MAX_SHAPES = 8;
+            const fields = {};
+            // How each timestamp field writes its decimals. The connector accepts
+            // only six.
+            const timestampForms = {};
+            const uuids = [];
+            const members = [];
+            let events = 0;
+            let eventsWithoutUuid = 0;
+            let minUploadTime = null;
+            let maxUploadTime = null;
+
+            for (let i = 0; i < memberCount; i += 1) {
+              if (archive.readUInt32LE(entry) !== 0x02014b50) {
+                throw new Error(`central directory entry ${i} has a bad signature`);
+              }
+              const method = archive.readUInt16LE(entry + 10);
+              const compressedSize = archive.readUInt32LE(entry + 20);
+              const nameLength = archive.readUInt16LE(entry + 28);
+              const extraLength = archive.readUInt16LE(entry + 30);
+              const commentLength = archive.readUInt16LE(entry + 32);
+              const local = archive.readUInt32LE(entry + 42);
+              const name = archive.toString('utf8', entry + 46, entry + 46 + nameLength);
+              entry += 46 + nameLength + extraLength + commentLength;
+
+              // What a reader sees before the member's data, without the central directory.
+              const hasDataDescriptor = (archive.readUInt16LE(local + 6) & 0x08) !== 0;
+              const localCompressedSize = archive.readUInt32LE(local + 18);
+              const dataStart =
+                local + 30 + archive.readUInt16LE(local + 26) + archive.readUInt16LE(local + 28);
+              const stored = archive.subarray(dataStart, dataStart + compressedSize);
+
+              const member = {
+                // A member's name starts with the project's id, as in
+                // "123456/123456_2026-12-29_21#0.json.gz".
+                name: name.replace(/^\d+\/\d+_/, 'APP_ID/APP_ID_'),
+                compression: method === 0 ? 'stored' : method === 8 ? 'deflated' : `method ${method}`,
+                has_data_descriptor: hasDataDescriptor,
+                local_header_has_size: localCompressedSize !== 0,
+                // stream-unzip can't find the end of a stored member whose size is only
+                // in the data descriptor after it.
+                readable_as_a_stream: !(method === 0 && hasDataDescriptor && localCompressedSize === 0),
+                bytes: compressedSize,
+              };
+              members.push(member);
+              if (compressedSize === 0) continue;
+              if (method !== 0 && method !== 8) continue;
+
+              const file = method === 0 ? stored : zlib.inflateRawSync(stored);
+              const text = zlib.gunzipSync(file);
+              // A gzip member ends with its own decompressed size, so a total that differs
+              // means the file holds more than one member.
+              member.gzip_members =
+                text.length % 2 ** 32 === file.readUInt32LE(file.length - 4) ? 'one' : 'more than one';
+              member.ends_with_newline = text.length > 0 && text[text.length - 1] === 0x0a;
+              member.events = 0;
+              // The connector fails on a blank line. The empty string after a final
+              // newline isn't one.
+              member.blank_lines = member.ends_with_newline ? -1 : 0;
+
+              for (const line of text.toString('utf8').split('\n')) {
+                if (line === '') {
+                  member.blank_lines += 1;
+                  continue;
+                }
+                const event = JSON.parse(line);
+                member.events += 1;
+                events += 1;
+                if (typeof event.uuid === 'string') uuids.push(event.uuid);
+                else eventsWithoutUuid += 1;
+                const uploaded = event.server_upload_time;
+                if (typeof uploaded === 'string') {
+                  if (minUploadTime === null || uploaded < minUploadTime) minUploadTime = uploaded;
+                  if (maxUploadTime === null || uploaded > maxUploadTime) maxUploadTime = uploaded;
+                }
+                for (const [key, value] of Object.entries(event)) {
+                  fields[key] = fields[key] || { events: 0, shapes: [] };
+                  fields[key].events += 1;
+                  const shape = shapeOf(value);
+                  const shapes = fields[key].shapes;
+                  if (!shapes.includes(shape) && shapes.length < MAX_SHAPES) shapes.push(shape);
+                  if (typeof value !== 'string') continue;
+                  const timestamp = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.(\d+))?$/.exec(value);
+                  if (!timestamp) continue;
+                  let form = 'no decimals';
+                  if (timestamp[1] !== undefined) {
+                    form = `${timestamp[1].length} decimals`;
+                    if (/^0+$/.test(timestamp[1])) form += ', all zero';
+                  }
+                  timestampForms[key] = timestampForms[key] || {};
+                  timestampForms[key][form] = (timestampForms[key][form] || 0) + 1;
+                }
+              }
+            }
+
+            uuids.sort();
+            const sortedFields = {};
+            for (const key of Object.keys(fields).sort()) sortedFields[key] = fields[key];
+
+            res.setBody({
+              summary_of: 'Export API zip archive. The events themselves are not kept.',
+              zip_bytes: archive.length,
+              members,
+              events,
+              distinct_uuids: new Set(uuids).size,
+              events_without_uuid: eventsWithoutUuid,
+              // Equal digests from two runs of the same hour mean both exports held the
+              // same set of uuids.
+              uuid_digest: crypto.createHash('sha256').update(uuids.join('\n')).digest('hex'),
+              server_upload_time: { min: minUploadTime, max: maxUploadTime },
+              timestamp_forms: timestampForms,
+              fields: sortedFields,
+            });
+          } catch (err) {
+            res.setBody({ summary_failed: String(err) });
+          }
+        } else {
+          const body = res.getBody();
+          // Only touch JSON object/array bodies. Amplitude's docs say error bodies
+          // aren't always JSON, so leave anything else as it came.
+          if (body && typeof body === 'object') res.setBody(redact(body));
+        }
+
+docs:
+  content: |-
+    ## Status
+
+    The collection was authored on 2026-12-29 from Amplitude's docs, and most
+    of it was run the same day against a dev project. A request that was run
+    has a saved example and dated `**VERIFIED**` findings. Each `**PENDING**`
+    entry says which request to run to close it.
+
+    `../config.yaml` holds the dev project's credentials. The project started
+    with no events, cohorts, or annotations. `Seeding / Send Events` and
+    `Seeding / Create Annotation` give the read requests something to return.
+    An event can be exported about 2 hours after it is sent, so send events
+    first. The project's one cohort was made in the web app, because creating
+    one through the API needs its owner's login email.
+
+    To run a request: `bru run "<Folder>/<request>.yml" --env Amplitude --sandbox developer`
+    from this directory. Save each response as an example on its request, then
+    rewrite that request's `**PENDING**` lines as dated `**VERIFIED**` findings.
+
+    - Each `PIN_...` value in `environments/Amplitude.yml` says what to pass with
+      `--env-var`, such as `--env-var export_hour=20261228T05`.
+    - `sops -d` fails with `Cannot walk value, unknown type: time.Time` when
+      `config.yaml` holds an unquoted `start_date`. Quote the value.
+    - Export responses are zips of end users' events. The after-response script
+      replaces a zip body with a summary (member names, compression, event and
+      uuid counts, each field's value shapes), so no event is printed or saved
+      in a Response Example. JSON bodies have the fields that hold email
+      addresses redacted.
+
+    ## API constraints (account-wide)
+
+    - **Base URL:** `https://amplitude.com`, or `https://analytics.eu.amplitude.com`
+      for a project in the EU data center. `analytics.amplitude.com` is the web
+      app, not an API host (DOCUMENTED 2026-12-29, every API page's "Regions"
+      section). The pre-request script picks the host from `data_region` in
+      `config.yaml`.
+    - **Auth:** HTTP Basic, the project's API key as the username and its secret
+      key as the password.
+    - **Status codes (Dashboard REST API page):** 400 for missing or invalid
+      parameters, 401 for a missing or malformed Basic header, 403 when "The
+      API key or secret key is invalid, or Amplitude has blocked the API key"
+      (the docs add "Check the credentials and project region"), 429 for a
+      request or cost limit. 404 is documented only for a saved chart that
+      doesn't exist. "Error bodies can vary by endpoint and failure type."
+      (DOCUMENTED 2026-12-29,
+      https://amplitude.com/docs/apis/analytics/dashboard-rest)
+    - **Throttling:** "Exceeding these limits returns a 429 error", and the
+      error "includes information about which limit you exceeded". "If the
+      response includes `Retry-After`, honor it." "An immediate retry doesn't
+      resolve an exhausted hourly budget." (DOCUMENTED 2026-12-29,
+      https://amplitude.com/docs/apis/analytics/dashboard-rest#retry-handling).
+      **PENDING:** what a 429 body looks like and whether it carries
+      `Retry-After`. The docs show no sample, and no request here provokes
+      one. Save one as an example if a run ever returns it.
+
+    ### Export API
+
+    Read on https://amplitude.com/docs/apis/analytics/export (DOCUMENTED
+    2026-12-29).
+
+    - **Limits:** 4 concurrent requests and 360 requests per hour per project
+      API key, separate from the Dashboard REST API's budget. "Project or
+      organization overrides can change these defaults." "Coordinate workers
+      that share credentials so they share the same request budget."
+    - **Throttling (429):** "The error identifies the exceeded limit as `rate`
+      or `concurrent`", and "an immediate retry doesn't resolve an exhausted
+      hourly budget."
+      **UNOBSERVABLE:** the body and headers of a real 429. Seeing one takes
+      more than 360 requests in an hour, and this collection doesn't loop
+      requests. The connector doesn't read a 429's body. It spaces its own
+      Export requests to stay under the limit, and the CDK retries any 429.
+    - **Error bodies:** "Error bodies can vary; don't assume every failure
+      returns JSON or a fixed message."
+    - **Timeouts (504):** "The export timed out." "Retry with a smaller range.
+      For large exports, use the Amazon S3 destination." The retry advice is
+      "For `429`, network failures, and transient `5xx` responses, use
+      exponential backoff with jitter and a bounded retry count."
+      **UNOBSERVABLE:** a real 504. The dev project has too few events to make
+      an export time out. The connector gives up on a window after
+      `MAX_EXPORT_ATTEMPTS` attempts, and it can't shorten a 1-hour window.
+
+    ### Dashboard REST API
+
+    Read on https://amplitude.com/docs/apis/analytics/dashboard-rest
+    (DOCUMENTED 2026-12-29) unless another page is named.
+
+    - **Concurrency:** "Run up to 5 concurrent requests per API key. All
+      Dashboard REST API endpoints share this limit."
+    - **Query cost:** `cost = (# of days) * (# of conditions) * (cost for the
+      query type)`, at least 10 per query. "Ranges shorter than 7 days count
+      as 7 days." "Each group by counts as 4 segments." Queries running at the
+      same time can total up to 1,000 cost, and an hour can total up to
+      108,000. "For endpoints not listed here, the cost for the query type is
+      1." The listed "User Sessions" type costs 4 and links to
+      `/api/2/sessions/peruser`.
+      **PENDING:** whether `/api/2/sessions/average` is billed as that type
+      (4) or as an unlisted endpoint (1). Its responses carry a `novaCost`,
+      which was 12 for an 8-day range and for a 30-day range
+      (`Average Session Length / bare`, VERIFIED 2026-12-29). That fits
+      neither formula, so whether `novaCost` is what the limits count needs
+      Amplitude's answer or a 429 whose body names the cost.
+    - **Time zone:** "The Dashboard REST API time zone matches your Amplitude
+      project's time zone." No request parameter sets it and no documented
+      endpoint returns it. An admin can change it, and then "Amplitude shifts
+      the timestamps of this project’s events to match"
+      (https://amplitude.com/docs/admin/account-management/manage-orgs-projects).
+    - **Pagination and maximum date range:** not stated for `/api/2/users` or
+      `/api/2/sessions/average`. The docs' own examples request 244 days from
+      `/api/2/users` and 30 days from `/api/2/sessions/average`.
+    - **Results change between requests:** "Don't treat multiple requests as
+      a single snapshot, or assume a repeated query returns identical results
+      while data or chart settings change."
+
+    ### Behavioral Cohorts API
+
+    - "The concurrency limit is 5 requests across cohort downloads and the
+      Dashboard REST API." The 500-per-month and 60-per-10-minutes limits apply
+      to single-cohort downloads, which this connector doesn't use (DOCUMENTED
+      2026-12-29,
+      https://amplitude.com/docs/apis/analytics/behavioral-cohorts#limits-and-considerations).
+
+    ### Chart Annotations API
+
+    - No limits are documented.
+      **PENDING:** whether it shares the Dashboard REST API's 5-request limit.
+      A 429 body from `Annotations / bare` would say which limit was hit.
+
+    ## Docs conventions
+
+    Request docs follow the `bruno-probe-endpoint` skill's conventions: a
+    `**REFERENCE:**` link, a `**WHY:**` opener, and dated, classified findings
+    (`**VERIFIED (YYYY-MM-DD):**`, `**DOCUMENTED (YYYY-MM-DD):**`,
+    `**PENDING:**`, `**UNOBSERVABLE:**`), with `**LIMITATION**` marking
+    endpoint-specific constraints that carry connector consequences. The marker
+    definitions live in `.claude/shared/evidence-markers.md`. List the open
+    findings with `grep -rl '\*\*PENDING' . | grep -v opencollection.yml`.
+
+    ### Per-endpoint limitations
+
+    - `Export / one hour`: one hour is the smallest range, and a response over
+      6 GB is refused, so an hour over 6 GB can't be exported at all.
+    - `Export / one hour`: the zip stores each file with its size written after
+      the file, so a streaming zip reader can't read it. The connector saves
+      the zip to a temporary file first.
+    - `Export / hour inside the export delay`: a `404` means both "no events"
+      and "not available yet".
+    - `Export / invalid hour`: a `400` means both "bad request" and "over 6 GB".
+    - `Active Users / bare`: a past day's count keeps changing, with no stated
+      window after which it stops.
+    - `Active Users / end after today`: dates are in the project's time zone,
+      which the connector can't learn.
+    - `Average Session Length / bare`: the same two constraints apply.
+    - `Average Session Length / range before first event`: a range that
+      starts before a cutoff date is refused with a 403. The cutoff was 366
+      days back on the dev project. `/api/2/users` has no such cutoff.
+    - `Cohorts / bare`: the list holds "discoverable" cohorts only. The docs
+      call the API a paid add-on, but a Free plan project lists its cohorts.
+    - `Cohorts / includeSyncInfo`: sync metadata leaves out one-time and
+      disabled syncs.
+  type: text/markdown

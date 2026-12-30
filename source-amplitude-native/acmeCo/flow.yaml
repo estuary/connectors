@@ -1,0 +1,26 @@
+collections:
+  acmeCo/active_users:
+    writeSchema: active_users.write.schema.yaml
+    readSchema: active_users.read.schema.yaml
+    key:
+    - /date
+  acmeCo/annotations:
+    writeSchema: annotations.write.schema.yaml
+    readSchema: annotations.read.schema.yaml
+    key:
+    - /_meta/row_id
+  acmeCo/average_session_length:
+    writeSchema: average_session_length.write.schema.yaml
+    readSchema: average_session_length.read.schema.yaml
+    key:
+    - /date
+  acmeCo/cohorts:
+    writeSchema: cohorts.write.schema.yaml
+    readSchema: cohorts.read.schema.yaml
+    key:
+    - /_meta/row_id
+  acmeCo/events:
+    writeSchema: events.write.schema.yaml
+    readSchema: events.read.schema.yaml
+    key:
+    - /uuid

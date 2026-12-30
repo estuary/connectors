@@ -1,0 +1,87 @@
+info:
+  name: Create Annotation
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: "{{base_url}}/api/3/annotations"
+  body:
+    type: json
+    data: |-
+      {
+        "label": "seed annotation",
+        "start": "2026-12-29T00:00:00+00:00",
+        "details": "Created by the source-amplitude-native Bruno collection."
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        // `Seeding / Delete Annotation` deletes the annotation this run created.
+        {
+          const createdAnnotation = res.getBody();
+          if (createdAnnotation && createdAnnotation.data) {
+            bru.setVar('seed_annotation_id', String(createdAnnotation.data.id));
+          }
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "201 - created"
+    request:
+      url: "{{base_url}}/api/3/annotations"
+      method: POST
+    response:
+      status: 201
+      statusText: Created
+      headers:
+        - name: content-type
+          value: application/json; charset=UTF-8
+      body:
+        type: json
+        data: |-
+          {
+            "data": {
+              "id": 981991,
+              "start": "2026-12-29T00:00:00+00:00",
+              "label": "seed annotation",
+              "details": "Created by the source-amplitude-native Bruno collection.",
+              "category": {
+                "id": 1,
+                "category": "Uncategorized"
+              },
+              "end": null,
+              "chart_id": null
+            }
+          }
+
+docs: |-
+  **REFERENCE:** [Create an annotation](https://amplitude.com/docs/apis/analytics/chart-annotations)
+
+  **WHY:** the dev project has no annotations, so `Annotations / bare` can only
+  show an empty list. This creates one annotation with no chart and no
+  category, so `Annotations / bare` shows a document's fields.
+
+  **DOCUMENTED (2026-12-29):** `label` and `start` are required. `end`,
+  `category`, `chart_id`, and `details` are optional, and an annotation without
+  a `chart_id` applies to every chart. `start` is ISO 8601, such as
+  `2025-11-01T07:00:00+00:00`. A `400` means an invalid field.
+
+  **VERIFIED (2026-12-29):** 201 with `{"data": {...}}` holding `id`, `start`,
+  `label`, `details`, `category`, `end`, and `chart_id`. An annotation sent
+  without a category gets `{"id": 1, "category": "Uncategorized"}`.
+
+  **Outcome:** ran 2026-12-29, twice. `Seeding / Delete Annotation` removed the
+  first annotation, and the second run created annotation `981991`, which the
+  project still holds. The fields are VERIFIED in `Annotations / bare`.
+
+  **Prerequisites:** none beyond the credentials. Each run creates another
+  annotation with the same label. `Seeding / Delete Annotation` removes one.

@@ -1,0 +1,91 @@
+info:
+  name: hour inside the export delay
+  type: http
+  seq: 2
+
+http:
+  method: GET
+  url: "{{base_url}}/api/2/export?start={{recent_hour}}&end={{recent_hour}}"
+  params:
+    - name: start
+      value: "{{recent_hour}}"
+      type: query
+    - name: end
+      value: "{{recent_hour}}"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "404 - one minute after events were sent in this hour"
+    request:
+      url: "{{base_url}}/api/2/export?start=20261229T21&end=20261229T21"
+      method: GET
+    response:
+      status: 404
+      statusText: Not Found
+      headers:
+        - name: content-type
+          value: application/json; charset=UTF-8
+      body:
+        type: json
+        data: |-
+          {
+            "error": {
+              "http_code": 404,
+              "type": "unspecified",
+              "message": "Unspecified Error",
+              "metadata": {
+                "details": "Raw data files were not found."
+              }
+            }
+          }
+
+docs: |-
+  **REFERENCE:** [Export API](https://amplitude.com/docs/apis/analytics/export)
+
+  **WHY:** the connector asks for an hour only once it ended 2 hours ago, and
+  then treats a `404` as an hour with no events. This request asks for an hour
+  too early, to see what Amplitude answers and when the answer changes. Pin
+  `recent_hour` to the previous UTC hour of a project that is receiving events,
+  and run it again every 30 minutes until it returns `200`.
+
+  **DOCUMENTED (2026-12-29):** "You can export data within 2 hours after
+  Amplitude servers receive it. For example, data sent between 8 and 9 PM begins
+  loading at 9 PM and becomes available through the Export API at 11 PM."
+  https://amplitude.com/docs/apis/analytics/export#considerations
+
+  **LIMITATION (DOCUMENTED 2026-12-29):** "A `404` for a recent hour means no
+  export files exist for that request yet; it doesn't establish that Amplitude
+  received no events. Retry the hour after the availability delay." So a `404`
+  means both "no events" and "not available yet", and the connector can only tell
+  them apart by the hour's age.
+  https://amplitude.com/docs/apis/analytics/export#data-availability-and-consistency
+
+  **VERIFIED (2026-12-29):** one minute after `Seeding / Send Events` sent
+  events in the hour, the answer was a 404 with the same body as
+  `Export / empty hour`. So the connector can only tell "no events" from "not
+  available yet" by the hour's age.
+
+  **VERIFIED (2026-12-29):** the `20261229T21` hour, which held 5 events sent
+  at 21:45 UTC, was requested every 10 minutes. It answered 404 through 22:21
+  UTC and 200 at 22:31 UTC, between 21 and 32 minutes after the hour ended.
+  That is one small hour on one project. The connector keeps the documented 2
+  hours as its `EXPORT_DELAY`.
+
+  **VERIFIED (2026-12-30):** the `20261229T23` hour, which held 7 events, was
+  requested every 10 minutes too. It answered 404 through 00:34 UTC. The
+  request sent at 00:44 UTC got no response, and the connection closed after
+  5 minutes 40 seconds. The request at 01:00 UTC returned 200 in under a
+  second. So this hour became exportable between 35 and 61 minutes after it
+  ended.
+
+  **VERIFIED (2026-12-29):** the first `200` held all 5 events, and
+  `Export / one hour` two minutes later had the same `uuid_digest`.
+  **PENDING:** the same comparison a day later, and on an hour with enough
+  events to arrive in more than one file.

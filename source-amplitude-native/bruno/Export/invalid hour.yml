@@ -1,0 +1,66 @@
+info:
+  name: invalid hour
+  type: http
+  seq: 4
+
+http:
+  method: GET
+  url: "{{base_url}}/api/2/export?start=2026120105&end=2026120105"
+  params:
+    - name: start
+      value: "2026120105"
+      type: query
+    - name: end
+      value: "2026120105"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "400 - invalid argument format"
+    request:
+      url: "{{base_url}}/api/2/export?start=2026120105&end=2026120105"
+      method: GET
+    response:
+      status: 400
+      statusText: Bad Request
+      headers:
+        - name: content-type
+          value: application/json; charset=UTF-8
+      body:
+        type: json
+        data: |-
+          {
+            "error": {
+              "http_code": 400,
+              "type": "invalid",
+              "message": "Invalid chart definition",
+              "metadata": {
+                "details": "Invalid argument format"
+              }
+            }
+          }
+
+docs: |-
+  **REFERENCE:** [Export API](https://amplitude.com/docs/apis/analytics/export)
+
+  **WHY:** the connector lets a `400` fail the task. The docs give `400` two
+  meanings, and this request captures the body of the one we can produce: a
+  malformed hour, here missing the `T`. The connector builds its hours in code,
+  so in production a `400` should only mean the other one, an export over 6 GB.
+
+  **LIMITATION (DOCUMENTED 2026-12-29):** `400` is "A required parameter is
+  missing, a date has an invalid format, or the export exceeds the 6 GB size
+  limit." No body is documented, so the status alone can't tell the two apart.
+  https://amplitude.com/docs/apis/analytics/export#status-codes
+
+  **VERIFIED (2026-12-29):** 400 with
+  `{"error": {"http_code": 400, "type": "invalid", "message": "Invalid chart definition", "metadata": {"details": "Invalid argument format"}}}`.
+  `metadata.details` names this problem.
+
+  **UNOBSERVABLE:** the body of an over-6-GB `400`. We can't produce a 6 GB hour.

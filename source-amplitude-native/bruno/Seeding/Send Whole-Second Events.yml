@@ -1,0 +1,103 @@
+info:
+  name: Send Whole-Second Events
+  type: http
+  seq: 4
+
+http:
+  method: POST
+  url: "{{ingestion_url}}/2/httpapi"
+  body:
+    type: json
+    data: |-
+      {
+        "api_key": "FILLED_FROM_CONFIG_BY_THE_COLLECTION_SCRIPT",
+        "events": [
+          {
+            "user_id": "seed-user-delta",
+            "device_id": "seed-device-delta",
+            "event_type": "seed_whole_second",
+            "time": 0,
+            "session_id": 0,
+            "insert_id": ""
+          },
+          {
+            "user_id": "seed-user-delta",
+            "device_id": "seed-device-delta",
+            "event_type": "seed_whole_second",
+            "time": 0,
+            "session_id": 0,
+            "insert_id": ""
+          }
+        ]
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        // Stamps each event with a time that falls exactly on a second, a few
+        // minutes ago and one minute apart. The `insert_id` differs on every
+        // run because Amplitude ignores an event whose `insert_id` it has
+        // already seen from that device.
+        {
+          let seedBody = req.getBody();
+          if (typeof seedBody === 'string') seedBody = JSON.parse(seedBody);
+          const seedNow = Date.now();
+          const seedWholeSecond = Math.floor(seedNow / 1000) * 1000 - 5 * 60 * 1000;
+          seedBody.events.forEach((seedEvent, index) => {
+            seedEvent.time = seedWholeSecond + index * 60 * 1000;
+            seedEvent.session_id = seedWholeSecond;
+            seedEvent.insert_id = `seed-whole-second-${seedNow}-${index}`;
+          });
+          req.setBody(seedBody);
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "200 - 2 events ingested"
+    request:
+      url: "{{ingestion_url}}/2/httpapi"
+      method: POST
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "code": 200,
+            "server_upload_time": 1798587092842,
+            "payload_size_bytes": 439,
+            "events_ingested": 2
+          }
+
+docs: |-
+  **REFERENCE:** [HTTP V2 API](https://amplitude.com/docs/apis/analytics/http-v2)
+
+  **WHY:** the connector rewrites an exported event's timestamps, such as
+  `2026-12-29 21:45:13.678000`, as RFC 3339, and it fails on a timestamp in any
+  other form. Every timestamp `Seeding / Send Events` produced had six decimals,
+  because none of its times fell on a whole second. This sends two events whose
+  `time` falls exactly on a second, to see how the Export API writes such a
+  time: with six zeros, or with no decimals at all. The events feed
+  `Export / one hour`, whose summary counts each timestamp field's forms under
+  `timestamp_forms`.
+
+  **DOCUMENTED (2026-12-29):** "Send the `time` parameter in each event as
+  milliseconds since epoch."
+
+  **Outcome:** ran 2026-12-29 at 23:31 UTC. 2 events were ingested in the
+  `20261229T23` hour, with times of 23:26:32 and 23:27:32 UTC. The finding is
+  VERIFIED in `Export / one hour`.
+
+  **Prerequisites:** none beyond the credentials. The events stay in the dev
+  project. This collection has no request that removes them.

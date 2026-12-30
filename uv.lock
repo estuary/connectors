@@ -10,6 +10,7 @@ members = [
     "source-aircall-native",
     "source-airtable",
     "source-airtable-native",
+    "source-amplitude-native",
     "source-anthropic",
     "source-apple-app-store",
     "source-appsflyer",
@@ -1725,6 +1726,21 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.13.4,<4.0.0" },
+    { name = "estuary-cdk", editable = "estuary-cdk" },
+    { name = "pydantic", specifier = ">=2,<3" },
+]
+
+[[package]]
+name = "source-amplitude-native"
+version = "0.1.0"
+source = { editable = "source-amplitude-native" }
+dependencies = [
+    { name = "estuary-cdk" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
     { name = "estuary-cdk", editable = "estuary-cdk" },
     { name = "pydantic", specifier = ">=2,<3" },
 ]

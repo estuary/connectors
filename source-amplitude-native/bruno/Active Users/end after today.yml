@@ -1,0 +1,101 @@
+info:
+  name: end after today
+  type: http
+  seq: 4
+
+http:
+  method: GET
+  url: "{{base_url}}/api/2/users?m=active&i=1&start={{range_start}}&end={{range_end}}"
+  params:
+    - name: m
+      value: active
+      type: query
+    - name: i
+      value: "1"
+      type: query
+    - name: start
+      value: "{{range_start}}"
+      type: query
+    - name: end
+      value: "{{range_end}}"
+      type: query
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        // The range is relative to the run so `end` is always in the future:
+        // 5 days before the UTC date through 2 days after it. No time zone is
+        // more than a day ahead of UTC's date.
+        const day = 24 * 60 * 60 * 1000;
+        const yyyymmdd = (ms) => new Date(ms).toISOString().slice(0, 10).replace(/-/g, '');
+        bru.setVar('range_start', yyyymmdd(Date.now() - 5 * day));
+        bru.setVar('range_end', yyyymmdd(Date.now() + 2 * day));
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "200 - 3 users on the day events were sent, 0 on the days after it"
+    request:
+      url: "{{base_url}}/api/2/users?m=active&i=1&start=20261224&end=20261231"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json; charset=UTF-8
+      body:
+        type: json
+        data: |-
+          {
+            "data": {
+              "xValues": ["2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27", "2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31"],
+              "series": [
+                [0, 0, 0, 0, 0, 3, 0, 0]
+              ],
+              "seriesCollapsed": [
+                [0]
+              ],
+              "seriesLabels": [0],
+              "seriesMeta": [
+                {
+                  "segmentIndex": 0
+                }
+              ]
+            }
+          }
+
+docs: |-
+  **REFERENCE:** [Get active and new user counts](https://amplitude.com/docs/apis/analytics/dashboard-rest#get-active-and-new-user-counts)
+
+  **WHY:** Shows what Amplitude returns for a day that is still under way and
+  for days that haven't started. The connector never asks for either. It only
+  requests days that have ended in UTC-12, the last time zone to finish a day,
+  which delays each day by up to 26 hours. This response says whether that cap
+  could be loosened later, and whether an unfinished day can be told apart from
+  a finished one.
+
+  **LIMITATION (DOCUMENTED 2026-12-29):** "The Dashboard REST API time zone
+  matches your Amplitude project's time zone"
+  (https://amplitude.com/docs/apis/analytics/dashboard-rest). No parameter sets
+  the time zone and no documented endpoint returns it, so the connector can't
+  tell when the project's day ends.
+
+  **VERIFIED (2026-12-29):** run at 21:46 UTC with `start=20261224` and
+  `end=20261231`, one minute after `Seeding / Send Events`:
+
+  - A future `end` is accepted with a 200.
+  - `xValues` runs through `end`, two days past the day of the run.
+  - A day that hasn't started holds `0`, the same as a day without activity,
+    so the response can't tell the two apart.
+  - The day under way carries a partial count. `2026-12-29` held 3, one for
+    each device the seeding request had just sent events from.
+
+  **PENDING:** the project's time zone, which the response doesn't carry. Note
+  it from the project's settings page and add it here.

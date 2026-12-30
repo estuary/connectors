@@ -100,6 +100,7 @@ Integrations with streaming systems, queue services, and webhooks.
 
 #### BI and analytics
 
+- [Amplitude](./amplitude-native.md)
 - [Google Analytics BigQuery Exports](./google-analytics-4-bigquery-exports.md)
 - [Google Analytics Data API](./google-analytics-data-api-native.md)
 - [Looker](./looker.md)

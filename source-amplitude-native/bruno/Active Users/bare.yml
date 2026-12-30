@@ -1,0 +1,94 @@
+info:
+  name: bare
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/api/2/users?start=20261129&end=20261228"
+  params:
+    - name: start
+      value: "20261129"
+      type: query
+    - name: end
+      value: "20261228"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "200 - 30 days before the first event"
+    request:
+      url: "{{base_url}}/api/2/users?start=20261129&end=20261228"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json; charset=UTF-8
+      body:
+        type: json
+        data: |-
+          {
+            "data": {
+              "xValues": ["2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-20", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27", "2026-12-28"],
+              "series": [
+                [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+              ],
+              "seriesCollapsed": [
+                [0]
+              ],
+              "seriesLabels": [0],
+              "seriesMeta": [
+                {
+                  "segmentIndex": 0
+                }
+              ]
+            }
+          }
+
+docs: |-
+  **REFERENCE:** [Get active and new user counts](https://amplitude.com/docs/apis/analytics/dashboard-rest#get-active-and-new-user-counts)
+
+  **WHY:** The response shape of `/api/2/users` over a 30-day range with no
+  optional parameters. 30 days is the range the connector sends per request. The
+  connector builds one document per date from `data.xValues[i]` and
+  `data.series[0][i]`, so this response has to show that the two line up.
+
+  **DOCUMENTED (2026-12-29):** same page. `start` is the "First date included in
+  data series, formatted YYYYMMDD" and `end` is the "Last date included in data
+  series". The response is `{"data": {"series", "seriesMeta", "xValues"}}`.
+  `xValues` is "An array of date strings in `YYYY-MM-DD` format, one for each
+  date in the specified range", and each `series` element is "an array
+  containing the metric value for each day in `xValues`". `m` "Defaults to
+  `active`" and `i` "Defaults to 1" (daily). The page's only response sample is
+  grouped by a property.
+
+  **VERIFIED (2026-12-29):** on a range with no events:
+
+  - `data.series` holds exactly one list, with one value per `xValues` entry.
+  - `xValues` has 30 entries, from `2026-11-29` to `2026-12-28`, so both bounds
+    are inclusive and a day without activity still gets an entry.
+  - Every value is the JSON number `0`.
+  - The response carries `seriesMeta`, `seriesLabels`, and `seriesCollapsed`.
+    The connector reads none of them.
+  - `data` is the only top-level key, and there are no pagination fields.
+
+  **LIMITATION (DOCUMENTED 2026-12-29):** a past day's count keeps changing, and
+  Amplitude states no window after which it stops. "The user count for an
+  earlier date can fluctuate over time. When you view data on different days,
+  the number of users for an earlier date may increase or decrease." The time
+  that takes "depends on user behavior ... and your settings"
+  (https://amplitude.com/docs/data/troubleshooting/missing-data#user-counts-from-past-events).
+  An admin changing the project's time zone also moves events between days (see
+  the collection root). So each pass reads the 30 days that end at the newest
+  finished day, which reads a day again for about a month. Amplitude gives no
+  number, and 30 is our choice. **PENDING:** run this request
+  again on a later day with the same dates and compare the two saved examples to
+  see which days moved and by how much.
