@@ -1,0 +1,135 @@
+[
+  {
+    "protocol": 3032023,
+    "configSchema": {
+      "$defs": {
+        "Advanced": {
+          "properties": {
+            "window_size": {
+              "default": 1,
+              "description": "Window size in hours for requests to Amplitude's Export API.",
+              "maximum": 8760,
+              "minimum": 1,
+              "title": "Window Size",
+              "type": "integer"
+            }
+          },
+          "title": "Advanced",
+          "type": "object"
+        },
+        "ApiKey": {
+          "properties": {
+            "credentials_title": {
+              "const": "API Key",
+              "default": "API Key",
+              "title": "Credentials Title",
+              "type": "string"
+            },
+            "api_key": {
+              "description": "The API key of the Amplitude project.",
+              "secret": true,
+              "title": "API Key",
+              "type": "string"
+            },
+            "secret_key": {
+              "description": "The secret key of the Amplitude project.",
+              "secret": true,
+              "title": "Secret Key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "api_key",
+            "secret_key"
+          ],
+          "title": "ApiKey",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "credentials": {
+          "discriminator": {
+            "mapping": {
+              "API Key": "#/$defs/ApiKey"
+            },
+            "propertyName": "credentials_title"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ApiKey"
+            }
+          ],
+          "title": "Authentication"
+        },
+        "data_region": {
+          "default": "US",
+          "description": "The data center that hosts the Amplitude project.",
+          "enum": [
+            "US",
+            "EU"
+          ],
+          "title": "Data Region",
+          "type": "string"
+        },
+        "start_date": {
+          "description": "UTC date and time in the format YYYY-MM-DDTHH:MM:SSZ. Any data generated before this date will not be replicated. If left blank, the start date will be set to 2014-11-12T00:00:00Z, which is when Amplitude's hourly exports start. Earlier dates aren't accepted.",
+          "format": "date-time",
+          "title": "Start Date",
+          "type": "string"
+        },
+        "advanced": {
+          "$ref": "#/$defs/Advanced",
+          "advanced": true,
+          "description": "Advanced settings for the connector.",
+          "title": "Advanced Config"
+        }
+      },
+      "required": [
+        "credentials"
+      ],
+      "title": "EndpointConfig",
+      "type": "object"
+    },
+    "resourceConfigSchema": {
+      "additionalProperties": false,
+      "description": "ResourceConfig is a common resource configuration shape.",
+      "properties": {
+        "_meta": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Meta"
+        },
+        "name": {
+          "description": "Name of this resource",
+          "title": "Name",
+          "type": "string"
+        },
+        "interval": {
+          "default": "PT0S",
+          "description": "Interval between updates for this resource",
+          "format": "duration",
+          "nonsensitive": true,
+          "title": "Interval",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ResourceConfig",
+      "type": "object"
+    },
+    "documentationUrl": "https://go.estuary.dev/source-amplitude-native",
+    "resourcePathPointers": [
+      "/name"
+    ]
+  }
+]

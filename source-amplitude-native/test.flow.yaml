@@ -1,0 +1,32 @@
+import:
+- acmeCo/flow.yaml
+captures:
+  acmeCo/source-amplitude-native:
+    endpoint:
+      local:
+        command:
+        - python
+        - -m
+        - source_amplitude_native
+        config: config.yaml
+    bindings:
+    - resource:
+        interval: PT1H
+        name: active_users
+      target: acmeCo/active_users
+    - resource:
+        interval: PT1H
+        name: annotations
+      target: acmeCo/annotations
+    - resource:
+        interval: PT1H
+        name: average_session_length
+      target: acmeCo/average_session_length
+    - resource:
+        interval: PT1H
+        name: cohorts
+      target: acmeCo/cohorts
+    - resource:
+        interval: PT5M
+        name: events
+      target: acmeCo/events

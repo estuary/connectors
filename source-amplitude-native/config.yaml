@@ -1,0 +1,20 @@
+credentials:
+    credentials_title: API Key
+    api_key_sops: ENC[AES256_GCM,data:2U/UKm2UG712GN7gn9TGJdxh9btxNclgHyXlFOzeMnQ=,iv:plqy1AmFCh6UOXNi4EVr2QTbJuLf/JoQMREAukzukVY=,tag:yLGl4N6WS9OiuRUhMdKLqg==,type:str]
+    secret_key_sops: ENC[AES256_GCM,data:iKE4u0buJ4OQpZf2+p6fwr9k7bnycy46vijpAb9B4F8=,iv:BoxAWMkIpWelB7HJVF78qCDxTHkOXcijLxZshbcVvec=,tag:BKNUbEt3l/e0rqC94lbrtQ==,type:str]
+data_region: US
+start_date: "2024-01-01T00:00:00Z"
+sops:
+    kms: []
+    gcp_kms:
+        - resource_id: projects/estuary-theatre/locations/us-central1/keyRings/connector-keyring/cryptoKeys/connector-repository
+          created_at: "2026-12-29T21:36:36Z"
+          enc: CiUAdmEdwiIdaoXpMgI83yNWmRWih6MuZFvzT5WWZ6y0ywxiXkYvEkkA5Rw1Oz/mjE/s4Lqj/i7GS3uEZyRjajWxzkDG2Eq+OfvE8MBRYJlejdMRZfoL33uleHKrFOOkELwcWxcS23CW/3nY87kYqyH1
+    azure_kv: []
+    hc_vault: []
+    age: []
+    lastmodified: "2026-12-29T21:36:37Z"
+    mac: ENC[AES256_GCM,data:/fwb0ef92SrupLP+dpo5akYtRtsUFGIFtDkNY+aUJWLGEmiG+xDxRAV1hE7HuFVgHpwe7pHMnLlpaNRNcJsRdTzJ9PtO8wXj3VDfkyZ3q0TgwmseLHo/hyn7uMftHlkAaTNz/FG0Nf3qHmW8DQBz5Hkpe/j1VYIXQHvnTUjYtB4=,iv:hg53b4mYNits211vtVE5fhaY39MR5UANrn4EESUZrZ8=,tag:no8Y86YkokzsnIRiJ2y+9Q==,type:str]
+    pgp: []
+    encrypted_suffix: _sops
+    version: 3.9.0
