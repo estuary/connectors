@@ -56,6 +56,10 @@ feed
 hardDelete
 hard_delete
 delta_updates
+update_only
+delete_mode
+null_values
+rejected_records
 no_flow_document
 raw_messages
 column_level_lineage
@@ -142,6 +146,10 @@ priority
 node_id
 page_size
 search_page_size
+batch_size
+max_batch_bytes
+requests_per_second
+api_request_reserve
 max_batch_size
 max_concurrent_bulk_ops
 incremental_limit

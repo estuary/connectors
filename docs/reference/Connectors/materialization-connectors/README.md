@@ -86,6 +86,7 @@ Publish the lineage of your Estuary pipeline to a data catalog.
 ### SaaS/reverse ETL connectors
 
 * [HubSpot](./hubspot.md)
+* [Salesforce](./salesforce.md)
 * [Slack](./slack.md)
 
 ### Dekaf connectors

@@ -1,0 +1,94 @@
+fixture.materialize.json
+{
+  "records": {
+    "Account": {
+      "A'01": {
+        "Deleted__c": false,
+        "External_Key__c": "A'01",
+        "Memo__c": "keep",
+        "Name": "Café Nimbus",
+        "Serial__c": 9007199254740994,
+        "Signal__c": "LIVE"
+      },
+      "a'01": {
+        "Deleted__c": false,
+        "External_Key__c": "a'01",
+        "Name": "Paper Kite"
+      },
+      "manual": {
+        "Deleted__c": false,
+        "External_Key__c": "manual",
+        "Memo__c": "clear",
+        "Name": "Sea Glass",
+        "Phone": "555-0107"
+      }
+    },
+    "Item__c": {
+      "i-01": {
+        "External_Key__c": "I-01",
+        "Memo__c": "keep",
+        "Signal__c": true,
+        "Units__c": 5
+      },
+      "null": {
+        "External_Key__c": "null",
+        "Signal__c": true,
+        "Units__c": 7
+      }
+    }
+  },
+  "writes": {
+    "created": 4,
+    "updated": 1
+  }
+}
+fixture.update.json
+{
+  "records": {
+    "Account": {
+      "A'01": {
+        "Deleted__c": false,
+        "External_Key__c": "A'01",
+        "Memo__c": "keep",
+        "Name": "Café Nimbus II",
+        "Serial__c": 9007199254740994,
+        "Signal__c": "LIVE"
+      },
+      "A-03": {
+        "Deleted__c": false,
+        "External_Key__c": "A-03",
+        "Name": "Copper Arch",
+        "Signal__c": "NEW"
+      },
+      "a'01": {
+        "Deleted__c": true,
+        "External_Key__c": "a'01",
+        "Name": "Paper Kite"
+      },
+      "manual": {
+        "Deleted__c": false,
+        "External_Key__c": "manual",
+        "Memo__c": null,
+        "Name": "Sea Glass",
+        "Phone": "555-0107"
+      }
+    },
+    "Item__c": {
+      "i-01": {
+        "External_Key__c": "I-01",
+        "Memo__c": "keep",
+        "Signal__c": false,
+        "Units__c": 0
+      },
+      "null": {
+        "External_Key__c": "null",
+        "Signal__c": true,
+        "Units__c": 7
+      }
+    }
+  },
+  "writes": {
+    "created": 5,
+    "updated": 5
+  }
+}
