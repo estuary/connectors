@@ -101,7 +101,7 @@
         "description": null,
         "title": null
       },
-      "status": "ACTIVE",
+      "status": "redacted",
       "tags": [],
       "templateSuffix": null,
       "title": "Gift Card",
@@ -5814,7 +5814,7 @@
       },
       "evidenceDueBy": "2026-12-25T18:00:00-05:00",
       "evidenceSentOn": null,
-      "finalizedOn": null,
+      "finalizedOn": "redacted",
       "id": "gid://shopify/ShopifyPaymentsDispute/10919936045",
       "initiatedAt": "2026-12-18T14:47:03Z",
       "legacyResourceId": "10919936045",
@@ -5826,7 +5826,7 @@
         "networkReasonCode": "10.4",
         "reason": "FRAUDULENT"
       },
-      "status": "ACCEPTED",
+      "status": "redacted",
       "type": "CHARGEBACK"
     }
   ],
@@ -6038,7 +6038,7 @@
       "id": "gid://shopify/Market/45947256877",
       "name": "International",
       "priceInclusions": null,
-      "status": "ACTIVE",
+      "status": "redacted",
       "type": "REGION"
     }
   ],

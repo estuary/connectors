@@ -24,7 +24,11 @@ def sanitize_tokens(data):
 
 def test_capture(request, snapshot):
     FIELDS_TO_REDACT = [
-        "updatedAt"
+        "updatedAt",
+        # Shopify finalizes a dispute days after it's opened, which changes
+        # both of these.
+        "status",
+        "finalizedOn",
     ]
 
     result = subprocess.run(
