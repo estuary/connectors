@@ -1,0 +1,61 @@
+info:
+  name: bare
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/shop"
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "200 - shop settings"
+    request:
+      url: "{{base_url}}/shop"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "data": {
+              "type": "shop",
+              "id": 99081781521,
+              "attributes": {
+                "id": 99081781521,
+                "domain": "REDACTED",
+                "shopify_domain": "REDACTED",
+                "currency": "USD",
+                "loyalty_balance_preference": "points",
+                "points_expiry_enabled": false,
+                "points_expiry_months": 12,
+                "credits_expiry_enabled": false,
+                "credits_expiry_months": 12,
+                "points_program_enabled": true,
+                "referral_program_enabled": false,
+                "vip_program_enabled": false,
+                "membership_program_enabled": false,
+                "cashback_program_enabled": false
+              }
+            }
+          }
+
+docs: |-
+  **REFERENCE:** [API reference](https://developer-docs.rivo.io/reference/shop-1)
+
+  **WHY:** the cheapest authenticated read. The connector uses it to check the
+  key.
+
+  **VERIFIED (2026-12-28):** returns 200 with the store's settings. A made-up key
+  gets a 401 `{"error":"Unauthorized"}`.

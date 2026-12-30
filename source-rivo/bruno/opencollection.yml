@@ -1,0 +1,93 @@
+opencollection: 1.0.0
+
+info:
+  name: Rivo
+
+request:
+  scripts:
+    - type: before-request
+      code: |-
+        // Rivo auth via the connector's sops-encrypted config.yaml. The key is re-derived
+        // on every request and lives only on `req`; it is never saved to a var or env file.
+        // Needs the developer JS sandbox:
+        //   CLI: `bru run "<request>.yml" --env Rivo --sandbox developer`
+        //   GUI: jsSandboxMode "developer" in ~/.config/bruno/collection-security.json
+        // The key can write as well as read, so nothing here may send anything but a GET.
+        if (req.getMethod() !== 'GET') throw new Error('this collection only sends GET requests');
+        const { execFileSync } = require('child_process');
+        const path = require('path');
+        const configured = bru.getEnvVar('config_path');
+        if (!configured) throw new Error('config_path env var is not set');
+        // Resolve from the collection root, not the process cwd, which differs in the GUI.
+        const configPath = path.isAbsolute(configured)
+          ? configured
+          : path.resolve(bru.cwd(), configured);
+        const decrypted = execFileSync(
+          'sops', ['-d', '--output-type=json', configPath], { encoding: 'utf8' },
+        );
+        // Raw `sops -d` keeps the `_sops` suffix on key names. Accept both spellings.
+        const creds = JSON.parse(decrypted)?.credentials;
+        const apiKey = creds?.access_token ?? creds?.access_token_sops;
+        if (!apiKey) throw new Error('credentials.access_token(_sops) missing from decrypted config');
+        // The bare key, with no "Bearer".
+        req.setHeader('Authorization', apiKey);
+    - type: after-response
+      code: |-
+        // Redact customer details and spendable codes, so an example saved from a run is
+        // already clean. Any field named like a code or a coupon is hidden, except times.
+        const PII = ['email', 'first_name', 'last_name', 'dob', 'referral_url', 'domain', 'shopify_domain',
+          'referred_email', 'signup_ip', 'visitor_token', 'additional_details'];
+        function redact(v) {
+          if (Array.isArray(v)) return v.map(redact);
+          if (v && typeof v === 'object') {
+            const o = {};
+            for (const k of Object.keys(v)) {
+              const hide = PII.includes(k) || (/code|coupon/i.test(k) && !/_at$/i.test(k));
+              o[k] = hide && v[k] !== null ? 'REDACTED' : redact(v[k]);
+            }
+            return o;
+          }
+          return v;
+        }
+        const body = res.getBody();
+        // Leave non-JSON bodies, such as a throttling error, alone.
+        if (body && typeof body === 'object') res.setBody(redact(body));
+
+docs:
+  content: |-
+    ## API constraints (account-wide)
+
+    - **Rate limit:** 15 requests a second per key (https://developer-docs.rivo.io/reference/intro-to-the-rivo-api).
+      The connector stays at 10. Creating redemptions back to back returned 429 far
+      below that; reads never have.
+    - **Throttling (429):** body `{"error":"Rate limit exceeded"}`. No Retry-After is
+      documented.
+    - **Auth:** the bare key in `Authorization`. One key per store, with no scopes, so it
+      can write as well as read. A wrong key gets a 401.
+    - **Paging:** `pagination[since_id]` with `pagination[limit]`, in id order, 250 a
+      page at most (https://developer-docs.rivo.io/reference/pagination). `limit` is required: with `per_page`
+      Rivo ignores `since_id`. Page-number paging stops at page 500.
+    - **Last page:** has no `links.next`. The docs describe a `next_since_id` field that
+      never appears. See `_top-level / since_id page`.
+
+    ## Limitations
+
+    - `Customers / bare`: no updated time that moves with the balance.
+    - `Points Events / bare`: `points_amount` has no sign, and `attributes.id` is a pair.
+    - `Points Redemptions / bare`: no updated time, though three fields change later.
+    - `Referrals / updated_at window`: only pending referrals have been seen.
+
+    ## Conventions
+
+    Claims are marked VERIFIED (a saved example backs it), DOCUMENTED, PENDING or
+    UNOBSERVABLE. Read-only: there is no `Seeding/` folder. Run with
+    `bru run "<folder>/<request>.yml" --env Rivo --sandbox developer` from this folder.
+    `config.yaml` holds a placeholder, so pass your own sops-encrypted file with
+    `--env-var config_path=<path>`.
+  type: text/markdown
+bundled: false
+extensions:
+  bruno:
+    ignore:
+      - node_modules
+      - .git

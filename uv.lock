@@ -69,6 +69,7 @@ members = [
     "source-quickbooks",
     "source-recharge",
     "source-ringcentral",
+    "source-rivo",
     "source-sage-intacct",
     "source-salesforce-native",
     "source-sentry",
@@ -2679,6 +2680,21 @@ requires-dist = [
 name = "source-ringcentral"
 version = "0.1.0"
 source = { editable = "source-ringcentral" }
+dependencies = [
+    { name = "estuary-cdk" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "estuary-cdk", editable = "estuary-cdk" },
+    { name = "pydantic", specifier = ">=2,<3" },
+]
+
+[[package]]
+name = "source-rivo"
+version = "0.1.0"
+source = { editable = "source-rivo" }
 dependencies = [
     { name = "estuary-cdk" },
     { name = "pydantic" },

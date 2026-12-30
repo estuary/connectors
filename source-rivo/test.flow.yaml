@@ -1,0 +1,10 @@
+captures:
+  acmeCo/source-rivo:
+    endpoint:
+      local:
+        command:
+          - python
+          - -m
+          - source_rivo
+        config: config.yaml
+    bindings: []

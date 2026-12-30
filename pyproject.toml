@@ -82,6 +82,7 @@ members = [
     "source-quickbooks",
     "source-recharge",
     "source-ringcentral",
+    "source-rivo",
     "source-sage-intacct",
     "source-salesforce-native",
     "source-sentry",

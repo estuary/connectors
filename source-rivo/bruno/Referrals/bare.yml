@@ -1,0 +1,90 @@
+info:
+  name: bare
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/referrals?pagination[since_id]=0&pagination[limit]=250"
+  params:
+    - name: "pagination[since_id]"
+      value: "0"
+      type: query
+    - name: "pagination[limit]"
+      value: "250"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+examples:
+  - name: "200 - one pending referral kept"
+    request:
+      url: "{{base_url}}/referrals?pagination[since_id]=0&pagination[limit]=250"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: content-type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "links": {
+              "self": "https://developer-api.rivo.io/merchant_api/v1/referrals?pagination%5Bsince_id%5D=0&pagination%5Blimit%5D=250"
+            },
+            "data": [
+              {
+                "type": "referral",
+                "id": 2033179,
+                "attributes": {
+                  "id": 2033179,
+                  "referred_email": "REDACTED",
+                  "referrer_discount_code": null,
+                  "referred_discount_code": "REDACTED",
+                  "created_at": "2026-12-29T02:30:17.081Z",
+                  "updated_at": "2026-12-29T02:30:17.776Z",
+                  "status": "pending",
+                  "block_reason": null,
+                  "signup_ip": "REDACTED",
+                  "claimed_at": "2026-12-29T02:30:17.775Z",
+                  "referred_customer_id": 31571475988753,
+                  "referrer_customer_id": 31409884299537,
+                  "referred_order_id": null,
+                  "referrer_discount_code_used_at": null,
+                  "referred_discount_code_used_at": null,
+                  "status_last_changed_at": "2026-12-29T02:30:17.775Z",
+                  "referrer_order_id": null,
+                  "referral_campaign_id": null,
+                  "advocate_reward_status": "awaiting",
+                  "advocate_reward_status_last_updated_at": null,
+                  "additional_details": null,
+                  "visitor_token": null
+                }
+              }
+            ]
+          }
+
+docs: |-
+  **REFERENCE:** [API
+  reference](https://developer-docs.rivo.io/reference/list-all-referrals)
+
+  **WHY:** the shape of the `referrals` stream.
+
+  **VERIFIED (2026-12-29):** a pending referral already holds the friend's discount
+  code in `referred_discount_code`, and `referrer_discount_code` is empty.
+
+  **VERIFIED (2026-12-29):** `visitor_token` is empty on a referral created
+  through the API.
+
+  **DOCUMENTED (2026-12-29):** the [block](https://developer-docs.rivo.io/reference/block-referral)
+  and [complete](https://developer-docs.rivo.io/reference/complete-referral) calls
+  both require a `visitor_token`.
+
+  **PENDING:** the fields of a completed or blocked referral.
