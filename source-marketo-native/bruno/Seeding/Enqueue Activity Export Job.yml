@@ -1,0 +1,61 @@
+info:
+  name: Enqueue Activity Export Job
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: "{{base_url}}/bulk/v1/activities/export/{{activity_export_id}}/enqueue.json"
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        // Runs the create request only when no export id was captured or pinned.
+        const pinned = bru.getEnvVar('activity_export_id');
+        if (!bru.getVar('activity_export_id') && (!pinned || pinned.startsWith('PIN_'))) {
+          await bru.runRequest('Seeding/Create Activity Export Job');
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/bulk-extract/bulk-activity-extract
+  (Creating a Job)
+
+  SEEDING REQUEST. Starting an export job spends the account's daily export
+  quota.
+
+  **WHY:** A created job does nothing until it's enqueued, so the connector
+  sends this right after `Seeding / Create Activity Export Job`. The job it
+  starts is what `Bulk Activity Extract / job status` and
+  `Bulk Activity Extract / file` read.
+
+  **Prerequisites:** none beyond those of
+  `Seeding / Create Activity Export Job`, which this request runs first when no
+  export id is set. A started job can't be undone by this collection. It finishes
+  by itself and its file is deleted after the retention period.
+
+  **DOCUMENTED (2026-12-30):** The request is
+  `POST /bulk/v1/activities/export/{exportId}/enqueue.json` with no body, and
+  the response's `result[0].status` is `Queued`. Source: the page above.
+
+  **DOCUMENTED (2026-12-30):** "The queue can contain a maximum of 10 jobs. If
+  you try to enqueue a job when the queue is full, the Enqueue Export Job
+  endpoint returns the error "1029, Too many jobs in queue"." Source:
+  https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/bulk-extract/bulk-extract
+  The same code carries the messages "Export daily quota exceeded" and "Job
+  already queued":
+  https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/error-codes
+  The connector fails the binding on 1029 whatever the message.
+
+  **PENDING:** Whether a POST with no body and no `Content-Type` header is
+  accepted. Adobe's error codes page lists 612, "Invalid Content Type", with
+  the advice to "add a content type header specifying JSON format to your
+  request." Close it by running this request as written. The connector sends
+  no body, as the page's example does.

@@ -1,0 +1,55 @@
+info:
+  name: bare
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/rest/asset/v1/smartCampaigns.json"
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        // Save the newest `updatedAt` on this page for `Campaigns / updated since`.
+        // Marketo writes 2016-09-10T23:16:19Z+0000 and the filter takes ISO 8601,
+        // so it's saved as 2016-09-10T23:16:19+00:00 with the plus sign
+        // percent-encoded, ready to go in a URL.
+        const result = res.getBody()?.result;
+        if (res.getStatus() === 200 && Array.isArray(result) && result.length > 0) {
+          let newest = result[0].updatedAt;
+          for (const record of result) {
+            if (record.updatedAt > newest) newest = record.updatedAt;
+          }
+          bru.setVar('campaign_updated_at', newest.replace(/Z(\+0000)?$/, '%2B00:00'));
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** [Smart Campaigns: Browse](https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/smart-campaigns), API reference [Get Smart Campaigns](https://developer.adobe.com/marketo-apis/api/asset#operation/getAllSmartCampaignsGET)
+
+  **WHY:** The `campaigns` binding reads this endpoint, the Asset API's list of smart campaigns. With no parameters it shows the record's shape, the format of its timestamps, and whether inactive campaigns are included by default. It also saves the newest `updatedAt` it returned for `Campaigns / updated since`.
+
+  **DOCUMENTED (2026-12-30):** the endpoint takes `earliestUpdatedAt`, `latestUpdatedAt`, `folder`, `maxReturn` (default 20, maximum 200), `offset` (default 0), and `isActive`. https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/smart-campaigns
+
+  **DOCUMENTED (2026-12-30):** "Set the `isActive` Boolean parameter to return only active trigger campaigns." Same page. The swagger says "Set true to return only active campaigns. Default false", so a request without it returns active and inactive campaigns. https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-asset.json
+
+  **DOCUMENTED (2026-12-30):** Adobe's example record has `id` (a number), `name`, `description`, `createdAt`, `updatedAt`, `status`, `type`, `isSystem`, `isActive`, `isRequestable`, `isCommunicationLimitEnabled`, `recurrence`, `qualificationRuleType`, `workspace`, `smartListId`, `flowId`, and `computedUrl`. The swagger adds `folder`, `parentProgramId`, `maxMembers`, `qualificationRuleInterval`, and `qualificationRuleUnit`, and types `id` as a 32-bit integer.
+
+  **LIMITATION (DOCUMENTED 2026-12-30):** Marketo's older campaign list, `GET /rest/v1/campaigns.json` (`Campaigns / lead database list`), returns `programName`, `programId`, `workspaceName`, and `active`. This record has `folder`, `workspace`, `isActive`, and possibly `parentProgramId` instead. The older endpoint's swagger entry says "Note: This endpoint has been superseded. Use Get Smart Campaigns endpoint instead." https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-mapi.json
+
+  **DOCUMENTED (2026-12-30):** Adobe's example timestamps are `"createdAt": "2016-09-10T23:16:19Z+0000"`, the same format as programs. See `Programs / bare`.
+
+  **PENDING:** that the response holds campaigns with `isActive: true` and with `isActive: false`. It needs an account that has both.
+
+  **PENDING:** whether system smart campaigns (`isSystem: true`) and campaigns in archived folders are in the list.
+
+  **PENDING:** the timestamp format a real account returns, and that every record has a numeric `id` and an `updatedAt`.
+
+  **PENDING:** whether `parentProgramId` is present on every campaign that belongs to a program. The swagger doesn't list it as required and Adobe's example record doesn't have it.

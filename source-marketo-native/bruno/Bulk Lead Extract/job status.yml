@@ -1,0 +1,38 @@
+info:
+  name: job status
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/bulk/v1/leads/export/{{lead_export_id}}/status.json"
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/bulk-extract/bulk-lead-extract
+  (Polling Job Status)
+
+  **WHY:** Lead exports run through the same job steps as activity exports, and
+  the connector uses one piece of code for both. This request confirms a lead
+  job's status response has the same shape as an activity job's. It reads the
+  job that `Seeding / Create Lead Export Job (updatedAt)` or
+  `Seeding / Create Lead Export Job (createdAt)` created.
+
+  **DOCUMENTED (2026-12-30):** "The status updates only once every 60 seconds.
+  Do not poll more frequently; in nearly all cases, that interval is still
+  excessive." Source: the page above.
+
+  **DOCUMENTED (2026-12-30):** The lead and activity status endpoints return
+  the same schema, `ResponseOfExportResponse`. Source:
+  https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-mapi.json
+  Field-by-field findings are on `Bulk Activity Extract / job status`.
+
+  **PENDING:** How long a lead job takes for a few hours of updates and for 30
+  days of created leads. Close it by running
+  `Seeding / Enqueue Lead Export Job`, then this request once a minute.

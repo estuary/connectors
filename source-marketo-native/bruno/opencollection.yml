@@ -1,0 +1,309 @@
+opencollection: 1.0.0
+
+info:
+  name: Marketo
+
+request:
+  scripts:
+    - type: before-request
+      code: |-
+        // Marketo auth via the connector's sops-encrypted config.yaml, mirroring
+        // MarketoTokenSource in source_marketo_native/api/client.py: the custom
+        // service's client_id and client_secret go to the Identity endpoint as
+        // query parameters, and the access token it returns is sent as a Bearer
+        // header. Neither the secret nor the token is saved to a var or an env
+        // file.
+        // Requires the developer JS sandbox:
+        //   CLI: `bru run <request>.yml --env Marketo --sandbox developer`
+        //   GUI: jsSandboxMode "developer" in ~/.config/bruno/collection-security.json
+        //
+        // At pre-request time req.getUrl() returns the raw template, so a request
+        // to the account still reads "{{base_url}}". Other `{{...}}` variables in
+        // the URL are filled in after this script runs.
+        const HOST_PLACEHOLDER = 'MUNCHKIN.mktorest.com';
+        const url = req.getUrl();
+        if (url.includes('{{base_url}}') || url.includes(HOST_PLACEHOLDER)) {
+          const { execFileSync } = require('child_process');
+          const path = require('path');
+          const configured = bru.getEnvVar('config_path');
+          if (!configured) throw new Error('config_path env var is not set');
+          // Resolve relative to the collection root, not the process cwd.
+          const configPath = path.isAbsolute(configured)
+            ? configured
+            : path.resolve(bru.cwd(), configured);
+          const decrypted = execFileSync(
+            'sops', ['-d', '--output-type=json', configPath], { encoding: 'utf8' },
+          );
+          // Raw `sops -d` keeps the `_sops` suffix on encrypted key names (the
+          // platform strips it at runtime, sops itself does not), so accept both.
+          const config = JSON.parse(decrypted);
+          const munchkinId = config?.munchkin_id ?? config?.munchkin_id_sops;
+          const creds = config?.credentials;
+          const clientId = creds?.client_id ?? creds?.client_id_sops;
+          const clientSecret = creds?.client_secret ?? creds?.client_secret_sops;
+          if (!munchkinId || !clientId || !clientSecret) {
+            throw new Error(
+              'munchkin_id / credentials.{client_id,client_secret} missing from decrypted config',
+            );
+          }
+          // Same pattern as HOST_LABEL_PATTERN in source_marketo_native/models.py.
+          // It keeps the secret and the token on mktorest.com.
+          if (!/^[A-Za-z0-9.-]+$/.test(munchkinId)) {
+            throw new Error('munchkin_id holds characters that are not valid in a hostname');
+          }
+
+          const host = `${munchkinId}.mktorest.com`;
+          let resp;
+          try {
+            resp = await bru.sendRequest({
+              method: 'GET',
+              url:
+                `https://${host}/identity/oauth/token` +
+                '?grant_type=client_credentials' +
+                `&client_id=${encodeURIComponent(clientId)}` +
+                `&client_secret=${encodeURIComponent(clientSecret)}`,
+            });
+          } catch (err) {
+            // The request's URL holds the client secret, so report only the status.
+            throw new Error(
+              `Identity token request failed (HTTP ${err?.response?.status ?? 'no response'})`,
+            );
+          }
+          const token = resp?.data?.access_token;
+          if (!token) throw new Error(`Identity token request returned no access_token (HTTP ${resp?.status})`);
+
+          req.setUrl(
+            url.replace('{{base_url}}', bru.getEnvVar('base_url')).replace(HOST_PLACEHOLDER, host),
+          );
+          req.setHeader('Authorization', `Bearer ${token}`);
+        }
+    - type: after-response
+      code: |-
+        // Saved examples are committed, so this removes what could identify an
+        // account or a person. Request-level after-response scripts run first,
+        // so a request can still read a value before it is replaced.
+        const body = res.getBody();
+        const url = req.getUrl();
+
+        // Export files hold lead and activity data. Keep the header row and
+        // mask every other row: letters become "x" and digits become "9".
+        // Quotes, commas, braces, and the tokens below stay, so the shape of
+        // each cell is still readable (how `attributes` is quoted, what a date
+        // looks like, where `null` appears).
+        const KEPT_TOKENS = ['null', 'true', 'false', 'T', 'Z'];
+        if (typeof body === 'string' && /\/export\/[^/]+\/file\.json/.test(url)) {
+          const lines = body.split('\n');
+          const header = lines.shift();
+          const masked = [];
+          for (const line of lines) {
+            masked.push(
+              line.replace(/[A-Za-z]+|\d/g, (match) => {
+                if (/^\d$/.test(match)) return '9';
+                if (KEPT_TOKENS.includes(match)) return match;
+                return 'x'.repeat(match.length);
+              }),
+            );
+          }
+          res.setBody([header, ...masked].join('\n'));
+        }
+
+        // In JSON, replace what an account's users typed (asset names,
+        // descriptions, folder, channel, and workspace names, Salesforce links)
+        // and URLs that hold the account's hostname. Ids, timestamps, statuses,
+        // and flags stay, because the findings are read from them. The activity
+        // type list and the Describe Lead response are left alone because their
+        // findings are read from type and field names.
+        const REDACTED_FIELDS = [
+          'name', 'description', 'folderName', 'channel', 'workspace',
+          'sfdcId', 'sfdcName', 'url', 'computedUrl',
+          'programName', 'workspaceName', 'userId',
+        ];
+        const KEEPS_NAMES = /\/activities\/types\.json|\/leads\/describe2\.json/;
+        function redact(v) {
+          if (Array.isArray(v)) return v.map(redact);
+          if (v && typeof v === 'object') {
+            const o = {};
+            for (const k of Object.keys(v)) {
+              o[k] = REDACTED_FIELDS.includes(k) && typeof v[k] === 'string' ? 'REDACTED' : redact(v[k]);
+            }
+            return o;
+          }
+          return v;
+        }
+        if (body && typeof body === 'object' && !KEEPS_NAMES.test(url)) res.setBody(redact(body));
+
+docs:
+  content: |-
+    Requests that check what Marketo's REST API returns before connector code
+    relies on it.
+
+    ## Status
+
+    **Nothing in this collection has been run.** It was written on 2026-12-30
+    from Adobe's documentation, with no Marketo account available. No request
+    has a saved example. A `**DOCUMENTED (2026-12-30):**` finding was read on
+    that date in the Experience League pages, the same pages' source in Adobe's
+    docs repository (`AdobeDocs/marketo-developer.en`), or the API reference's
+    swagger files (`AdobeDocs/marketo-apis`). A few cite a post on Adobe's
+    forum and say so. A `**PENDING:**` finding names the request that would
+    close it. The markers are defined in `.claude/shared/evidence-markers.md`.
+
+    Run from this directory, once `../config.yaml` holds a real account's
+    credentials:
+    `bru run "<Folder>/<request>.yml" --env Marketo --sandbox developer`.
+
+    Run these three requests first:
+
+    - `_asset-list / past the end`. The connector stops reading a list of
+      programs, smart campaigns, or static lists (an Asset list) at the first
+      page with no records. If Marketo never returns one, the read never ends.
+    - `Seeding / Create Lead Export Job (updatedAt)`. The `leads` binding can't
+      run on an account that rejects the `updatedAt` filter.
+    - `Seeding / Create Activity Export Job`. Its first PENDING decides whether
+      activities created in the second two ranges share are lost.
+
+    The Create requests under `Seeding/` create export jobs. The Enqueue
+    requests start them, which spends the account's daily export quota.
+    `Bulk Activity Extract / job status`, `Bulk Activity Extract / file`, and
+    the matching lead requests read a job one of those requests created. They
+    take its export id from the runtime var the create request sets, or from a
+    value pinned with `--env-var`.
+
+    ## API constraints (account-wide)
+
+    Every integration that calls the same Marketo account shares these limits.
+
+    - **Base URL:** `https://<munchkin-id>.mktorest.com`, where `<munchkin-id>`
+      is the account's Munchkin Account ID, such as `123-ABC-456`. Lead
+      Database API paths start with `/rest/v1`, Asset API paths with
+      `/rest/asset/v1`, and Bulk Extract paths with `/bulk/v1` (no `/rest`).
+      **DOCUMENTED (2026-12-30):** "Bulk API endpoints are not prefixed with
+      '/rest'" Source:
+      https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/bulk-extract/bulk-extract
+    - **Daily call quota:** **DOCUMENTED (2026-12-30):** "Most subscriptions are
+      allocated 50,000 API calls per day." "The quota resets daily at 12:00 AM
+      CST." Over quota, calls fail with error 607. Source:
+      https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/marketo-integration-best-practices
+      **PENDING:** whether Bulk Extract calls (create, enqueue, status, file)
+      count toward this quota. Close it by reading Admin > Integration > Web
+      Services > API call counts before and after one run of
+      `Seeding / Enqueue Activity Export Job`.
+    - **Rate limit:** **DOCUMENTED (2026-12-30):** "Each instance is limited to
+      100 API calls per 20 seconds" (error 606). Adobe suggests 50 or fewer per
+      integration. Source: the same page.
+    - **Concurrency:** **DOCUMENTED (2026-12-30):** "Each instance allows a
+      maximum of ten concurrent API calls" (error 615). Source: the same page.
+    - **Calls that don't count:** **DOCUMENTED (2026-12-30):** responses with
+      codes 601, 602, 604, 608, and 611 carry the note "An API call that returns
+      this response code is not counted against your daily quota, or your rate
+      limit." Source:
+      https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/error-codes
+    - **Errors arrive with HTTP 200:** a failed call returns
+      `{"requestId", "success": false, "errors": [{"code", "message"}]}` with
+      HTTP 200. **DOCUMENTED (2026-12-30):** same error-codes page. The Bulk
+      Extract file endpoints are the documented exception (see
+      `Bulk Activity Extract / file` below).
+    - **Bulk Extract jobs:** **DOCUMENTED (2026-12-30):** "Maximum concurrent
+      export jobs: 2", "Maximum queued export jobs, including jobs that are
+      currently exporting: 10", "Maximum time span for the date range filter
+      (`createdAt` or `updatedAt`): 31 days" Source:
+      https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/bulk-extract/bulk-extract
+      Enqueueing an eleventh job fails with "1029, Too many jobs in queue".
+    - **Daily export quota:** **DOCUMENTED (2026-12-30):** "The daily
+      quota is 500MB and is shared between leads, activities, program members,
+      and custom objects. When you exceed the quota, you cannot create or
+      enqueue another job until the quota resets" (error "1029, Export daily
+      quota exceeded"). Source: the same Bulk Extract page.
+    - **Bulk Extract job ownership:** **DOCUMENTED (2026-12-30):** "Only the
+      API user who created a Bulk Extract job can access it, poll its status,
+      or retrieve its file contents." Source: the same Bulk Extract page.
+    - **Bulk Extract file retention:** **DOCUMENTED (2026-12-30):** the same
+      page says both "File retention period: seven days" and "Data from each
+      successful export is held for 10 days". The connector reads a file as
+      soon as its job completes, so the difference doesn't matter to it.
+    - **Access tokens:** `GET /identity/oauth/token` with
+      `grant_type=client_credentials`. Tokens go in the `Authorization: Bearer`
+      header. **DOCUMENTED (2026-12-30):** "Support for authentication using
+      the access_token query parameter was removed on August 31, 2026." Source: the same
+      Bulk Extract page.
+    - **URI length (DOCUMENTED 2026-12-30):** "Standard API calls have a maximum
+      URI length of 8 KB". https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/rest-api
+    - **Asset API page size (DOCUMENTED 2026-12-30):** "Batch size: Lead DB
+      supports 300 records; Asset Query supports 200 records."
+      https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/marketo-integration-best-practices
+    - **Asset API timeout (DOCUMENTED 2026-12-30):** "Asset APIs have a timeout
+      of 300 seconds."
+      https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/assets
+    - **Permissions (DOCUMENTED 2026-12-30):** "Assets belong to workspaces. A
+      user can read or write an asset when the user has a role with the
+      required permission in the asset's workspace." The three Asset list
+      endpoints need Read-Only Assets.
+      https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/custom-services
+    - **PENDING:** whether Asset API calls count toward the daily call quota.
+      No Adobe page says. `_account / daily usage` closes it. No request here
+      checks whether they count toward the rate limit.
+    - **PENDING:** what an Asset list call returns when the API user's role has
+      Read-Only Assets in some workspaces and not in others: only the assets in
+      workspaces the role covers, or error 603. Closing it needs an account with
+      workspaces and a role limited to one of them: run `Programs / bare` with
+      that role and compare with a role that has every workspace.
+
+    ## Per-endpoint limitations
+
+    - `Seeding / Create Activity Export Job`: activity exports filter on
+      `createdAt` only, in ranges of 31 days or fewer, and can't export the
+      "Delete Lead" activity type.
+    - `Seeding / Create Lead Export Job (updatedAt)`: some accounts reject the
+      `updatedAt` filter with error 1035.
+    - `Bulk Lead Extract / file`: a field with no data is written as the text
+      `null`, the same as a field whose value is the text `null`.
+    - `Bulk Activity Extract / file`: Adobe documents HTTP 404 for a file
+      request that fails, but users report HTTP 200 with a JSON error body
+      where the CSV would be.
+    - `_asset-list / past the end`: Asset list responses carry no total,
+      `moreResult` or `nextPageToken`, so the only sign that a list has ended
+      is a page with no records.
+    - `_asset-list / offset counts records`: a post on Adobe's forum says Get
+      Folders computes each page when it's requested. If these lists do too, a
+      list that changes during a pass can skip or repeat a record.
+    - `Programs / bare`: the Asset API writes timestamps as
+      `2015-11-18T15:25:35Z+0000`, which isn't RFC 3339. No list endpoint
+      reports deleted assets.
+    - `Campaigns / bare`: the Asset API's smart campaign record has no
+      `programName` or `workspaceName`, which the superseded Lead Database
+      endpoint returned.
+
+    ## Shared requests
+
+    `_asset-list` holds the paging probes that apply to all three Asset list
+    endpoints. Each request's URL is
+    `{{base_url}}/rest/asset/v1/{{asset_type}}.json`. Set `asset_type` in
+    `environments/Marketo.yml` to `programs`, `smartCampaigns`, or `staticLists`,
+    and save each run as an example named for the endpoint (such as
+    "programs - 200 returned").
+
+    The `updated since` requests need a timestamp from the account. Each runs
+    its folder's `bare` request first when the timestamp isn't set, and `bare`
+    saves the newest `updatedAt` it returned.
+
+    ## Redaction
+
+    The after-response script above masks export files and replaces what an
+    account's users typed in JSON responses, so that saved examples are safe to
+    commit. **PENDING:** before saving the first examples from a real account,
+    read one response of each request for other values that identify the
+    account or a person. Custom activity types and custom lead fields are named
+    by the account's users, so replace any such name by hand.
+
+    ## Format
+
+    This collection is stored in Bruno's OpenCollection YAML format
+    (`opencollection.yml` plus one `.yml` per request) and needs Bruno or the
+    bru CLI 3.0.0 or later.
+  type: text/markdown
+bundled: false
+extensions:
+  bruno:
+    ignore:
+      - node_modules
+      - .git

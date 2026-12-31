@@ -1,0 +1,74 @@
+info:
+  name: file
+  type: http
+  seq: 2
+
+http:
+  method: GET
+  url: "{{base_url}}/bulk/v1/activities/export/{{activity_export_id}}/file.json"
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/bulk-extract/bulk-activity-extract
+  (Retrieving Your Data)
+
+  **WHY:** This is the file the connector turns into activity documents. The
+  request shows the columns, how each cell is written, and what the endpoint
+  returns when it can't serve the file. It reads the job that
+  `Seeding / Create Activity Export Job` created, once
+  `Bulk Activity Extract / job status` reports `Completed`. The collection's
+  after-response script masks the data rows.
+
+  **DOCUMENTED (2026-12-30):** "By default, the response includes
+  `marketoGUID`, `leadId`, `activityDate`, `activityTypeId`, `campaignId`,
+  `primaryAttributeValueId`, `primaryAttributeValue`, and `attributes`". Source:
+  the page above. The connector requests these eight columns by name.
+
+  **DOCUMENTED (2026-12-30):** "If a requested activity field contains no data,
+  `null` appears in the corresponding export-file field." Source: the page
+  above. The connector reads the text `null` as a JSON null.
+
+  **DOCUMENTED (2026-12-30):** The page's file example writes `attributes` as
+  one quoted cell holding a JSON object, with each inner quote doubled, and
+  `activityDate` as `2022-02-13T14:06:20Z`.
+
+  **PENDING:** The real format of the `attributes` cell. The file example in
+  https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-mapi.json
+  shows an unquoted JSON list of `{"name", "value"}` pairs instead, and
+  `activityDate` as `2013-09-26T06:56:35+0000`. Close it by running this
+  request against a job with rows. The connector expects the JSON object and
+  fails the binding on anything else, and it emits `activityDate` as written.
+
+  **PENDING:** The file's encoding and whether it starts with a byte order
+  mark, its line endings, and the order of its rows. Close it by running this
+  request and reading the raw bytes. The connector decodes UTF-8 with or
+  without a byte order mark, accepts either line ending, and doesn't depend on
+  row order.
+
+  **PENDING:** What this endpoint returns for a `Completed` job with no rows
+  (an empty body, a header row only, or an error). Close it with the empty
+  range described in `Bulk Activity Extract / job status`. The connector
+  doesn't request the file of such a job.
+
+  **DOCUMENTED (2026-12-30):** "If the job is incomplete or the request
+  contains an invalid job ID, the file endpoint returns a 404 Not Found status
+  and a plaintext error message." Source:
+  https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/bulk-extract/bulk-extract
+
+  **LIMITATION (DOCUMENTED 2026-12-30):** A failed file request can return
+  HTTP 200 with Marketo's JSON error body where the CSV would be. Two threads
+  on Adobe's community forum report it. One from 2025-10-16 shows
+  `{"requestId": "4aac#17c", "success": false, "errors": [{"code": "603",
+  "message": "Access denied"}]}` from a lead export's `file.json` with "the
+  HTTP status was still `200 OK`":
+  https://experienceleaguecommunities.adobe.com/adobe-marketo-engage-27/misleading-http-200-status-on-api-error-response-code-603-with-bulk-api-185565
+  One from 2018-02-16 shows the same shape with code 611, "System error":
+  https://experienceleaguecommunities.adobe.com/adobe-marketo-engage-27/bulk-export-file-download-errors-suggestion-and-question-199162
+  The connector treats a body that starts with `{` as an error response,
+  because a CSV file starts with a column name.

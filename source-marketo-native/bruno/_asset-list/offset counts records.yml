@@ -1,0 +1,35 @@
+info:
+  name: offset counts records
+  type: http
+  seq: 4
+
+http:
+  method: GET
+  url: "{{base_url}}/rest/asset/v1/{{asset_type}}.json?maxReturn=2&offset=1"
+  params:
+    - name: maxReturn
+      value: "2"
+      type: query
+    - name: offset
+      value: "1"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** [Assets: Browse](https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/assets)
+
+  **WHY:** The connector adds the number of records it received to `offset` for the next request. That is right only if `offset` counts records. If it counted pages, the connector would skip most of every list. This request asks for 2 records starting at offset 1, so its records should be the second and third records of `_asset-list / page size 200`.
+
+  **DOCUMENTED (2026-12-30):** "`offset` - An integer offset at which to begin returning results." Adobe's example is `GET /rest/asset/v1/emailTemplates.json?offset=10&maxReturn=50`, where the offset isn't a multiple of the page size. https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/assets
+
+  **LIMITATION (DOCUMENTED 2026-12-30):** If these lists page the way Get Folders does, a list that changes during a pass can skip or repeat a record. A user group leader's post on Adobe's forum (2024-12-11) says of Get Folders, another Asset list endpoint: "each page is computed upon request", "There's no pre-computed result set containing all pages as of a point in time", and "Get Folders uses a basic paginated model akin to OFFSET/LIMIT in SQL." https://experienceleaguecommunities.adobe.com/marketo-27/integrations-using-the-get-folders-api-must-expect-the-same-folder-id-on-multiple-pages-147667 The connector keeps `offset` inside one pass and never saves it, so a restart reads the list again from the start.
+
+  **PENDING:** that the two records here are records 2 and 3 of `_asset-list / page size 200` for the same `asset_type`, in the same order. Run both within a few seconds on a list nobody is editing.
+
+  **PENDING:** that Get Programs, Get Smart Campaigns, and Get Static Lists page the way the forum post describes Get Folders. Seeing a skip needs a record deleted between two page requests, which this collection doesn't do because it only reads. To observe it by hand: on a list of more than 3, run this request, delete the first record of `_asset-list / page size 200` in Marketo, and run this request again. If the records moved up by one, pages are computed on request.

@@ -1,0 +1,55 @@
+info:
+  name: bare
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/rest/asset/v1/programs.json"
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        // Save the newest `updatedAt` on this page for `Programs / updated since`.
+        // Marketo writes 2015-11-18T15:25:46Z+0000 and the filter takes ISO 8601,
+        // so it's saved as 2015-11-18T15:25:46+00:00 with the plus sign
+        // percent-encoded, ready to go in a URL.
+        const result = res.getBody()?.result;
+        if (res.getStatus() === 200 && Array.isArray(result) && result.length > 0) {
+          let newest = result[0].updatedAt;
+          for (const record of result) {
+            if (record.updatedAt > newest) newest = record.updatedAt;
+          }
+          bru.setVar('program_updated_at', newest.replace(/Z(\+0000)?$/, '%2B00:00'));
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** [Programs: Browse](https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/programs), API reference [Get Programs](https://developer.adobe.com/marketo-apis/api/asset#operation/browseProgramsUsingGET)
+
+  **WHY:** The `programs` binding reads this endpoint. With no parameters it shows the record's shape, the format of its timestamps, and how many records Marketo returns by default. It also saves the newest `updatedAt` it returned for `Programs / updated since`.
+
+  **DOCUMENTED (2026-12-30):** "The optional `maxReturn` parameter controls the number of programs returned. The default is 20, and the maximum is 200. Use the optional `offset` parameter for pagination; its default is 0." https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/programs
+
+  **DOCUMENTED (2026-12-30):** Adobe's example record has `id` (a number), `name`, `description`, `createdAt`, `updatedAt`, `url`, `type`, `channel`, `folder` (`type`, `value`, `folderName`), `status`, `workspace`, and `headStart`. Same page. The swagger types `id` as a 64-bit integer.
+
+  **DOCUMENTED (2026-12-30):** "This endpoint does not return program tags." Same page. The connector emits list records as they are, so `programs` documents have no tags.
+
+  **DOCUMENTED (2026-12-30):** the optional `status` parameter "filters Engagement and Email programs by status", and `filterType` narrows by id, program id, folder id, or workspace. Neither has a default, so a request without them isn't narrowed. Same page and the swagger.
+
+  **LIMITATION (DOCUMENTED 2026-12-30):** Adobe's examples write timestamps as `"createdAt": "2015-11-18T15:25:35Z+0000"`, with both `Z` and `+0000`. That isn't RFC 3339. Adobe's field types page says "Some Asset APIs return "Z+0000" as TZD for `updatedAt` and `createdAt`." https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/lead-database/field-types The connector rewrites `updatedAt` to `2015-11-18T15:25:35Z` because it's the cursor. `createdAt` is emitted as Marketo sent it.
+
+  **LIMITATION (DOCUMENTED 2026-12-30):** no Asset list endpoint reports deleted assets. Get Programs, Get Smart Campaigns, and Get Static Lists take no parameter for deleted records and their records carry no deletion marker, so a deleted asset only stops appearing. https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-asset.json The connector doesn't capture deletions of programs, smart campaigns, or static lists.
+
+  **PENDING:** the timestamp format a real account returns. This request shows it. The connector rewrites `Z+0000` and expects any other format to already be ISO 8601 with an offset.
+
+  **PENDING:** that every record has a numeric `id` and an `updatedAt`. The swagger doesn't list either as required for programs, and the connector fails on a record without them.
+
+  **PENDING:** whether this list leaves out any programs, such as those in archived folders or in workspaces the API user's role doesn't cover. Compare the total over all pages with the number of programs in Marketo's Marketing Activities tree.

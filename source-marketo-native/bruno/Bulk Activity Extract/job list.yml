@@ -1,0 +1,47 @@
+info:
+  name: job list
+  type: http
+  seq: 3
+
+http:
+  method: GET
+  url: "{{base_url}}/bulk/v1/activities/export.json?status=created,queued,processing"
+  params:
+    - name: status
+      value: created,queued,processing
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/bulk-extract/bulk-extract
+  (Retrieving Jobs). Parameters: `GET /bulk/v1/activities/export.json` in
+  https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-mapi.json
+
+  **WHY:** The connector never calls this endpoint. It doesn't save an export id,
+  so after a restart it starts a new job for the same range and leaves the old
+  one to finish unread. This request shows what those leftover jobs look like:
+  how long a job that was created but never enqueued stays listed, and whether
+  leftover jobs fill the account's queue of 10.
+
+  **DOCUMENTED (2026-12-30):** The list holds the jobs the calling API user
+  created in the past seven days. It takes `status`, `batchSize` (300 at most),
+  and `nextPageToken`. Source: the Bulk Extract page above. In the swagger
+  file, the `status` values are lowercase: `created`, `queued`, `processing`,
+  `cancelled`, `completed`, `failed`. The page's example writes them
+  capitalized (`status=Completed,Failed`).
+
+  **PENDING:** How long a job stays in `Created` when it's never enqueued, and
+  whether it counts toward the queue limit of 10. Close it by running
+  `Seeding / Create Activity Export Job` alone, then this request over the
+  following hours.
+
+  **PENDING:** Whether a job that was canceled, or that finished with no one
+  reading its file, counts toward the 500 MB daily export quota. Adobe's docs
+  don't say. Closing it needs the export usage shown in Marketo's admin pages
+  before and after such a job.

@@ -1,0 +1,33 @@
+info:
+  name: page size 201
+  type: http
+  seq: 3
+
+http:
+  method: GET
+  url: "{{base_url}}/rest/asset/v1/{{asset_type}}.json?maxReturn=201&offset=0"
+  params:
+    - name: maxReturn
+      value: "201"
+      type: query
+    - name: offset
+      value: "0"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** [Assets: Browse](https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/assets)
+
+  **WHY:** Adobe documents 200 as the largest `maxReturn`. This request asks for one more, to learn whether Marketo fails the call or quietly returns fewer records. The connector always sends 200, so the answer doesn't change its requests.
+
+  **DOCUMENTED (2026-12-30):** "`maxReturn` - The maximum number of records to return. The default is 20, and the maximum is 200." https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/assets
+
+  **PENDING:** what `maxReturn=201` returns: a failed response (note the error code), 200 records, or 201 records. Save it as an example named for what came back, such as "programs - 201 rejected with 1003" or "programs - 201 lowered to 200".
+
+  We don't check which records Marketo would drop when it lowers a page to 200 on a list of more than 200. The connector never asks for more than 200, and it moves `offset` by the number of records it received, so it reads the rest on the next request either way.

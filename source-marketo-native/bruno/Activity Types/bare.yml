@@ -1,0 +1,79 @@
+info:
+  name: bare
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/rest/v1/activities/types.json"
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        // Saves the first exportable type's id for
+        // `Seeding / Create Activity Export Job`, and the page token for
+        // `Activity Types / next page`. "Delete Lead" is skipped because Bulk
+        // Activity Extract doesn't support it.
+        const types = res.body?.result ?? [];
+        const exportable = types.find((type) => type.name !== 'Delete Lead');
+        if (exportable) bru.setVar('activity_type_id', exportable.id);
+        if (res.body?.nextPageToken) {
+          bru.setVar('activity_types_next_page_token', res.body.nextPageToken);
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/lead-database/activities
+  (Get Activity Types). Response schema: `ResponseOfActivityType` in
+  https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-mapi.json
+
+  **WHY:** Discovery reads this list and returns one binding per activity type,
+  and the `activity_types` binding captures the list itself. This request shows
+  the response envelope, whether the list is paged, and which type is "Delete
+  Lead".
+
+  **DOCUMENTED (2026-12-30):** "Use the Get Activity Types endpoint to retrieve
+  the available activity types and their definitions for an instance." The
+  page's example item has `id`, `name`, `description`, `primaryAttribute`, and
+  `attributes`. Source: the activities page above.
+
+  **DOCUMENTED (2026-12-30):** In the swagger file, `ActivityType` requires
+  `id` (int32), `name`, `primaryAttribute`, and `attributes`. `apiName` and
+  `description` are optional. The connector depends only on `id` and `name`.
+
+  **DOCUMENTED (2026-12-30):** "The standard Get Activity Types endpoint also
+  returns custom activity metadata, but it does not identify whether a type is
+  custom." Source: the activities page above. The connector treats standard and
+  custom types the same.
+
+  **DOCUMENTED (2026-12-30):** "Results from the following operations can
+  typically be cached on the client side for a day or more", and the list that
+  follows names activity types. Source:
+  https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/marketo-integration-best-practices
+  The `activity_types` binding's default interval is one day for this reason.
+
+  **PENDING:** Whether the list is ever paged. The swagger file gives the
+  endpoint no parameters, but its response schema has `moreResult` and
+  `nextPageToken`. Close it by running this request against an account with
+  many custom activity types and reading `moreResult`. The connector follows
+  `nextPageToken` while `moreResult` is true.
+
+  **PENDING:** The exact `name` (and `id`) of the type Bulk Activity Extract
+  can't export. Adobe's Bulk Activity Extract page calls it the "Delete Lead"
+  activity. Close it by running this request and finding that item. Discovery
+  skips the type whose `name` is exactly `Delete Lead`.
+
+  **PENDING:** Whether two types can share a `name`, and whether a name can be
+  made only of characters outside `a-z0-9` (for example a custom activity named
+  in Japanese). Discovery names each type's collection `activities_<name>`,
+  with the name in lower case and every other run of characters replaced by
+  `_`. Two types whose names collide get their type ids appended, and a name
+  with no `a-z0-9` characters becomes `activities_<id>`. Close it by reading
+  the list from an account with custom activities.

@@ -1,0 +1,53 @@
+info:
+  name: file
+  type: http
+  seq: 2
+
+http:
+  method: GET
+  url: "{{base_url}}/bulk/v1/leads/export/{{lead_export_id}}/file.json"
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/bulk-extract/bulk-lead-extract
+  (Retrieving Your Data)
+
+  **WHY:** This is the file the connector turns into lead documents. The
+  connector converts each column by the `dataType` that `Leads / describe2`
+  gives its field, so this request shows how Marketo writes a boolean, a
+  number, a date, and an empty value. It reads the job that
+  `Seeding / Create Lead Export Job (updatedAt)` or
+  `Seeding / Create Lead Export Job (createdAt)` created. The collection's
+  after-response script masks the data rows.
+
+  **DOCUMENTED (2026-12-30):** The export "includes each listed field and uses
+  its REST API name as the column header unless `columnHeaderNames`" overrides
+  it. Source: the page above. The connector never sends `columnHeaderNames`, so
+  each column is named for its field.
+
+  **LIMITATION (DOCUMENTED 2026-12-30):** "If a requested lead field contains
+  no data, the corresponding field in the export file contains `null`." Source:
+  the page above. Its example row has `null` in its third cell.
+  The connector reads the text `null` as a JSON null, so a lead field whose
+  value really is the text `null` is captured as null too.
+
+  **PENDING:** How a boolean cell is written (`true` and `false`, or `1` and
+  `0`), how `datetime` and `date` cells are written, and whether a `percent`
+  or `score` cell can hold a decimal. Close it by running this request against
+  a job whose `fields` include `unsubscribed`, `leadScore`, `dateOfBirth`,
+  `createdAt`, and `updatedAt`. The connector parses booleans and numbers and
+  fails the binding when a cell doesn't parse. It emits dates as written.
+
+  **PENDING:** Whether an empty text value is written as an empty cell or as
+  `null`. Close it with the same run. The connector keeps an empty cell as an
+  empty string.
+
+  **DOCUMENTED (2026-12-30):** Error bodies sent with HTTP 200 and the 404 for
+  an unfinished job are described on `Bulk Activity Extract / file`. The 603
+  report quoted there came from this endpoint.

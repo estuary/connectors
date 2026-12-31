@@ -11,7 +11,7 @@
 
 ## Notable API Features and Behaviors
 
-Everything in this section comes from Adobe's documentation, which each part links to.
+Everything in this section comes from Adobe's documentation, which each part links to. `bruno/` holds the requests that check it against a Marketo account.
 
 ### Errors in Successful Responses
 
@@ -89,7 +89,7 @@ Every JSON request goes through `request` in `api/client.py`. It raises a `Marke
 
 It retries two kinds of error. For 601 and 602 it gets a new access token and sends the request again, up to `MAX_TOKEN_RENEWALS` times. For 606 and 615 it waits and sends the request again. The wait starts at 20 seconds and doubles up to 5 minutes. Every other error raises. That includes 607 and 1029, so the capture fails until Marketo resets the quota.
 
-File downloads go through `request_file`, which handles an error the same way. Adobe documents HTTP 404 for a file request that fails, but two threads on Adobe's community forum show HTTP 200 with the JSON error body where the file would be. A file starts with a column name and an error body starts with `{`, so `request_file` reads a body that starts with `{` as an error response.
+File downloads go through `request_file`, which handles an error the same way. Adobe documents HTTP 404 for a file request that fails, but two threads on Adobe's community forum show HTTP 200 with the JSON error body where the file would be. `bruno/Bulk Activity Extract/file.yml` links both. A file starts with a column name and an error body starts with `{`, so `request_file` reads a body that starts with `{` as an error response.
 
 ### Activity Bindings and Discovery
 

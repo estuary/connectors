@@ -1,0 +1,51 @@
+info:
+  name: bare
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/rest/asset/v1/staticLists.json"
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        // Save the newest `updatedAt` on this page for `Lists / updated since`.
+        // Marketo writes 2017-07-27T01:39:26Z+0000 and the filter takes ISO 8601,
+        // so it's saved as 2017-07-27T01:39:26+00:00 with the plus sign
+        // percent-encoded, ready to go in a URL.
+        const result = res.getBody()?.result;
+        if (res.getStatus() === 200 && Array.isArray(result) && result.length > 0) {
+          let newest = result[0].updatedAt;
+          for (const record of result) {
+            if (record.updatedAt > newest) newest = record.updatedAt;
+          }
+          bru.setVar('list_updated_at', newest.replace(/Z(\+0000)?$/, '%2B00:00'));
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** [Static Lists: Browse](https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/static-lists), API reference [Get Static Lists](https://developer.adobe.com/marketo-apis/api/asset#operation/getStaticListsUsingGET)
+
+  **WHY:** The `lists` binding reads this endpoint, the Asset API's list of static lists. With no parameters it shows the record's shape and the format of its timestamps, and it confirms the path. It also saves the newest `updatedAt` it returned for `Lists / updated since`.
+
+  **DOCUMENTED (2026-12-30):** the path is `/rest/asset/v1/staticLists.json` on Adobe's static lists page and in the Asset swagger. Adobe's endpoint reference page lists it as `/asset/v1/staticLists.json`, without `/rest`. https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/endpoint-reference The connector uses the path with `/rest`, like every other Asset endpoint.
+
+  **DOCUMENTED (2026-12-30):** "Use `offset` and `maxReturn` for pagination. Use `earliestUpdatedAt` and `latestUpdatedAt` as low and high date-time boundaries." The optional `folder` parameter "scopes the query to a parent folder". The swagger gives `maxReturn` as "Max 200, default 20." https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/static-lists
+
+  **DOCUMENTED (2026-12-30):** Adobe's example record has `id` (a number), `name`, `createdAt`, `updatedAt`, `folder` (`id`, `type`), and `computedUrl`. The swagger adds `description`, `workspace`, and `url`, and types `id` as a 64-bit integer. The record has no `programName` or `workspaceName`, which Marketo's other list endpoint returns. See `Lists / lead database list`.
+
+  **DOCUMENTED (2026-12-30):** Adobe's example timestamps are `"createdAt": "2017-07-27T01:38:33Z+0000"`, the same format as programs. See `Programs / bare`.
+
+  **PENDING:** that the path with `/rest` answers. A successful response here closes it. If it fails with HTTP 404, try `{{base_url}}/asset/v1/staticLists.json`.
+
+  **PENDING:** the timestamp format a real account returns, and that every record has a numeric `id` and an `updatedAt`.
+
+  **PENDING:** whether the list leaves out static lists in archived folders, or lists that belong to programs.

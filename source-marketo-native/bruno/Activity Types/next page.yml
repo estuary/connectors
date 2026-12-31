@@ -1,0 +1,41 @@
+info:
+  name: next page
+  type: http
+  seq: 2
+
+http:
+  method: GET
+  url: "{{base_url}}/rest/v1/activities/types.json?nextPageToken={{activity_types_next_page_token}}"
+  params:
+    - name: nextPageToken
+      value: "{{activity_types_next_page_token}}"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/paging-tokens
+
+  **WHY:** If `Activity Types / bare` returns `moreResult: true`, discovery
+  must read the remaining pages or it would return bindings for only part of
+  the list. This request proves the second page can be fetched with the first
+  page's `nextPageToken`. It can only run when `Activity Types / bare` returned
+  a token. Otherwise the `PIN_FROM_ACTIVITY_TYPES_BARE` placeholder makes it
+  fail.
+
+  **DOCUMENTED (2026-12-30):** "A position-based paging token can be returned
+  by any batch retrieval call to a Lead Database API." Source: the paging tokens page
+  above. The page doesn't say how long a token stays valid.
+
+  **PENDING:** Whether this endpoint accepts `nextPageToken` at all. The
+  swagger file lists no parameters for it. Close it by running
+  `Activity Types / bare` on an account where it returns `moreResult: true`,
+  then this request, and checking that the two pages hold different types.
+
+  The connector uses a page token within one listing only and never saves one,
+  so the token's lifetime doesn't affect it.

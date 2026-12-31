@@ -1,0 +1,34 @@
+info:
+  name: lead database list
+  type: http
+  seq: 3
+
+http:
+  method: GET
+  url: "{{base_url}}/rest/v1/campaigns.json?batchSize=300"
+  params:
+    - name: batchSize
+      value: "300"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** [Get Campaigns](https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-mapi.json) (`getCampaignsUsingGET` in the Lead Database swagger)
+
+  **WHY:** The connector doesn't use this endpoint. Marketo lists campaigns in two places, and the `campaigns` binding reads the Asset API's smart campaigns (`Campaigns / bare`) because Adobe marks this one as superseded. Activity records refer to campaigns by id, so this request exists to check that both endpoints use the same ids for the same campaigns.
+
+  **DOCUMENTED (2026-12-30):** "Note: This endpoint has been superseded. Use Get Smart Campaigns endpoint instead." No removal date is given. https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-mapi.json
+
+  **DOCUMENTED (2026-12-30):** parameters are `id`, `name`, `programName`, `workspaceName`, `batchSize` (maximum and default 300), `nextPageToken`, and `isTriggerable`. There is no date filter. The permission is Read-Only Campaigns, which the Asset endpoint doesn't need. Same file.
+
+  **DOCUMENTED (2026-12-30):** the record is `id`, `name`, `description`, `type`, `programName`, `programId`, `workspaceName`, `createdAt`, `updatedAt`, and `active`. Same file.
+
+  **PENDING:** that a campaign has the same `id` here and in `Campaigns / bare`. Compare the ids and `createdAt` values of a few campaigns in both responses. Names are redacted in saved examples, so match on `createdAt`.
+
+  **PENDING:** whether the two endpoints list the same set of campaigns. On a small account, compare the two totals. A difference would mean the `campaigns` binding holds more or fewer campaigns than `source-marketo`'s, which reads this endpoint.

@@ -1,0 +1,39 @@
+info:
+  name: page size 200
+  type: http
+  seq: 2
+
+http:
+  method: GET
+  url: "{{base_url}}/rest/asset/v1/{{asset_type}}.json?maxReturn=200&offset=0"
+  params:
+    - name: maxReturn
+      value: "200"
+      type: query
+    - name: offset
+      value: "0"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** [Assets: Browse](https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/assets)
+
+  **WHY:** This is the first request of every pass the connector makes over a list: the largest page Adobe documents, from the start. It shows whether Marketo really returns 200 records when a list has that many, and what order the records come in.
+
+  **DOCUMENTED (2026-12-30):** "Asset browse endpoints support these query parameters: `offset` - An integer offset at which to begin returning results. `maxReturn` - The maximum number of records to return. The default is 20, and the maximum is 200." https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/assets
+
+  **DOCUMENTED (2026-12-30):** the swagger describes `maxReturn` as "Maximum number of records to return. Max 200, default 20" on Get Programs, and gives the same limits on Get Smart Campaigns and Get Static Lists. https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-asset.json
+
+  **PENDING:** that a list with at least 200 records returns exactly 200 here. It needs an account with more than 200 of the asset. The connector doesn't treat a page shorter than 200 as the end of a list, so a lower real limit would cost extra requests but lose nothing.
+
+  **PENDING:** whether a page can come back short before the end of the list, for example because Marketo drops records the API user can't see after it cuts the page. To close it, compare the count here with `maxReturn=200&offset=200` on a list of more than 400.
+
+  **PENDING:** the order of the records. No Adobe page names it and no list endpoint takes a sort parameter. Adobe's examples look ordered by name for programs and by id for static lists, which is a guess from three records each. Read the order here from `id`, `createdAt`, and `updatedAt`, which the redaction keeps. What matters to the connector is whether an edit moves a record: edit one record's description in Marketo, run this again, and see whether its position changed.
+
+  Save each run as an example named for the endpoint, such as "programs - 200 returned".

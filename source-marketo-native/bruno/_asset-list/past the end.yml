@@ -1,0 +1,44 @@
+info:
+  name: past the end
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/rest/asset/v1/{{asset_type}}.json?maxReturn=200&offset=1000000"
+  params:
+    - name: maxReturn
+      value: "200"
+      type: query
+    - name: offset
+      value: "1000000"
+      type: query
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** [Assets: Browse](https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/assets)
+
+  **WHY:** The connector reads each list by asking for 200 records at a time and adding the number it received to `offset`. It stops at the first successful response that has no records. This request asks for an offset far past the end of any list, so it shows what Marketo sends there. Run it first, and run it once for each value of `asset_type` (`programs`, `smartCampaigns`, `staticLists`).
+
+  **LIMITATION (DOCUMENTED 2026-12-30):** Asset list responses have no total, no `moreResult`, and no `nextPageToken`. The swagger's `ResponseOfBrowseAllPrograms`, `ResponseOfSmartCampaignResponse`, and `ResponseOfStaticListResponse` hold only `errors`, `requestId`, `result`, `success`, and `warnings`. So the only sign that a list has ended is a page with no records, and every pass over a list costs one request more than it has pages. https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-asset.json
+
+  Adobe shows no empty Asset list response. The nearest evidence is from other endpoints.
+
+  **DOCUMENTED (2026-12-30):** a search that matches nothing can succeed with a warning instead of failing. Error 702 is "No data found for a given search scenario", with the note "Many failed search operations return `success = true` and no errors and set a warnings informational string." https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/error-codes
+
+  **DOCUMENTED (2026-12-30):** Adobe's Emails page says that when its endpoints don't return an email, "The call indicates success but includes the warning `No assets found for the given search criteria.`" https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/emails
+
+  **DOCUMENTED (2026-12-30):** a user's post on Adobe's forum (2018-02-01) shows that warning's response in full, from `GET /rest/asset/v1/landingPage/{id}/content.json`: `{"success":true,"errors":[],"requestId":"2407#1614cdc6a5c","warnings":["No assets found for the given search criteria."]}`. It has no `result` key. That is a different Asset endpoint from the three lists here. https://experienceleaguecommunities.adobe.com/adobe-marketo-engage-27/rest-api-landing-page-content-not-received-174770
+
+  **PENDING:** what each of the three list endpoints returns past its end. The connector's paging is right only if it's a successful response with no records: no `result` key, or `result: []`. Three other answers would each need a design change, so check for them by name:
+  - `success: false` with error 702 or another code. Every pass would fail at its last request.
+  - The last page again, because Marketo lowered the offset. A pass would never end.
+  - An HTTP error status.
+
+  Save the response as an example named for the endpoint and what came back, such as "programs - no result key".

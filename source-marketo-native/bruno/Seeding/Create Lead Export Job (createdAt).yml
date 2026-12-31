@@ -1,0 +1,86 @@
+info:
+  name: Create Lead Export Job (createdAt)
+  type: http
+  seq: 4
+
+http:
+  method: POST
+  url: "{{base_url}}/bulk/v1/leads/export/create.json"
+  body:
+    type: json
+    data: |-
+      {
+        "format": "CSV",
+        "fields": [
+          "id",
+          "email",
+          "createdAt",
+          "updatedAt",
+          "unsubscribed",
+          "leadScore",
+          "dateOfBirth"
+        ],
+        "filter": {
+          "createdAt": {
+            "startAt": "{{range_start_at}}",
+            "endAt": "{{range_end_at}}"
+          }
+        }
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        // Chain: `Seeding / Enqueue Lead Export Job`,
+        // `Bulk Lead Extract / job status`, and `Bulk Lead Extract / file` read
+        // this id as {{lead_export_id}}.
+        const exportId = res.body?.result?.[0]?.exportId;
+        if (res.body?.success && exportId) bru.setVar('lead_export_id', exportId);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/bulk-extract/bulk-lead-extract
+  (Filters, Creating a Job)
+
+  SEEDING REQUEST.
+
+  **WHY:** The `leads` binding's backfill reads every lead by creation time, in
+  consecutive ranges from the capture's start date. This request is one of
+  those ranges. Its job feeds `Bulk Lead Extract / job status` and
+  `Bulk Lead Extract / file`.
+
+  **Prerequisites:** the same as
+  `Seeding / Create Lead Export Job (updatedAt)`.
+
+  **DOCUMENTED (2026-12-30):** "`startAt` is the low-watermark datetime, and
+  `endAt` is the high-watermark datetime. Use ISO-8601 date and time values
+  without milliseconds." Source: the page above. Its example writes the bounds
+  as `2017-01-01T00:00:00Z`.
+
+  **DOCUMENTED (2026-12-30):** Adobe's developer blog post "How to Retrieve
+  Every Person (Lead)" (2020-03-05) calls `createdAt` "the trustworthy and
+  canonical filter to use" for reading every lead, and says "Both start and
+  end times are inclusive". Source:
+  https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/blog
+  (source file:
+  https://raw.githubusercontent.com/AdobeDocs/marketo-developer.en/main/help/blog.md)
+  The connector starts each range at the second the previous one ended. A lead
+  created in that second is exported twice, and both copies have the same
+  `id`.
+
+  **PENDING:** Whether both bounds are still inclusive. The blog post is from
+  2020. Close it by reading a lead's creation time in Marketo, because the
+  redaction script masks the digits in an export file. Then run this request
+  with `range_end_at` and then `range_start_at` set to that second.
+
+  **PENDING:** Whether a lead that was merged into another or deleted still
+  appears in a `createdAt` export. Close it by merging two test leads and
+  exporting the range that holds both creation times. The connector doesn't
+  capture merges or deletions.

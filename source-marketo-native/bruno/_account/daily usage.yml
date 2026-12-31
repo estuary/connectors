@@ -1,0 +1,28 @@
+info:
+  name: daily usage
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/rest/v1/stats/usage.json"
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** [Usage: Daily Usage](https://raw.githubusercontent.com/AdobeDocs/marketo-developer.en/main/help/rest-api/usage.md) (the source of Adobe's Usage page), and [Get Daily Usage](https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-mapi.json) (`getDailyUsageUsingGET` in the Lead Database swagger)
+
+  **WHY:** The connector polls `programs`, `campaigns`, and `lists` once an hour by default, on the assumption that every Asset API call counts toward the account's daily call quota. No Adobe page says whether it does. This request reads the day's call count, so running it before and after a known number of Asset calls answers that.
+
+  **DOCUMENTED (2026-12-30):** "Retrieves API usage for the current day." The result holds one object per day with `date`, `total`, and `users`, a list of `{userId, count}` with one entry per API user. https://raw.githubusercontent.com/AdobeDocs/marketo-developer.en/main/help/rest-api/usage.md
+
+  **DOCUMENTED (2026-12-30):** "Returns the number of calls consumed for the day. Required Permissions: None" https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-mapi.json
+
+  **PENDING:** whether Asset API calls count toward the daily call quota. To close it: run this request, run `_asset-list / page size 200` five times, wait a minute, and run this request again. If the API user's `count` rose by five or more, Asset calls count. If it rose by two or fewer, they don't.
+
+  **PENDING:** how soon a call shows up in this count, and whether this request counts toward the daily call quota itself. The same run shows both.

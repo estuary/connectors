@@ -1,0 +1,69 @@
+info:
+  name: job status
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/bulk/v1/activities/export/{{activity_export_id}}/status.json"
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/bulk-extract/bulk-activity-extract
+  (Polling Job Status). Response schema: `ExportResponse` in
+  https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-mapi.json
+
+  **WHY:** After the connector enqueues a job, it asks for the job's status
+  until the status is final. This request shows the status values, which fields
+  a finished job carries, and how long a job takes. It reads the job that
+  `Seeding / Create Activity Export Job` created.
+
+  **DOCUMENTED (2026-12-30):** The status values are `Created`, `Queued`,
+  `Processing`, `Canceled`, `Completed`, and `Failed`. Source: the Bulk Activity
+  Extract page above. The same page's cancel example shows
+  `"status": "Cancelled"` with two l's, so the connector accepts both
+  spellings.
+
+  **DOCUMENTED (2026-12-30):** "A job status does not update more frequently
+  than once every 60 seconds. Do not poll more frequently than that. For most
+  use cases, polling once every 5 minutes is sufficient." Source:
+  https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/bulk-extract/bulk-extract
+  The connector waits 60 seconds before its first status request and doubles
+  the wait up to 5 minutes.
+
+  **DOCUMENTED (2026-12-30):** In the swagger file, `ExportResponse` requires
+  `exportId` and `status`. `numberOfRecords`, `fileSize`, and `fileChecksum`
+  "will have a value only when status is "Completed", otherwise null".
+  `errorMsg` is set "in case of "Failed" status".
+
+  **DOCUMENTED (2026-12-30):** "Job status can only be retrieved for jobs
+  created by the same API user." Source: the Bulk Activity Extract page above.
+
+  **DOCUMENTED (2026-12-30):** "After a job is queued or processing, it runs to
+  completion unless an error occurs or you cancel the job. If a job fails, you
+  must recreate it." Source: the Bulk Extract page above. So a job the
+  connector stops watching keeps running.
+
+  **PENDING:** How long a job takes from enqueue to `Completed`, for an empty
+  range and for a large one. If Bulk Extract calls count toward the daily call
+  quota, the connector's use of that quota depends on it. Close it by running
+  `Seeding / Enqueue Activity Export Job`, then this request once a minute, and
+  comparing `queuedAt`, `startedAt`, and `finishedAt`.
+
+  **PENDING:** What `numberOfRecords` and `fileSize` are for a job whose range
+  holds no activities, and whether `numberOfRecords` counts the header row.
+  Close it by pinning `range_start_at` and `range_end_at` to a range with no
+  activity of the pinned type, running
+  `Seeding / Enqueue Activity Export Job`, and reading this response once the
+  status is `Completed`. The connector skips the file request when
+  `numberOfRecords` is 0.
+
+  **PENDING:** Which spelling a canceled job's status has. Closing it needs a
+  cancel request, which this collection doesn't have because the connector
+  never cancels a job.

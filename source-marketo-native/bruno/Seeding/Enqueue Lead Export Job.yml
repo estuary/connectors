@@ -1,0 +1,50 @@
+info:
+  name: Enqueue Lead Export Job
+  type: http
+  seq: 5
+
+http:
+  method: POST
+  url: "{{base_url}}/bulk/v1/leads/export/{{lead_export_id}}/enqueue.json"
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        // Runs the updatedAt create request only when no export id was captured or
+        // pinned. To enqueue a createdAt job, run
+        // `Seeding / Create Lead Export Job (createdAt)` first.
+        const pinned = bru.getEnvVar('lead_export_id');
+        if (!bru.getVar('lead_export_id') && (!pinned || pinned.startsWith('PIN_'))) {
+          await bru.runRequest('Seeding/Create Lead Export Job (updatedAt)');
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/bulk-extract/bulk-lead-extract
+  (Creating a Job)
+
+  SEEDING REQUEST. Starting an export job spends the account's daily export
+  quota.
+
+  **WHY:** Starts the lead job that `Bulk Lead Extract / job status` and
+  `Bulk Lead Extract / file` read. The connector sends it right after its
+  create call, the same way it does for activities.
+
+  **Prerequisites:** none beyond those of
+  `Seeding / Create Lead Export Job (updatedAt)`, which this request runs first
+  when no export id is set. A started job can't be undone by this collection.
+
+  **DOCUMENTED (2026-12-30):** The request is
+  `POST /bulk/v1/leads/export/{exportId}/enqueue.json`. "The enqueue response
+  has a `status` of "Queued". When an export slot becomes available, the status
+  changes to "Processing"." Source: the page above.
+
+  Findings about the queue limit, the export quota, and a POST with no body are
+  on `Seeding / Enqueue Activity Export Job`. They apply here too.

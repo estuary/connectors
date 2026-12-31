@@ -1,0 +1,53 @@
+info:
+  name: updated since
+  type: http
+  seq: 2
+
+http:
+  method: GET
+  url: "{{base_url}}/rest/asset/v1/smartCampaigns.json?earliestUpdatedAt={{campaign_updated_at}}&maxReturn=200&offset=0"
+  params:
+    - name: earliestUpdatedAt
+      value: "{{campaign_updated_at}}"
+      type: query
+    - name: maxReturn
+      value: "200"
+      type: query
+    - name: offset
+      value: "0"
+      type: query
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const pinned = bru.getEnvVar('campaign_updated_at');
+        if (!bru.getVar('campaign_updated_at') && (!pinned || pinned.startsWith('PIN_'))) {
+          await bru.runRequest('Campaigns/bare');
+        }
+
+settings:
+  encodeUrl: false
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** [Smart Campaigns: Browse](https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/smart-campaigns), API reference [Get Smart Campaigns](https://developer.adobe.com/marketo-apis/api/asset#operation/getAllSmartCampaignsGET)
+
+  **WHY:** This is the request the `campaigns` binding sends on every poll: `earliestUpdatedAt` set to the latest `updatedAt` it has read, and no `latestUpdatedAt`. The connector keeps only records whose `updatedAt` is after that value. Whether the lower bound includes that value decides how many requests an empty poll takes, as `Programs / updated since` explains. This request repeats that one because smart campaigns have their own endpoint.
+
+  The filter value is `{{campaign_updated_at}}`, the newest `updatedAt` that `Campaigns / bare` returned, written as `2016-09-10T23:16:19%2B00:00`. `encodeUrl` is off for this request so the encoded plus sign is sent as written.
+
+  **DOCUMENTED (2026-12-30):** "The `earliestUpdatedAt` and `latestUpdatedAt` parameters accept `datetimes` in the ISO-8601 format (without milliseconds). If both are set, then earliestUpdatedAt must precede latestUpdatedAt." Adobe's example is `GET /rest/asset/v1/smartCampaigns.json?earliestUpdatedAt=2016-09-10T23:15:00-00:00&latestUpdatedAt=2016-09-10T23:17:00-00:00`. https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/smart-campaigns "If both are set" implies either can be sent alone.
+
+  **DOCUMENTED (2026-12-30):** the swagger describes `earliestUpdatedAt` as "Exclude smart campaigns prior to this date. Must be valid ISO-8601 string." https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-asset.json
+
+  **PENDING:** that the filter narrows the list, and whether the lower bound includes its own value. Look for the record whose `updatedAt` equals the filter value.
+
+  **PENDING:** that a `+00:00` offset is accepted. Adobe's example writes UTC as `-00:00`. A failed response here, such as error 704 "Invalid date format", answers no, and the connector would send `-00:00` instead.
+
+  **PENDING:** which changes move a smart campaign's `updatedAt`. In Marketo, activate a trigger campaign, deactivate it, schedule a batch campaign, and let one run, running this request after each. `isActive` and `status` are in the record, so if those changes don't move `updatedAt`, `campaigns` documents would show a stale `isActive` or `status`.
+
+  **PENDING:** how soon the filter returns an edited campaign, and whether `updatedAt` is ever more precise than a second.

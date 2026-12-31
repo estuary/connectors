@@ -1,0 +1,131 @@
+info:
+  name: Create Activity Export Job
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{base_url}}/bulk/v1/activities/export/create.json"
+  body:
+    type: json
+    data: |-
+      {
+        "format": "CSV",
+        "fields": [
+          "marketoGUID",
+          "leadId",
+          "activityDate",
+          "activityTypeId",
+          "campaignId",
+          "primaryAttributeValueId",
+          "primaryAttributeValue",
+          "attributes"
+        ],
+        "filter": {
+          "createdAt": {
+            "startAt": "{{range_start_at}}",
+            "endAt": "{{range_end_at}}"
+          },
+          "activityTypeIds": [{{activity_type_id}}]
+        }
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        // Chain: `Seeding / Enqueue Activity Export Job`,
+        // `Bulk Activity Extract / job status`, and `Bulk Activity Extract / file`
+        // read this id as {{activity_export_id}}.
+        const exportId = res.body?.result?.[0]?.exportId;
+        if (res.body?.success && exportId) bru.setVar('activity_export_id', exportId);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/bulk-extract/bulk-activity-extract
+  (Creating a Job). Request schema: `ExportActivityRequest` in
+  https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-mapi.json
+
+  SEEDING REQUEST.
+
+  **WHY:** This is the request body the connector sends for every activity
+  binding: the eight default columns, one `createdAt` range, and one activity
+  type id. Its job feeds `Bulk Activity Extract / job status` and
+  `Bulk Activity Extract / file`. Pin `range_start_at` and `range_end_at` to
+  UTC timestamps such as `2026-12-01T00:00:00Z`, and run
+  `Activity Types / bare` first so `activity_type_id` is set.
+
+  **Prerequisites:** the API user needs the "Read-Only Activity" or
+  "Read-Write Activity" permission. A created job can't be deleted. One that
+  is never enqueued exports nothing.
+
+  **LIMITATION (DOCUMENTED 2026-12-30):** Activity exports filter on
+  `createdAt` only, and can't export the "Delete Lead" activity type. "Every
+  job requires a `createdAt` filter." "The "Delete Lead" activity is not
+  supported. Instead, use the Get Deleted Leads endpoint." Source: the page
+  above. So the connector reads activities in ranges of creation time, has no
+  way to ask for activities changed later, and gives the "Delete Lead" type no
+  binding.
+
+  **DOCUMENTED (2026-12-30):** "Its `startAt` and `endAt` datetime parameters
+  define the earliest and latest permitted activity creation dates." "Use
+  ISO-8601 datetime values without milliseconds." Source: the page above. Its
+  examples write the bounds as `2021-07-01T23:59:59-00:00`.
+
+  **DOCUMENTED (2026-12-30):** The create response's `result[0]` has
+  `exportId` and `"status": "Created"`, and "A created job is not yet in the
+  processing queue." Source: the page above.
+
+  **PENDING:** Whether `startAt` and `endAt` are each inclusive. The connector
+  starts each range at the second the previous one ended. If neither bound is
+  inclusive, activities created in that second are lost, so this is the first
+  activity probe to run on a real account. If both are inclusive, that second
+  is read twice, and if one is, the ranges meet exactly. "Earliest and latest
+  permitted" reads as inclusive at both ends, but the page doesn't say so
+  outright. Close it by reading an activity's time from a lead's activity log
+  in Marketo, because the redaction script masks the digits in an export file.
+  Then run this request twice: once with `range_end_at` set to that second,
+  and once with `range_start_at` set to it.
+
+  **PENDING:** Which time the `createdAt` filter compares: the activity's
+  `activityDate`, or the time Marketo saved the activity. An Adobe knowledge
+  base article says "'Send Email' activities aren't committed to the Marketo
+  database until the message has successfully been sent from our mail
+  servers", and that such an activity can appear later with an `activityDate`
+  from before a request that didn't return it:
+  https://experienceleague.adobe.com/en/docs/experience-cloud-kcs/kbarticles/ka-28493
+  The connector never ends a range later than one hour before the present. If
+  the filter compares `activityDate` and an activity is saved more than an hour
+  late, the connector would miss it. Close it by sending a large email, then
+  exporting the same one-hour range every hour for a day and comparing the row
+  counts.
+
+  **PENDING:** Whether a range of exactly 31 days is accepted, and which error
+  a longer one gets. Close it by running this request with `range_end_at` 31
+  days and then 32 days after `range_start_at`. The connector's ranges are 30
+  days at most.
+
+  **PENDING:** Whether timestamps ending in `Z` are accepted here. The Bulk
+  Lead Extract page's example uses `2017-01-01T00:00:00Z`, and this page's
+  examples use `-00:00`. Close it by running this request as written.
+
+  **PENDING:** What happens when `activityTypeIds` holds the "Delete Lead"
+  type's id, or an id that doesn't exist (for example a custom activity type
+  that was deleted after its binding was created). Close it by running this
+  request with each. The connector would fail the binding on an error.
+
+  **PENDING:** Whether a spent export quota is reported here or by
+  `Seeding / Enqueue Activity Export Job`. Adobe's Bulk Extract page says "you
+  cannot create or enqueue another job until the quota resets". Closing it
+  needs an account that has used its 500 MB for the day. The connector
+  fails on error 1029 from either call.
+
+  **DOCUMENTED (2026-12-30):** The page above lists `fields` as optional, and
+  the swagger file's `ExportActivityRequest` lists it as required. The
+  connector always sends it.

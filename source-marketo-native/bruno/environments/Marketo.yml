@@ -1,0 +1,25 @@
+variables:
+  - name: base_url
+    value: https://MUNCHKIN.mktorest.com
+  - name: config_path
+    value: ../config.yaml
+  - name: asset_type
+    value: programs
+  - name: program_updated_at
+    value: PIN_FROM_PROGRAMS_BARE
+  - name: campaign_updated_at
+    value: PIN_FROM_CAMPAIGNS_BARE
+  - name: list_updated_at
+    value: PIN_FROM_LISTS_BARE
+  - name: activity_type_id
+    value: PIN_FROM_ACTIVITY_TYPES_BARE
+  - name: activity_types_next_page_token
+    value: PIN_FROM_ACTIVITY_TYPES_BARE
+  - name: range_start_at
+    value: PIN_RANGE_START_RFC3339_UTC
+  - name: range_end_at
+    value: PIN_RANGE_END_RFC3339_UTC
+  - name: activity_export_id
+    value: PIN_FROM_SEEDING_CREATE_ACTIVITY_EXPORT_JOB
+  - name: lead_export_id
+    value: PIN_FROM_SEEDING_CREATE_LEAD_EXPORT_JOB

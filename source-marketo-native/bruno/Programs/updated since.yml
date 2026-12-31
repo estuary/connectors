@@ -1,0 +1,61 @@
+info:
+  name: updated since
+  type: http
+  seq: 2
+
+http:
+  method: GET
+  url: "{{base_url}}/rest/asset/v1/programs.json?earliestUpdatedAt={{program_updated_at}}&maxReturn=200&offset=0"
+  params:
+    - name: earliestUpdatedAt
+      value: "{{program_updated_at}}"
+      type: query
+    - name: maxReturn
+      value: "200"
+      type: query
+    - name: offset
+      value: "0"
+      type: query
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const pinned = bru.getEnvVar('program_updated_at');
+        if (!bru.getVar('program_updated_at') && (!pinned || pinned.startsWith('PIN_'))) {
+          await bru.runRequest('Programs/bare');
+        }
+
+settings:
+  encodeUrl: false
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** [Programs: Browse](https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/programs), API reference [Get Programs](https://developer.adobe.com/marketo-apis/api/asset#operation/browseProgramsUsingGET)
+
+  **WHY:** This is the request the `programs` binding sends on every poll: `earliestUpdatedAt` set to the latest `updatedAt` it has read, and no `latestUpdatedAt`. The connector keeps only records whose `updatedAt` is after that value, so it's correct whether Marketo's lower bound includes the value or not. The answer decides how many requests an empty poll takes. If the bound is exclusive, an empty poll is one request. If it's inclusive, the program the value came from comes back first, and a second request returns the empty page.
+
+  The filter value is `{{program_updated_at}}`, the newest `updatedAt` that `Programs / bare` returned, written as `2015-11-18T15:25:46%2B00:00`. `encodeUrl` is off for this request so the encoded plus sign is sent as written. To pin a value by hand, set `program_updated_at` in `environments/Marketo.yml` in that format.
+
+  **DOCUMENTED (2026-12-30):** "Use the `earliestUpdatedAt` and `latestUpdatedAt` parameters with Get Programs to set low and high date-time boundaries. The endpoint returns programs created or updated within the range." Adobe's example is `GET /rest/asset/v1/programs.json?earliestUpdatedAt=2017-01-01T00:00:00-05:00&latestUpdatedAt=2017-01-30T00:00:00-05:00`. https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/programs
+
+  **DOCUMENTED (2026-12-30):** the swagger describes `earliestUpdatedAt` as "Exclude programs prior to this date. Must be valid ISO-8601 string." and marks both parameters optional. https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-asset.json
+
+  **DOCUMENTED (2026-12-30):** Adobe's datetime format is "YYYY-MM-DDThh:mm:ssTZD where TZD is "+hh:mm" or "-hh:mm"". https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/lead-database/field-types The connector sends UTC as `+00:00`.
+
+  **PENDING:** that the filter narrows the list. The response should hold fewer records than `_asset-list / page size 200` does for `programs`, and none with an `updatedAt` before the filter value.
+
+  **PENDING:** whether the lower bound includes its own value. Look for the record whose `updatedAt` equals the filter value. If it's in the response the bound is inclusive.
+
+  **PENDING:** that `earliestUpdatedAt` is accepted without `latestUpdatedAt`, and that a `+00:00` offset is accepted. A failed response here, such as error 704 "Invalid date format", answers no.
+
+  **PENDING:** how far back the filter can reach. The connector sends an old value when no program has changed for a long time. Set `program_updated_at` to `2000-01-01T00:00:00%2B00:00` and compare the count with the unfiltered list.
+
+  **PENDING:** which edits move a program's `updatedAt`. In Marketo, edit a program's description, move it to another folder, and change an Engagement program's status, running this request after each. An edit that doesn't move `updatedAt` never reaches the connector's polls.
+
+  **PENDING:** how soon the filter returns an edited program. Edit one and run this request at once. If the program appears only after a delay, a poll made during that delay could move past it.
+
+  **PENDING:** whether `updatedAt` is ever more precise than a second. Adobe's examples have whole seconds and its filter text for smart campaigns and static lists says "without milliseconds".

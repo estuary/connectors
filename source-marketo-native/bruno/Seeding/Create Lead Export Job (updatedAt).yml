@@ -1,0 +1,107 @@
+info:
+  name: Create Lead Export Job (updatedAt)
+  type: http
+  seq: 3
+
+http:
+  method: POST
+  url: "{{base_url}}/bulk/v1/leads/export/create.json"
+  body:
+    type: json
+    data: |-
+      {
+        "format": "CSV",
+        "fields": [
+          "id",
+          "email",
+          "createdAt",
+          "updatedAt",
+          "unsubscribed",
+          "leadScore",
+          "dateOfBirth"
+        ],
+        "filter": {
+          "updatedAt": {
+            "startAt": "{{range_start_at}}",
+            "endAt": "{{range_end_at}}"
+          }
+        }
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        // Chain: `Seeding / Enqueue Lead Export Job`,
+        // `Bulk Lead Extract / job status`, and `Bulk Lead Extract / file` read
+        // this id as {{lead_export_id}}.
+        const exportId = res.body?.result?.[0]?.exportId;
+        if (res.body?.success && exportId) bru.setVar('lead_export_id', exportId);
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/bulk-extract/bulk-lead-extract
+  (Filters, Creating a Job)
+
+  SEEDING REQUEST.
+
+  **WHY:** The `leads` binding reads changed leads with this filter. Whether an
+  account accepts it decides whether the binding can run at all, so this is
+  the first lead request to run against a new account. Its job feeds
+  `Bulk Lead Extract / job status` and `Bulk Lead Extract / file`. The
+  connector sends every field name from `Leads / describe2`. This request names
+  seven so the file shows one field of each kind.
+
+  **Prerequisites:** the API user needs the "Read-Only Lead" or "Read-Write
+  Lead" permission. Pin `range_start_at` and `range_end_at` to UTC
+  timestamps no more than 31 days apart.
+
+  **LIMITATION (DOCUMENTED 2026-12-30):** Some accounts don't have this
+  filter. A create call that uses it there fails with "1035, Unsupported filter
+  type for target subscription", and Adobe says to "Contact Marketo Support to
+  enable this functionality for your subscription". Source: the page above, and
+  https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/error-codes
+  ("In some subscriptions, the following Bulk Lead Extract filter types are not
+  supported"). On such an account the `leads` binding fails with that error.
+  The connector has no other way to read changed leads.
+
+  **DOCUMENTED (2026-12-30):** "This filter does not use the visible
+  `updatedAt` field, which reflects updates to standard fields only. Instead,
+  it uses the time of the most recent field update to a lead record." Source:
+  the page above. So a lead in the file can have an `updatedAt` value outside
+  the requested range. The connector's cursor is the end of the range it
+  exported, not a value read from a row.
+
+  **DOCUMENTED (2026-12-30):** "Each export job can use only one filter type."
+  Source: the page above.
+
+  **PENDING:** Whether the test account accepts this filter. Close it by
+  running this request and reading whether the response is a job or error
+  1035.
+
+  **PENDING:** Whether a lead that's created and never changed afterwards
+  appears in an export that uses this filter. The connector's backfill reads
+  leads created before the binding was added, so this filter is the only way
+  it reads a lead created later. If creating a lead doesn't count as a field
+  update, such a lead is never captured. Close it by creating a lead, leaving
+  it alone, and running this request over a range that holds the second it was
+  created.
+
+  **PENDING:** Whether `startAt` and `endAt` are each inclusive for this
+  filter. Adobe's blog post quoted on
+  `Seeding / Create Lead Export Job (createdAt)` says so for lead exports in
+  general. Close it by updating one lead, reading the second it was updated
+  from Marketo's activity log, and running this request with `range_end_at`
+  and then `range_start_at` set to that second.
+
+  **PENDING:** How soon after a lead is updated an export can see the update.
+  The connector never ends a range later than one hour before the present.
+  That's the lag `Seeding / Create Activity Export Job` explains for
+  activities. Close it by updating a lead and exporting the range that ends at
+  the present.

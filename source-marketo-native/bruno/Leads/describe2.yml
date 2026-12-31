@@ -1,0 +1,76 @@
+info:
+  name: describe2
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{base_url}}/rest/v1/leads/describe2.json"
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** `GET /rest/v1/leads/describe2.json` (Describe Lead2) and its
+  schemas `LeadAttribute2` and `LeadAttribute2Fields` in
+  https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-mapi.json
+
+  **WHY:** A Bulk Lead Extract job must list the fields to export, and the
+  connector converts each exported column by its field's `dataType`. Both come
+  from this response: the `leads` binding requests every `fields[].name` and
+  maps each name to its `dataType`.
+
+  **DOCUMENTED (2026-12-30):** In the swagger file, each `result` item has
+  `name`, `searchableFields`, and `fields`. Each entry of `fields` requires
+  `name` ("REST API name of field"), `displayName`, `dataType`, `updateable`,
+  and `crmManaged`. `length` is optional. The connector reads
+  `result[0].fields[].name` and `.dataType`.
+
+  **DOCUMENTED (2026-12-30):** Adobe's developer blog post "How to Retrieve
+  Every Person (Lead)" (2020-03-05) says the `fields` list "returns an
+  exhaustive list including both standard and custom fields" and "The field
+  identifier required when creating an export job is the **name** value." Source:
+  https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/blog
+  (source file:
+  https://raw.githubusercontent.com/AdobeDocs/marketo-developer.en/main/help/blog.md)
+
+  **DOCUMENTED (2026-12-30):** Adobe's lead field types are Datetime, Email,
+  Float, Integer, Formula, Percent ("A percentage expressed as an integer"),
+  URL, Phone, Text area, String, Score ("An integer field"), Boolean, Currency
+  ("A float field"), Date, and Reference. Source:
+  https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/lead-database/field-types
+
+  **PENDING:** The exact `dataType` strings this endpoint returns. Adobe's
+  examples show `string`, `integer`, `datetime`, `date`, `boolean`, `email`,
+  `phone`, `text`, `currency`, and `reference`. The spellings for Float, Score,
+  Percent, URL, and Formula fields don't appear in any example. Close it by
+  running this request and listing the distinct `dataType` values. The
+  connector converts `integer`, `score`, `percent`, `float`, `currency`, and
+  `boolean`, and leaves a column of any other `dataType` as Marketo wrote it.
+
+  **PENDING:** Whether a job accepts every field listed here. Adobe's field
+  types page says of Formula fields "They are not exported". Close it by
+  running this request on an account that has a formula field, then
+  `Seeding / Create Lead Export Job (updatedAt)` with that field's name added
+  to `fields`, and reading whether the create call fails (error 1006 is "Field
+  '%s' not found") or the column comes back empty.
+
+  **PENDING:** Whether this list leaves out fields a job can export. Adobe's
+  API reference describes the `fields` member as "Description of searchable
+  fields", and the blog post above calls the list exhaustive. Close it by
+  comparing the names here with the fields listed in Marketo under
+  Admin > Field Management.
+
+  **PENDING:** Whether `id` is in `fields`. The `leads` collection is keyed on
+  `id`, and the connector requests only the names this response lists. If `id`
+  isn't one of them, the connector fails before it creates a job. Close it by
+  running this request.
+
+  **PENDING:** Whether a create call has a limit on how many fields it can
+  name. Adobe's docs give none. Close it by counting `fields` here on a large
+  account and running `Seeding / Create Lead Export Job (updatedAt)` with all
+  of them.

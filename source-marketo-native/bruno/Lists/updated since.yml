@@ -1,0 +1,53 @@
+info:
+  name: updated since
+  type: http
+  seq: 2
+
+http:
+  method: GET
+  url: "{{base_url}}/rest/asset/v1/staticLists.json?earliestUpdatedAt={{list_updated_at}}&maxReturn=200&offset=0"
+  params:
+    - name: earliestUpdatedAt
+      value: "{{list_updated_at}}"
+      type: query
+    - name: maxReturn
+      value: "200"
+      type: query
+    - name: offset
+      value: "0"
+      type: query
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: before-request
+      code: |-
+        const pinned = bru.getEnvVar('list_updated_at');
+        if (!bru.getVar('list_updated_at') && (!pinned || pinned.startsWith('PIN_'))) {
+          await bru.runRequest('Lists/bare');
+        }
+
+settings:
+  encodeUrl: false
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: |-
+  **REFERENCE:** [Static Lists: Browse](https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/static-lists), API reference [Get Static Lists](https://developer.adobe.com/marketo-apis/api/asset#operation/getStaticListsUsingGET)
+
+  **WHY:** This is the request the `lists` binding sends on every poll: `earliestUpdatedAt` set to the latest `updatedAt` it has read, and no `latestUpdatedAt`. The connector keeps only records whose `updatedAt` is after that value. Whether the lower bound includes that value decides how many requests an empty poll takes, as `Programs / updated since` explains. This request repeats that one because static lists have their own endpoint.
+
+  The filter value is `{{list_updated_at}}`, the newest `updatedAt` that `Lists / bare` returned, written as `2017-07-27T01:39:26%2B00:00`. `encodeUrl` is off for this request so the encoded plus sign is sent as written.
+
+  **DOCUMENTED (2026-12-30):** "Use `earliestUpdatedAt` and `latestUpdatedAt` as low and high date-time boundaries. These parameters return lists created or updated within the range. Use ISO-8601 values without milliseconds." https://experienceleague.adobe.com/en/docs/marketo-developer/marketo/rest/assets/static-lists
+
+  **DOCUMENTED (2026-12-30):** the swagger describes `earliestUpdatedAt` as "Exclude static lists prior to this date. Must be valid ISO-8601 string." and marks both parameters optional. https://raw.githubusercontent.com/AdobeDocs/marketo-apis/main/static/swagger-asset.json
+
+  **PENDING:** that the filter narrows the list, and whether the lower bound includes its own value. Look for the record whose `updatedAt` equals the filter value.
+
+  **PENDING:** that `earliestUpdatedAt` is accepted without `latestUpdatedAt`, and that a `+00:00` offset is accepted.
+
+  **PENDING:** which changes move a static list's `updatedAt`. In Marketo, rename a list, move it to another folder, and add a person to it, running this request after each. The record holds no members, so only the rename and the folder change need to change `updatedAt`.
+
+  **PENDING:** how soon the filter returns an edited list, and whether `updatedAt` is ever more precise than a second.
